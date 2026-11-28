@@ -237,8 +237,9 @@ def coordinate(
     active = {}
     handoffs = {}
     captures = {}
+    handoff_concurrency = min(capture_concurrency, 3)
     with ThreadPoolExecutor(max_workers=3, thread_name_prefix='production') as pool, ThreadPoolExecutor(
-        max_workers=1, thread_name_prefix='capture-handoff'
+        max_workers=handoff_concurrency, thread_name_prefix='capture-handoff'
     ) as capture_pool, ThreadPoolExecutor(max_workers=capture_concurrency,
                                           thread_name_prefix='isaac-sim-rpc') as simulation_pool:
         while not stop.is_set():
@@ -279,7 +280,7 @@ def coordinate(
                 if phase == 'review' and strict_review:
                     lightweight = False
                 pending = captures if phase == 'capture' else handoffs if lightweight else active
-                capacity = capture_concurrency if phase == 'capture' else 1 if lightweight else 3
+                capacity = capture_concurrency if phase == 'capture' else handoff_concurrency if lightweight else 3
                 if len(pending) >= capacity:
                     continue
 
