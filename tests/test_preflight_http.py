@@ -16,6 +16,13 @@ from test_scene_diagnostics import sample, object_record
 
 
 class PreflightHTTPTests(unittest.TestCase):
+    def test_listen_backlog_can_admit_simultaneous_artifact_readers(self):
+        server = object.__new__(http_api.ThreadingHTTPServer)
+        server.socket = Mock()
+        server.server_activate()
+        backlog, = server.socket.listen.call_args.args
+        self.assertGreaterEqual(backlog, 128)
+
     # 验证 HTTP 诊断和提交均报告完整批量错误，失败候选不入队。
     def test_diagnostics_and_submission_report_all_failures_without_enqueueing(self):
         with TemporaryDirectory() as temporary:

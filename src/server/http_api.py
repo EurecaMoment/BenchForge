@@ -3,7 +3,7 @@ import faulthandler
 import signal
 import hmac
 from http.server import BaseHTTPRequestHandler
-from http.server import ThreadingHTTPServer
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import html
 import json
 import logging
@@ -28,6 +28,11 @@ from storage.scene_jobs.workbench_queries import read_connection
 
 
 scene_intent = _scene_requests.scene_intent
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    """Queue simultaneous client connections while the accept loop dispatches workers."""
+    request_queue_size = max(128, _ThreadingHTTPServer.request_queue_size)
 
 
 # 将领域异常映射为 HTTP 状态，区分缺失资源、拒绝访问、请求错误和内部故障。
