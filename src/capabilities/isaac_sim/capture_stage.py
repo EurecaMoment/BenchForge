@@ -146,7 +146,7 @@ def execute_capture(store, task, stop, *, config, client=None):
                     reason=reason, retry_in_seconds=delay))
             if issues:
                 raise UnsupportedScene('\n'.join(issue['message'] for issue in issues), issues=issues)
-            source_ref = upload_asset_bundle(client, upload_source, attempt, texture_files)
+            source_ref = upload_asset_bundle(client, upload_source, attempt, texture_files, stop=stop)
             _, imported = requests.extension('import', 'asset.import', {'source': source_ref, 'path': '/World/Scene'})
             identity = imported['session_id']
             write_json(attempt / 'session.json', {'session_id': identity, 'capture_token': token})

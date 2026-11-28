@@ -5,9 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import time
 import uuid
 from pathlib import Path
 
+import grpc
+from service_access.request_context import RunCancelled
+from storage.file_lock import file_lock
 from storage.files import safe_path, write_json
 
 
@@ -103,8 +107,14 @@ def stage_texture_dependencies(dependencies, directory):
 
 
 # 对场景和侧车文件生成不可变清单，并核验每个 A100 上传回执。
-def upload_asset_bundle(client, source, directory, dependencies=()):
+def upload_asset_bundle(client, source, directory, dependencies=(), *, stop=None):
+    with file_lock(directory / '.asset-upload.lock'):
+        return _upload_asset_bundle(client, source, directory, dependencies, stop)
+
+
+def _upload_asset_bundle(client, source, directory, dependencies, stop):
     receipt = directory / 'asset.json'
+    endpoint = client.endpoint
     files = [{'relative_path': source.name, 'path': source}]
     files.extend(dependencies)
     manifest = []
@@ -125,24 +135,57 @@ def upload_asset_bundle(client, source, directory, dependencies=()):
             if not dependencies and value.get('sha256') == digest:
                 return {key: value[key] for key in ('asset_id', 'relative_path')}
             raise ValueError('Frozen A100 asset receipt predates texture bundle support')
-        if value.get('sha256') != digest or previous != manifest:
+        if value.get('sha256') != digest or previous != manifest or value.get('endpoint', endpoint) != endpoint:
             raise ValueError('Frozen scene asset changed after upload')
         return {key: value[key] for key in ('asset_id', 'relative_path')}
 
-    # Upload has no deduplication RPC. A lost reply can leave an unused immutable file.
-    asset_id = 'benchforge-' + uuid.uuid4().hex
-    for item in files:
-        path = safe_path(directory, item['relative_path'], must_exist=True)
-        uploaded = client.upload(path, asset_id=asset_id, relative_path=item['relative_path'])
-        expected = next(row for row in manifest if row['relative_path'] == item['relative_path'])
-        uploaded_size = uploaded.get('size_bytes')
-        if isinstance(uploaded_size, str) and uploaded_size.isdecimal():
-            uploaded_size = int(uploaded_size)
-        if (uploaded.get('asset_id') != asset_id or uploaded.get('relative_path') != item['relative_path']
-                or uploaded.get('sha256') != expected['sha256']
-                or type(uploaded_size) is not int or uploaded_size != expected['size_bytes']):
-            raise ValueError('A100 asset bundle upload receipt does not match its frozen file')
-    value = {'asset_id': asset_id, 'relative_path': source.name,
+    journal = directory / 'asset-upload-progress.json'
+    def new_upload():
+        return {'asset_id': 'benchforge-' + uuid.uuid4().hex, 'endpoint': endpoint,
+                'files': manifest, 'confirmed': {}}
+    state = json.loads(journal.read_text()) if journal.exists() else new_upload()
+    if state['files'] != manifest or state['endpoint'] != endpoint:
+        raise ValueError('Frozen asset upload manifest or endpoint changed')
+    by_name = {row['relative_path']: row for row in manifest}
+    deadline = time.monotonic() + min(client.job_timeout, 1800)
+    retried = rotated = False
+    while True:
+        write_json(journal, state)
+        try:
+            for item in files:
+                name = item['relative_path']
+                expected = by_name[name]
+                uploaded = state['confirmed'].get(name)
+                if uploaded is None:
+                    path = safe_path(directory, name, must_exist=True)
+                    uploaded = client.upload(path, asset_id=state['asset_id'], relative_path=name,
+                        sha256=expected['sha256'], deadline=deadline, stop=stop)
+                size = uploaded.get('size_bytes')
+                if isinstance(size, str) and size.isdecimal():
+                    size = int(size)
+                if (uploaded.get('asset_id') != state['asset_id'] or uploaded.get('relative_path') != name
+                        or uploaded.get('sha256') != expected['sha256'] or type(size) is not int
+                        or size != expected['size_bytes']):
+                    raise ValueError('A100 asset bundle upload receipt does not match its frozen file')
+                if name not in state['confirmed']:
+                    state['confirmed'][name] = {**expected, 'asset_id': state['asset_id']}
+                    write_json(journal, state)
+            break
+        except grpc.RpcError as error:
+            if stop is not None and stop.is_set():
+                raise RunCancelled('Isaac Sim asset upload cancelled') from error
+            if time.monotonic() >= deadline:
+                raise
+            if error.code() == grpc.StatusCode.ALREADY_EXISTS and not rotated:
+                # A reply may have been lost. The protocol cannot attest the existing bytes.
+                state, rotated = new_upload(), True
+            elif error.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) and not retried:
+                retried = True
+            else:
+                raise
+    asset_id = state['asset_id']
+    value = {'asset_id': asset_id, 'relative_path': source.name, 'endpoint': endpoint,
              'sha256': digest, 'files': manifest}
     write_json(receipt, value)
+    journal.unlink(missing_ok=True)
     return {key: value[key] for key in ('asset_id', 'relative_path')}

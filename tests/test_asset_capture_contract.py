@@ -137,10 +137,12 @@ class AssetCaptureContractTests(unittest.TestCase):
         self.assertCountEqual(texture_paths, [item["relative_path"] for item in dependencies])
 
         class RecordingClient:
+            endpoint = 'unit-fixture'
+            job_timeout = 30
             def __init__(self):
                 self.uploads = []
 
-            def upload(self, path, *, asset_id, relative_path):
+            def upload(self, path, *, asset_id, relative_path, **options):
                 with path.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 result = {"asset_id": asset_id, "relative_path": relative_path,

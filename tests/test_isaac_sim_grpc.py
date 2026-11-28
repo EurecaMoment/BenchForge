@@ -330,7 +330,7 @@ class GrpcContractTests(unittest.TestCase):
     # 验证流式上传保持完整字节并核对源文件摘要。
     def test_streaming_upload_checks_source_digest(self):
         source = self.root / 'scene.usda'
-        source.write_bytes(b'x' * (256 * 1024 + 7))
+        source.write_bytes(b'x' * (1024 * 1024 + 7))
         result = self.client.upload(source)
         self.assertEqual(result['sha256'], hashlib.sha256(source.read_bytes()).hexdigest())
         self.assertEqual(int(result['size_bytes']), source.stat().st_size)

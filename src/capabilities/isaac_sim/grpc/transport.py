@@ -1,9 +1,12 @@
 """Retained tasks and their historical receipt format on SimulationService."""
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import Path
+import stat
+import tempfile
 import time
 
 import grpc
@@ -13,9 +16,39 @@ from capabilities.isaac_sim.grpc import native_pb2 as pb, simulation_pb2 as rpc
 from capabilities.isaac_sim.grpc.unified_transport import SimulationClient, TRANSIENT, document, download_manifest_files
 from service_access.request_context import RunCancelled
 from storage.files import write_json
+from storage.file_lock import file_lock, LockBusyError
 
 
 TERMINAL = {pb.SUCCEEDED, pb.FAILED, pb.CANCELLED, pb.INTERRUPTED}
+
+
+@contextmanager
+def upload_slot(endpoint, deadline, stop):
+    """Limit data streams across BenchForge processes using this user's endpoint."""
+    key = hashlib.sha256(endpoint.encode()).hexdigest()
+    uid = os.getuid() if os.name == 'posix' else None
+    runtime = Path('/dev/shm') if uid is not None and Path('/dev/shm').is_dir() else Path(tempfile.gettempdir())
+    root = runtime / ('benchforge-isaac-upload-' + str(uid))
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or uid is not None and (info.st_uid != uid or info.st_mode & 0o077):
+        raise PermissionError('Isaac Sim upload slot directory must be private to this service account')
+    directory = root / key
+    with ExitStack() as locks:
+        while True:
+            if stop is not None and stop.is_set():
+                raise RunCancelled('Isaac Sim upload cancelled while waiting for a slot')
+            for slot in ('0', '1'):
+                try:
+                    locks.enter_context(file_lock(directory / slot, blocking=False))
+                except LockBusyError:
+                    continue
+                yield
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Isaac Sim endpoint upload slots did not become available')
+            time.sleep(min(remaining, .2))
 
 
 def native_job(envelope, job_id):
@@ -98,22 +131,32 @@ class A100Client(SimulationClient):
                 stream.cancel()
 
     # 计算文件摘要并分块上传，返回服务登记的不可变资产句柄。
-    def upload(self, path, *, asset_id='', relative_path=None):
+    def upload(self, path, *, asset_id='', relative_path=None, stop=None, deadline=None, sha256=None):
         path = Path(path)
-        with path.open('rb') as stream:
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        # 按256KiB产生上传块，仅首块携带资产标识、相对路径及摘要。
+        digest = sha256
+        if digest is None:
+            with path.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        chunk_bytes = max(1, min(self.chunk_bytes, 1024 * 1024))
         def chunks():
             with path.open('rb') as stream:
-                first = True
-                while first or (data := stream.read(256 * 1024)):
-                    if first:
-                        data = stream.read(256 * 1024)
-                    yield pb.UploadChunk(asset_id=asset_id if first else '',
-                        relative_path=(relative_path or path.name) if first else '',
-                        sha256=digest if first else '', data=data)
-                    first = False
-        result = self.call('UploadAsset', chunks())
+                yield pb.UploadChunk(asset_id=asset_id, relative_path=relative_path or path.name,
+                        sha256=digest, data=stream.read(chunk_bytes))
+                while data := stream.read(chunk_bytes):
+                    if stop is not None and stop.is_set():
+                        raise RunCancelled('Isaac Sim asset upload cancelled')
+                    yield pb.UploadChunk(data=data)
+        # Large transfers share the same SSH link; the unary RPC timeout is too short.
+        end = time.monotonic() + min(self.job_timeout, 1800)
+        if deadline is not None:
+            end = min(end, deadline)
+        size = path.stat().st_size
+        budget = min(600., max(self.timeout, 30. + size / (256 * 1024)))
+        with upload_slot(self.endpoint, end, stop):
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Isaac Sim asset upload exhausted its deadline')
+            result = self.call('UploadAsset', chunks(), timeout=min(budget, remaining))
         if result.sha256 != digest or result.size_bytes != path.stat().st_size:
             raise ValueError('Isaac Sim asset upload receipt does not match source bytes')
         return document(result)
