@@ -10,9 +10,9 @@ import grpc
 from google.protobuf.json_format import ParseDict
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb, simulation_pb2 as rpc
-from capabilities.isaac_sim.grpc.unified_transport import SimulationClient, TRANSIENT, document
+from capabilities.isaac_sim.grpc.unified_transport import SimulationClient, TRANSIENT, document, download_manifest_files
 from service_access.request_context import RunCancelled
-from storage.files import safe_path, write_json
+from storage.files import write_json
 
 
 TERMINAL = {pb.SUCCEEDED, pb.FAILED, pb.CANCELLED, pb.INTERRUPTED}
@@ -170,23 +170,15 @@ class A100Client(SimulationClient):
             if (previous.get('job_id'), previous.get('artifacts')) != (job.job_id, manifest['artifacts']):
                 raise ValueError('Immutable Isaac Sim artifact manifest changed')
         write_json(manifest_path, manifest)
-        files, identities = [], set()
-        for item in job.artifacts:
-            if item.artifact_id in identities:
-                raise ValueError('Duplicate Isaac Sim artifact identity')
-            identities.add(item.artifact_id)
-            # Native manifests may contain equal basenames from different cameras
-            # or samples. Identity directories preserve both files without guessing.
-            target = safe_path(safe_path(directory, item.artifact_id), item.name)
+        def fetch(item, name, target, partial_path):
             target.parent.mkdir(parents=True, exist_ok=True)
-            partial = safe_path(target.parent, '.' + target.name + '.partial')
-            self._download_file(job, item, target, partial, stop)
+            self._download_file(job, item, target, partial_path, stop)
             if target.stat().st_size != item.size_bytes:
                 raise ValueError('Downloaded Isaac Sim artifact size changed')
             with target.open('rb') as stream:
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-            files.append({'artifact_id': item.artifact_id, 'name': item.name,
-                          'source_path': str(target), 'size_bytes': item.size_bytes,
-                          'sha256': digest, 'media_type': item.media_type})
+            return {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
+                    'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type}
+        files = download_manifest_files(directory, ((item, item.name) for item in job.artifacts), fetch)
         write_json(directory / 'files.json', {'job_id': job.job_id, 'files': files})
         return files

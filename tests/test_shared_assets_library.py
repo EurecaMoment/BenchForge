@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from capabilities.asset_generation.shared_library import verify_reference_closure, verify_bundle, publish_generated, snapshot_input
+from capabilities.asset_generation.shared_library import verify_reference_closure, verify_bundle, publish_generated, snapshot_input, preview_geometry
 from database.access import AccessScope
 from service_access.access_scope import TrustedAccess
 
@@ -97,3 +97,42 @@ class LibraryClosureTests(unittest.TestCase):
         (self.root / "private-file").write_bytes(b"secret")
         with self.assertRaises(OSError):
             snapshot_input(self.root / "private", access, workspace / "mesh.gltf")
+
+    def test_verified_preview_matches_legacy_geometry_and_rejects_changed_files(self):
+        from capabilities.scene_authoring.geometry.preview import mesh_fit_preview
+        import numpy as np
+        source = self.root / ".shared-assets/bundles/geometry-v1-example"
+        source.mkdir(parents=True)
+        mesh = dict(vertices=[[0, 0, 0], [1, 2, 3], [-2, .25, .5], [1.5, 1, 0]],
+                    coordinate_frame="sam3d_camera", source_camera={"height": 3}, camera_coordinates="native")
+        (source / "mesh.json").write_text(json.dumps(mesh))
+        (source / "asset.glb").write_bytes(glb({"asset": {"version": "2.0"}}))
+        row = dict(storage_ref="bundles/geometry-v1-example", manifest=verify_bundle(source, write_geometry=True))
+        access = TrustedAccess(AccessScope("host", "session", "workspace", "owner", 1, 1), str(self.root))
+        with patch("capabilities.asset_generation.shared_library.resolve_asset_version", return_value=row) as resolve, \
+             patch("capabilities.asset_generation.shared_library.engine_for", return_value=object()):
+            def read():
+                return preview_geometry(self.root, access, "asset_0123456789abcdef")
+            actual = read()
+            np.testing.assert_array_equal(actual["vertices"], mesh["vertices"])
+            rotation = {"orientation_deg_xyz": [15, -34, 79]}
+            self.assertEqual(mesh_fit_preview(actual, [1, 2, 3], rotation), mesh_fit_preview(mesh, [1, 2, 3], rotation))
+            geometry = next(source.glob("*.npz"))
+            raw = geometry.read_bytes()
+            geometry.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                read()
+            geometry.write_bytes(raw)
+            original = (source / "mesh.json").read_text()
+            (source / "mesh.json").write_text(original.replace("1.5", "1.6"))
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                read()
+            (source / "mesh.json").write_text(original)
+            legacy = source.with_name("historical")
+            source.rename(legacy)
+            row["storage_ref"] = "bundles/historical"
+            self.assertEqual(read(), mesh)
+            resolve.side_effect = PermissionError("access denied")
+            with self.assertRaises(PermissionError):
+                read()
+            self.assertEqual(resolve.call_count, 5)

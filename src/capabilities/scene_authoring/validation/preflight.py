@@ -305,9 +305,10 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                 from service_access.access_scope import current_access
                 access = current_access()
                 if access is not None:
-                    from capabilities.asset_generation.asset_access import registered_asset_path
-                    path = registered_asset_path(root, asset_id, 'mesh.json', access=access)
-                value = json.loads(path.read_text(encoding='utf-8'))
+                    from capabilities.asset_generation.shared_library import preview_geometry
+                    value = preview_geometry(root, access, asset_id)
+                else:
+                    value = json.loads(path.read_text(encoding='utf-8'))
                 if not isinstance(value, dict):
                     raise ValueError('mesh record must be an object')
                 if policy and len(value.get('vertices', [])) <= 8 and asset_id not in simplified_assets:

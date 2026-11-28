@@ -6,6 +6,8 @@ artifacts are streamed back, verified and published locally.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, wait
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -27,6 +29,33 @@ PROTOCOL = 'isaacsim_rpc.v1.SimulationService'
 TERMINAL = {'succeeded', 'failed', 'cancelled', 'interrupted'}
 TRANSIENT = {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED,
              grpc.StatusCode.RESOURCE_EXHAUSTED}
+_DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix='isaac-artifact')
+
+
+def download_manifest_files(directory, entries, fetch):
+    """Validate all destinations before overlapping independent manifest transfers."""
+    items, identities = [], set()
+    targets = {(directory / name).resolve() for name in ('job.json', 'files.json', '.lock')}
+    parents = set()
+    for item, name in entries:
+        if not item.artifact_id or item.artifact_id in identities:
+            raise ValueError('Duplicate or empty Isaac Sim artifact identity')
+        identities.add(item.artifact_id)
+        target = safe_path(safe_path(directory, item.artifact_id), name)
+        partial_path = safe_path(target.parent, '.' + target.name + '.partial')
+        paths = {target, partial_path}
+        if paths & targets or paths & parents or targets.intersection(target.parents):
+            raise ValueError('Isaac Sim manifest paths overlap')
+        targets.update(paths)
+        parents.update(target.parents)
+        items.append((item, name, target, partial_path))
+    files = []
+    for offset in range(0, len(items), 4):
+        futures = [_DOWNLOAD_POOL.submit(fetch, *args) for args in items[offset:offset + 4]]
+        # Drain this group before the caller releases the cross-process receipt lock.
+        wait(futures)
+        files.extend(future.result() for future in futures)
+    return files
 
 
 # 保留协议字段名与默认值转换为 JSON，并将负零规范化以兼容宿主。
@@ -186,49 +215,41 @@ class SimulationClient:
         write_json(manifest_path, manifest)
         if not job.artifacts:
             raise ValueError('Isaac Sim succeeded job has no artifact manifest')
-        files, identities = [], set()
-        for item in job.artifacts:
-            if not item.artifact_id or item.artifact_id in identities:
-                raise ValueError('Duplicate or empty Isaac Sim artifact identity')
-            identities.add(item.artifact_id)
-            if not item.sha256:
-                raise ValueError('Isaac Sim artifact manifest omitted sha256')
-            name = item.name or Path(item.relative_path).name
-            # Native manifests may contain equal basenames from different cameras
-            # or samples. Identity directories preserve both files without guessing.
-            target = safe_path(safe_path(directory, item.artifact_id), name)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            partial = safe_path(target.parent, '.' + target.name + '.partial')
-            size = int(item.size_bytes)
-            if not target.exists():
-                offset = partial.stat().st_size if partial.exists() else 0
-                if offset > size:
-                    raise ValueError('Partial artifact exceeds its immutable manifest size')
-                if offset < size:
-                    self._stream(job.id, item, partial, offset, stop=stop)
-                elif size == 0:
-                    partial.touch()
-                if partial.stat().st_size != size:
-                    raise ValueError('Isaac Sim artifact stream ended before its manifest size')
-                with partial.open('rb') as stream:
-                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-                if digest != item.sha256.lower():
-                    partial.unlink()
-                    raise ValueError('Isaac Sim artifact sha256 does not match its manifest')
-                partial.replace(target)
-            else:
-                if target.stat().st_size != size:
-                    raise ValueError('Downloaded Isaac Sim artifact size changed')
-                with target.open('rb') as stream:
-                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-            if digest != item.sha256.lower():
-                raise ValueError('Downloaded Isaac Sim artifact sha256 does not match its manifest')
-            files.append({'artifact_id': item.artifact_id, 'name': name,
-                          'relative_path': item.relative_path,
-                          'source_path': str(target), 'size_bytes': size,
-                          'sha256': digest, 'media_type': item.media_type})
+        if any(not item.sha256 for item in job.artifacts):
+            raise ValueError('Isaac Sim artifact manifest omitted sha256')
+        entries = ((item, item.name or Path(item.relative_path).name) for item in job.artifacts)
+        files = download_manifest_files(directory, entries, partial(self._download_one, job.id, stop=stop))
         write_json(directory / 'files.json', {'job_id': job.id, 'files': files})
         return files
+
+    def _download_one(self, job_id, item, name, target, partial, stop):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        size = int(item.size_bytes)
+        if not target.exists():
+            offset = partial.stat().st_size if partial.exists() else 0
+            if offset > size:
+                raise ValueError('Partial artifact exceeds its immutable manifest size')
+            if offset < size:
+                self._stream(job_id, item, partial, offset, stop=stop)
+            elif size == 0:
+                partial.touch()
+            if partial.stat().st_size != size:
+                raise ValueError('Isaac Sim artifact stream ended before its manifest size')
+            with partial.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if digest != item.sha256.lower():
+                partial.unlink()
+                raise ValueError('Isaac Sim artifact sha256 does not match its manifest')
+            partial.replace(target)
+        else:
+            if target.stat().st_size != size:
+                raise ValueError('Downloaded Isaac Sim artifact size changed')
+            with target.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if digest != item.sha256.lower():
+                raise ValueError('Downloaded Isaac Sim artifact sha256 does not match its manifest')
+        return {'artifact_id': item.artifact_id, 'name': name, 'relative_path': item.relative_path,
+                'source_path': str(target), 'size_bytes': size, 'sha256': digest, 'media_type': item.media_type}
 
     # 将单个产物流式写入 partial 文件，严格校验块偏移与清单长度。
     def _stream(self, job_id, item, partial, offset, *, stop=None):

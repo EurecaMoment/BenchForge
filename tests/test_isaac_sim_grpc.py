@@ -249,6 +249,21 @@ class GrpcContractTests(unittest.TestCase):
         self.assertEqual(len({row['source_path'] for row in files}), 2)
         self.assertEqual(files[0]['sha256'], hashlib.sha256(b'abcdef').hexdigest())
 
+    def test_native_same_job_artifact_streams_overlap(self):
+        release = Event()
+        entered = {key: Event() for key in ('left', 'right')}
+        self.simulator.blobs = {key: key.encode() for key in entered}
+        self.simulator.download_gates = {key: (event, release) for key, event in entered.items()}
+        job = pb.Job(job_id='native-overlap', state=pb.SUCCEEDED, artifacts=[
+            pb.Artifact(artifact_id=key, name='render.png', size_bytes=len(key)) for key in entered])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.client.download, job, self.root / 'native-overlap')
+            try:
+                self.assertTrue(all(event.wait(3) for event in entered.values()))
+            finally:
+                release.set()
+            self.assertEqual([f['artifact_id'] for f in result.result(timeout=5)], list(entered))
+
     # 验证清单中的越界路径及恢复时变化的清单均被拒绝。
     def test_manifest_traversal_and_changed_manifest_are_rejected(self):
         job = pb.Job(job_id='bad', state=pb.SUCCEEDED, artifacts=[

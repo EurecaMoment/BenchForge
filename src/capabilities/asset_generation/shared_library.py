@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shlex
 import shutil
 from urllib.parse import unquote, urlsplit
@@ -146,14 +147,23 @@ def snapshot_input(artifact_root, access, source):
     return destination / source.name
 
 
+_GEOMETRY_FILE = "benchforge-preview-geometry-v1.npz"
+
+
 # 验证发布包的几何、纹理和文件依赖，并生成可核验的文件摘要清单。
-def verify_bundle(root):
+def verify_bundle(root, *, write_geometry=False):
     root = Path(root).resolve(strict=True)
     mesh = json.loads(_file(root, "mesh.json").read_text(encoding="utf-8"))
     verify_reference_closure(_file(root, "asset.glb"))
     for material in mesh.get("materials", []):
         for reference in material.get("textures", {}).values():
             _file(root, reference)
+    if write_geometry and mesh.get("vertices"):
+        import numpy as np
+        vertices = np.asarray(mesh["vertices"], dtype=np.float64)
+        meta = {k: mesh[k] for k in ("coordinate_frame", "camera_coordinates", "source_camera") if k in mesh}
+        # Constructed only by the publisher, from the private verified copy of mesh.json.
+        np.savez(root / _GEOMETRY_FILE, vertices=vertices, metadata=json.dumps(meta, allow_nan=False))
     files = []
     for file in sorted(root.rglob("*")):
         if file.is_symlink():
@@ -175,11 +185,13 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
         validate_scope(connection, access.scope)
     source = Path(source).resolve(strict=True)
     initial = verify_bundle(source)
+    if any(file["path"].split("/")[0] == _GEOMETRY_FILE for file in initial):
+        raise ValueError("The geometry projection filename is reserved for the asset publisher")
     library = Path(artifact_root).resolve() / ".shared-assets"
     if library.is_relative_to(Path(access.root_path).resolve()):
         raise PermissionError("Shared asset storage must be outside the model workspace")
     library.mkdir(parents=True, exist_ok=True, mode=0o700)
-    storage_ref = "bundles/" + uuid.uuid4().hex
+    storage_ref = "bundles/geometry-v1-" + uuid.uuid4().hex
     destination = library / storage_ref
     destination.mkdir(parents=True, mode=0o700)
     for file in initial:
@@ -191,7 +203,7 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
     # Shared metadata never transfers source paths, prompts, or raw session records.
     public = {key: record[key] for key in ("asset_id", "label", "status", "size_bounds", "geometry", "physics", "appearance", "gaussian") if key in record}
     (destination / "asset.json").write_text(json.dumps(public, ensure_ascii=False), encoding="utf-8")
-    manifest = verify_bundle(destination)
+    manifest = verify_bundle(destination, write_geometry=True)
     provenance = {"source_asset_id": record["asset_id"], "tool": "asset_generation"}
     if run_id:
         provenance["run_id"] = run_id
@@ -210,6 +222,25 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
 # 按访问身份解析资产版本中的指定文件，并验证包内路径。
 def asset_file(artifact_root, access, asset_id, filename="asset.json", *, engine=None):
     row = resolve_asset_version(engine or engine_for(), access.scope, asset_id)
+    return _verified_file(artifact_root, row, filename)
+
+
+def preview_geometry(artifact_root, access, asset_id):
+    """Read all original vertices for this authorized asset version, including legacy bundles."""
+    if not isinstance(asset_id, str) or not re.fullmatch(r'asset_[a-f0-9]{16}', asset_id):
+        raise ValueError('invalid registered asset ID')
+    row = resolve_asset_version(engine_for(), access.scope, asset_id)
+    source = _verified_file(artifact_root, row, "mesh.json")
+    if row["storage_ref"].startswith("bundles/geometry-v1-") and any(
+            item["path"] == _GEOMETRY_FILE for item in row["manifest"]):
+        import numpy as np
+        path = _verified_file(artifact_root, row, _GEOMETRY_FILE)
+        with np.load(path, allow_pickle=False) as data:
+            return {**json.loads(data['metadata'].item()), 'vertices': data['vertices']}
+    return json.loads(source.read_bytes())
+
+
+def _verified_file(artifact_root, row, filename):
     file = next((item for item in row["manifest"] if item["path"] == filename), None)
     if file is None:
         raise PermissionError("Asset file is unavailable")
