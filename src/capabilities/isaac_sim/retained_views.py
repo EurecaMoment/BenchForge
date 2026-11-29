@@ -158,10 +158,17 @@ class RetainedViewService:
             output = outputs[key]
             archive = directory / f'camera-{i:02d}.zip'
             view_archive(group, output, destination=archive)
-            views.append({'id': key, 'view_id': output['frame']['view_id'], 'zip_path': str(archive)})
+            reference = {'batch_id': batch_id, 'job_id': output['frame']['job_id'],
+                         'view_id': output['frame']['view_id'], 'zip_path': str(archive)}
+            views.append({'id': key, 'view_id': reference['view_id'], 'zip_path': str(archive),
+                          's3_provenance': {'kind': 'simulation', 'task_id': identity['source_task_id'],
+                                            'revision': identity['source_revision'], 'retained_frames': [reference]}})
         return {'batch_id': batch_id, 'source_task_id': identity['source_task_id'],
                 'source_revision': identity['source_revision'], 'job_id': outputs[members[0]['request_id']]['frame']['job_id'],
-                'views': views}
+                'views': views, 's3_usage': 'Use the exact exported rgb.png as media and s3_provenance for its frame. '
+                'Add the annotation provenance.path, answer_selector and admission_selector. In supported native '
+                'derivations, use {media_index, artifact, selector} for frame.json or labels.json JSON pointers, '
+                'or annotations.npz /channel/row/column[/component]. Each reference binds the corresponding media slot.'}
 
     def _group(self, value, batch_id, count, explicit):
         task_id = _identifier(value.get('task_id'), 'task_id')

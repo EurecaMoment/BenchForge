@@ -27,6 +27,12 @@ def _allowed(name):
 
 # 在任务、版本和工作区权限范围内列出或读取采集证据文件。
 def evidence(store,task_id,revision=None,file=None,workspace_id=None):
+    if file == '':
+        file = None
+    if workspace_id == '':
+        workspace_id = None
+    if file == 'capture/scene_acceptance.json':
+        file = 'scene_acceptance.json'
     snapshot=store.snapshot(task_id.split('.')[0])
     task=next((t for t in snapshot['tasks'] if t['id']==task_id),None)
     if task is None:raise ValueError('task not found in run')
@@ -70,6 +76,8 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None):
             and _allowed(file+'/'+p.relative_to(directory).as_posix())],
             copy_scope='directory listing only; request a listed file with workspace_id to copy it')
         return result
+    if file == 'capture/native_geometry.usdc':
+        raise ValueError('List file="capture" for the available scene.usda, scene.usdc or scene.usdz exports.')
     if not isinstance(file,str) or not (_allowed(file) or file in stage_files):raise ValueError('only listed evidence and public export files may be read; authority answers, training answers and code are excluded')
     source=(base/file if file.startswith('layout/') else folder/file).resolve()
     if not source.is_relative_to(base) or not source.is_file():
@@ -95,7 +103,8 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None):
         from service_access.access_scope import current_access
         with source.open('rb') as stream:
             copy_output(current_access().root_path, stream, target)
-        result.update(workspace_file=str(target),source_path=str(target),copy_scope='task copy; original production evidence remains unchanged')
+        result.update(workspace_file=str(target),source_path=str(target),original_source_path=str(source),
+                      copy_scope='task copy; original_source_path identifies the service evidence')
     elif source.suffix=='.json':
         if source.stat().st_size>512*1024:raise ValueError('large JSON: provide workspace_id and inspect the task copy')
         result['data']=json.loads(source.read_text(encoding='utf8'))

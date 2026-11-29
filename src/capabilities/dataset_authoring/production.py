@@ -28,7 +28,7 @@ from capabilities.scene_library.source_policy import check_source
 from capabilities.scene_library.source_policy import check_evidence
 from capabilities.dataset_authoring.quality import validate_choice
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
-from capabilities.dataset_authoring.source_binding import validate_source_binding
+from capabilities.dataset_authoring.source_binding import observation_sources, validate_source_binding
 from service_access.production_receipts import SceneReceipts
 
 PARTITIONS = ('train', 'dev', 'test', 'sealed')
@@ -336,6 +336,7 @@ def produce(args, directory, config=None):
                     raise ValueError('Evidence split is immutable; select records from the requested partition')
                 sample = bind_record(template, row, evidence_path.parent)
                 if id(row) in canonical:
+                    observation_sources(row, evidence_path.parent, canonical[id(row)])
                     validate_source_binding(template, row, evidence_path.parent, canonical[id(row)], sample['oracle'])
                     interactive = template['protocol']['interaction_required']
                     validate_native_episode(row, canonical[id(row)],

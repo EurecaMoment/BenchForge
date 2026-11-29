@@ -32,7 +32,14 @@ class NativeResources:
     # 要求当前会话拥有原生资源，否则拒绝该操作。
     def require(self, kind, value):
         if not self.owns(kind, value):
-            raise PermissionError('Native ' + kind + ' is not granted to this conversation')
+            hint = {
+                'asset': 'Omit asset_id on the first upload. Use the returned asset_id for later files in '
+                         'the same bundle, or use action=assets to find an existing granted asset.',
+                'session': 'For new views of a captured scene, use action=capture_views with its task_id, '
+                           'revision and cameras. For raw native operations, use the session_id returned '
+                           'by a successful create/import in this conversation.',
+            }.get(kind, '')
+            raise PermissionError(('Native ' + kind + ' is not granted to this conversation. ' + hint).rstrip())
 
     # 幂等登记成功操作得到的资源身份及来源，并处理并发写入冲突。
     def remember(self, kind, value, *, origin):

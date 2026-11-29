@@ -4,6 +4,9 @@ import re
 
 from capabilities.scene_library.source_policy import scene_design_parser
 from capabilities.scene_library.episodes import native_episodes
+from capabilities.scene_library.retained_frames import certified_frames
+from service_access.access_scope import current_access
+from service_access.task_access import task_access
 
 
 # 验证服务任务快照与冻结采集证据，返回规范的场景采集身份。
@@ -67,10 +70,20 @@ def accepted_scenes(store, sources):
         if type(revision) is not int or revision < 0:
             raise ValueError('Production scenes require an explicit nonnegative revision')
         run_id = task_id.split('.')[0]
+        if 'retained_frames' in source and current_access() is not None:
+            task_access(store.repo.engine, task_id)
         if run_id not in snapshots:
             snapshots[run_id] = store.snapshot(run_id)
         task = next((row for row in snapshots[run_id]['tasks'] if row['id'] == task_id), None)
         if task is None or task['unit']['revision'] != revision:
             raise ValueError('Scene revision is missing or superseded: ' + task_id)
-        receipts.append(verified_scene(store.root, task))
+        scene = verified_scene(store.root, task)
+        if 'retained_frames' in source:
+            refs = source['retained_frames']
+            if not isinstance(refs, list) or any(
+                    not isinstance(ref, dict) or set(ref) != {'batch_id', 'job_id', 'view_id'}
+                    or not all(isinstance(value, str) and value for value in ref.values()) for ref in refs):
+                raise ValueError('Retained frames require explicit batch_id, job_id and view_id')
+            scene['retained_frames'] = certified_frames(scene, refs)
+        receipts.append(scene)
     return {'schema': 'benchforge.accepted-scenes/v1', 'state': 'completed', 'scenes': receipts}

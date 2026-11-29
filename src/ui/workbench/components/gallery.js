@@ -209,7 +209,8 @@ export function createGalleryComponents({React, helpers}) {
       fetch(item.url, {signal: controller.signal}).then(async (response) => {
         if (!response.ok) throw new Error('HTTP ' + response.status);
         return item.kind === 'json' ? response.json() : response.text();
-      }).then(setContent).catch((reason) => {if (reason.name !== 'AbortError') setError(reason.message);});
+      }).then((value) => {if (!controller.signal.aborted) setContent(value);})
+        .catch((reason) => {if (!controller.signal.aborted) setError(reason.message);});
       return () => controller.abort();
     }, [item]);
     const data = item.data || content;

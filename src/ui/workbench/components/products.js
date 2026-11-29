@@ -121,7 +121,8 @@ export function createProductComponents({React, helpers, components}) {
       fetch(item.url, {signal: controller.signal}).then(async (response) => {
         if (!response.ok) throw new Error('HTTP ' + response.status);
         return response.json();
-      }).then(setData).catch((reason) => {if (reason.name !== 'AbortError') setError(reason.message);});
+      }).then((value) => {if (!controller.signal.aborted) setData(value);})
+        .catch((reason) => {if (!controller.signal.aborted) setError(reason.message);});
       return () => controller.abort();
     }, [item?.url, observedAt]);
     if (!item) return h('div', {className: 'bfw-empty bfw-empty-state bfw-report-empty', 'data-report-pending': true},

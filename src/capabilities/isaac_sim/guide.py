@@ -64,10 +64,13 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             'capabilities': 'GetCapabilities: current operations, availability, scope and published parameter schemas.',
             'catalog': 'GetApiCatalog: feature ids, support, availability and request schemas; filter with feature_id.',
             'assets': 'ListAssets: uploaded asset identities and their relative paths.',
-            'upload': 'UploadAsset: source_path is an existing file inside this workspace; retain the returned handle.',
+            'upload': 'Upload a workspace file. Omit asset_id on the first upload and reuse the returned handle '
+                      'for additional bundle files. For an unchanged accepted capture/scene.usdz with native '
+                      'MDL materials, copy it with benchforge_scene_evidence and supply request={task_id, revision}.',
             'submit': 'SubmitJob.native_task carries the native task. Put request_id at the tool request root.',
             'invoke': 'SubmitJob.native_feature carries the live catalog feature_id and its arguments.',
-            'status': 'GetJob: job_id must belong to this conversation and configured endpoint.',
+            'status': 'Read a job in this conversation. Completed capture_views jobs use their saved native '
+                      'receipt. Supply the capture operation_id to look up an older capture directly.',
             'wait': 'WatchJob/GetJob: observe job_id for timeout_seconds in (0, 60], without resubmission.',
             'cancel': 'CancelJob: a running GPU job can refuse cancellation; inspect the returned state.',
             'download': 'DownloadArtifact: only SUCCEEDED job-manifest artifacts are copied into this workspace.',

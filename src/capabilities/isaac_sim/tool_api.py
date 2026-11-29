@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
@@ -38,7 +39,7 @@ def _legacy_submission(workspace, key, payload, feature, client, owners, session
 
 
 # 提供原生目录、上传与任务操作入口，按会话验证资源及任务所有权并保留可恢复回执。
-def execute(args, directory, config):
+def execute(args, directory, config, *, capture_store=None):
     """Expose the actual catalog and messages, without deployment-specific plugins."""
     directory = Path(directory)
     workspace = operation_workspace(directory)
@@ -74,9 +75,23 @@ def execute(args, directory, config):
             warnings = []
             if resources.access is not None:
                 from capabilities.isaac_sim.upload_access import snapshot_upload
-                with snapshot_upload(source, args.get('relative_path'), warnings=warnings) as snapshot:
+                from capabilities.isaac_sim.capture_receipts import certified_package_digest
+                certified_digest = None
+
+                def certify(snapshot):
+                    nonlocal certified_digest
+                    reference = args.get('request')
+                    if reference == {}:
+                        reference = None
+                    if reference is not None or re.fullmatch(r'evidence_[0-9a-f]{8}_scene\.usdz', source.name):
+                        certified_digest = certified_package_digest(snapshot, reference, capture_store, client.endpoint)
+                    return certified_digest is not None
+
+                with snapshot_upload(source, args.get('relative_path'), warnings=warnings,
+                                     certified_package=certify) as snapshot:
                     asset = client.upload(snapshot, asset_id=args.get('asset_id', ''),
-                                          relative_path=args.get('relative_path') or source.name)
+                                          relative_path=args.get('relative_path') or source.name,
+                                          **({'sha256': certified_digest} if certified_digest else {}))
             else:
                 asset = client.upload(source, asset_id=args.get('asset_id', ''), relative_path=args.get('relative_path'))
             resources.remember('asset', asset['asset_id'], origin='upload')
@@ -117,7 +132,16 @@ def execute(args, directory, config):
         if action in ('status', 'wait', 'cancel', 'download'):
             owners = NativeJobs(workspace)
             job_id = args['job_id']
-            request_id = owners.require(client.endpoint, job_id, session)
+            try:
+                request_id = owners.require(client.endpoint, job_id, session)
+            except PermissionError:
+                if action == 'status' and resources.access is not None and capture_store is not None:
+                    from capabilities.isaac_sim.capture_receipts import retained_status
+                    result = retained_status(capture_store, workspace, job_id, client.endpoint, args.get('operation_id') or None)
+                    if result:
+                        write_json(directory / 'job.json', result['job'])
+                        return {**result, 'receipt_path': str(directory / 'job.json')}
+                raise
             observed = client.get(job_id)
             if observed.request_id != request_id:
                 raise PermissionError('Native job request identity changed')

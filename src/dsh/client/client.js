@@ -1861,10 +1861,17 @@ var benchforgeClient = (() => {
                 }
               );
             } catch (error) {
-              if (!stopped) setRecord(
-                /** 合并同一查询的新结果；场景服务短暂不可用时保留先前可见场景以免界面闪空。 */
-                (old) => ({ ...old, key, error: error.message, loading: false, refreshing: false })
-              );
+              if (!stopped) {
+                const timedOut = controller.signal.aborted;
+                setRecord((old) => ({
+                  ...old,
+                  key,
+                  delayed: timedOut && Boolean(interval),
+                  error: timedOut ? interval ? null : "\u8BF7\u6C42\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002" : error.message,
+                  loading: timedOut && Boolean(interval) && !old.value,
+                  refreshing: false
+                }));
+              }
             } finally {
               clearTimeout(deadline);
               inFlight = false;
@@ -2802,8 +2809,10 @@ var benchforgeClient = (() => {
           fetch(item.url, { signal: controller.signal }).then(async (response) => {
             if (!response.ok) throw new Error("HTTP " + response.status);
             return item.kind === "json" ? response.json() : response.text();
-          }).then(setContent).catch((reason) => {
-            if (reason.name !== "AbortError") setError(reason.message);
+          }).then((value) => {
+            if (!controller.signal.aborted) setContent(value);
+          }).catch((reason) => {
+            if (!controller.signal.aborted) setError(reason.message);
           });
           return () => controller.abort();
         },
@@ -3175,8 +3184,10 @@ var benchforgeClient = (() => {
           fetch(item.url, { signal: controller.signal }).then(async (response) => {
             if (!response.ok) throw new Error("HTTP " + response.status);
             return response.json();
-          }).then(setData).catch((reason) => {
-            if (reason.name !== "AbortError") setError(reason.message);
+          }).then((value) => {
+            if (!controller.signal.aborted) setData(value);
+          }).catch((reason) => {
+            if (!controller.signal.aborted) setError(reason.message);
           });
           return () => controller.abort();
         },

@@ -48,8 +48,10 @@ class NativeResourceAccessTests(TestCase):
         with access_context(access), patch('capabilities.isaac_sim.resource_access.engine_for'), \
                 patch('capabilities.isaac_sim.resource_access.read_document', return_value=None):
             resources = NativeResources('127.0.0.1:50051')
-            with self.assertRaises(PermissionError):
+            with self.assertRaisesRegex(PermissionError, 'action=capture_views'):
                 resources.check({'extension': {'operation': 'scene.capture', 'arguments': {'session_id': 'other'}}})
+            with self.assertRaisesRegex(PermissionError, 'Omit asset_id on the first upload'):
+                resources.require('asset', 'new-label')
             with patch.object(resources, 'owns', return_value=True):
                 resources.check({'extension': {'operation': 'scene.capture', 'arguments': {'session_id': 'mine', 'cameras': [{'path': '/World/Camera'}]}}})
 

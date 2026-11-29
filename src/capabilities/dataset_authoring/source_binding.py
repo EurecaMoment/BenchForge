@@ -1,8 +1,125 @@
-"""Replay derived answers from accepted inputs without executing supplied code."""
+"""Bind observations and deterministic answers to service-certified inputs."""
+import hashlib
+import json
+import os
 from pathlib import Path
+import zipfile
 
 from capabilities.dataset_authoring.adapters import BUILTINS, oracle
+from service_access.access_scope import current_access, workspace_path
+from service_access.production_receipts import retained_references
 from storage.artifacts import read, select
+from storage.confined_files import open_read
+
+
+class MissingObservation(ValueError):
+    """The declared frame or its required provenance is not available yet."""
+
+
+def _workspace_input(path):
+    path = workspace_path(path)
+    if os.name == 'posix':
+        return open_read(current_access().root_path, path)
+    return path.open('rb')
+
+
+def _matches_rgb(stream, certificate):
+    if certificate['sha256']:
+        return hashlib.file_digest(stream, 'sha256').hexdigest() == certificate['sha256']
+    # Older terminal native jobs can omit a transport digest. Compare the
+    # service-owned RGB file directly instead of trusting the submitted archive.
+    with Path(certificate['rgb_path']).open('rb') as native:
+        while chunk := native.read(1024 * 1024):
+            if stream.read(len(chunk)) != chunk:
+                return False
+        return not stream.read(1)
+
+
+def _certificate(receipt, ref):
+    cert = next((row for row in receipt.get('retained_frames', [])
+                 if all(row.get(key) == value for key, value in ref.items())), None)
+    if cert is None:
+        raise MissingObservation('No certified retained frame matches the declared batch, job and view IDs')
+    return cert
+
+
+def observation_sources(record, base, receipt):
+    """Bind each original capture path or exact retained RGB copy and its optional export."""
+    provenance = record.get('provenance') or {}
+    refs = retained_references(provenance)
+    media = record.get('media', [])
+    if refs and len(refs) != len(media):
+        raise MissingObservation('Retained frame references must align one-for-one with media')
+    dependencies, files = set(), set()
+    for index, name in enumerate(media):
+        path = Path(base) / name
+        ref = refs[index] if refs else None
+        if ref is None:
+            file = path.resolve()
+            capture = Path(receipt['source_directory']).resolve() / 'capture'
+            if not file.is_relative_to(capture) or str(file) not in receipt.get('artifacts', []):
+                raise ValueError('S3 public observations must come from the accepted scene capture or a certified retained frame')
+        else:
+            cert = _certificate(receipt, ref)
+            native = Path(cert['rgb_path'])
+            file = native if path == native else workspace_path(path)
+            with (native.open('rb') if file == native else _workspace_input(path)) as stream:
+                if os.fstat(stream.fileno()).st_size != cert['size'] or not _matches_rgb(stream, cert):
+                    raise ValueError('Public observation bytes differ from the certified retained RGB')
+            raw = provenance['retained_frames'][index] if 'retained_frames' in provenance else provenance
+            archive_name = raw.get('frame_source_archive', raw.get('zip_path'))
+            if archive_name:
+                archive = workspace_path(Path(base) / archive_name)
+                with _workspace_input(archive) as stream, zipfile.ZipFile(stream) as bundle:
+                    if (bundle.namelist().count('frame.json') != 1 or bundle.namelist().count('rgb.png') != 1
+                            or bundle.getinfo('frame.json').file_size > 128 * 1024
+                            or bundle.getinfo('rgb.png').file_size != cert['size']
+                            or json.loads(bundle.read('frame.json')) != cert['frame']):
+                        raise ValueError('Frame archive disagrees with its certified retained frame')
+                    with bundle.open('rgb.png') as rgb:
+                        if not _matches_rgb(rgb, cert):
+                            raise ValueError('Frame archive RGB differs from the certified retained RGB')
+                dependencies.add(archive)
+            dependencies.update((native, Path(cert['receipt_path'])))
+        files.add(file)
+    return files, dependencies
+
+
+def _retained_input(node, refs, receipt, dependencies, cache):
+    """Resolve one oracle input against the same media slot's private native frame."""
+    index, name, selector = node['media_index'], node['artifact'], node['selector']
+    if type(index) is not int or not 0 <= index < len(refs) or refs[index] is None:
+        raise ValueError('Retained oracle input must reference a bound media index')
+    cert = _certificate(receipt, refs[index])
+    dependencies.add(Path(cert['receipt_path']))
+    if name == 'frame.json':
+        return select(cert['frame'], selector)
+    if name not in cert.get('private_inputs', {}):
+        raise ValueError('Retained oracle input must use certified frame calibration, labels or native arrays')
+    file = cert['private_inputs'][name]
+    path = Path(file['path'])
+    if path not in dependencies:
+        with path.open('rb') as stream:
+            if os.fstat(stream.fileno()).st_size != file['size'] or (
+                    file['sha256'] and hashlib.file_digest(stream, 'sha256').hexdigest() != file['sha256']):
+                raise ValueError('Retained annotation bytes differ from the native delivery')
+        dependencies.add(path)
+    if name == 'labels.json':
+        if path not in cache:
+            cache[path] = read(path)
+        return select(cache[path], selector)
+    # Read only the required channel. A pixel can be scalar or a normal vector.
+    import numpy as np
+    parts = selector.split('/')
+    if (len(parts) not in (4, 5) or parts[0] or parts[1] not in
+            ('depth_m', 'range_m', 'normal_world', 'instance_id', 'semantic_id', 'valid')
+            or not all(part.isascii() and part.isdecimal() for part in parts[2:])):
+        raise ValueError('Retained array selector must identify /channel/row/column with an optional component')
+    key = (path, parts[1])
+    if key not in cache:
+        with np.load(path, allow_pickle=False) as arrays:
+            cache[key] = arrays[parts[1]]
+    return cache[key][tuple(map(int, parts[2:]))].tolist()
 
 
 # 验证答案直接来自已验收文件，或可由受支持裁判从全部已验收输入精确重算。
@@ -25,9 +142,13 @@ def validate_source_binding(template, record, base, receipt, answer):
             or template['id'] not in BUILTINS):
         raise ValueError('Answer source is not covered by the service acceptance and has no supported native derivation')
     dependencies = {source}
+    refs = retained_references(provenance)
+    cache = {}
 
     # 递归解析派生裁判输入，每个叶子必须引用已验收JSON字段。
     def resolve(node):
+        if isinstance(node, dict) and set(node) == {'media_index', 'artifact', 'selector'}:
+            return _retained_input(node, refs, receipt, dependencies, cache)
         if isinstance(node, dict) and set(node) == {'path', 'selector'}:
             path = Path(node['path'])
             path = path.resolve() if path.is_absolute() else (Path(base) / path).resolve()
@@ -43,7 +164,7 @@ def validate_source_binding(template, record, base, receipt, answer):
 
     try:
         replayed = oracle(template['id'], resolve(derivation.get('inputs')))
-    except (KeyError, TypeError, ZeroDivisionError) as error:
+    except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise ValueError('Accepted native fields do not satisfy this template oracle') from error
     if replayed != answer:
         raise ValueError('Derived answer does not match replay from accepted native inputs')

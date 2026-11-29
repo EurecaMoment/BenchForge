@@ -9,7 +9,7 @@ from capabilities.dataset_authoring.question_writing import validate_spec
 from capabilities.dataset_authoring.answer_contracts import validate_answer
 from capabilities.dataset_authoring.quality import validate_choice
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
-from capabilities.dataset_authoring.source_binding import validate_source_binding
+from capabilities.dataset_authoring.source_binding import MissingObservation, observation_sources, validate_source_binding
 from capabilities.task_catalog.benchmark import all_templates
 
 
@@ -75,29 +75,21 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
     source = Path(source).resolve()
     records = rows(source)
     receipts = SceneReceipts(environment['inputs'].get('service_config'), client)
-    approved = receipts.require(arguments['scene_sources'])
-    allowed = {(row['task_id'], row['revision']) for row in approved}
+    allowed = {(row['task_id'], row['revision']) for row in arguments['scene_sources']}
+    origins = [record.get('provenance') or {} for record in records]
+    if any((origin.get('task_id'), origin.get('revision')) not in allowed for origin in origins):
+        raise ValueError('S3 evidence references a scene outside the accepted S2 revision set')
+    receipts.require([*arguments['scene_sources'], *origins])
     counts = counts_for(environment['inputs'].get('selections', []))
     if not counts:
         raise ValueError('S3 requires explicit per-template item counts')
     templates = {row['id']: row for row in all_templates()}
     totals, groups, versions, episodes, media_files = Counter(), {}, {}, {}, set()
-    for record in records:
-        origin = record.get('provenance') or {}
-        if (origin.get('task_id'), origin.get('revision')) not in allowed:
-            raise ValueError('S3 evidence references a scene outside the accepted S2 revision set')
+    issues = []
+    for index, record in enumerate(records, 1):
         receipt = receipts.for_record(record)
         split = record.get('split', environment['inputs'].get('split', 'train'))
         group = receipt['scene_group_id']
-        accepted_sources = {Path(name).resolve() for name in receipt.get('artifacts', [])}
-        scene_root = Path(receipt['source_directory']).resolve()
-        capture_root = scene_root / 'capture'
-        for media in record.get('media', []):
-            file = Path(media)
-            file = file.resolve() if file.is_absolute() else (source.parent / file).resolve()
-            if not file.is_relative_to(capture_root) or file not in accepted_sources:
-                raise ValueError('S3 public observations must come from the accepted scene capture')
-            media_files.add(str(file))
         if receipt.get('split') and split != receipt['split']:
             raise ValueError('Evidence partition conflicts with its accepted scene')
         if group in groups and groups[group] != split:
@@ -106,6 +98,20 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         if record.get('template_id') not in counts:
             raise ValueError('S3 annotations must belong to the saved template allocation')
         template = templates[record['template_id']]
+        try:
+            files, media_dependencies = observation_sources(record, source.parent, receipt)
+        except (MissingObservation, FileNotFoundError) as error:
+            issues.append({'record': index, 'issue': str(error)})
+            continue
+        media_files.update(files)
+        missing = [key for key in ('answer_selector', 'admission_selector', 'parameters', 'provided_information',
+                                   'oracle_version', 'reference_frame', 'question_spec') if key not in record]
+        if not record['provenance'].get('path'):
+            missing.append('provenance.path')
+        if missing or record.get('production_eligible') is False or record.get('non_production') is True:
+            issues.append({'record': index, 'issue': 'A production annotation with source-bound GT and admission is required',
+                           'missing': missing})
+            continue
         sample = bind_record(template, record, source.parent)
         dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
         require_episode = (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False)
@@ -115,8 +121,8 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
             episode = validate_native_episode(record, receipt, required=require_episode or interactive or require_locomotion,
                                               interaction=interactive, robot_locomotion=require_locomotion)
         except ValueError as error:
-            return {'state': 'needs_evidence', 'stage': 'S3', 'issue': str(error),
-                    'next': 'The simulator service has no matching accepted native episode. Use an installed controller and capture endpoint that records synchronized robot states, or mark this capability unavailable in the assessment. Camera paths, keyframe animation and object-push trials cannot substitute for robot locomotion.'}
+            issues.append({'record': index, 'issue': str(error)})
+            continue
         if episode:
             episode_id = (receipt['task_id'], receipt['revision'], episode['id'])
             if require_locomotion and episode_id in episodes:
@@ -126,22 +132,26 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         validate_answer(template, sample['oracle'])
         validate_choice(template, sample['oracle'], presentation)
         validate_public_media(sample['media'], sample['source_provenance'].get('path'))
-        for name in [*dependencies, *sample['media'], *sample['assets']]:
+        for name in [*dependencies, *media_dependencies, *sample['media'], *sample['assets']]:
             file = Path(name).resolve()
             versions[str(file)] = [file.stat().st_size, file.stat().st_mtime_ns]
         totals[template['id']] += 1
     shortfall = {key: count - totals[key] for key, count in counts.items() if totals[key] < count}
+    admitted = sum(totals.values())
     value = {'schema': 'benchforge.annotation-stage/v1' if legacy else 'benchforge.collection-stage/v1', 'stage': 'S3',
-             'state': 'needs_evidence' if shortfall else 'completed', 'evidence': str(source),
+             'state': 'needs_evidence' if shortfall or issues else 'completed', 'evidence': str(source),
              'evidence_version': [source.stat().st_size, source.stat().st_mtime_ns],
              'source_versions': versions,
-             'items': len(records), 'required_items': sum(counts.values()), 'per_template': dict(totals), 'shortfall': shortfall,
-             'collection': {'records': len(records), 'scenes': len(groups), 'media_files': len(media_files),
+             'items': admitted, 'required_items': sum(counts.values()), 'per_template': dict(totals), 'shortfall': shortfall,
+             'collection': {'records': admitted, 'scenes': len(groups), 'media_files': len(media_files),
                             'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
-             'annotations': {'items': len(records), 'per_template': dict(totals)},
+             'annotations': {'items': admitted, 'per_template': dict(totals)},
              'scene_sources': arguments['scene_sources'],
              'require_native_episode': bool((environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode')),
              'validation_scope': 'accepted scene revisions, collected observations and native episodes where required, annotation source binding, answer schema, public media, allocation and partitions'}
+    if issues:
+        value.update(issue=issues[0]['issue'], issues=issues,
+                     next='Supply the missing source-bound evidence for the listed records and resume S3.')
     path = Path(directory) / ('annotations.json' if legacy else 'collection.json')
     write(path, value)
     return {**value, 'annotations_path' if legacy else 'collection_path': str(path.resolve())}

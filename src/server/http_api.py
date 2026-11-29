@@ -266,6 +266,8 @@ def main():
                     if not reader_url:
                         raise RuntimeError('Configure the dedicated PostgreSQL reader role')
                     after = value.get('after')
+                    if after == '':
+                        after = None
                     if after is not None and value['resource'] in ('events', 'operations', 'reviews'):
                         if not isinstance(after, str) or not after.isdecimal():
                             raise ValueError('Invalid query cursor')

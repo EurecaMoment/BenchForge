@@ -14,12 +14,15 @@ from pipelines.benchmark.execution.stage_review import call as stage_review
 
 # 按需导入 Isaac Sim 工具执行入口，使不使用原生采集的安装无需 gRPC 依赖。
 def isaac_sim(args, directory, config):
+    def capture_store():
+        from pipelines.scene_production.service import create_store
+        return create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
+
     # Catalog-only/base installations do not need the optional gRPC dependencies.
     if (args.get('action') == 'capture_views' or
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.capture_views')):
         from uuid import NAMESPACE_URL, uuid5
         from capabilities.isaac_sim.retained_views import RetainedViewService
-        from pipelines.scene_production.service import create_store
         from service_access.access_scope import current_access
         if current_access() is None:
             raise PermissionError('Retained capture requires the original conversation scope')
@@ -29,11 +32,10 @@ def isaac_sim(args, directory, config):
             if not context.get('session_id') or not context.get('call_id'):
                 raise ValueError('Supply a stable request_id for calls outside DSH')
             batch_id = 'dsh-' + uuid5(NAMESPACE_URL, context['session_id'] + ':' + context['call_id']).hex
-        store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
-        result = RetainedViewService(store, config).publish_views(args.get('request'), batch_id, directory)
+        result = RetainedViewService(capture_store(), config).publish_views(args.get('request'), batch_id, directory)
         return {'action': 'capture_views', **result}
     from capabilities.isaac_sim.tool_api import execute
-    return execute(args, directory, config)
+    return execute(args, directory, config, capture_store=capture_store)
 
 OPERATIONS={
  'isaac_sim':isaac_sim,

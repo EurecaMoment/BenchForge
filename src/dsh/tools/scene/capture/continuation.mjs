@@ -354,7 +354,7 @@ export function createCaptureContinuation({table, artifacts, read, resolveAgent,
     for (const file of evidence) {
       const resolved = await fs.realpath(file), relative = path.relative(folder,resolved);
       if (relative.startsWith('..') || path.isAbsolute(relative) || !relative.startsWith(record.run_id+'.') || !(await fs.stat(resolved)).isFile())
-        throw Error('Blocker evidence must belong to this service capture');
+        throw Error('Blocker evidence must belong to this service capture. Use the original_source_path returned by benchforge_scene_evidence when copying a file. For an accepted scene with missing S3 evidence, resume benchforge_pipeline_run with the collection bindings.');
     }
     if (kind === 'no_progress') {
       const previous = records(agent.id).filter(row=>row.run_id!==record.run_id &&

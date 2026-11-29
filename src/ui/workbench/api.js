@@ -45,7 +45,12 @@ export function createApiHooks({React}) {
             return {key, value, error: null, loading: false, refreshing: false, updatedAt: new Date().toISOString()};
           });
         } catch (error) {
-          if (!stopped) setRecord(/** 合并同一查询的新结果；场景服务短暂不可用时保留先前可见场景以免界面闪空。 */ (old) => ({...old, key, error: error.message, loading: false, refreshing: false}));
+          if (!stopped) {
+            const timedOut = controller.signal.aborted;
+            setRecord(old => ({...old, key, delayed: timedOut && Boolean(interval),
+              error: timedOut ? (interval ? null : '请求超时，请重试。') : error.message,
+              loading: timedOut && Boolean(interval) && !old.value, refreshing: false}));
+          }
         } finally {
           clearTimeout(deadline); inFlight = false;
           if (!stopped && interval && active && document.visibilityState !== 'hidden') timer = setTimeout(load, interval);

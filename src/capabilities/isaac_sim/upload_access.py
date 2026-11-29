@@ -184,12 +184,13 @@ def _usd(path, name, warnings):
 
 
 # 在受限临时目录逐项验证USDZ成员，拒绝超量、重复、加密、链接及嵌套压缩包。
-def _usdz(path, warnings):
+def _usdz(path, warnings, certified_package=None):
     with ZipFile(path) as archive, TemporaryDirectory(prefix='benchforge-usdz-') as directory:
         members = archive.infolist()
         if len(members) > 4096 or sum(info.file_size for info in members) > MAX_UPLOAD_BYTES:
             raise ValueError('USDZ dependency bundle exceeds its supported size')
         names = set()
+        native_materials = False
         for info in members:
             _relative(info.filename)
             mode = info.external_attr >> 16
@@ -201,6 +202,16 @@ def _usdz(path, warnings):
             suffix = PurePosixPath(info.filename).suffix.lower()
             if suffix == '.usdz':
                 raise ValueError('Nested USDZ archives require flattening before upload')
+            if suffix == '.mdl':
+                # Only an exact, approved service export may carry its native materials.
+                if not native_materials:
+                    native_materials = certified_package is not None and certified_package(path)
+                if not native_materials:
+                    raise ValueError('Native MDL materials require the unchanged capture/scene.usdz from an '
+                                     'accepted scene in this conversation. Copy it with benchforge_scene_evidence '
+                                     'and upload with request={task_id, revision}. For authored assets, use '
+                                     'USD Preview Surface or a supported texture format.')
+                continue
             member = Path(directory) / info.filename
             member.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(info) as stream, member.open('xb') as output:
@@ -214,12 +225,12 @@ def _usdz(path, warnings):
 
 
 # 按文件格式选择惰性依赖解析器，未支持且非不透明数据格式时拒绝上传。
-def _validate(path, name, warnings):
+def _validate(path, name, warnings, certified_package=None):
     suffix = PurePosixPath(name).suffix.lower()
     if suffix in {'.usd', '.usda', '.usdc'}:
         _usd(path, name, warnings)
     elif suffix == '.usdz':
-        _usdz(path, warnings)
+        _usdz(path, warnings, certified_package)
     elif suffix in {'.urdf', '.xml', '.mjcf'}:
         _xml(path, suffix)
     elif suffix == '.gltf':
@@ -233,20 +244,20 @@ def _validate(path, name, warnings):
 
 
 # 校验服务器实际接收的文件名和冻结字节，限制文件大小并验证其格式依赖。
-def validate_upload(path, relative_path=None):
+def validate_upload(path, relative_path=None, *, certified_package=None):
     """Validate the upload and return nonblocking format warnings for its layers."""
     path = Path(path)
     name = _relative(relative_path or path.name)
     if not path.is_file() or path.stat().st_size > MAX_UPLOAD_BYTES:
         raise ValueError('Asset upload must be a bounded regular file')
     warnings = []
-    _validate(path, name, warnings)
+    _validate(path, name, warnings, certified_package)
     return warnings
 
 
 # 将授权工作区文件复制到私有临时区并验证快照，再仅向上传调用者提供该路径。
 @contextmanager
-def snapshot_upload(path, relative_path=None, *, warnings=None):
+def snapshot_upload(path, relative_path=None, *, warnings=None, certified_package=None):
     """Yield a private validated snapshot; never expose its path to task code."""
     access = current_access()
     if access is None:
@@ -259,7 +270,7 @@ def snapshot_upload(path, relative_path=None, *, warnings=None):
             raise RuntimeError('Upload staging must be outside the model workspace')
         snapshot = Path(directory) / ('upload' + PurePosixPath(name).suffix)
         copy_input(access.root_path, path, snapshot, limit=MAX_UPLOAD_BYTES)
-        diagnostics = validate_upload(snapshot, name)
+        diagnostics = validate_upload(snapshot, name, certified_package=certified_package)
         if warnings is not None:
             warnings.extend(diagnostics)
         yield snapshot

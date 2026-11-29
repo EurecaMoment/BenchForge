@@ -1,0 +1,77 @@
+"""Read certified RGB identities from the retained service's private delivery receipts."""
+from pathlib import Path
+import re
+
+from service_access.access_scope import current_access
+from storage.artifacts import read
+from storage.files import safe_path
+
+
+def _artifact(group, native, output, name, reference):
+    if not reference.startswith('artifact://'):
+        raise ValueError('Retained file is missing its native artifact identity')
+    artifact = reference.removeprefix('artifact://')
+    filename, size, digest = native['artifacts'][artifact]
+    view = native['frame']['view_id']
+    relative = output['files'][name]
+    if relative != f'jobs/capture/views/{view}/artifacts/{artifact}/{filename}':
+        raise ValueError('Retained artifact path disagrees with the native frame receipt')
+    path = safe_path(group, relative, must_exist=True)
+    if path.stat().st_size != size:
+        raise ValueError('Retained artifact size changed after delivery')
+    return {'path': str(path), 'size': size, 'sha256': digest}
+
+
+def certified_frames(scene, requests):
+    access = current_access()
+    if access is None:
+        raise PermissionError('Retained observations require the original conversation scope')
+    scope = access.scope
+    owner = [scope.host_id, scope.session_id, scope.workspace_id, scope.owner_id,
+             scope.policy_epoch, scope.root_generation]
+    directory = Path(scene['source_directory'])
+    report = read(directory / 'capture/report.json')
+    jobs = Path(report.get('native_receipts', ''))
+    if (not scene.get('capture_token') or report.get('token') != scene['capture_token']
+            or not report.get('session_id') or jobs.parent.parent != directory / 'isaac_sim'
+            or not re.fullmatch(r'attempt_[0-9]+', jobs.parent.name) or jobs.name != 'jobs'
+            or jobs.resolve() != jobs):
+        return []
+    groups, results = {}, []
+    for claim in requests:
+        batch, job, view = (claim[key] for key in ('batch_id', 'job_id', 'view_id'))
+        if (not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}', batch)
+                or not re.fullmatch(r'view_[0-9]+', view)):
+            continue
+        for prefix in ('batch-', 'single-'):
+            group = safe_path(jobs.parent, 'retained_views/' + prefix + batch)
+            roster = safe_path(group, 'members.json')
+            if not roster.is_file():
+                continue
+            if group not in groups:
+                groups[group] = read(roster)['identity']
+            identity = groups[group]
+            if identity.get('owner') != owner:
+                raise PermissionError('Retained observations belong to another conversation scope')
+            lineage = {'source_task_id': scene['task_id'], 'source_revision': scene['revision'],
+                       'capture_token': scene['capture_token'], 'session_id': report['session_id'], 'batch_id': batch}
+            if any(identity.get(key) != value for key, value in lineage.items()):
+                continue
+            delivered = safe_path(group, 'delivered/' + view + '.json')
+            if not delivered.is_file():
+                continue
+            saved = read(delivered)
+            native, output = saved['native'], saved['output']
+            frame = output['frame']
+            if (native['job_id'] != job or native['frame']['view_id'] != view
+                    or any(frame.get(key) != value for key, value in
+                           {**lineage, 'job_id': job, 'view_id': view, 'physics_tick': identity['physics_tick']}.items())):
+                continue
+            rgb = _artifact(group, native, output, 'rgb.png', native['frame']['image'])
+            annotations = native['frame'].get('annotations', {})
+            inputs = {name: _artifact(group, native, output, name, annotations[key])
+                      for name, key in [('labels.json', 'labels'), ('annotations.npz', 'arrays')] if key in annotations}
+            results.append({**claim, 'frame': frame, 'rgb_path': rgb['path'], 'size': rgb['size'],
+                            'sha256': rgb['sha256'], 'receipt_path': str(delivered), 'private_inputs': inputs})
+            break
+    return results

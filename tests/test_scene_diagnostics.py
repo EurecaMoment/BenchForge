@@ -597,6 +597,12 @@ class SceneDiagnosticsTests(unittest.TestCase):
             path.write_text('{"diagnostic":"full report"}', encoding='utf-8')
         listed = evidence(store, 'sf_test.scene0')['revisions'][0]['files']
         self.assertTrue(set(files) <= {row['file'] for row in listed})
+        self.assertEqual(evidence(store, 'sf_test.scene0', file='', workspace_id='')['revisions'][0]['files'], listed)
+        alias = evidence(store, 'sf_test.scene0', file='capture/scene_acceptance.json', workspace_id='')
+        self.assertEqual(alias['file'], 'scene_acceptance.json')
+        self.assertEqual(alias['data'], {'diagnostic':'full report'})
+        with self.assertRaisesRegex(ValueError, 'available scene'):
+            evidence(store, 'sf_test.scene0', file='capture/native_geometry.usdc')
         for name in files:
             self.assertEqual(evidence(store, 'sf_test.scene0', file=name)['data'],
                              {'diagnostic':'full report'})
