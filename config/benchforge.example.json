@@ -67,7 +67,9 @@
       "grpc": {
         "host": null,
         "port": 50051,
-        "timeout_seconds": 60
+        "timeout_seconds": 60,
+        "retainedCaptureEndpoint": null,
+        "retainedCaptureStrategy": null
       },
       "capture_timeout_seconds": 1800,
       "max_concurrent_captures": 4,
