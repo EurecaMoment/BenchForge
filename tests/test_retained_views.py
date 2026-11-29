@@ -1,5 +1,5 @@
 """Exercise durable camera cohort assembly, fresh capture, authorization, and lossless view routing."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed, ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -134,7 +134,10 @@ class RetainedViewTests(unittest.TestCase):
     def test_sixteen_independent_callers_get_exactly_their_own_new_frame(self):
         bodies = [self.body(i, batch_id='fresh', expected_views=16) for i in range(16)]
         with ThreadPoolExecutor(max_workers=16) as pool:
-            replies = list(pool.map(self.capture, bodies))
+            futures = {pool.submit(self.capture, body): i for i, body in enumerate(bodies)}
+            replies = [None] * len(bodies)
+            for future in as_completed(futures):
+                replies[futures[future]] = future.result()
         self.assertEqual(len(self.backend.payloads), 1)
         self.assertEqual(self.backend.acked, ['capture-1'])
         for i, data in enumerate(replies):

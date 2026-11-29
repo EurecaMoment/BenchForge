@@ -194,7 +194,15 @@ class RetainedViewService:
         if type(size) is not int or not 1 <= size <= 2048 or type(spp) is not int or not 1 <= spp <= 1024:
             raise ValueError('Invalid retained render size or sampling count')
         identity.update(batch_id=batch_id, size=size, spp=spp, expected_views=count)
-        group = safe_path(attempt, 'retained_views/' + ('batch-' if explicit else 'single-') + batch_id)
+        # Windows can return a short-name prefix when resolving a missing path
+        # during concurrent creation. Compare the actual directories after mkdir.
+        parent = attempt.resolve(strict=True)
+        for name in ('retained_views', ('batch-' if explicit else 'single-') + batch_id):
+            group = parent / name
+            group.mkdir(exist_ok=True)
+            if group.is_symlink() or group.resolve(strict=True) != group:
+                raise ValueError('Retained camera output directory cannot follow links')
+            parent = group
         return group, identity
 
     def _join(self, group, identity, incoming):
