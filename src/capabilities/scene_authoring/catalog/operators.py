@@ -152,7 +152,14 @@ def catalog_response(store, request, *, settings=None):
         raise ValueError('catalog parameters: section, query, item_id, offset, limit, workspace_id')
     section = request.get('section', 'overview')
     if section not in SECTIONS: raise ValueError('unknown catalog section; choose ' + ', '.join(SECTIONS))
-    query = request.get('query', ''); item_id = request.get('item_id')
+    query = request.get('query', '')
+    item_id = request.get('item_id')
+    workspace_id = request.get('workspace_id')
+    # Optional identifiers may arrive as empty strings in model tool calls.
+    if item_id == '':
+        item_id = None
+    if workspace_id == '':
+        workspace_id = None
     if not isinstance(query, str) or len(query) > 200: raise ValueError('query must be at most 200 characters')
     if item_id is not None and (not isinstance(item_id, str) or not 1 <= len(item_id) <= 300): raise ValueError('invalid item_id')
     offset = request.get('offset', 0); limit = request.get('limit', 20)
@@ -161,8 +168,8 @@ def catalog_response(store, request, *, settings=None):
     if section == 'overview':
         if query or item_id or offset: raise ValueError('choose a catalog section before filtering/paging')
         result = _overview()
-        if request.get('workspace_id') is not None:
-            result['copy'] = _copy(store, request['workspace_id'], section, [result.copy()], {})
+        if workspace_id is not None:
+            result['copy'] = _copy(store, workspace_id, section, [result.copy()], {})
         return result
     rows = _load_rows(store, section, item_id, settings)
     if item_id is not None: rows = [r for r in rows if r['id'] == item_id]
@@ -170,8 +177,8 @@ def catalog_response(store, request, *, settings=None):
     result = {'section': section, 'query': query, 'item_id': item_id, 'total_matches': len(rows),
               'offset': offset, 'items': [], 'next_offset': None, 'response_budget_bytes': MAX_RESPONSE_BYTES,
               'pagination': 'Repeat section/query/item_id with next_offset; ordering can change if assets are registered. workspace_id freezes all current matches.'}
-    if request.get('workspace_id') is not None:
-        result['copy'] = _copy(store, request['workspace_id'], section, rows, {'query': query, 'item_id': item_id})
+    if workspace_id is not None:
+        result['copy'] = _copy(store, workspace_id, section, rows, {'query': query, 'item_id': item_id})
     for index, row in enumerate(rows[offset:offset + limit], offset):
         # Reserve room for a continuation offset and an explicit oversized-record notice.
         result['items'].append(row)

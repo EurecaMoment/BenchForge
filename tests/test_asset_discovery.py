@@ -45,6 +45,25 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.assertEqual(bound['availability'], 'configured')
         self.assertIn('require native evidence', bound['availability_basis'])
 
+    def test_catalog_empty_optional_identifiers_match_omitting_them(self):
+        store = SimpleNamespace(root=Path('.'))
+        for request in (
+            {'section': 'native_assets', 'query': 'chair', 'offset': 0, 'limit': 10},
+            {'section': 'overview', 'query': '', 'offset': 0, 'limit': 5},
+        ):
+            with self.subTest(section=request['section']):
+                expected = catalog_response(store, request, settings={})
+                result = catalog_response(
+                    store, {**request, 'item_id': '', 'workspace_id': ''}, settings={}
+                )
+                self.assertEqual(result, expected)
+
+    def test_catalog_rejects_invalid_supplied_identifiers(self):
+        store = SimpleNamespace(root=Path('.'))
+        for field, value in (('item_id', 0), ('workspace_id', '../other')):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'invalid ' + field):
+                catalog_response(store, {'section': 'native_assets', field: value}, settings={})
+
     # 验证静态网格导入在快照和转换前拒绝可能丢失关节语义的 USD 输入。
     def test_usd_rejected_before_input_snapshot_or_conversion(self):
         tools = Mock()
