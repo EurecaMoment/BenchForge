@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import time
@@ -82,7 +83,26 @@ class A100Client(SimulationClient):
         return job
 
     def get(self, job_id):
-        return native_job(super().get(job_id), job_id)
+        return self._unpack(super().get(job_id), job_id)
+
+    def _unpack(self, envelope, job_id):
+        job = native_job(envelope, job_id)
+        self._snapshot_manifest = (job_id, {a.artifact_id: (a.size_bytes, a.sha256.lower())
+                                            for a in envelope.artifacts})
+        return job
+
+    def artifact_checksums(self, job, *, required):
+        identity, available = self._snapshot_manifest
+        result = {}
+        for row in job.artifacts:
+            size, digest = available.get(row.artifact_id, (None, ''))
+            if identity != job.job_id or (digest and (size != row.size_bytes or not re.fullmatch('[a-f0-9]{64}', digest))):
+                raise ValueError('Native artifact disagrees with its transport manifest')
+            if required and not digest:
+                raise ValueError('A ready native frame has no transport checksum')
+            if digest:
+                result[row.artifact_id] = digest
+        return result
 
     def cancel(self, job_id):
         return native_job(super().cancel(job_id), job_id)
@@ -115,7 +135,7 @@ class A100Client(SimulationClient):
                                         timeout=min(3, remaining), metadata=self.metadata)
             try:
                 for envelope in stream:
-                    current = native_job(envelope, job.job_id)
+                    current = self._unpack(envelope, job.job_id)
                     if current.request_id != job.request_id or current.revision < job.revision:
                         raise ValueError('Isaac Sim returned an inconsistent job stream')
                     job = current

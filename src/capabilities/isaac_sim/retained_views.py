@@ -1,27 +1,19 @@
 """Fresh camera renders of an authorized, settled, closed native capture revision."""
 import json
-import logging
 import math
 from pathlib import Path
 import re
 import time
 
-import grpc
-
-from capabilities.isaac_sim.grpc.tasks import DurableTasks
-from capabilities.isaac_sim.grpc import native_pb2
 from capabilities.isaac_sim.grpc.transport import A100Client
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
-from capabilities.isaac_sim.retained_view_output import frame_output, view_archive
+from capabilities.isaac_sim.retained_view_output import view_archive
+from capabilities.isaac_sim.retained_delivery import RetainedDelivery, RetainedViewFailure
 from service_access.access_scope import current_access
 from service_access.configuration import isaac_config, isaac_endpoint, isaac_unified_settings
 from service_access.task_access import task_access
 from storage.file_lock import file_lock
 from storage.files import safe_path, write_json
-
-
-class RetainedViewFailure(RuntimeError):
-    """A shared render failed before a complete frame set was published."""
 
 
 class IncompleteViewBatch(TimeoutError):
@@ -57,27 +49,6 @@ def _camera(value):
             raise ValueError('Invalid camera optics for ' + key)
         camera[key] = float(number)
     return camera
-
-
-def _view_artifacts(job, frames):
-    references = []
-    for frame in frames:
-        references.extend((frame['image'], frame['annotations']['arrays'], frame['annotations']['labels']))
-    if any(not isinstance(ref, str) or not ref.startswith('artifact://') for ref in references):
-        raise ValueError('Native view is missing an artifact handle')
-    for key in ('image', 'arrays'):
-        values = [frame['image'] if key == 'image' else frame['annotations']['arrays'] for frame in frames]
-        if len(set(values)) != len(values):
-            raise ValueError('Distinct cameras returned the same image or pixel annotation artifact')
-    selected = {ref.removeprefix('artifact://') for ref in references}
-    artifacts = [a for a in job.artifacts if a.artifact_id in selected]
-    if len(artifacts) != len(selected) or {a.artifact_id for a in artifacts} != selected:
-        raise ValueError('Camera output is absent from the native job manifest')
-    projection = native_pb2.Job()
-    projection.CopyFrom(job)
-    del projection.artifacts[:]
-    projection.artifacts.extend(artifacts)
-    return projection
 
 
 def _source(store, task_id, revision, endpoint):
@@ -132,7 +103,7 @@ class RetainedViewService:
     """One request returns one ZIP; an explicit cohort runs one durable native capture."""
     def __init__(self, store, config, *, client_factory=A100Client, assembly_timeout=30.):
         self.store, self.config = store, config
-        self.client_factory = client_factory
+        self.delivery = RetainedDelivery(config, client_factory)
         self.assembly_timeout = assembly_timeout
 
     def capture(self, value):
@@ -150,8 +121,8 @@ class RetainedViewService:
             raise ValueError('expected_views must be between 1 and 32')
         group, identity = self._group(value, batch_id, count, explicit)
         members = self._join(group, identity, [member])
-        outputs = self._render(group, identity, members)
-        return view_archive(group, outputs[request_id])
+        output = self.delivery.receive(group, identity, members, request_id)
+        return view_archive(group, output)
 
     def publish_views(self, value, batch_id, directory):
         """Publish one ZIP per camera to the operation's private output staging area."""
@@ -172,7 +143,7 @@ class RetainedViewService:
         batch_id = _identifier(batch_id, 'batch id')
         group, identity = self._group(value, batch_id, len(members), True)
         roster = self._join(group, identity, members)
-        outputs = self._render(group, identity, roster)
+        outputs = self.delivery.receive(group, identity, roster)
         views = []
         for i, member in enumerate(members):
             key = member['request_id']
@@ -240,41 +211,3 @@ class RetainedViewService:
             with file_lock(group / '.join.lock'):
                 state = _read(path)
         return [state['members'][key] for key in sorted(state['members'])]
-
-    def _render(self, group, identity, members):
-        index = group / 'frames.json'
-        failure = group / 'failure.json'
-        with file_lock(group / '.render.lock'):
-            if index.exists():
-                return _read(index)
-            if failure.exists():
-                raise RetainedViewFailure(_read(failure)['message'])
-            client = None
-            try:
-                client = self.client_factory(self.config)
-                tasks = DurableTasks(client, group / 'jobs', str(group))
-                views = [dict(row['camera'], id=f'view_{i}') for i, row in enumerate(members)]
-                job, captured = tasks.extension('capture', 'scene.capture', {'session_id': identity['session_id'],
-                    'camera_views': views, 'size': identity['size'], 'spp': identity['spp'], 'annotations': True})
-                frames = captured.get('frames', [])
-                if (captured.get('session_id') != identity['session_id'] or captured.get('physics_tick') != identity['physics_tick']
-                        or [frame.get('view_id') for frame in frames] != [v['id'] for v in views]):
-                    raise ValueError('Native capture returned a different session, physics tick, or view roster')
-                files = tasks.download('capture', _view_artifacts(job, frames))
-                public = {key: val for key, val in identity.items() if key not in ('owner', 'endpoint')}
-                public['job_id'] = job.job_id
-                outputs = {row['request_id']: frame_output(group, files, frame, row, public)
-                           for row, frame in zip(members, frames)}
-                write_json(index, outputs)
-                try:
-                    client.ack(job.job_id, timeout=3)
-                except grpc.RpcError:
-                    logging.getLogger(__name__).warning('Remote cleanup deferred for retained capture %s', job.job_id)
-                return outputs
-            except Exception as exc:
-                message = f'Retained batch failed: {type(exc).__name__}: {str(exc)[:500]}'
-                write_json(failure, {'message': message})
-                raise RetainedViewFailure(message) from exc
-            finally:
-                if client is not None:
-                    client.close()

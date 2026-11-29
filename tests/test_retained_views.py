@@ -2,10 +2,12 @@
 from concurrent.futures import as_completed, ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from io import BytesIO
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,6 +19,8 @@ import numpy as np
 from PIL import Image
 
 from capabilities.isaac_sim.grpc import native_pb2 as native
+from capabilities.isaac_sim.grpc import simulation_pb2 as wire
+from capabilities.isaac_sim.grpc.transport import A100Client
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
 from capabilities.isaac_sim.retained_views import IncompleteViewBatch, RetainedViewFailure, RetainedViewService
 from database.access import AccessScope
@@ -32,6 +36,7 @@ class NativeCapture:
         self.payloads = []
         self.files = {}
         self.acked = []
+        self.jobs = {}
 
     def submit(self, payload, request_id, *, feature=False):
         self.payloads.append(payload)
@@ -65,7 +70,11 @@ class NativeCapture:
                 'fov_degrees': np.degrees(2 * np.arctan(view['horizontal_aperture_mm'] / (2 * view['focal_length_mm'])))})
         job.artifacts.add(artifact_id='unrelated', name='other')
         job.result.update({'frames': frames, 'physics_tick': 180, 'session_id': args['session_id']})
+        self.jobs[job.job_id] = job
         return job
+
+    def get(self, job_id):
+        return self.jobs[job_id]
 
     def wait(self, job, *, stop=None, on_status, timeout=None):
         on_status(job)
@@ -77,8 +86,12 @@ class NativeCapture:
             path = directory / item.artifact_id / item.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(self.files[item.artifact_id])
-            rows.append({'artifact_id': item.artifact_id, 'source_path': str(path)})
+            rows.append({'artifact_id': item.artifact_id, 'source_path': str(path),
+                         'sha256': hashlib.sha256(self.files[item.artifact_id]).hexdigest()})
         return rows
+
+    def artifact_checksums(self, job, *, required):
+        return {a.artifact_id: hashlib.sha256(self.files[a.artifact_id]).hexdigest() for a in job.artifacts}
 
     def ack(self, job_id, *, timeout):
         self.acked.append(job_id)
@@ -99,6 +112,7 @@ class RetainedViewTests(unittest.TestCase):
         self.backend = NativeCapture()
         config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': 25052}}}}
         self.service = RetainedViewService(self.store, config, client_factory=lambda _: self.backend)
+        self.addCleanup(self.drain)
         scoped = patch('capabilities.isaac_sim.retained_views.task_access', side_effect=self.check_scope)
         scoped.start()
         self.addCleanup(scoped.stop)
@@ -123,6 +137,11 @@ class RetainedViewTests(unittest.TestCase):
             raise PermissionError('Wrong owner')
         return self.owner
 
+    def drain(self):
+        delivery = self.service.delivery
+        with delivery.condition:
+            self.assertTrue(delivery.condition.wait_for(lambda: not delivery.active, timeout=10))
+
     def body(self, i, **extra):
         return dict(task_id='sf_example.scene0', revision=0, request_id=f'camera-{i:02d}',
             camera={'position': [i, 0, 1], 'target': [i, 0, 0]}, **extra)
@@ -139,6 +158,7 @@ class RetainedViewTests(unittest.TestCase):
             for future in as_completed(futures):
                 replies[futures[future]] = future.result()
         self.assertEqual(len(self.backend.payloads), 1)
+        self.drain()
         self.assertEqual(self.backend.acked, ['capture-1'])
         for i, data in enumerate(replies):
             with zipfile.ZipFile(BytesIO(data)) as archive:
@@ -218,10 +238,97 @@ class RetainedViewTests(unittest.TestCase):
         self.assertEqual(submit.call_count, 1)
         self.assertFalse(self.backend.acked)
 
-    def test_http_endpoint_requires_scope_and_returns_zip(self):
+    def test_one_corrupt_frame_does_not_block_a_verified_peer_or_ack(self):
+        original = self.backend.artifact_checksums
+        def corrupted(job, *, required):
+            digests = original(job, required=required)
+            if 'view_1-image' in digests:
+                digests['view_1-image'] = '0' * 64
+            return digests
+        bodies = [self.body(i, batch_id='bad-digest', expected_views=2) for i in range(2)]
+        with (patch.object(self.backend, 'artifact_checksums', side_effect=corrupted),
+              ThreadPoolExecutor(2) as pool):
+            good, bad = [pool.submit(self.capture, b) for b in bodies]
+            with zipfile.ZipFile(BytesIO(good.result(timeout=8))) as archive:
+                self.assertEqual(json.loads(archive.read('frame.json'))['request_id'], 'camera-00')
+            with self.assertRaisesRegex(RetainedViewFailure, 'transport checksum'):
+                bad.result(timeout=8)
+            self.drain()
+            self.assertEqual(self.backend.acked, [])
+            self.capture(bodies[0])
+            self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_timeout_resumes_the_published_frame_and_the_same_native_job(self):
+        bodies = [self.body(i, batch_id='reconnect', expected_views=2) for i in range(2)]
+        finished = []
+        def disconnect(job, *, stop, on_status, timeout):
+            finished.append(job)
+            partial = native.Job()
+            partial.CopyFrom(job)
+            partial.state = native.RUNNING
+            partial.revision = 2
+            del partial.result.fields['frames'].list_value.values[1]
+            on_status(partial)
+            raise TimeoutError('observer detached')
+        with patch.object(self.backend, 'wait', side_effect=disconnect), ThreadPoolExecutor(2) as pool:
+            first, second = [pool.submit(self.capture, b) for b in bodies]
+            saved = first.result(timeout=5)
+            with self.assertRaisesRegex(RetainedViewFailure, 'observer detached'):
+                second.result(timeout=5)
+            self.drain()
+        self.assertFalse(self.backend.acked)
+        with patch.object(self.backend, 'get', create=True, return_value=finished[0]):
+            result = self.capture(bodies[1])
+            self.drain()
+        self.assertTrue(result)
+        self.assertEqual(self.backend.acked, ['capture-1'])
+        with zipfile.ZipFile(BytesIO(self.capture(bodies[0]))) as retried, zipfile.ZipFile(BytesIO(saved)) as original:
+            self.assertEqual(retried.read('frame.json'), original.read('frame.json'))
+        self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_running_frames_require_matching_native_and_wire_artifacts(self):
+        client = object.__new__(A100Client)
+        packet = wire.Job(id='job')
+        packet.native_job.job_id = 'job'
+        packet.native_job.artifacts.add(artifact_id='pixels', size_bytes=3)
+        job = client._unpack(packet, 'job')
+        with self.assertRaisesRegex(ValueError, 'no transport checksum'):
+            client.artifact_checksums(job, required=True)
+        wire_row = packet.artifacts.add(artifact_id='pixels', size_bytes=4, sha256='3'*64)
+        job = client._unpack(packet, 'job')
+        with self.assertRaisesRegex(ValueError, 'disagrees'):
+            client.artifact_checksums(job, required=True)
+        wire_row.size_bytes = 3
+        job = client._unpack(packet, 'job')
+        self.assertEqual(client.artifact_checksums(job, required=True), {'pixels':'3'*64})
+
+    def test_http_requires_scope_and_delivers_a_later_index_before_the_last_camera(self):
         from server import http_api
         ready = Event()
+        finish = Event()
         servers = []
+        complete = []
+        original_submit = self.backend.submit
+
+        def submit(*args, **kwargs):
+            job = original_submit(*args, **kwargs)
+            complete.append(job)
+            return native.Job(job_id=job.job_id, request_id=job.request_id, state=native.RUNNING, revision=1)
+
+        def watch(job, *, stop, on_status, timeout):
+            on_status(job)
+            final = complete[0]
+            partial = native.Job()
+            partial.CopyFrom(final)
+            partial.state = native.RUNNING
+            partial.revision = 2
+            del partial.result.fields['frames'].list_value.values[0]
+            on_status(partial)
+            if not finish.wait(8):
+                raise RuntimeError('HTTP waited for the other camera')
+            final.revision = 3
+            on_status(final)
+            return final
 
         def listen(_address, handler):
             server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
@@ -241,7 +348,9 @@ class RetainedViewTests(unittest.TestCase):
             patch.object(http_api, 'create_store', return_value=self.store),
             patch.object(http_api, 'coordinate', return_value=None),
             patch.object(http_api, 'ThreadingHTTPServer', side_effect=listen),
-            ThreadPoolExecutor(1) as pool,
+            patch.object(self.backend, 'submit', side_effect=submit),
+            patch.object(self.backend, 'wait', side_effect=watch),
+            ThreadPoolExecutor(3) as pool,
         ):
             thread = pool.submit(http_api.main)
             self.assertTrue(ready.wait(5))
@@ -254,10 +363,29 @@ class RetainedViewTests(unittest.TestCase):
                     urlopen(Request(url, data=body, headers=headers), timeout=5)
                 self.assertEqual(denied.exception.code, 403)
                 headers['X-BenchForge-Scope'] = 'signed-owner-fixture'
-                with urlopen(Request(url, data=body, headers=headers), timeout=5) as response:
-                    self.assertEqual(response.headers['Content-Type'], 'application/zip')
-                    with zipfile.ZipFile(BytesIO(response.read())) as archive:
-                        self.assertEqual(json.loads(archive.read('frame.json'))['request_id'], 'camera-02')
+                def post(i):
+                    value = self.body(i, batch_id='live-http', expected_views=2)
+                    with urlopen(Request(url, data=json.dumps(value).encode(), headers=headers), timeout=10) as response:
+                        self.assertEqual(response.headers['Content-Type'], 'application/zip')
+                        with zipfile.ZipFile(BytesIO(response.read())) as archive:
+                            self.assertEqual(set(archive.namelist()), {'frame.json', 'rgb.png', 'annotations.npz', 'labels.json'})
+                            return json.loads(archive.read('frame.json'))
+                last = pool.submit(post, 1)
+                first = pool.submit(post, 2)
+                result = first.result(timeout=5)
+                self.assertEqual(result['request_id'], 'camera-02')
+                self.assertEqual(result['view_id'], 'view_1')
+                timing = result['delivery_timing']
+                self.assertLessEqual(timing['native_ready_observed_unix_s'], timing['download_started_unix_s'])
+                self.assertLessEqual(timing['download_verified_unix_s'], time.time())
+                self.assertFalse(last.done())
+                self.assertFalse(self.backend.acked)
+                self.assertEqual(post(2), result)
+                finish.set()
+                self.assertEqual(last.result(timeout=5)['request_id'], 'camera-01')
+                self.drain()
+                self.assertEqual(self.backend.acked, ['capture-1'])
             finally:
+                finish.set()
                 server.shutdown()
                 thread.result(timeout=5)
