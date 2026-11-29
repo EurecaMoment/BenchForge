@@ -82,7 +82,7 @@ class AssetCaptureContractTests(unittest.TestCase):
                 baseColorTexture=Image.new("RGB", (2, 2), (120, 90, 30)),
                 metallicRoughnessTexture=Image.new("RGB", (2, 2), (255, 64, 128)),
                 roughnessFactor=0.5,
-                metallicFactor=0.5,
+                metallicFactor=0.25,
             ),
         )
         source = self.root / "textured.glb"
@@ -99,8 +99,6 @@ class AssetCaptureContractTests(unittest.TestCase):
         self.assertIn('uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"', compiled["usd"])
         self.assertIn('texCoord2f[] primvars:st', compiled["usd"])
         self.assertIn('bool inputs:enable_ORM_texture = true', compiled["usd"])
-        self.assertIn('float inputs:RoughnessMultiplier = 0.5', compiled["usd"])
-        self.assertIn('float inputs:metallic_constant = 1.0', compiled["usd"])
 
         stage = Usd.Stage.CreateInMemory()
         self.assertTrue(stage.GetRootLayer().ImportFromString(compiled["usd"]))
@@ -125,6 +123,9 @@ class AssetCaptureContractTests(unittest.TestCase):
             binary_stage.GetPrimAtPath("/World/Materials/cube_Part0/Surface")
         )
         self.assertEqual(binary_shader.GetSourceAssetSubIdentifier("mdl"), "OmniPBR")
+        for prefix, influence in (("reflection_roughness", 0.5), ("metallic", 0.25)):
+            self.assertEqual(binary_shader.GetInput(prefix + "_constant").Get(), 0.0)
+            self.assertEqual(binary_shader.GetInput(prefix + "_texture_influence").Get(), influence)
         texture_paths = []
         for slot in ("diffuse_texture", "ORM_texture"):
             reference = binary_shader.GetInput(slot).Get()
@@ -157,8 +158,7 @@ class AssetCaptureContractTests(unittest.TestCase):
                          {"scene.usdc", *(item["relative_path"] for item in dependencies)})
         metallic = next(item["path"] for item in dependencies
                         if "metallic_roughness" in item["relative_path"])
-        with Image.open(metallic) as image:
-            self.assertEqual(image.getpixel((0, 0))[2], 64)
+        self.assertEqual(metallic.read_bytes(), registered[textures["metallic_roughness"]])
         self.assertEqual(registered, {path: (self.asset / path).read_bytes() for path in paths})
 
     def test_unmapped_emissive_factor_fails_before_capture(self):

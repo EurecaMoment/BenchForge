@@ -157,26 +157,26 @@ def prepare_mesh_textures(mesh, asset_directory, asset_identity):
 # 把单个注册材质转换为 A100 Mitsuba 渲染器消费的 OmniPBR 网络。
 def _omnipbr_material(name, record, factor, roughness, metallic):
     textures = record.get("textures") or {}
+    orm = "metallic_roughness" in textures
     shader_inputs = [
         'uniform token info:implementationSource = "sourceAsset"',
         "asset info:mdl:sourceAsset = @OmniPBR.mdl@",
         'uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"',
         "color3f inputs:diffuse_color_constant = " + usd(factor[:3]),
-        "float inputs:reflection_roughness_constant = " + usd(roughness),
-        "float inputs:metallic_constant = " + usd(
-            1.0 if "metallic_roughness" in textures else metallic
-        ),
+        "float inputs:reflection_roughness_constant = " + usd(0.0 if orm else roughness),
+        "float inputs:metallic_constant = " + usd(0.0 if orm else metallic),
         "token outputs:out",
     ]
     if "base_color" in textures:
         shader_inputs.append(
             "asset inputs:diffuse_texture = @" + textures["base_color"] + "@"
         )
-    if "metallic_roughness" in textures:
+    if orm:
         shader_inputs.extend([
             "asset inputs:ORM_texture = @" + textures["metallic_roughness"] + "@",
             "bool inputs:enable_ORM_texture = true",
-            "float inputs:RoughnessMultiplier = " + usd(roughness),
+            "float inputs:reflection_roughness_texture_influence = " + usd(roughness),
+            "float inputs:metallic_texture_influence = " + usd(metallic),
         ])
     if "normal" in textures:
         shader_inputs.append(

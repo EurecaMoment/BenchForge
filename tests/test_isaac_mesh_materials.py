@@ -1,5 +1,6 @@
 """Regression coverage for registered glTF meshes compiled for A100 scene capture."""
 
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from PIL import Image
 from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 import trimesh
 
-from capabilities.isaac_sim.asset_bundle import capture_layer, write_mesh_layer
+from capabilities.isaac_sim.asset_bundle import capture_layer, stage_texture_dependencies, write_mesh_layer
 from capabilities.isaac_sim.authoring import compile_scene
 from capabilities.isaac_sim.mesh_materials import prepare_mesh_textures
 from capabilities.isaac_sim.scene_requirements import UnsupportedScene
@@ -18,6 +19,25 @@ from tests.test_asset_capture_contract import scene_program
 
 
 class MeshMaterialTests(unittest.TestCase):
+    def test_partially_uploaded_legacy_material_keeps_layer_and_baked_blue(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'original.png'
+            target = root / 'orm.png'
+            Image.new('RGB', (1, 1), (255, 40, 120)).save(source)
+            Image.new('RGB', (1, 1), (255, 40, 60)).save(target)
+            baked = target.read_bytes()
+            (root / 'asset-upload-progress.json').write_text(json.dumps({'files': [{
+                'relative_path': target.name, 'sha256': hashlib.sha256(baked).hexdigest()}]}))
+            (root / 'scene.usdc').write_bytes(b'legacy layer')
+            self.assertEqual(capture_layer(root, 'new shader', {}).read_bytes(), b'legacy layer')
+            deps = [{'source_path':str(source), 'relative_path':target.name, 'metallic_factor':0.5}]
+            stage_texture_dependencies(deps, root)
+            self.assertEqual(target.read_bytes(), baked)
+            target.unlink()
+            stage_texture_dependencies(deps, root)
+            self.assertEqual(target.read_bytes(), baked)
+
     def test_uploaded_capture_layer_survives_compiler_changes_on_resume(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

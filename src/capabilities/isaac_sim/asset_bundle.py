@@ -54,7 +54,7 @@ def write_mesh_layer(scene_text, packed_meshes, destination):
 def capture_layer(directory, scene_text, packed_meshes):
     """Reuse an uploaded layer byte-for-byte when resuming a frozen attempt."""
     destination = directory / 'scene.usdc'
-    if (directory / 'asset.json').is_file() and destination.is_file():
+    if ((directory / 'asset.json').is_file() or (directory / 'asset-upload-progress.json').is_file()) and destination.is_file():
         # upload_asset_bundle validates the saved bytes against the original receipt.
         return destination
     if packed_meshes is not None:
@@ -64,20 +64,32 @@ def capture_layer(directory, scene_text, packed_meshes):
     return export_binary_usd(source, destination)
 
 
-# 按路径稳定暂存贴图依赖，并应用 OmniPBR ORM 粗糙度贴图的金属度因子。
+# 新采集保留源贴图字节，已上传的旧包沿用其冻结清单。
 def stage_texture_dependencies(dependencies, directory):
     staged = []
+    manifest = next((directory / name for name in ('asset.json', 'asset-upload-progress.json')
+                     if (directory / name).is_file()), None)
+    frozen = {row['relative_path']: row for row in json.loads(manifest.read_bytes()).get('files', [])} if manifest else {}
     for dependency in dependencies:
         relative = dependency['relative_path']
         source = Path(dependency['source_path'])
         target = safe_path(directory, relative)
+        item = {'relative_path': relative, 'path': target}
+        if relative in frozen and target.is_file():
+            # upload_asset_bundle checks the staged bytes against the upload receipt.
+            staged.append(item)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name('.' + target.name + '.part')
         factor = dependency.get('metallic_factor', 1.0)
         try:
-            if factor == 1:
-                shutil.copyfile(source, temporary)
-            else:
+            shutil.copyfile(source, temporary)
+            restore_baked = False
+            if relative in frozen and factor != 1:
+                with temporary.open('rb') as stream:
+                    restore_baked = hashlib.file_digest(stream, 'sha256').hexdigest() != frozen[relative]['sha256']
+            if restore_baked:
+                # Published legacy OmniPBR stages baked the metallic factor into blue.
                 import numpy as np
                 from PIL import Image
 
@@ -90,19 +102,10 @@ def stage_texture_dependencies(dependencies, directory):
                     pixels[:, :, 2].astype(np.float32) * factor
                 ).astype(pixels.dtype)
                 Image.fromarray(pixels).save(temporary, format=image_format)
-            if target.exists():
-                with temporary.open('rb') as stream:
-                    temporary_digest = hashlib.file_digest(stream, 'sha256').digest()
-                with target.open('rb') as stream:
-                    target_digest = hashlib.file_digest(stream, 'sha256').digest()
-                if temporary_digest != target_digest:
-                    raise ValueError('Frozen A100 texture dependency changed after scene compilation')
-                temporary.unlink()
-            else:
-                temporary.replace(target)
+            temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-        staged.append({'relative_path': relative, 'path': target})
+        staged.append(item)
     return staged
 
 
