@@ -160,7 +160,7 @@ def _omnipbr_material(name, record, factor, roughness, metallic):
     shader_inputs = [
         'uniform token info:implementationSource = "sourceAsset"',
         "asset info:mdl:sourceAsset = @OmniPBR.mdl@",
-        'string info:mdl:sourceAsset:subIdentifier = "OmniPBR"',
+        'uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"',
         "color3f inputs:diffuse_color_constant = " + usd(factor[:3]),
         "float inputs:reflection_roughness_constant = " + usd(roughness),
         "float inputs:metallic_constant = " + usd(

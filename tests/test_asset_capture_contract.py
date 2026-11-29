@@ -96,7 +96,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         program["objects"][1].update(kind="mesh", asset_id=self.identity)
         compiled = compile_scene(program, self.root, {})
         self.assertEqual(len(compiled["texture_dependencies"]), 2)
-        self.assertIn('string info:mdl:sourceAsset:subIdentifier = "OmniPBR"', compiled["usd"])
+        self.assertIn('uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"', compiled["usd"])
         self.assertIn('texCoord2f[] primvars:st', compiled["usd"])
         self.assertIn('bool inputs:enable_ORM_texture = true', compiled["usd"])
         self.assertIn('float inputs:RoughnessMultiplier = 0.5', compiled["usd"])
@@ -108,8 +108,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         primvar = UsdGeom.PrimvarsAPI(mesh_prim).GetPrimvar("st")
         self.assertEqual(primvar.GetInterpolation(), "vertex")
         shader = UsdShade.Shader(stage.GetPrimAtPath("/World/Materials/cube_Part0/Surface"))
-        self.assertEqual(shader.GetPrim().GetAttribute(
-            "info:mdl:sourceAsset:subIdentifier").Get(), "OmniPBR")
+        self.assertEqual(shader.GetSourceAssetSubIdentifier("mdl"), "OmniPBR")
 
         package = self.root / "attempt"
         package.mkdir()
@@ -125,8 +124,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         binary_shader = UsdShade.Shader(
             binary_stage.GetPrimAtPath("/World/Materials/cube_Part0/Surface")
         )
-        self.assertEqual(binary_shader.GetPrim().GetAttribute(
-            "info:mdl:sourceAsset:subIdentifier").Get(), "OmniPBR")
+        self.assertEqual(binary_shader.GetSourceAssetSubIdentifier("mdl"), "OmniPBR")
         texture_paths = []
         for slot in ("diffuse_texture", "ORM_texture"):
             reference = binary_shader.GetInput(slot).Get()
