@@ -579,6 +579,22 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(result['read_full_report_before_repair'])
         self.assertEqual(result['full_report'], '/task/model_calls/scene_plan_1/geometry_preview.json')
 
+    def test_acceptance_request_waits_for_active_scene_review_only(self):
+        from types import SimpleNamespace
+        task = {'id':'sf_test.scene0','state':'RUNNING','unit':{'revision':1,'workflow':'scene','phase':'review'}}
+        store = SimpleNamespace(root=self.root, snapshot=lambda _: {'tasks':[task]})
+        for rev in (0, 1):
+            (self.root / task['id'] / f'revision_{rev}').mkdir(parents=True)
+        def read_acceptance(rev):
+            return evidence(store, task['id'], rev, 'scene_acceptance.json')
+        waiting = read_acceptance(1)
+        self.assertEqual((waiting['scene_acceptance'], waiting['available'], waiting['phase']), ('pending', False, 'review'))
+        with self.assertRaisesRegex(ValueError, 'absent in revision 0'):
+            read_acceptance(0)
+        task['state'] = 'FAILED_FINAL'
+        with self.assertRaisesRegex(ValueError, 'absent in revision 1'):
+            read_acceptance(1)
+
     # 验证已保存任务的完整诊断和规划预览可以再次读取。
     def test_saved_task_diagnostics_and_planner_preview_are_retrievable(self):
         root = self.root

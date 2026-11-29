@@ -81,8 +81,14 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None):
     if not isinstance(file,str) or not (_allowed(file) or file in stage_files):raise ValueError('only listed evidence and public export files may be read; authority answers, training answers and code are excluded')
     source=(base/file if file.startswith('layout/') else folder/file).resolve()
     if not source.is_relative_to(base) or not source.is_file():
+        unit = task['unit']
+        if (file == 'scene_acceptance.json' and revision == unit['revision'] and unit.get('workflow') == 'scene'
+                and task['state'] in {'PENDING', 'READY', 'RUNNING'} and source == folder / file and not source.exists()):
+            return {**result, 'file': file, 'available': False, 'scene_acceptance': 'pending',
+                    'phase': unit.get('phase'), 'next': 'The capture watcher will notify this session when review finishes.'}
         available=[int(p.name.split('_')[-1]) for p in base.glob('revision_*') if (p/file).is_file()]
-        raise ValueError(f'{file} is absent in revision {revision}; available_revisions={sorted(available)}. Supply revision explicitly to read an earlier result.')
+        hint = ' Supply revision explicitly to read a listed result.' if available else ' Omit file to list available evidence.'
+        raise ValueError(f'{file} is absent in revision {revision}; available_revisions={sorted(available)}.' + hint)
     result.update(file=file,bytes=source.stat().st_size,source_path=str(source))
     if re.fullmatch(r'capture/view_\d+\.png',file) and source.with_suffix('.json').is_file():
         frame=json.loads(source.with_suffix('.json').read_text(encoding='utf8'))
