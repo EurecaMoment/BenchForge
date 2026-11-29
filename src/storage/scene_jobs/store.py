@@ -264,6 +264,8 @@ class Store:
         """Retain old attempts and retry the failed stage; never mutate successful products."""
         if capture_mode not in {'auto','resume','restart','review_only'}:
             raise ValueError('capture_mode must be auto, resume, restart or review_only')
+        if feedback == '':
+            feedback = None
         if feedback is not None and (not isinstance(feedback,str) or not 1<=len(feedback)<=12000):
             raise ValueError('retry feedback must be 1..12000 characters')
         original, original_run = self._retry_snapshot(tid)

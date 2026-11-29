@@ -1,9 +1,12 @@
 """Review-only retries validate outside the queue's locked transaction."""
 from contextlib import contextmanager
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from capabilities.scene_authoring.validation.request_admission import check_request
 from storage.scene_jobs.store import Store
 
 
@@ -76,6 +79,30 @@ class SceneReviewRetryTests(unittest.TestCase):
         result = self.store.retry(self.task['id'])
         self.assertEqual(result['capture_recovery_mode'], 'restart')
         self.assertEqual(self.writes, ['runs', 'work_items'])
+
+    def test_blank_feedback_retries_the_frozen_review(self):
+        arguments = {'task_id': self.task['id'], 'feedback': '', 'capture_mode': 'auto', 'execution_mode': 'production'}
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'program.json').write_text('{}', encoding='utf-8')
+            with (
+                patch('capabilities.scene_authoring.validation.request_admission.policy_for',
+                      return_value={'enforce_realism': True}),
+                patch('capabilities.scene_authoring.contracts.scene_design.capture_retry_directory',
+                      return_value=directory),
+                patch('capabilities.scene_authoring.validation.acceptance.admit_program') as admit,
+            ):
+                check_request(directory, '/retry', arguments)
+                admit.assert_called_once_with(directory, {}, execution_mode='production')
+                with self.assertRaisesRegex(ValueError, 'Scene design changes'):
+                    check_request(directory, '/retry', {**arguments, 'feedback': 'move the wall'})
+
+        self.store.lifecycle.validate_retry.return_value = (False, None)
+        self.store.lifecycle.retry.return_value = dict(self.task['unit'])
+        result = self.store.retry(self.task['id'], feedback=arguments['feedback'])
+        self.assertEqual((result['phase'], result['revision']), ('review', 3))
+        self.store.lifecycle.validate_retry.assert_called_once_with(self.task, None, self.store.directory)
+        self.assertIsNone(self.store.repo.event.call_args.args[-1]['operator_feedback'])
 
     def test_fences_changes_to_task_run_and_policy_during_validation(self):
         for name, target, key, value, error in (

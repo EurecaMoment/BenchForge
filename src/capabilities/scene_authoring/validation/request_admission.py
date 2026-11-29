@@ -30,7 +30,7 @@ def check_request(root, route, arguments):
         from capabilities.scene_authoring.contracts.scene_design import capture_retry_directory
         from capabilities.scene_authoring.validation.acceptance import admit_program
 
-        if arguments.get("feedback") is not None:
+        if arguments.get("feedback") not in (None, ""):
             raise ValueError("Scene design changes require capture/refine, not review retries")
         directory = capture_retry_directory(root, arguments.get("task_id"))
         admit_program(
