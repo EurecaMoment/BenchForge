@@ -1,4 +1,6 @@
 """Application use cases for starting and revising scene workflows."""
+from dataclasses import replace
+
 from capabilities.capture.capture_scope import capture_scope
 from capabilities.asset_generation.layout import validate_layout
 from pipelines.scene_production.preflight import read_capture_submission
@@ -66,11 +68,7 @@ def context_from_request(request, parent_run_id=None):
     if context is None and parent_run_id:
         context = RunContext(parent_run_id=parent_run_id)
     elif context is not None and parent_run_id and not context.parent_run_id:
-        context = RunContext(
-            workspace_id=context.workspace_id,
-            session_id=context.session_id,
-            parent_run_id=parent_run_id,
-        )
+        context = replace(context, parent_run_id=parent_run_id)
     return context
 
 

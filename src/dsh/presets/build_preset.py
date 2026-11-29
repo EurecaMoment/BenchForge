@@ -103,16 +103,8 @@ def add_source_arguments(parser):
     parser.add_argument('--dsh-resolve-from',type=Path,help='Package manifest used as the Node public-package lookup location')
     parser.add_argument('--node',help='DSH-compatible Node executable (or BENCHFORGE_DSH_NODE)')
 
-# 从统一模型配置投影 DSH 角色的提供方及默认模型声明。
-def model_patches(config_path):
-    """Project the DSH model role from the operator's shared registry."""
-    path = Path(config_path)
-    if not path.is_file():
-        return []
-    registry = json.loads(path.read_text(encoding='utf-8'))
-    model = provider_config.selected_model(registry, 'dsh')
-    if not model.get('model') or str(model['model']).startswith('YOUR_'):
-        return []
+def _dsh_model_provider(model, name):
+    """Project one configured model into the DSH provider format."""
     if not model.get('url'):
         raise ValueError('Configure the DSH model URL in config/benchforge.local.json')
     descriptor = {'id': model['model'], 'name': model.get('name', model['model'])}
@@ -120,7 +112,7 @@ def model_patches(config_path):
                            ('input', 'input'), ('reasoning_efforts', 'reasoningEfforts')):
         if source in model:
             descriptor[target] = model[source]
-    provider = {'displayName': provider_config.llm_provider_name(registry),
+    provider = {'displayName': name,
                 'api': model.get('api', 'openai-completions'),
                 'baseURL': provider_config.llm_base_url(model['url']), 'models': [descriptor]}
     if model.get('token_env'):
@@ -134,11 +126,33 @@ def model_patches(config_path):
             'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT',
         ],
     }
-    selection = {'provider': 'benchforge-models', 'model': model['model']}
-    if model.get('reasoning_effort'):
-        selection['reasoningEffort'] = model['reasoning_effort']
-    return [{'id': 'llm-pi-ai', 'config': {'providers': {'benchforge-models': provider}}},
-            {'id': 'agent-default-model', 'config': selection}]
+    return provider
+
+
+# 从统一模型配置投影 DSH 角色的提供方及默认模型声明。
+def model_patches(config_path):
+    """Project the default model and optional interactive profiles from the shared registry."""
+    path = Path(config_path)
+    if not path.is_file():
+        return []
+    registry = json.loads(path.read_text(encoding='utf-8'))
+    providers = {}
+    for name, spec in provider_config.dsh_model_profiles(registry).items():
+        provider = _dsh_model_provider(spec, spec.get('label', name))
+        if spec.get('reasoning_effort'):
+            provider['reasoning'] = spec['reasoning_effort']
+        providers[name] = provider
+    selection = None
+    model = provider_config.selected_model(registry, 'dsh')
+    if model.get('model') and not str(model['model']).startswith('YOUR_'):
+        providers['benchforge-models'] = _dsh_model_provider(model, provider_config.llm_provider_name(registry))
+        selection = {'provider': 'benchforge-models', 'model': model['model']}
+        if model.get('reasoning_effort'):
+            selection['reasoningEffort'] = model['reasoning_effort']
+    patches = [{'id': 'llm-pi-ai', 'config': {'providers': providers}}] if providers else []
+    if selection:
+        patches.append({'id': 'agent-default-model', 'config': selection})
+    return patches
 
 
 # 按便携构建模式或标注模型是否完整配置，决定启用哪些模型工具。

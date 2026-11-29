@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 
+from service_access.configuration import SceneReviewConfigurationError, llm_base_url
 from service_access.runtime_config import environment_value
 from service_access.request_context import RunContext
 from service_access.request_context import check_cancelled
@@ -68,15 +69,32 @@ def _parse_saved(saved, path):
 
 
 # 从环境配置读取模型凭据并构造请求头，引用的凭据缺失时明确报错。
-def model_request_headers():
+def model_request_headers(model=None):
     headers = {'Content-Type': 'application/json'}
-    name = environment_value('BENCHFORGE_MODEL_API_KEY_ENV')
+    name = model.get('token_env') if model else environment_value('BENCHFORGE_MODEL_API_KEY_ENV')
     token = environment_value(name) if name else None
     if name and not token:
-        raise ValueError(f'The scene model token_env references unset variable {name}')
+        error = SceneReviewConfigurationError if model else ValueError
+        raise error(f'The scene model token_env references unset variable {name}')
     if token:
         headers['Authorization'] = 'Bearer ' + token
     return headers
+
+
+def _recorded_model_matches(path, route):
+    """Only recover a configured review from the same model route."""
+    request = path.with_name('request.json')
+    try:
+        return json.loads(request.read_text(encoding='utf8')).get('model_route') == route
+    except FileNotFoundError:
+        return route is None
+    except json.JSONDecodeError:
+        return False
+
+
+def _responses_text(response):
+    return ''.join(block.get('text', '') for item in response.get('output', [])
+                   for block in item.get('content', []) if block.get('type') == 'output_text')
 
 
 # 最多三次重试格式错误的 JSON 响应，避免重复使用已损坏的完成缓存。
@@ -89,6 +107,7 @@ def completion(
     bounded_review=False,
     stop=None,
     context=None,
+    model=None,
 ):
     """Retry malformed JSON without replaying a poisoned completed-response cache."""
     for attempt in range(3):
@@ -102,6 +121,7 @@ def completion(
                 bounded_review=bounded_review,
                 stop=stop,
                 context=context,
+                model=model,
             )
         except json.JSONDecodeError:
             if attempt == 2:
@@ -118,13 +138,27 @@ def _completion_once(
     bounded_review=False,
     stop=None,
     context=None,
+    model=None,
 ):
     check_cancelled(stop, 'model request')
     trace_dir=Path(trace_dir); trace_dir.mkdir(parents=True,exist_ok=True)
     previous=list(trace_dir.rglob('response.json'))
     invalid_json=False
+    responses = bool(model and model.get('api') == 'openai-responses')
+    suffix = '/responses' if responses else '/chat/completions'
+    route = None
+    if model:
+        selected_endpoint = urlsplit(llm_base_url(model['url']) + suffix)
+        route = {
+            'provider': model.get('provider'), 'model': model['model'],
+            'api': model.get('api'), 'reasoning_effort': model.get('reasoning_effort'),
+            'endpoint': selected_endpoint._replace(
+                netloc=selected_endpoint.netloc.rsplit('@', 1)[-1], query='', fragment='').geturl(),
+        }
     for path in sorted(previous,key=lambda p:p.stat().st_mtime,reverse=True):
         check_cancelled(stop, 'model response recovery')
+        if not _recorded_model_matches(path, route):
+            continue
         saved=json.loads(path.read_text(encoding='utf8'))
         if saved.get('done') and saved.get('finish_reason')=='stop':
             try:return _parse_saved(saved,path)
@@ -153,39 +187,58 @@ def _completion_once(
         url = f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
         content.append({'type': 'image_url', 'image_url': {'url': url}})
     thinking_budget=min(8192,max(1024,max_tokens//2))
-    model_id=environment_value('BENCHFORGE_MODEL_ID')
+    model_id = model['model'] if model else environment_value('BENCHFORGE_MODEL_ID')
     if not model_id:
         raise ValueError('BENCHFORGE_MODEL_ID is required for model-assisted scene review or planning')
-    model_url=environment_value('BENCHFORGE_MODEL_URL')
+    model_url = model['url'] if model else environment_value('BENCHFORGE_MODEL_URL')
     if not model_url:
         raise ValueError('BENCHFORGE_MODEL_URL is required for model-assisted scene review or planning')
-    effort=environment_value('BENCHFORGE_MODEL_REASONING_EFFORT')
-    body={'model':model_id,'messages':[{'role':'user','content':content}],
-          'reasoning_effort':effort or 'xhigh','max_tokens':max(4096,max_tokens+thinking_budget),'thinking_token_budget':thinking_budget,'temperature':.7,'top_p':.9,
-          'chat_template_kwargs':{'enable_thinking':True,'preserve_thinking':True},'stream':True,'stream_options':{'include_usage':True}}
-    if effort == 'none' or bounded_review and not effort:
-        # Structured observation already has an explicit checklist. Bound latency
-        # without overriding an explicit provider/role reasoning preference.
-        body.update(reasoning_effort='none', max_tokens=max_tokens, temperature=.2,
-                    chat_template_kwargs={'enable_thinking':False})
-        body.pop('thinking_token_budget',None)
+    effort = model.get('reasoning_effort') if model else environment_value('BENCHFORGE_MODEL_REASONING_EFFORT')
+    token_limit = max(4096, max_tokens + thinking_budget)
+    if responses:
+        items = [{'type':'input_text', 'text':prompt}, *(
+            {'type':'input_image', 'image_url':item['image_url']['url']} for item in content[1:]
+        )]
+        input_field = 'input'
+        body = {'model': model_id, 'input': [{'role':'user', 'content':items}],
+                'max_output_tokens': token_limit, 'stream': True}
+        if effort:
+            body['reasoning'] = {'effort': effort}
+    else:
+        input_field = 'messages'
+        body = {'model':model_id,'messages':[{'role':'user','content':content}],
+                'max_tokens':token_limit,'stream':True,'stream_options':{'include_usage':True}}
+        if model and 'qwen' not in model_id.lower():
+            if effort:
+                body['reasoning_effort'] = effort
+        else:
+            body.update(reasoning_effort=effort or 'xhigh', thinking_token_budget=thinking_budget,
+                        temperature=.7, top_p=.9,
+                        chat_template_kwargs={'enable_thinking':True,'preserve_thinking':True})
+            if effort == 'none' or bounded_review and not effort:
+                # Bound legacy review latency without overriding explicit reasoning.
+                body.update(reasoning_effort='none', max_tokens=max_tokens, temperature=.2,
+                            chat_template_kwargs={'enable_thinking':False})
+                body.pop('thinking_token_budget',None)
+                token_limit = max_tokens
     run_context = RunContext.from_record(context)
-    base=model_url.rstrip('/')
-    url=base if base.endswith('/chat/completions') else base+'/chat/completions'
+    url = llm_base_url(model_url) + suffix
     endpoint=urlsplit(url)
     request_body = json.dumps(body).encode()
     request_record = {
         **body,
-        'messages':[{'role':'user','content':prompt}],
+        input_field:[{'role':'user','content':prompt}],
         'image_files':[str(p) for p in images],
         'image_mime': 'image/jpeg' if scene_review else 'image/png',
         'request_bytes': len(request_body),
         'endpoint':endpoint._replace(netloc=endpoint.netloc.rsplit('@',1)[-1], query='', fragment='').geturl(),
     }
+    if route:
+        request_record['model_route'] = route
     if run_context:
         request_record['run_context'] = run_context.to_dict()
     (trace_dir/'request.json').write_text(json.dumps(request_record,ensure_ascii=False,indent=2),encoding='utf8')
-    request=urllib.request.Request(url,data=request_body,headers=model_request_headers())
+    request=urllib.request.Request(url,data=request_body,headers=model_request_headers(model))
     pieces=[];thinking=[];usage={};finish=None;done=False;start=time.time()
     last_progress=0;characters=0;error=None
     try:
@@ -200,12 +253,33 @@ def _completion_once(
                 if data=='[DONE]': done=True; break
                 event=json.loads(data)
                 trace.write(json.dumps(event,ensure_ascii=False)+'\n');trace.flush()
-                if event.get('usage'): usage=event['usage']
-                for choice in event.get('choices',[]):
-                    delta=choice.get('delta',{})
-                    part=delta.get('content') or '';pieces.append(part);characters+=len(part)
-                    thinking.append(delta.get('reasoning_content') or delta.get('reasoning') or '')
-                    if choice.get('finish_reason'): finish=choice['finish_reason']
+                if responses:
+                    kind = event.get('type')
+                    if kind == 'response.output_text.delta':
+                        part = event.get('delta') or ''
+                        pieces.append(part)
+                        characters += len(part)
+                    elif kind in {'response.completed', 'response.incomplete', 'response.failed'}:
+                        final = event['response']
+                        usage = final.get('usage') or {}
+                        if kind == 'response.failed':
+                            detail = (final.get('error') or {}).get('message') or kind
+                            raise RuntimeError(f'Model Responses request failed: {detail}')
+                        finish = 'stop' if kind == 'response.completed' else (
+                            (final.get('incomplete_details') or {}).get('reason') or 'incomplete')
+                        if not pieces:
+                            pieces.append(_responses_text(final))
+                        done = True
+                        break
+                    elif kind == 'error':
+                        raise RuntimeError(f'Model Responses request failed: {event.get("message") or "stream error"}')
+                else:
+                    if event.get('usage'): usage=event['usage']
+                    for choice in event.get('choices',[]):
+                        delta=choice.get('delta',{})
+                        part=delta.get('content') or '';pieces.append(part);characters+=len(part)
+                        thinking.append(delta.get('reasoning_content') or delta.get('reasoning') or '')
+                        if choice.get('finish_reason'): finish=choice['finish_reason']
                 if scene_review:
                     if now-last_progress>=2:
                         from service_access.progress import record_progress
@@ -218,5 +292,5 @@ def _completion_once(
     if error:raise error
     text=''.join(pieces)
     if not done or finish!='stop' or not text:
-        raise ValueError(f'model response incomplete: done={done}, finish_reason={finish}, completion_tokens={usage.get("completion_tokens")}, max_tokens={body["max_tokens"]}. If length-limited, return compact JSON or field edits when the task accepts them.')
+        raise ValueError(f'model response incomplete: done={done}, finish_reason={finish}, completion_tokens={usage.get("completion_tokens", usage.get("output_tokens"))}, max_tokens={token_limit}. If length-limited, return compact JSON or field edits when the task accepts them.')
     return _parse_saved({'content':text},trace_dir/'response.json')

@@ -3,9 +3,11 @@
 from sqlalchemy import select
 from database.schema import runs
 from service_access.access_scope import current_access, workspace_path
+from service_access.request_context import REVIEW_ROUTE_FIELDS
 
 _START = {"/start", "/capture", "/layout", "/asset", "/diffusion", "/sam3",
           "/trellis", "/depth", "/mesh-import", "/extend", "/refine"}
+_SCENE_WRITES = {"/start", "/capture", "/refine", "/extend", "/retry"}
 _PATHS = {"source_image", "source_mask", "source_mesh", "source_gaussian", "scene_program_path"}
 
 
@@ -55,9 +57,12 @@ def authorize_request(store, route, value):
         return {'session_id': access.scope.session_id}
     if route == '/workbench/scene-catalog':
         raise PermissionError('Use the authorized shared asset catalog')
-    if creates_run(route):
+    if creates_run(route) or route == "/retry":
         result["context"] = {"workspace_id": access.scope.workspace_id, "session_id": access.scope.session_id}
-        if result.get("request_key"):
+        if route in _SCENE_WRITES and isinstance(value.get("context"), dict):
+            result["context"].update((key, value["context"][key]) for key in REVIEW_ROUTE_FIELDS
+                                     if key in value["context"])
+        if creates_run(route) and result.get("request_key"):
             # Idempotency keys cannot collide with another session's request.
             result["request_key"] = f"dsh:{access.scope.session_id}:" + str(result["request_key"])
 

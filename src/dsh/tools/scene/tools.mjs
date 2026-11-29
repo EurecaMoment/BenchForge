@@ -9,7 +9,7 @@ import {objectOutput, preflightOutput, renderPreflight, renderEvidence, runOutpu
 import {createDeliveryReview, createCaptureReviewStep, productionReviewApplies} from './capture/quality_review.mjs';
 import {createDeliveryVisuals} from './capture/review_images.mjs';
 import {compactCaptureObservation, captureRunId} from './capture/capture_watch.mjs';
-import {requestKeyFor} from './request_identity.mjs';
+import {requestKeyFor, sceneReviewContext} from './request_identity.mjs';
 import {trackCaptureSubmission} from './capture/submission.mjs';
 import {DEFAULT_REPORT_MAX_CHARS, reportViewParameters, splitReportRequest} from './report_view.mjs';
 export const name='benchforge-scene-tools';
@@ -58,7 +58,9 @@ async function observation(path,args,signal){
 /** 给写入请求补充稳定幂等键，并登记成功提交的采集任务供后台续接。 */
 async function submit(path,args,exec){
   const request_key=requestKeyFor(args,exec);
-  const receipt=await api(path,{...args,request_key},exec.signal);
+  const context = ['/start','/capture','/refine','/extend','/retry'].includes(path)
+    ? sceneReviewContext(exec.agent) : undefined;
+  const receipt=await api(path,{...args,request_key,...(context && {context})},exec.signal);
   return trackCaptureSubmission(receipt,path,args,exec,tracking);
 }
 const requestKey={type:'string',description:'Optional key to reuse the same request across separate tool calls. Omit to use this session and tool-call identity.'};

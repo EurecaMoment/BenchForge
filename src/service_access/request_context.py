@@ -1,10 +1,11 @@
-"""Optional, service-owned identifiers that follow a BenchForge run."""
+"""Run identifiers and the selected model route for visual review."""
 from dataclasses import dataclass
 from dataclasses import replace
 from typing import Mapping
 
 
-_EXTERNAL_FIELDS = {"workspace_id", "session_id", "parent_run_id"}
+REVIEW_ROUTE_FIELDS = {"review_provider", "review_model", "review_effort"}
+_EXTERNAL_FIELDS = {"workspace_id", "session_id", "parent_run_id"} | REVIEW_ROUTE_FIELDS
 _SERVICE_FIELDS = {"run_id", "stage_id", "attempt_id"}
 
 
@@ -16,6 +17,9 @@ class RunContext:
     parent_run_id: str | None = None
     stage_id: str | None = None
     attempt_id: str | None = None
+    review_provider: str | None = None
+    review_model: str | None = None
+    review_effort: str | None = None
 
     # 校验外部调用上下文字段，拒绝调用方指定仅由服务分配的运行或阶段身份。
     @classmethod
@@ -47,6 +51,8 @@ class RunContext:
             if not isinstance(item, str) or not item.strip() or len(item) > 200:
                 raise ValueError(f"context.{name} must be a non-empty string of at most 200 characters")
             fields[name] = item
+        if fields.keys() & REVIEW_ROUTE_FIELDS and not {"review_provider", "review_model"} <= fields.keys():
+            raise ValueError("A scene review route requires both provider and model")
         return cls(**fields)
 
     # 恢复服务已持久化的完整上下文，检查未知字段及非字符串身份值。
@@ -76,6 +82,12 @@ class RunContext:
         if not self.run_id:
             raise ValueError("run context must be bound to a run before a stage")
         return replace(self, stage_id=stage_id, attempt_id=attempt_id)
+
+    def with_review_route(self, context):
+        """Set a review route without replacing the run or conversation identity."""
+        if context is None or context.review_provider is None:
+            return self
+        return replace(self, **{name: getattr(context, name) for name in REVIEW_ROUTE_FIELDS})
 
     # 将上下文转成不含空值的字典，供请求和回执持久化。
     def to_dict(self):

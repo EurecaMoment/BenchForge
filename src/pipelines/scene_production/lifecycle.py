@@ -18,6 +18,8 @@ from pipelines.scene_production.service_failures import (
 def retryable_review_failure(failure):
     """Recognize transport failures and restored model credentials in stored review failures."""
     kind = failure.get('error')
+    if kind == 'SceneReviewConfigurationError':
+        return True
     if kind == 'HTTPError':
         return str(failure.get('detail', '')).startswith(tuple(
             f'HTTP Error {code}:' for code in (408, 429, 500, 502, 503, 504)

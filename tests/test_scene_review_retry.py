@@ -17,6 +17,7 @@ class SceneReviewRetryTests(unittest.TestCase):
                      'unit': {'phase': 'review', 'revision': 3, 'capture_token': 'native-receipt'}}
         self.run = {'id': 'sf_test', 'state': 'FAILED_FINAL', 'code_revision': 'benchforge-0.2.0'}
         self.writes = []
+        self.task_updates = []
         self.write_transaction = False
         self.read_connection = False
         self.store = Store.__new__(Store)
@@ -50,6 +51,8 @@ class SceneReviewRetryTests(unittest.TestCase):
                 self.assertEqual(statement._for_update_arg is not None, locked)
                 return Mock(**{'mappings.return_value.one.return_value': next(rows)})
             self.writes.append(statement.table.name)
+            if statement.table.name == "work_items":
+                self.task_updates.append(statement.compile().params)
 
         return Mock(**{'execute.side_effect': execute})
 
@@ -103,6 +106,24 @@ class SceneReviewRetryTests(unittest.TestCase):
         self.assertEqual((result['phase'], result['revision']), ('review', 3))
         self.store.lifecycle.validate_retry.assert_called_once_with(self.task, None, self.store.directory)
         self.assertIsNone(self.store.repo.event.call_args.args[-1]['operator_feedback'])
+
+    def test_retry_persists_session_review_model_with_the_original_capture_identity(self):
+        self.task['unit']['run_context'] = {
+            'session_id': 'original-session', 'run_id': 'sf_test',
+            'review_provider': 'benchforge-models', 'review_model': 'qwen',
+        }
+        self.store.lifecycle.retry.return_value = dict(self.task['unit'])
+        result = self.store.retry(self.task['id'], context={
+            'session_id': 'original-session', 'review_provider': 'sol-max',
+            'review_model': 'sol', 'review_effort': 'max',
+        })
+        unit = self.task_updates[0]['unit']
+        self.assertEqual(result['phase'], 'review')
+        self.assertEqual(unit['capture_token'], 'native-receipt')
+        self.assertEqual(unit['run_context'], {
+            'session_id': 'original-session', 'run_id': 'sf_test',
+            'review_provider': 'sol-max', 'review_model': 'sol', 'review_effort': 'max',
+        })
 
     def test_fences_changes_to_task_run_and_policy_during_validation(self):
         for name, target, key, value, error in (

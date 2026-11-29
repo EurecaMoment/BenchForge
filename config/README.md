@@ -29,6 +29,11 @@ DSH 与后端共同设置 `BENCHFORGE_TASK_RUNTIME` 为该投影的绝对路径�
 
 显式传入配置路径仍受支持；同机多实例可以使用各自部署目录下的 `config/`。相对配置路径以引用的服务配置所在目录为基准。Python 服务及客户端共用 `service_access/service_config.py`，DSH 的语言入口通过共同配置样例核对行为。
 
+场景看图复核默认使用提交或重试时生产会话选中的主模型。配置附加模型时，`models` 中对应条目的
+`dsh_provider` 是 DSH 提供方 ID，`api` 可设为 `openai-completions` 或 `openai-responses`。
+支持看图的条目在 `input` 中声明 `image`，密钥继续通过 `token_env` 引用 `dsh.env`。如需为复核指定固定模型，
+可显式配置主提供方的 `roles.scene`。独立服务调用沿用服务配置中的模型。
+
 在 `dsh.env` 中将 `TMPDIR`、`TMP` 和 `TEMP` 指向任务工作区之外的可写目录。DSH 启动器会将这些配置传给工具进程，供受限操作创建私有暂存目录；不要在 systemd 环境中再次覆盖它们。
 
 DSH bundle 必需的 `src/dsh/cordis.patch.yml` 属于插件声明；构建配置、协议 schema、生产配方和测试样例保留在各自模块，不混入部署设置。

@@ -38,9 +38,45 @@ def selected_model(config, role):
     return {**spec, **roles.get(role, {})}
 
 
-# 去除聊天完成端点后缀，得到兼容接口的基础地址。
+def dsh_model_profiles(config):
+    """Additional profiles exposed to DSH and available for per-session review."""
+    return {spec["dsh_provider"]: spec for spec in config.get("models", {}).values()
+            if spec.get("dsh_provider") and spec["dsh_provider"] != "benchforge-models"}
+
+
+class SceneReviewConfigurationError(ValueError):
+    """The review route must be corrected before retrying the retained images."""
+
+
+def scene_review_model(config, context):
+    """Resolve a selected DSH route using operator-owned endpoint settings."""
+    primary = config.get("providers", {}).get(llm_provider_name(config), {})
+    if primary.get("roles", {}).get("scene"):
+        spec = selected_model(config, "scene")
+        if spec.get("api") == "openai-responses":
+            return {**spec, "provider": "scene"}
+        return None  # Preserve the service's existing explicit Chat Completions route.
+    if context is None or context.review_provider is None:
+        return None
+    provider = context.review_provider
+    spec = (selected_model(config, "dsh") if provider == "benchforge-models"
+            else dsh_model_profiles(config).get(provider, {}))
+    model = context.review_model
+    if spec.get("model") != model or not spec.get("url"):
+        raise SceneReviewConfigurationError(f"Scene review route {provider}/{model} is not in the BenchForge model configuration")
+    if "input" in spec and "image" not in spec["input"]:
+        raise SceneReviewConfigurationError(f"Scene review model {provider}/{model} does not accept images")
+    api = spec.get("api", "openai-completions")
+    if api not in {"openai-completions", "openai-responses"}:
+        raise SceneReviewConfigurationError(f"Scene review route {provider}/{model} uses unsupported API {api}")
+    effort = context.review_effort or spec.get("reasoning_effort")
+    effort = spec.get("reasoning_efforts", {}).get(effort, effort)
+    return {**spec, "provider": provider, "api": api, "reasoning_effort": effort}
+
+
+# 去除推理端点后缀，得到兼容接口的基础地址。
 def llm_base_url(url):
-    return url.rstrip('/').removesuffix('/chat/completions')
+    return url.rstrip('/').removesuffix('/chat/completions').removesuffix('/responses')
 
 
 # 按工具与模型提供方映射取得对应服务配置。

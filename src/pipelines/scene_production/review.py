@@ -3,6 +3,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from storage.files import write_json
 from service_access.openai_client import completion
+from service_access.configuration import scene_review_model
+from service_access.request_context import RunContext
 from capabilities.dataset_authoring.scene_capture.products import produce
 from capabilities.scene_authoring.validation.quality import audit_scene
 from service_access.progress import record_progress
@@ -42,7 +44,7 @@ def _review_frames(frames):
 
 
 # 检查采集报告、真实证据与场景质量，保存验收回执或修复反馈并响应取消。
-def review_scene(store,task,stop,*,capture_only=False):
+def review_scene(store,task,stop,*,capture_only=False,model_config=None):
     if stop.is_set():
         if getattr(stop, 'canceled', False):
             store.update(task['id'],state='CANCELED',failure={'stage':'review','error':'run canceled'})
@@ -183,11 +185,14 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
 
+        context = RunContext.from_record(unit.get('run_context'))
+        model = scene_review_model(model_config or {}, context)
+
         def assess(prompt_text, images):
             """沿用当前评审的模型预算、取消信号及恢复记录。"""
             return completion(prompt_text,trace_dir,images,
                               10000 if strict_policy.get('require_scene_brief') else 5000,
-                              bounded_review=bool(strict_policy),stop=stop,context=unit.get('run_context'))
+                              bounded_review=bool(strict_policy),stop=stop,context=context,model=model)
 
         if repair_base and repair_base.get('images'):
             try:

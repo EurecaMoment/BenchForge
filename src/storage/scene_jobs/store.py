@@ -1,4 +1,5 @@
 """Persist scene production and capture state in the BenchForge database."""
+from dataclasses import replace
 import json
 from pathlib import Path
 import time
@@ -43,9 +44,8 @@ class Store:
             if (external_context.workspace_id not in (None, *access.scope.ledger_namespaces)
                     or external_context.session_id not in (None, access.scope.session_id)):
                 raise PermissionError('Run context belongs to another conversation')
-            external_context = RunContext(workspace_id=access.scope.workspace_id,
-                                          session_id=access.scope.session_id,
-                                          parent_run_id=external_context.parent_run_id)
+            external_context = replace(external_context, workspace_id=access.scope.workspace_id,
+                                       session_id=access.scope.session_id)
         parent_runs = {
             str(intent.get(key)).split('.')[0]
             for intent in intents
@@ -58,11 +58,7 @@ class Store:
         if inferred_parent and external_context.parent_run_id not in (None, inferred_parent):
             raise ValueError('context.parent_run_id must match the scene lineage')
         if inferred_parent and not external_context.parent_run_id:
-            external_context = RunContext(
-                workspace_id=external_context.workspace_id,
-                session_id=external_context.session_id,
-                parent_run_id=inferred_parent,
-            )
+            external_context = replace(external_context, parent_run_id=inferred_parent)
         design = self.lifecycle.admit(intents, workflow, submitted_programs)
         submitted_programs=submitted_programs or []
         if submitted_programs and (workflow!='scene' or len(submitted_programs)!=len(intents)):
@@ -182,7 +178,7 @@ class Store:
             if not (available or expired):
                 return None
             unit = dict(task['unit'])
-            base_context = RunContext.from_record(run['plan'].get('context')) or RunContext()
+            base_context = RunContext.from_record(unit.get('run_context') or run['plan'].get('context')) or RunContext()
             if not base_context.run_id:
                 base_context = base_context.for_run(run['id'])
             unit['run_context'] = base_context.for_stage(tid, owner).to_dict()
@@ -260,8 +256,9 @@ class Store:
                 and all(unit.get(key) == expected.get(key) for key in ('revision', 'capture_token')))
 
     # 保留历史尝试并重试失败阶段，按指定模式恢复或重启采集，保留成功产物。
-    def retry(self,tid,feedback=None,capture_mode='auto'):
+    def retry(self,tid,feedback=None,capture_mode='auto',*,context=None):
         """Retain old attempts and retry the failed stage; never mutate successful products."""
+        context = RunContext.from_request(context)
         if capture_mode not in {'auto','resume','restart','review_only'}:
             raise ValueError('capture_mode must be auto, resume, restart or review_only')
         if feedback == '':
@@ -298,6 +295,9 @@ class Store:
                 raise ValueError('Scene task changed during retry validation; retry the current task')
             if capture_mode != 'review_only':
                 unit = self.lifecycle.retry(task, feedback, capture_mode, self.directory, validation=validation)
+            if context and context.review_provider:
+                base = RunContext.from_record(unit.get('run_context') or run['plan'].get('context')) or RunContext()
+                unit['run_context'] = base.with_review_route(context).to_dict()
             phase = task['unit']['phase']
             c.execute(runs.update().where(runs.c.id==run['id']).values(state='PENDING'))
             c.execute(tasks.update().where(tasks.c.id==tid).values(state='READY',unit=unit,failure=None,result=None,ready_at=0,lease_owner=None,lease_expires_at=None))

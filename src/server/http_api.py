@@ -336,7 +336,9 @@ def main():
                 elif self.path=='/production/acceptance':
                     from capabilities.scene_library.acceptance import accepted_scenes
                     self.reply(accepted_scenes(store, value.get('scene_sources')))
-                elif self.path=='/retry':self.reply(store.retry(value['task_id'],value.get('feedback'),value.get('capture_mode','auto')))
+                elif self.path=='/retry':
+                    self.reply(store.retry(value['task_id'], value.get('feedback'), value.get('capture_mode','auto'),
+                                           context=_request_context(value)))
                 elif self.path=='/download':
                     task_id=value['task_id'];snap=store.snapshot(task_id.split('.')[0]);task=next(t for t in snap['tasks'] if t['id']==task_id)
                     directory=store.root/task_id/('revision_'+str(value.get('revision',task['unit']['revision'])));file=safe_path(directory,value['file'],must_exist=True)

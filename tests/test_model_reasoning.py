@@ -10,7 +10,10 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from dsh.presets.build_preset import model_patches
+from service_access.configuration import scene_review_model
 from service_access.openai_client import completion
+from service_access.request_context import RunContext
 from service_access.runtime_config import apply_runtime_environment, load_service_config
 
 
@@ -70,3 +73,55 @@ class ModelReasoningTests(unittest.TestCase):
             self.assertGreater(bodies[0]['max_tokens'], 10000)
             apply_runtime_environment({})
             self.assertNotIn('BENCHFORGE_MODEL_REASONING_EFFORT', os.environ)
+
+    def test_scene_review_uses_selected_dsh_responses_route_and_reuses_its_own_trace(self):
+        registry = {
+            'providers': {'FastQwen': {'model': 'qwen-flash', 'url': 'http://127.0.0.1:18008/v1'}},
+            'models': {'sol': {'dsh_provider': 'sol-max', 'model': 'sol',
+                'url': 'https://configured.example/v1', 'api': 'openai-responses',
+                'token_env': 'TEST_REVIEW_TOKEN', 'input': ['text', 'image'],
+                'reasoning_efforts': {'max': 'max'}, 'reasoning_effort': 'max'}},
+        }
+        context = RunContext.from_request({'review_provider': 'sol-max', 'review_model': 'sol'})
+        model = scene_review_model(registry, context)
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {'TEST_REVIEW_TOKEN':'test-token'}, clear=True):
+            root = Path(tmp)
+            config = root / 'models.json'
+            config.write_text(json.dumps(registry), encoding='utf8')
+            providers = model_patches(config)[0]['config']['providers']
+            self.assertEqual(providers['sol-max']['api'], model['api'])
+            self.assertEqual(providers['sol-max']['reasoning'], 'max')
+            trace = root / 'scene_review'
+            trace.mkdir()
+            (trace / 'request.json').write_text('{"model":"qwen-flash"}', encoding='utf8')
+            (trace / 'response.json').write_text(
+                json.dumps({'content':'{"old_route":true}', 'done':True, 'finish_reason':'stop'}), encoding='utf8')
+            photo = root / 'view_0.png'
+            Image.new('RGB', (32, 24), 'red').save(photo)
+            events = [
+                {'type':'response.output_text.delta', 'delta':'{"passed":true}'},
+                {'type':'response.completed', 'response':{'status':'completed', 'usage':{'output_tokens':8}}},
+            ]
+            wire = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode()
+            with patch('service_access.openai_client.urllib.request.urlopen', return_value=io.BytesIO(wire)) as call:
+                for _ in range(2):
+                    self.assertEqual(completion('Review', trace, [photo], bounded_review=True,
+                                                context=context, model=model), {'passed': True})
+                call.assert_called_once()
+                request = call.call_args.args[0]
+                self.assertEqual(request.full_url, 'https://configured.example/v1/responses')
+                self.assertEqual(request.get_header('Authorization'), 'Bearer test-token')
+                body = json.loads(request.data)
+                self.assertEqual(body['reasoning'], {'effort':'max'})
+                self.assertNotIn('chat_template_kwargs', body)
+                image = body['input'][0]['content'][1]
+                self.assertEqual(image['type'], 'input_image')
+                self.assertTrue(image['image_url'].startswith('data:image/jpeg;base64,'))
+            record = json.loads((trace / 'retry_1' / 'request.json').read_text(encoding='utf8'))
+            self.assertEqual(record['model_route']['provider'], 'sol-max')
+        self.assertEqual(scene_review_model(registry, RunContext(
+            review_provider='benchforge-models', review_model='qwen-flash'))['model'], 'qwen-flash')
+        with self.assertRaisesRegex(ValueError, 'not in the BenchForge model configuration'):
+            scene_review_model(registry, RunContext(review_provider='sol-max', review_model='different'))
+        registry['providers']['FastQwen']['roles'] = {'scene': {'model': 'fixed-reviewer'}}
+        self.assertIsNone(scene_review_model(registry, context))

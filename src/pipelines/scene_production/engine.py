@@ -19,13 +19,14 @@ def coordinate(store,stop,config=None):
     from service_access.configuration import isaac_config
     from service_access.runtime_config import read_json
     settings = read_json(config['models_config']) if config and config.get('models_config') else {}
+    review = partial(review_scene, model_config=settings)
     return _coordinate(
         store,
         stop,
         plan_scene=plan_scene,
-        review_scene=review_scene,
+        review_scene=review,
         policy_for=policy_for,
-        capture_only_review=review_scene,
+        capture_only_review=review,
         capture_handoff=_capture_handoff,
         generation_tools=GenerationTools,
         generated_asset_reviewer=review_generated_asset,
