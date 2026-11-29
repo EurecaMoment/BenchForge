@@ -80,7 +80,8 @@ class ModelReasoningTests(unittest.TestCase):
             'models': {'sol': {'dsh_provider': 'sol-max', 'model': 'sol',
                 'url': 'https://configured.example/v1', 'api': 'openai-responses',
                 'token_env': 'TEST_REVIEW_TOKEN', 'input': ['text', 'image'],
-                'reasoning_efforts': {'max': 'max'}, 'reasoning_effort': 'max'}},
+                'reasoning_efforts': {'max': 'max'}, 'reasoning_effort': 'max',
+                'max_tokens': 4096, 'context_window': 500000}},
         }
         context = RunContext.from_request({'review_provider': 'sol-max', 'review_model': 'sol'})
         model = scene_review_model(registry, context)
@@ -91,6 +92,8 @@ class ModelReasoningTests(unittest.TestCase):
             providers = model_patches(config)[0]['config']['providers']
             self.assertEqual(providers['sol-max']['api'], model['api'])
             self.assertEqual(providers['sol-max']['reasoning'], 'max')
+            self.assertEqual(providers['sol-max']['models'][0]['contextWindow'], 500000)
+            self.assertNotIn('maxTokens', providers['sol-max']['models'][0])
             trace = root / 'scene_review'
             trace.mkdir()
             (trace / 'request.json').write_text('{"model":"qwen-flash"}', encoding='utf8')

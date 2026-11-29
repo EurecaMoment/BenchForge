@@ -138,7 +138,12 @@ def model_patches(config_path):
     registry = json.loads(path.read_text(encoding='utf-8'))
     providers = {}
     for name, spec in provider_config.dsh_model_profiles(registry).items():
-        provider = _dsh_model_provider(spec, spec.get('label', name))
+        # Evaluation limits belong to the scoring requests, not the DSH conversation.
+        interactive = {key: value for key, value in spec.items() if key not in {'max_tokens', 'retries'}}
+        for key in ('max_tokens', 'retries'):
+            if 'dsh_' + key in spec:
+                interactive[key] = spec['dsh_' + key]
+        provider = _dsh_model_provider(interactive, spec.get('dsh_display_name', spec.get('label', name)))
         if spec.get('reasoning_effort'):
             provider['reasoning'] = spec['reasoning_effort']
         providers[name] = provider
