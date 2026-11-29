@@ -12,7 +12,7 @@ export const Config = Schema.object(reviewReadConfig);
 const pending = new Set(['waiting_user', 'paused', 'needs_input', 'check_failed']);
 const reads = new Set(['read', 'read_image', 'read_file', 'list_directory', 'list_files', 'glob', 'grep',
   'search', 'web_search', 'web_fetch', 'fetch', 'present', 'todo', 'todo_write', 'todowrite', 'think',
-  'ask_user_question', 'skill', 'read_resource', 'list_resources',
+  'ask_user_question', 'skill', 'read_resource', 'list_resources', 'timeline_tree', 'timeline_tasks',
   'benchforge_pipeline_catalog', 'benchforge_pipeline_status', 'benchforge_pipeline_artifacts',
   'benchforge_scene_status', 'benchforge_scene_evidence', 'benchforge_wait', 'benchforge_scene_catalog',
   'benchforge_scene_preflight']);

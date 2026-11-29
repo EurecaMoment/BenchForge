@@ -2,8 +2,8 @@
 export const DEFAULT_REPORT_MAX_CHARS=6000;
 export const reportViewParameters={
   json_pointer:{type:'string',description:'Optional RFC 6901 pointer into the original JSON (evidence: relative to data), e.g. /production_acceptance/physical_issues. Read returned pointers directly; no shell parsing needed.'},
-  offset:{type:'integer',description:'Zero-based array offset at json_pointer.'},
-  limit:{type:'integer',description:'Array page size, 1..100; default 20.'},
+  offset:{type:'integer',description:'Zero-based array offset. Use 0 or omit for an object or a single value.'},
+  limit:{type:'integer',description:'Array page size, 1..100; default 20. Only applies to arrays.'},
   detail:{type:'boolean',description:'Return the full selected JSON instead of a bounded overview. Original reports are always retained.'},
 };
 
@@ -53,10 +53,11 @@ export function projectReport(value,args={},maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const pointer=selection.json_pointer || '';
   const selected=select(value,pointer);
   const offset=selection.offset ?? 0,limit=selection.limit ?? 20;
-  const explicit=selection.json_pointer!==undefined || selection.offset!==undefined || selection.limit!==undefined;
+  const array=Array.isArray(selected);
+  if(!array && offset>0)throw new Error('A positive offset requires an array json_pointer. Use offset 0 to read this value.');
+  const explicit=Boolean(pointer) || (array && (selection.json_pointer!==undefined || selection.offset!==undefined || selection.limit!==undefined));
   if(!explicit && (selection.detail===true || JSON.stringify(selected).length<=maxChars))return selected;
-  const array=Array.isArray(selected),page=array?selected.slice(offset,offset+limit):selected;
-  if(!array && selection.offset!==undefined)throw new Error('offset requires an array json_pointer');
+  const page=array?selected.slice(offset,offset+limit):selected;
   const summarized=selection.detail!==true && JSON.stringify(page).length>maxChars;
   let data=summarized?overview(page,pointer):page,returned=array?page.length:0;
   // 分页中的样例指针必须引用原始数组的绝对索引，而非当前页内的索引。

@@ -15,7 +15,7 @@ test('pending reviews block shell, direct simulation, production and delegation 
 });
 
 test('reads, status, previews, validated plans and bounded draft edits remain usable', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：reads, status, previews, validated plans and bounded draft edits remain usable。 */ () => {
-  for (const name of ['read', 'read_image', 'glob', 'grep', 'present', 'benchforge_pipeline_catalog',
+  for (const name of ['read', 'read_image', 'glob', 'grep', 'present', 'timeline_tree', 'timeline_tasks', 'benchforge_pipeline_catalog',
     'benchforge_scene_evidence', 'benchforge_wait', 'benchforge_pipeline_plan']) {
     assert.equal(reviewDenial({name}, pending, '/workspace'), undefined, name);
   }

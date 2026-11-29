@@ -12,7 +12,7 @@ const string={type:'string',required:true};
 export function renderPreflight(args,value,maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const {geometry_preview,checked,...diagnostics}=value;
   const projected=projectReport(diagnostics,args,maxChars);
-  const overview=projected.report_view && args.json_pointer===undefined && args.offset===undefined && args.limit===undefined;
+  const overview=projected.report_view && !args.json_pointer;
   if(overview && Array.isArray(diagnostics.issues))
     return textRender(args,preflightOverview(diagnostics,projected.report_view,maxChars));
   const {schema,passed,status,report_path,program_snapshot_path}=diagnostics;
@@ -24,7 +24,7 @@ export function renderEvidence(args,value,maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const {image,...result}=value;
   if(value.data!==undefined) {
     const projected=projectReport(value.data,args,maxChars);
-    if(projected.report_view)Object.assign(result,{data:projected.data,report_view:projected.report_view});
+    if(projected?.report_view)Object.assign(result,{data:projected.data,report_view:projected.report_view});
   }
   return [{type:'text',text:JSON.stringify(result)},...(image?[{type:'image',attachment:image}]:[])];
 }

@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {projectReport,splitReportRequest} from './report_view.mjs';
+import {renderPreflight,renderEvidence} from './contracts.mjs';
+
+test('default pagination works on preflight reports, scalar paths and evidence roots',()=>{
+  const value={passed:false,report_path:'/saved/scene_preflight.json',issues:[{code:'support',blocking:true}]};
+  const render=(args,budget)=>JSON.parse(renderPreflight(args,value,budget)[0].text);
+  for(const detail of [true,false]) {
+    for(const limit of [1,20,50]) {
+      const args={json_pointer:'',offset:0,limit,detail};
+      assert.deepEqual(render(args),render({detail}));
+      assert.deepEqual(render({...args,json_pointer:'/report_path'}).data,value.report_path);
+    }
+  }
+  const large={...value,notes:'x'.repeat(10000)};
+  const root={json_pointer:'',offset:0,limit:20,detail:false};
+  assert.deepEqual(renderPreflight(root,large),renderPreflight({},large));
+  assert.equal(JSON.parse(renderEvidence(root,{task_id:'scene0',data:null})[0].text).data,null);
+  assert.throws(()=>render({...root,offset:1}),/positive offset requires an array/);
+  assert.deepEqual(render({...root,json_pointer:'/issues',offset:1}).data,[]);
+});
 
 test('large reports expose pointers and exact pages without modifying the evidence',()=>{
   const original={passed:false,physical_issues:Array.from({length:200},(_,i)=>({object_id:'obj'+i,reason:'gap',detail:'x'.repeat(500)}))};
