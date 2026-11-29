@@ -150,6 +150,25 @@ class RetainedViewTests(unittest.TestCase):
         with access_context(self.owner):
             return self.service.capture(body)
 
+    def test_configured_capture_route_keeps_the_authorized_published_source(self):
+        config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': 25052,
+            'token_env': 'TEST_CREDENTIAL', 'retainedCaptureEndpoint': '127.0.0.1:25062',
+            'retainedCaptureStrategy': 'sample_parallel'}}}}
+        seen = []
+        def routed_client(options):
+            connection = options['providers']['IsaacSim4A100']['grpc']
+            seen.append((connection['host'], connection['port'], connection['token_env']))
+            self.backend.endpoint = '127.0.0.1:25062'
+            return self.backend
+        self.service = RetainedViewService(self.store, config, client_factory=routed_client)
+        self.capture(self.body(0))
+        self.drain()
+        self.assertEqual(seen, [('127.0.0.1', 25062, 'TEST_CREDENTIAL')])
+        self.assertEqual(self.backend.payloads[0]['extension']['arguments']['gpu_strategy'], 'sample_parallel')
+        self.assertEqual(config['providers']['IsaacSim4A100']['grpc']['port'], 25052)
+        with self.assertRaisesRegex(ValueError, 'Unexpected'):
+            self.capture(self.body(1, gpu_strategy='view_parallel'))
+
     def test_sixteen_independent_callers_get_exactly_their_own_new_frame(self):
         bodies = [self.body(i, batch_id='fresh', expected_views=16) for i in range(16)]
         with ThreadPoolExecutor(max_workers=16) as pool:

@@ -10,7 +10,7 @@ from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
 from capabilities.isaac_sim.retained_view_output import view_archive
 from capabilities.isaac_sim.retained_delivery import RetainedDelivery, RetainedViewFailure
 from service_access.access_scope import current_access
-from service_access.configuration import isaac_config, isaac_endpoint, isaac_unified_settings
+from service_access.configuration import ISAAC_PROVIDER, isaac_config, isaac_endpoint, isaac_unified_settings, retained_capture_route
 from service_access.task_access import task_access
 from storage.file_lock import file_lock
 from storage.files import safe_path, write_json
@@ -103,7 +103,15 @@ class RetainedViewService:
     """One request returns one ZIP; an explicit cohort runs one durable native capture."""
     def __init__(self, store, config, *, client_factory=A100Client, assembly_timeout=30.):
         self.store, self.config = store, config
-        self.delivery = RetainedDelivery(config, client_factory)
+        settings = isaac_unified_settings(isaac_config(config))
+        grpc = settings.get('grpc', {})
+        destination, self.strategy = retained_capture_route(grpc)
+        self.destination = isaac_endpoint(destination) if destination else None
+        delivery_config = config
+        if destination:
+            routed = {**settings, 'grpc': {**grpc, **destination}}
+            delivery_config = {**config, 'providers': {**config['providers'], ISAAC_PROVIDER: routed}}
+        self.delivery = RetainedDelivery(delivery_config, client_factory)
         self.assembly_timeout = assembly_timeout
 
     def capture(self, value):
@@ -160,6 +168,10 @@ class RetainedViewService:
         settings = isaac_unified_settings(isaac_config(self.config))
         endpoint = isaac_endpoint(settings.get('grpc', {}))
         attempt, source_settings, identity = _source(self.store, task_id, value.get('revision'), endpoint)
+        if self.destination:
+            identity['capture_endpoint'] = self.destination
+        if self.strategy:
+            identity['gpu_strategy'] = self.strategy
         size = value.get('size', source_settings.get('image_size', 1024))
         spp = value.get('spp', source_settings.get('samples_per_pixel', 256))
         if type(size) is not int or not 1 <= size <= 2048 or type(spp) is not int or not 1 <= spp <= 1024:

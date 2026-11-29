@@ -202,10 +202,29 @@ def validate_providers(config):
         raise ValueError(f'{field}.capture_timeout_seconds must be a positive number')
 
 
+def retained_capture_route(grpc):
+    """Resolve an operator-configured capture route while preserving the published source endpoint."""
+    route, strategy = grpc.get('retainedCaptureEndpoint'), grpc.get('retainedCaptureStrategy')
+    destination = None
+    if route is not None:
+        if not isinstance(route, str) or not route or '/' in route or '@' in route:
+            raise ValueError('retainedCaptureEndpoint must be a host:port')
+        address = urlsplit('//' + route)
+        if not address.hostname or not address.port or address.query or address.fragment:
+            raise ValueError('retainedCaptureEndpoint must be a host:port')
+        destination = {'host': address.hostname, 'port': address.port}
+        isaac_endpoint(destination)
+    if strategy is not None and strategy not in ('view_parallel', 'sample_parallel'):
+        raise ValueError('Unsupported retainedCaptureStrategy')
+    return destination, strategy
+
+
 def _validate_isaac_grpc(grpc, field):
     if not isinstance(grpc, dict):
         raise ValueError(f'{field} must be a JSON object')
-    _validate_fields(grpc, field, {'host', 'port', 'timeout_seconds', 'token_env', 'tls_ca_file'})
+    _validate_fields(grpc, field, {'host', 'port', 'timeout_seconds', 'token_env', 'tls_ca_file',
+                                   'retainedCaptureEndpoint', 'retainedCaptureStrategy'})
+    retained_capture_route(grpc)
     _validate_token(grpc, field)
     if grpc.get('host') is not None:
         isaac_endpoint(grpc)

@@ -132,6 +132,8 @@ class RetainedDelivery:
         by_view = {view['id']: member for view, member in zip(views, members)}
         arguments = {'session_id': identity['session_id'], 'camera_views': views,
                      'size': identity['size'], 'spp': identity['spp'], 'annotations': True}
+        if 'gpu_strategy' in identity:
+            arguments['gpu_strategy'] = identity['gpu_strategy']
         job = tasks.submit('capture', {'extension': {'operation': 'scene.capture', 'arguments': arguments}})
         pending, signatures = {}, {}
         with ThreadPoolExecutor(max_workers=len(members), thread_name_prefix='retained-view') as pool:
@@ -188,7 +190,7 @@ class RetainedDelivery:
             if any(item['sha256'] != digests[item['artifact_id']] for item in files if item['artifact_id'] in digests):
                 raise ValueError('Downloaded camera artifact failed its transport checksum')
             verified = time.time()
-            public = {key: value for key, value in identity.items() if key not in ('owner', 'endpoint')}
+            public = {key: value for key, value in identity.items() if key not in ('owner', 'endpoint', 'capture_endpoint')}
             output = frame_output(group, files, frame, member, dict(public, job_id=projection.job_id))
             output['frame']['delivery_timing'] = {'native_ready_observed_unix_s': observed,
                 'download_started_unix_s': started, 'download_verified_unix_s': verified,

@@ -131,7 +131,10 @@ def extend_scene_request(store,value,*,settings=None):
 
 # 加载服务配置、任务存储与调度器，注册经过身份校验的 HTTP 接口并管理服务生命周期。
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
+    parser.add_argument('--retained-only', action='store_true',
+                        help='Serve retained views and catalog on loopback without starting a production scheduler')
+    args=parser.parse_args()
     faulthandler.enable()
     if hasattr(signal,'SIGUSR1'):faulthandler.register(signal.SIGUSR1)
     from service_access.runtime_config import load_service_config, apply_runtime_environment
@@ -143,10 +146,11 @@ def main():
     from capabilities.isaac_sim.retained_views import RetainedViewService
     retained_views = RetainedViewService(store, config)
     from storage.scene_jobs.migrate_capture import migrate_capture
-    logging.getLogger(__name__).info('Capture protocol migration: %s', migrate_capture(store))
     stop=threading.Event()
-    thread=threading.Thread(target=coordinate,args=(store,stop),kwargs={'config':config},daemon=True)
-    thread.start()
+    if not args.retained_only:
+        logging.getLogger(__name__).info('Capture protocol migration: %s', migrate_capture(store))
+        thread=threading.Thread(target=coordinate,args=(store,stop),kwargs={'config':config},daemon=True)
+        thread.start()
 
     class Handler(BaseHTTPRequestHandler):
         # 映射异常并记录内部故障的请求身份，返回可诊断且受限的错误响应。
@@ -177,6 +181,8 @@ def main():
             self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
         # 校验操作者凭据后处理图像、图库和下载等读取路由。
         def do_GET(self):
+            if args.retained_only:
+                self.reply({'error':'unknown operation'},404);return
             # Gallery and image routes share the operator authentication boundary.
             if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + config['operator_token']):
                 self.reply({'error': 'unauthorized'}, 401)
@@ -210,6 +216,8 @@ def main():
         # 验证操作者凭据及可选宿主票据，在请求访问上下文内分派业务操作。
         def do_POST(self):
             if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+config['operator_token']):self.reply({'error':'unauthorized'},401);return
+            if args.retained_only and self.path not in ('/catalog', '/capture/retained-view'):
+                self.reply({'error':'unknown operation'},404);return
             from service_access.access_scope import access_context, resolve_ticket
             try:
                 ticket = self.headers.get('X-BenchForge-Scope')
