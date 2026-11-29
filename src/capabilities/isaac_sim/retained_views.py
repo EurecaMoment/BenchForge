@@ -92,10 +92,13 @@ def _source(store, task_id, revision, endpoint):
     if (report.get('status'), report.get('mode'), report.get('protocol')) != ('captured', 'persistent_scene', PROTOCOL):
         raise ValueError('This revision has no published persistent scene capture')
     # A published revision names the exact attempt that produced it, including historical revisions.
-    relative = Path(report['native_receipts']).relative_to(directory).as_posix()
+    recorded = Path(report['native_receipts'])
+    relative = '/'.join(recorded.parts[-3:])
     if not re.fullmatch(r'isaac_sim/attempt_[0-9]+/jobs', relative):
         raise ValueError('Invalid published native attempt reference')
     jobs = safe_path(directory, relative)
+    if not recorded.is_absolute() or recorded.resolve(strict=True) != jobs.resolve(strict=True):
+        raise ValueError('Published native receipts belong to another revision')
     session = _read(safe_path(jobs.parent, 'session.json', must_exist=True))
     frozen = _read(safe_path(jobs.parent, 'capture.json', must_exist=True))
     token, identity = report['token'], report['session_id']
