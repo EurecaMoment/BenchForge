@@ -37,6 +37,11 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 
 # 将领域异常映射为 HTTP 状态，区分缺失资源、拒绝访问、请求错误和内部故障。
 def request_error_status(method, exc):
+    from capabilities.isaac_sim.retained_views import IncompleteViewBatch, RetainedViewFailure
+    if isinstance(exc, IncompleteViewBatch):
+        return 408
+    if isinstance(exc, RetainedViewFailure):
+        return 502
     from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
     if isinstance(exc, (DatabaseTimeout, OperationalError)):
         return 503
@@ -57,6 +62,9 @@ def gallery_path(run_id):
 # 生成有长度上限的错误摘要，同时保留完整的场景领域诊断报告。
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
+    from capabilities.isaac_sim.retained_views import RetainedViewFailure
+    if isinstance(exc, RetainedViewFailure):
+        return {'error': type(exc).__name__, 'detail': str(exc)[:1000]}
     from capabilities.scene_authoring.validation.diagnostics import ScenePreflightError
     from capabilities.scene_authoring.validation.contract_diagnostics import ProgramValidationError
     from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
@@ -132,6 +140,8 @@ def main():
     capture_settings = isaac_config(config)
     apply_runtime_environment(config)
     store=create_store(config['artifacts'],config.get('harness'),config.get('database_url'))
+    from capabilities.isaac_sim.retained_views import RetainedViewService
+    retained_views = RetainedViewService(store, config)
     from storage.scene_jobs.migrate_capture import migrate_capture
     logging.getLogger(__name__).info('Capture protocol migration: %s', migrate_capture(store))
     stop=threading.Event()
@@ -313,6 +323,8 @@ def main():
                 elif self.path=='/evidence':
                     from capabilities.capture.operator_evidence import evidence
                     self.reply(evidence(store,value['task_id'],value.get('revision'),value.get('file'),value.get('workspace_id')))
+                elif self.path=='/capture/retained-view':
+                    self.binary(retained_views.capture(value), 'application/zip')
                 elif self.path=='/production/acceptance':
                     from capabilities.scene_library.acceptance import accepted_scenes
                     self.reply(accepted_scenes(store, value.get('scene_sources')))

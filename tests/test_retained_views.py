@@ -1,0 +1,226 @@
+"""Exercise durable camera cohort assembly, fresh capture, authorization, and lossless view routing."""
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer
+from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+import zipfile
+
+import numpy as np
+from PIL import Image
+
+from capabilities.isaac_sim.grpc import native_pb2 as native
+from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
+from capabilities.isaac_sim.retained_views import IncompleteViewBatch, RetainedViewFailure, RetainedViewService
+from database.access import AccessScope
+from service_access.access_scope import TrustedAccess, access_context, current_access
+from storage.files import write_json
+
+
+class NativeCapture:
+    endpoint = '127.0.0.1:25052'
+    timeout = 5
+
+    def __init__(self):
+        self.payloads = []
+        self.files = {}
+        self.acked = []
+
+    def submit(self, payload, request_id, *, feature=False):
+        self.payloads.append(payload)
+        extension = payload['extension']
+        assert extension['operation'] == 'scene.capture'
+        args = extension['arguments']
+        frames = []
+        job = native.Job(job_id='capture-' + str(len(self.payloads)), request_id=request_id, state=native.SUCCEEDED)
+        for view in args['camera_views']:
+            output = {}
+            value = int(view['position'][0])
+            size = args['size']
+            rgb = BytesIO()
+            Image.new('RGB', (size, size), (value, 1, 2)).save(rgb, 'PNG')
+            npz = BytesIO()
+            numbers = np.full((size, size), value, dtype=np.float32)
+            np.savez(npz, depth_m=numbers, range_m=numbers, instance_id=numbers.astype(np.int32),
+                     semantic_id=numbers.astype(np.int32), valid=numbers >= 0,
+                     normal_world=np.zeros((size, size, 3), dtype=np.float32))
+            for name, data in [('image', rgb.getvalue()), ('arrays', npz.getvalue()),
+                               ('labels', b'{"instances":{},"classes":{}}')]:
+                artifact = view['id'] + '-' + name
+                self.files[artifact] = data
+                job.artifacts.add(artifact_id=artifact, name=name, size_bytes=len(data))
+                output[name] = 'artifact://' + artifact
+            world = np.eye(4)
+            world[:3, 3] = view['position']
+            frames.append({'camera': '/World/' + view['id'], 'view_id': view['id'], 'image': output['image'],
+                'annotations': {'arrays': output['arrays'], 'labels': output['labels']},
+                'camera_world': world.tolist(), 'resolution': [size, size], 'spp': args['spp'],
+                'fov_degrees': np.degrees(2 * np.arctan(view['horizontal_aperture_mm'] / (2 * view['focal_length_mm'])))})
+        job.artifacts.add(artifact_id='unrelated', name='other')
+        job.result.update({'frames': frames, 'physics_tick': 180, 'session_id': args['session_id']})
+        return job
+
+    def wait(self, job, *, stop=None, on_status, timeout=None):
+        on_status(job)
+        return job
+
+    def download(self, job, directory, *, stop=None):
+        rows = []
+        for item in job.artifacts:
+            path = directory / item.artifact_id / item.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.files[item.artifact_id])
+            rows.append({'artifact_id': item.artifact_id, 'source_path': str(path)})
+        return rows
+
+    def ack(self, job_id, *, timeout):
+        self.acked.append(job_id)
+
+    def close(self):
+        pass
+
+
+class RetainedViewTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.owner = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), temp.name)
+        self.store = SimpleNamespace(root=self.root, repo=SimpleNamespace(engine=object()))
+        self.backend = NativeCapture()
+        config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': 25052}}}}
+        self.service = RetainedViewService(self.store, config, client_factory=lambda _: self.backend)
+        scoped = patch('capabilities.isaac_sim.retained_views.task_access', side_effect=self.check_scope)
+        scoped.start()
+        self.addCleanup(scoped.stop)
+        self.directory = self.root / 'sf_example.scene0/revision_0'
+        self.attempt = self.directory / 'isaac_sim/attempt_0'
+        jobs = self.attempt / 'jobs'
+        write_json(self.directory / 'capture/report.json', dict(token='capture-token', status='captured',
+            protocol=PROTOCOL, mode='persistent_scene', native_receipts=str(jobs), session_id='retained-scene'))
+        write_json(self.attempt / 'session.json', dict(capture_token='capture-token', session_id='retained-scene'))
+        write_json(self.attempt / 'capture.json', dict(capture_token='capture-token', settings={'image_size': 8,
+                                                                                               'samples_per_pixel': 4}))
+        for key, op, values in [('settle', 'physics.step', dict(steps=180, physics_tick=180)),
+                                 ('close', 'scene.close', dict(retained=True, closed=True))]:
+            args = dict(session_id='retained-scene', **({'delete': False} if key == 'close' else {'steps': 180}))
+            write_json(jobs / key / 'request.json', dict(endpoint=self.backend.endpoint, request_id=key,
+                       payload={'extension': {'operation': op, 'arguments': args}}))
+            write_json(jobs / key / 'receipt.json', dict(request_id=key, state='SUCCEEDED',
+                operation='extension.' + op, result=dict(session_id='retained-scene', **values)))
+
+    def check_scope(self, engine, task_id):
+        if current_access() != self.owner or task_id != 'sf_example.scene0':
+            raise PermissionError('Wrong owner')
+        return self.owner
+
+    def body(self, i, **extra):
+        return dict(task_id='sf_example.scene0', revision=0, request_id=f'camera-{i:02d}',
+            camera={'position': [i, 0, 1], 'target': [i, 0, 0]}, **extra)
+
+    def capture(self, body):
+        with access_context(self.owner):
+            return self.service.capture(body)
+
+    def test_sixteen_independent_callers_get_exactly_their_own_new_frame(self):
+        bodies = [self.body(i, batch_id='fresh', expected_views=16) for i in range(16)]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            replies = list(pool.map(self.capture, bodies))
+        self.assertEqual(len(self.backend.payloads), 1)
+        self.assertEqual(self.backend.acked, ['capture-1'])
+        for i, data in enumerate(replies):
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                frame = json.loads(archive.read('frame.json'))
+                self.assertEqual(frame['request_id'], bodies[i]['request_id'])
+                self.assertEqual(frame['job_id'], 'capture-1')
+                self.assertEqual(frame['camera_world'][0][3], i)
+                self.assertAlmostEqual(frame['K'][0][0], 8 * 24 / 36)
+                view = frame['view_id']
+                self.assertEqual(archive.read('rgb.png'), self.backend.files[view + '-image'])
+                self.assertEqual(archive.read('annotations.npz'), self.backend.files[view + '-arrays'])
+                with np.load(BytesIO(archive.read('annotations.npz')), allow_pickle=False) as gt:
+                    self.assertEqual(gt['depth_m'][0, 0], i)
+        self.capture(bodies[0])
+        self.assertEqual(len(self.backend.payloads), 1)
+        self.capture(self.body(0, batch_id='another-exposure', expected_views=1))
+        self.assertEqual(len(self.backend.payloads), 2)
+
+    def test_owner_revision_incomplete_group_and_raw_handle_rejected(self):
+        with self.assertRaises(PermissionError):
+            self.service.capture(self.body(0))
+        wrong = TrustedAccess(AccessScope('host', 'other', 'other', 'other', 1, 1), str(self.root))
+        with access_context(wrong), self.assertRaises(PermissionError):
+            self.service.capture(self.body(0))
+        with self.assertRaises(ValueError):
+            self.capture(self.body(0, session_id='arbitrary'))
+        self.service.assembly_timeout = .05
+        with self.assertRaises(IncompleteViewBatch):
+            self.capture(self.body(0, batch_id='missing', expected_views=2))
+        with self.assertRaises(IncompleteViewBatch):
+            self.capture(self.body(1, batch_id='missing', expected_views=2))
+        (self.attempt / 'jobs/close/receipt.json').unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.capture(self.body(1))
+        self.assertFalse(self.backend.payloads)
+
+    def test_remote_error_reaches_every_member_without_partial_publication(self):
+        error = RuntimeError('renderer unavailable')
+        bodies = [self.body(i, batch_id='failure', expected_views=2) for i in range(2)]
+        with patch.object(self.backend, 'submit', side_effect=error) as submit, ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(self.capture, b) for b in bodies]
+            for future in futures:
+                with self.assertRaisesRegex(RetainedViewFailure, 'renderer unavailable'):
+                    future.result(timeout=5)
+        self.assertEqual(submit.call_count, 1)
+        self.assertFalse(self.backend.acked)
+
+    def test_http_endpoint_requires_scope_and_returns_zip(self):
+        from server import http_api
+        ready = Event()
+        servers = []
+
+        def listen(_address, handler):
+            server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+            servers.append(server)
+            ready.set()
+            return server
+
+        config = {**self.service.config, 'artifacts': str(self.root), 'operator_token': 'fixture-only'}
+        with (
+            patch('sys.argv', ['http_api', '--config', 'fixture.json']),
+            patch('service_access.runtime_config.load_service_config', return_value=config),
+            patch('service_access.runtime_config.apply_runtime_environment'),
+            patch('storage.scene_jobs.migrate_capture.migrate_capture', return_value={}),
+            patch('service_access.access_scope.resolve_ticket', return_value=self.owner),
+            patch('server.access_requests.require_run', side_effect=lambda e, run: self.check_scope(e, run + '.scene0')),
+            patch('capabilities.isaac_sim.retained_views.RetainedViewService', return_value=self.service),
+            patch.object(http_api, 'create_store', return_value=self.store),
+            patch.object(http_api, 'coordinate', return_value=None),
+            patch.object(http_api, 'ThreadingHTTPServer', side_effect=listen),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            thread = pool.submit(http_api.main)
+            self.assertTrue(ready.wait(5))
+            server = servers[0]
+            try:
+                url = f'http://127.0.0.1:{server.server_port}/capture/retained-view'
+                body = json.dumps(self.body(2)).encode()
+                headers = {'Authorization': 'Bearer fixture-only', 'Content-Type': 'application/json'}
+                with self.assertRaises(HTTPError) as denied:
+                    urlopen(Request(url, data=body, headers=headers), timeout=5)
+                self.assertEqual(denied.exception.code, 403)
+                headers['X-BenchForge-Scope'] = 'signed-owner-fixture'
+                with urlopen(Request(url, data=body, headers=headers), timeout=5) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'application/zip')
+                    with zipfile.ZipFile(BytesIO(response.read())) as archive:
+                        self.assertEqual(json.loads(archive.read('frame.json'))['request_id'], 'camera-02')
+            finally:
+                server.shutdown()
+                thread.result(timeout=5)

@@ -1,5 +1,44 @@
 # Isaac Sim integration
 
+### New camera views of a prepared scene
+
+Prepare the source once through a normal persistent-scene capture. Its published task revision must have
+a successful physics step and `scene.close(delete=false)` on the configured simulator. Use a new prepared
+revision when geometry, material, lighting, or physics changes. Reuse is explicit through the source task
+and revision. Visually similar jobs have independent scene identities.
+
+Use the original conversation's bearer credential and signed `X-BenchForge-Scope` ticket to
+`POST /capture/retained-view`. A single request returns one fresh camera render. In Python,
+`RetainedViewService(store, config).capture(body)` returns the same ZIP bytes under a verified
+`access_context`.
+
+```json
+{
+  "task_id": "sf_example.scene0",
+  "revision": 0,
+  "request_id": "camera-01",
+  "batch_id": "survey-07",
+  "expected_views": 16,
+  "size": 1024,
+  "spp": 256,
+  "camera": {
+    "position": [2, 1, 1.5], "target": [0, 0, 0.5],
+    "focal_length_mm": 24, "horizontal_aperture_mm": 36
+  }
+}
+```
+
+For a batch, send all 16 requests concurrently with distinct request IDs and chosen camera poses,
+using one batch ID, owner, source revision, image size and sample count. The service submits one
+`scene.capture` after all members arrive. A missing member expires the assembly after 30 seconds.
+Omit both batch fields for a single view. An exact retry of a completed request returns that frame's
+receipt and bytes. Use fresh identifiers for a new exposure.
+
+Each response contains the original `rgb.png`, `annotations.npz`, `labels.json`, and `frame.json`.
+The native array keys are `depth_m`, `range_m`, `normal_world`, `instance_id`, `semantic_id`, and
+`valid`. Frame metadata includes the source revision, new render job and view IDs, frozen physics tick,
+native camera-to-world matrix, horizontal field of view, pixel intrinsics, and resolution.
+
 BenchForge calls the public `isaacsim_rpc.v1.SimulationService` service from
 [IsaacSim4A100](https://github.com/EurecaMoment/IsaacSim4A100).
 The backend schedules capture as an ordinary leased stage. No additional
