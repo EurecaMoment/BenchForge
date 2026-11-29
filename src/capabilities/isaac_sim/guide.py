@@ -18,6 +18,14 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
     return {
         'schema': 'benchforge.isaac-sim-guide/v1',
         'service': 'isaacsim_rpc.v1.SimulationService',
+        'workspace_operations': {
+            'benchforge.capture_views': {
+                'description': 'Render fresh cameras of an owned, settled scene revision. One call publishes each camera ZIP in the conversation workspace.',
+                'action': 'invoke', 'feature_id': 'benchforge.capture_views',
+                'request': {'task_id': '<source task ID>', 'revision': 0,
+                            'cameras': [{'id': 'front', 'position': [2, 0, 1.5], 'target': [0, 0, 0.5]}]},
+            },
+        },
         'capability_source': 'Live GetCapabilities and GetApiCatalog responses; no repository inspection',
         'rules': [
             'Use public capability and catalog responses to select operations. Do not inspect Git, '

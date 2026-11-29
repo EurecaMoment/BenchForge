@@ -15,7 +15,8 @@ from pipelines.benchmark.execution.stage_review import call as stage_review
 # 按需导入 Isaac Sim 工具执行入口，使不使用原生采集的安装无需 gRPC 依赖。
 def isaac_sim(args, directory, config):
     # Catalog-only/base installations do not need the optional gRPC dependencies.
-    if args.get('action') == 'capture_views':
+    if (args.get('action') == 'capture_views' or
+            (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.capture_views')):
         from uuid import NAMESPACE_URL, uuid5
         from capabilities.isaac_sim.retained_views import RetainedViewService
         from pipelines.scene_production.service import create_store

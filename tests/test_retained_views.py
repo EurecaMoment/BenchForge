@@ -197,6 +197,8 @@ class RetainedViewTests(unittest.TestCase):
                     self.assertEqual(frame['requested_camera']['position'], camera['position'])
                     self.assertEqual(archive.read('rgb.png'), self.backend.files[row['view_id'] + '-image'])
             self.assertEqual(isaac_sim(args, output, config), result)
+            self.assertEqual(isaac_sim({**args, 'action': 'invoke', 'feature_id': 'benchforge.capture_views'},
+                                       output, config), result)
             cameras[0]['position'][0] += 1
             with self.assertRaisesRegex(ValueError, 'cannot change its camera'):
                 isaac_sim(args, output, config)

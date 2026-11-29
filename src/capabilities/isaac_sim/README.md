@@ -28,6 +28,9 @@ revision and your chosen cameras. Supply up to 32 cameras, including all 16 for 
 The operation registers the full camera list together, renders it in one native job and
 publishes the ZIP for each camera under the conversation's `operations/<operation_id>/`.
 `views` lists the input IDs and ZIP paths in input order. DSH supplies the batch identity.
+An already-running DSH session can use its existing `action: "invoke"` with
+`feature_id: "benchforge.capture_views"` and the same `request`. The tool guide lists this
+BenchForge workspace operation alongside the live simulator discovery.
 From an operator CLI with the original Host-issued access ticket, pass the same JSON plus
 a stable top-level `request_id` to `python -m server.cli isaac_sim --workspace <workspace>
 --config <mode-config> --input <request.json>`. An exact retry can republish the same exposure.
