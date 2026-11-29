@@ -1,5 +1,6 @@
 """Deliver each complete camera independently while observing one durable native capture."""
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from contextvars import copy_context
 import json
 import logging
@@ -20,17 +21,20 @@ class RetainedViewFailure(RuntimeError):
     """The requested camera could not be published from its native job."""
 
 
+def _publication_lock(path):
+    # On Windows the new directory entry can be enumerated during an atomic
+    # replace before CRT readers are permitted to open its handle.
+    return file_lock(path.with_name('.' + path.name + '.lock')) if os.name == 'nt' else nullcontext()
+
+
 def _read(path):
-    until = time.monotonic() + 1
-    while True:
-        try:
-            return json.loads(path.read_bytes())
-        except PermissionError as error:
-            # An NTFS directory entry can be visible during its atomic rename
-            # before the publishing handle permits reads.
-            if os.name != 'nt' or error.winerror not in (5, 32, 33) or time.monotonic() >= until:
-                raise
-            time.sleep(.01)
+    with _publication_lock(path):
+        return json.loads(path.read_bytes())
+
+
+def _publish(path, data):
+    with _publication_lock(path):
+        write_json(path, data)
 
 
 def _retryable(error):
@@ -110,7 +114,7 @@ class RetainedDelivery:
                                 logging.getLogger(__name__).warning('Remote cleanup deferred for %s', group.name)
                     except Exception as error:
                         if not _retryable(error) and not index.exists():
-                            write_json(group / 'failure.json', {'message': f'Retained batch failed: {str(error)[:500]}'})
+                            _publish(group / 'failure.json', {'message': f'Retained batch failed: {str(error)[:500]}'})
                         raise
                     finally:
                         client.close()
@@ -165,8 +169,8 @@ class RetainedDelivery:
             if set(pending) != set(by_view):
                 raise ValueError('Terminal native capture omitted a camera')
             outputs = {row['request_id']: pending[view].result() for view, row in by_view.items()}
-        write_json(group / 'ack-pending.json', {'job_id': job.job_id})
-        write_json(group / 'frames.json', outputs)
+        _publish(group / 'ack-pending.json', {'job_id': job.job_id})
+        _publish(group / 'frames.json', outputs)
         self._signal()
 
     def _save(self, client, group, identity, member, projection, signature, digests, observed):
@@ -189,11 +193,11 @@ class RetainedDelivery:
             output['frame']['delivery_timing'] = {'native_ready_observed_unix_s': observed,
                 'download_started_unix_s': started, 'download_verified_unix_s': verified,
                 'frame_validated_unix_s': time.time()}
-            write_json(receipt, {'native': signature, 'output': output})
+            _publish(receipt, {'native': signature, 'output': output})
             return output
         except Exception as error:
             if not _retryable(error):
-                write_json(receipt.with_suffix('.error.json'), {'message': f'Retained frame failed: {str(error)[:500]}'})
+                _publish(receipt.with_suffix('.error.json'), {'message': f'Retained frame failed: {str(error)[:500]}'})
             raise
         finally:
             self._signal()
