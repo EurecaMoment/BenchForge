@@ -75,9 +75,9 @@ def scene_requirement_issues(program, *, settings=None):
         return []
     field = 'interactions' if 'interactions' in program else 'affordances'
     return native_reference_issues(program, settings) + [_issue(f'/{field}/{index}',
-                   'This SceneProgram action requires native session commands and world.collect receipts. '
-                   'Use benchforge_isaac_sim with the live catalog before submitting a capture; '
-                   'robot/contact/trajectory execution cannot be silently substituted.',
+                   'This SceneProgram action needs an explicit native workflow. Consult benchforge_isaac_sim '
+                   'action=guide for open-session recording and verify any required robot or contact operations '
+                   'in the live catalog before submitting a capture.',
                    row.get('object_id'))
             for index, row in enumerate(_records(program.get(field, [])))
             if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]

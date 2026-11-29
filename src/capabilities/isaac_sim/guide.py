@@ -5,6 +5,7 @@
 def usage(capabilities, catalog, *, operation=None, feature_id=None):
     """Keep live schemas authoritative and distinguish discovery from acceptance."""
     operations = capabilities.get('capabilities', [])
+    availability = {row['name']: row.get('availability', 'UNVERIFIED') for row in operations}
     features = [feature for domain in catalog.get('domains', [])
                 for feature in domain.get('features', [])]
     if operation:
@@ -27,6 +28,23 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             },
         },
         'capability_source': 'Live GetCapabilities and GetApiCatalog responses; no repository inspection',
+        'retained_scene_recording': {
+            'operation_availability': {
+                name: availability.get('extension.' + name, 'ABSENT')
+                for name in ('asset.import', 'scene.inspect', 'scene.edit', 'physics.step',
+                             'world.observe', 'scene.capture')},
+            'start': 'Check each required operation and its live schema. For an accepted scene, upload its '
+                     'unchanged scene.usdz with request={task_id, revision}. Import the returned asset handle '
+                     'without fix_base, keep the new owned session open, and inspect its Camera prim paths. '
+                     'Record the source revision and import job. The imported session has its own clock.',
+            'sample': 'For a moving camera, edit its authored prim before stepping. In the same open session, '
+                      'run physics.step at the plan dt, then world.observe and scene.capture with cameras=[camera_prim] '
+                      'and annotations=true. Wait for each job to succeed before the next step. For a five-sample '
+                      'plan, repeat at five increasing native ticks. Match body states, RGB-D, instances and '
+                      'calibration by session, tick and frame ID. Keep the job IDs and downloaded artifacts.',
+            'static': 'capture_views uses camera_views on a settled, closed source. All views share its retained '
+                      'tick. Count distinct native ticks for temporal coverage. Submit evidence for S3 validation.',
+        },
         'rules': [
             'Use public capability and catalog responses to select operations. Do not inspect Git, '
             'deployment directories or internal service ports to infer runtime support.',

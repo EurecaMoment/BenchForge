@@ -27,7 +27,7 @@
 | `physics.step` | `session_id`、`steps`、`dt`；按实时范围设置步长与步数，保存测得的物理回执 |
 | `world.observe` | `session_id`、可选 `bodies`；标准实现仅接受 `imu=false`、`contacts=false`，没有 `robots` 参数 |
 | `scene.inspect` | `session_id`、`limit`、`cursor`；标准实现无 `path` 过滤。按 `has_more` 和原样返回的 `next_cursor` 翻页 |
-| `scene.capture` | `session_id`、已定义的 `cameras`、`size`、`spp`、`annotations`；当前标准合同每批最多 32 个机位。更多机位分批采集，不静默减少输入 |
+| `scene.capture` | 开放会话用 `cameras` 传入已定义的相机 prim 路径。已沉降、以 `delete=false` 关闭的快照可按在线 schema 用 `camera_views` 临时指定静态机位。两者均可设置 `size`、`spp`、`annotations` |
 | `scene.export` | `session_id`、`format=usd|usdz`；标准实现没有 `zip` 格式，文件通过作业清单下载 |
 | `scene.close` | `session_id`、可选 `delete=false`；关闭保留历史产物，不等于删除文件 |
 
@@ -37,4 +37,9 @@
 
 按实时合同拆分相机批次；同一次物理状态下采集的多个视角不能冒充多个轨迹时刻。并发提交、可同时观察多个作业和仿真器实际并行执行是不同能力。标准持久场景实现会排队执行 Kit 操作、依次渲染相机，不能仅根据接口返回快就声称 GPU 并行。
 
-下载后检查图像、深度/标签、相机标定、物理状态与用户要求；保留真实失败和缺失项。`scene.capture` / `scene.export` 产物可作为场景证据，不能自动宣称完成轨迹采集；`world.collect` 也需检查真实输出与采集合同。模型预测的标签不替代仿真真值。
+### 采集同一场景的多个仿真时刻
+
+1. 从已验收场景开始时，用 `benchforge_scene_evidence` 取得原样导出的 `scene.usdz`。上传时传入 `request={task_id,revision}`，再用返回的资产句柄执行 `asset.import`，保留原场景的几何和物理设置。保存源修订、导入作业和新会话 ID。新会话使用自己的仿真时钟。
+2. 查在线目录确认后续操作均受支持。用 `scene.inspect` 查出实际 Camera prim 和刚体路径。需要移动相机时，在同一个开放会话中用 `scene.edit` 修改该相机的位姿，再按计划中的 `dt` 执行 `physics.step`。
+3. 等步进成功后，用 `world.observe` 读取本步刚体状态，用 `scene.capture` 传入 `cameras=[相机 prim 路径]` 和 `annotations=true`。两项作业均成功后再推进下一步。计划要求五个时刻时，保留五个严格递增的原生 tick，逐组按会话、tick 和帧 ID 对齐图像、深度、实例、相机标定与体状态，保存原生作业和产物。
+4. 从已关闭的验收快照补拍静态测量视角可用 `capture_views`。其机位共享同一 tick。将逐时观测与静态样本的来源分别提交阶段审核，按生产校验回执记录实际通过项。若运行时缺少必需操作，报告缺失的操作和观测。

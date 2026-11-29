@@ -18,6 +18,7 @@ class NativeAxisTests(unittest.TestCase):
         capture.mkdir(parents=True)
         self.path = capture / 'native_geometry.usdc'
         self.stage = Usd.Stage.CreateNew(str(self.path))
+        self.addCleanup(setattr, self, 'stage', None)
         UsdGeom.SetStageMetersPerUnit(self.stage, .5)
         root = UsdGeom.Xform.Define(self.stage, '/Object')
         root.AddTranslateOp().Set((4., 1., 2.))

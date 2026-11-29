@@ -108,6 +108,20 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(set(result['actions']), {'guide', 'capabilities', 'catalog', 'assets', 'upload',
                                                 'submit', 'invoke', 'status', 'wait', 'cancel', 'download'})
 
+    def test_recording_workflow_reports_missing_routes_even_on_an_operation_detail_page(self):
+        from capabilities.isaac_sim.guide import usage
+        capabilities = {'capabilities': [
+            {'name': 'extension.physics.step', 'availability': 'AVAILABLE'},
+            {'name': 'extension.scene.capture', 'availability': 'PARTIAL'},
+        ]}
+        result = usage(capabilities, {}, operation='extension.physics.step')
+        recording = result['retained_scene_recording']
+        self.assertEqual(recording['operation_availability']['physics.step'], 'AVAILABLE')
+        self.assertEqual(recording['operation_availability']['scene.capture'], 'PARTIAL')
+        self.assertEqual(recording['operation_availability']['world.observe'], 'ABSENT')
+        self.assertIn('cameras=[camera_prim]', recording['sample'])
+        self.assertIn('closed', recording['static'])
+
     # 验证标准与扩展操作族各自保留在线 schema 和支持状态。
     def test_standard_and_extended_families_preserve_separate_live_schemas_and_support(self):
         standard = self.guide(operation='extension.asset.import')['result']['live']['operations']
