@@ -65,10 +65,11 @@ def frame_output(root, files, frame, request, identity):
             (('rgb.png', rgb), ('annotations.npz', arrays), ('labels.json', labels))}}
 
 
-def view_archive(root, output):
-    data = BytesIO()
+def view_archive(root, output, *, destination=None):
+    data = BytesIO() if destination is None else destination
     with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_STORED) as archive:
         for name, relative in output['files'].items():
             archive.write(safe_path(Path(root), relative, must_exist=True), name)
         archive.writestr('frame.json', json.dumps(output['frame'], allow_nan=False).encode())
-    return data.getvalue()
+    if destination is None:
+        return data.getvalue()

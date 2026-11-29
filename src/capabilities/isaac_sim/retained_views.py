@@ -141,7 +141,6 @@ class RetainedViewService:
             raise ValueError('Unexpected retained view request fields')
         request_id = _identifier(value.get('request_id'), 'request_id')
         member = {'request_id': request_id, 'camera': _camera(value.get('camera'))}
-        task_id = _identifier(value.get('task_id'), 'task_id')
         explicit = 'batch_id' in value
         if explicit != ('expected_views' in value):
             raise ValueError('Provide batch_id and expected_views together')
@@ -149,6 +148,44 @@ class RetainedViewService:
         count = value.get('expected_views', 1)
         if type(count) is not int or not 1 <= count <= 32:
             raise ValueError('expected_views must be between 1 and 32')
+        group, identity = self._group(value, batch_id, count, explicit)
+        members = self._join(group, identity, [member])
+        outputs = self._render(group, identity, members)
+        return view_archive(group, outputs[request_id])
+
+    def publish_views(self, value, batch_id, directory):
+        """Publish one ZIP per camera to the operation's private output staging area."""
+        if not isinstance(value, dict) or set(value) - {'task_id', 'revision', 'cameras', 'size', 'spp'}:
+            raise ValueError('Unexpected retained camera list fields')
+        cameras = value.get('cameras')
+        if not isinstance(cameras, list) or not 1 <= len(cameras) <= 32:
+            raise ValueError('Provide between 1 and 32 cameras')
+        members = []
+        for i, camera in enumerate(cameras):
+            if not isinstance(camera, dict):
+                raise ValueError('Expected a camera object')
+            pose = dict(camera)
+            key = _identifier(pose.pop('id', f'camera-{i:02d}'), 'camera id')
+            members.append({'request_id': key, 'camera': _camera(pose)})
+        if len({row['request_id'] for row in members}) != len(members):
+            raise ValueError('Camera IDs must be distinct')
+        batch_id = _identifier(batch_id, 'batch id')
+        group, identity = self._group(value, batch_id, len(members), True)
+        roster = self._join(group, identity, members)
+        outputs = self._render(group, identity, roster)
+        views = []
+        for i, member in enumerate(members):
+            key = member['request_id']
+            output = outputs[key]
+            archive = directory / f'camera-{i:02d}.zip'
+            view_archive(group, output, destination=archive)
+            views.append({'id': key, 'view_id': output['frame']['view_id'], 'zip_path': str(archive)})
+        return {'batch_id': batch_id, 'source_task_id': identity['source_task_id'],
+                'source_revision': identity['source_revision'], 'job_id': outputs[members[0]['request_id']]['frame']['job_id'],
+                'views': views}
+
+    def _group(self, value, batch_id, count, explicit):
+        task_id = _identifier(value.get('task_id'), 'task_id')
         settings = isaac_unified_settings(isaac_config(self.config))
         endpoint = isaac_endpoint(settings.get('grpc', {}))
         attempt, source_settings, identity = _source(self.store, task_id, value.get('revision'), endpoint)
@@ -158,11 +195,9 @@ class RetainedViewService:
             raise ValueError('Invalid retained render size or sampling count')
         identity.update(batch_id=batch_id, size=size, spp=spp, expected_views=count)
         group = safe_path(attempt, 'retained_views/' + ('batch-' if explicit else 'single-') + batch_id)
-        members = self._join(group, identity, member)
-        output = self._render(group, identity, members, request_id)
-        return view_archive(group, output)
+        return group, identity
 
-    def _join(self, group, identity, member):
+    def _join(self, group, identity, incoming):
         path = group / 'members.json'
         with file_lock(group / '.join.lock'):
             state = _read(path) if path.exists() else {
@@ -173,13 +208,17 @@ class RetainedViewService:
             count = identity['expected_views']
             if len(roster) < count and (state.get('expired') or time.time() >= state['expires']):
                 raise IncompleteViewBatch('Retained view batch expired before all requests arrived')
-            key = member['request_id']
-            if key in roster and roster[key] != member:
-                raise ValueError('A retained request identity cannot change its camera')
-            if key not in roster:
-                if len(roster) >= count:
-                    raise ValueError('Retained view batch already has its full request roster')
-                roster[key] = member
+            additions = {}
+            for member in incoming:
+                key = member['request_id']
+                if key in roster and roster[key] != member:
+                    raise ValueError('A retained request identity cannot change its camera')
+                if key not in roster:
+                    additions[key] = member
+            if len(roster) + len(additions) > count:
+                raise ValueError('Retained view batch already has its full request roster')
+            if additions:
+                roster.update(additions)
                 write_json(path, state)
         while len(state['members']) < count:
             if time.time() >= state['expires']:
@@ -190,15 +229,16 @@ class RetainedViewService:
                         raise IncompleteViewBatch('Retained view batch expired before all requests arrived')
                 break
             time.sleep(.02)
-            state = _read(path)
+            with file_lock(group / '.join.lock'):
+                state = _read(path)
         return [state['members'][key] for key in sorted(state['members'])]
 
-    def _render(self, group, identity, members, request_id):
+    def _render(self, group, identity, members):
         index = group / 'frames.json'
         failure = group / 'failure.json'
         with file_lock(group / '.render.lock'):
             if index.exists():
-                return _read(index)[request_id]
+                return _read(index)
             if failure.exists():
                 raise RetainedViewFailure(_read(failure)['message'])
             client = None
@@ -222,7 +262,7 @@ class RetainedViewService:
                     client.ack(job.job_id, timeout=3)
                 except grpc.RpcError:
                     logging.getLogger(__name__).warning('Remote cleanup deferred for retained capture %s', job.job_id)
-                return outputs[request_id]
+                return outputs
             except Exception as exc:
                 message = f'Retained batch failed: {type(exc).__name__}: {str(exc)[:500]}'
                 write_json(failure, {'message': message})

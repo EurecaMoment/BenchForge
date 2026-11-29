@@ -92,7 +92,9 @@ class RetainedViewTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.owner = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), temp.name)
+        workspace = self.root / 'conversation'
+        workspace.mkdir()
+        self.owner = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
         self.store = SimpleNamespace(root=self.root, repo=SimpleNamespace(engine=object()))
         self.backend = NativeCapture()
         config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': 25052}}}}
@@ -169,6 +171,36 @@ class RetainedViewTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.capture(self.body(1))
         self.assertFalse(self.backend.payloads)
+
+    def test_workspace_operation_publishes_the_list_once_and_retries_exact_archives(self):
+        from server.operations import isaac_sim
+        cameras = [dict(self.body(i)['camera'], id=name) for i, name in [(7, 'right'), (2, 'left')]]
+        args = {'action': 'capture_views', 'request': {'task_id': 'sf_example.scene0', 'revision': 0,
+                'cameras': cameras}, '_dsh_context': {'session_id': 'session', 'call_id': 'turn:123'}}
+        output = self.root / 'private-operation'
+        output.mkdir()
+        config = {'artifacts': str(self.root)}
+        with self.assertRaises(PermissionError):
+            isaac_sim(args, output, config)
+        with (access_context(self.owner),
+              patch('pipelines.scene_production.service.create_store', return_value=self.store),
+              patch('capabilities.isaac_sim.retained_views.RetainedViewService', return_value=self.service)):
+            result = isaac_sim(args, output, config)
+            self.assertEqual([row['id'] for row in result['views']], ['right', 'left'])
+            for row, camera in zip(result['views'], cameras):
+                with zipfile.ZipFile(row['zip_path']) as archive:
+                    frame = json.loads(archive.read('frame.json'))
+                    self.assertEqual(frame['request_id'], camera['id'])
+                    self.assertEqual(frame['requested_camera']['position'], camera['position'])
+                    self.assertEqual(archive.read('rgb.png'), self.backend.files[row['view_id'] + '-image'])
+            self.assertEqual(isaac_sim(args, output, config), result)
+            cameras[0]['position'][0] += 1
+            with self.assertRaisesRegex(ValueError, 'cannot change its camera'):
+                isaac_sim(args, output, config)
+            cameras[0]['id'] = 'left'
+            with self.assertRaisesRegex(ValueError, 'must be distinct'):
+                isaac_sim(args, output, config)
+        self.assertEqual(len(self.backend.payloads), 1)
 
     def test_remote_error_reaches_every_member_without_partial_publication(self):
         error = RuntimeError('renderer unavailable')

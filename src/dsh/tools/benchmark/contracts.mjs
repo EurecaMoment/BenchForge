@@ -1,5 +1,5 @@
 export const definitions = {
-  "isaac_sim": "Native Isaac Sim gRPC operations for explicit robot, world and sensor tasks. For SceneProgram captures, use benchforge_capture with scene_program_path. Discover a needed native operation with action=guide. Submit or invoke once with a stable request_id and unchanged payload, wait on the returned job, and download artifacts from its manifest. Check capabilities/catalog for runtime support and the parameter schema.",
+  "isaac_sim": "Native Isaac Sim operations. To render new viewpoints of this conversation's previously captured and retained scene, use action=capture_views with request={task_id, revision, cameras:[{id, position:[x,y,z], target:[x,y,z]}]}. One call renders the entire camera list and publishes one calibrated RGB and annotation ZIP per camera. For a new SceneProgram capture use benchforge_capture with scene_program_path. Discover native operations with action=guide. Submit or invoke once with a stable request_id and unchanged payload, wait on the job and download manifest artifacts.",
   "catalog": "Discover callable production tools and exact request examples. See exact request examples and the V2 task template catalog.",
   "status": "Read persisted operation results and artifact paths. Does not retry operations.",
   "plan": "Save a benchmark brief. Planning and capability choices belong to you; no fixed stage sequence.",
@@ -35,10 +35,10 @@ export const definitions = {
 
 export const schemas = {
   "isaac_sim": {
-    "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download"],"required":true},
+    "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download","capture_views"],"required":true},
     "operation":{"type":"string","description":"For guide only: exact live capability name, such as extension.asset.import, to read its full schema and scope."},
     "feature_id":{"type":"string","description":"Catalog feature ID for guide/catalog filtering or invoke. This is not an extension operation name."},
-    "request":{"type":"object","additionalProperties":true,"description":"For submit: native task object, e.g. {extension:{operation:<suffix>,arguments:<schema-matching object>}}. For invoke: feature arguments only."},
+    "request":{"type":"object","additionalProperties":true,"description":"capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional size and spp default to the published source quality. For submit, provide the native task object. For invoke, provide feature arguments."},
     "request_id":{"type":"string","description":"Stable identity for this exact native submission. Omit to use the DSH session/tool-call identity."},
     "job_id":{"type":"string"},
     "source_path":{"type":"string","description":"Existing upload source file in this conversation workspace."},

@@ -7,6 +7,32 @@ a successful physics step and `scene.close(delete=false)` on the configured simu
 revision when geometry, material, lighting, or physics changes. Reuse is explicit through the source task
 and revision. Visually similar jobs have independent scene identities.
 
+In the originating DSH conversation, call `benchforge_isaac_sim` once with the current
+`workspace` and these arguments. Replace the sample task ID and poses with the prepared
+revision and your chosen cameras. Supply up to 32 cameras, including all 16 for a survey.
+
+```json
+{
+  "action": "capture_views",
+  "request": {
+    "task_id": "sf_example.scene0",
+    "revision": 0,
+    "cameras": [
+      {"id": "front", "position": [2, 0, 1.5], "target": [0, 0, 0.5]},
+      {"id": "side", "position": [0, 2, 1.5], "target": [0, 0, 0.5]}
+    ]
+  }
+}
+```
+
+The operation registers the full camera list together, renders it in one native job and
+publishes the ZIP for each camera under the conversation's `operations/<operation_id>/`.
+`views` lists the input IDs and ZIP paths in input order. DSH supplies the batch identity.
+From an operator CLI with the original Host-issued access ticket, pass the same JSON plus
+a stable top-level `request_id` to `python -m server.cli isaac_sim --workspace <workspace>
+--config <mode-config> --input <request.json>`. An exact retry can republish the same exposure.
+Use a fresh request ID or DSH tool call for another exposure.
+
 Use the original conversation's bearer credential and signed `X-BenchForge-Scope` ticket to
 `POST /capture/retained-view`. A single request returns one fresh camera render. In Python,
 `RetainedViewService(store, config).capture(body)` returns the same ZIP bytes under a verified
