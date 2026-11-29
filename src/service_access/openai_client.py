@@ -12,6 +12,16 @@ from service_access.configuration import SceneReviewConfigurationError, llm_base
 from service_access.runtime_config import environment_value
 from service_access.request_context import RunContext
 from service_access.request_context import check_cancelled
+
+
+_REVIEW_RESPONSE_TOKENS = 32768
+_REVIEW_RESPONSE_RETRY_TOKENS = 49152
+
+
+class ModelOutputLimitError(ValueError):
+    """The provider ended the review before its JSON result fit the output budget."""
+
+
 # 从普通文本或代码围栏中提取 JSON，对带说明文字的对象响应进行有界解析。
 def _json_text(value):
     value = value.strip()
@@ -109,7 +119,9 @@ def completion(
     context=None,
     model=None,
 ):
-    """Retry malformed JSON without replaying a poisoned completed-response cache."""
+    """Recover from malformed JSON and one exhausted Responses review budget."""
+    response_limit = (_REVIEW_RESPONSE_TOKENS
+                      if bounded_review and model and model.get('api') == 'openai-responses' else None)
     for attempt in range(3):
         check_cancelled(stop, 'model request')
         try:
@@ -122,7 +134,12 @@ def completion(
                 stop=stop,
                 context=context,
                 model=model,
+                response_limit=response_limit,
             )
+        except ModelOutputLimitError:
+            if response_limit != _REVIEW_RESPONSE_TOKENS or attempt == 2:
+                raise
+            response_limit = _REVIEW_RESPONSE_RETRY_TOKENS
         except json.JSONDecodeError:
             if attempt == 2:
                 raise
@@ -139,6 +156,7 @@ def _completion_once(
     stop=None,
     context=None,
     model=None,
+    response_limit=None,
 ):
     check_cancelled(stop, 'model request')
     trace_dir=Path(trace_dir); trace_dir.mkdir(parents=True,exist_ok=True)
@@ -200,8 +218,18 @@ def _completion_once(
             {'type':'input_image', 'image_url':item['image_url']['url']} for item in content[1:]
         )]
         input_field = 'input'
+        token_limit = max(token_limit, response_limit or 0)
         body = {'model': model_id, 'input': [{'role':'user', 'content':items}],
                 'max_output_tokens': token_limit, 'stream': True}
+        if response_limit:
+            body['text'] = {'format': {'type': 'json_object'}}
+            body['instructions'] = (
+                'Complete all requested checks in one pass and return only the JSON object. '
+                'Use the supplied native measurements for established geometry and inspect the '
+                'images for requested visual evidence. Keep observations short and specific. '
+                'If a required fact cannot be established, record it as unresolved and continue '
+                'to the remaining checks. Include every required index and view.'
+            )
         if effort:
             body['reasoning'] = {'effort': effort}
     else:
@@ -241,12 +269,14 @@ def _completion_once(
     request=urllib.request.Request(url,data=request_body,headers=model_request_headers(model))
     pieces=[];thinking=[];usage={};finish=None;done=False;start=time.time()
     last_progress=0;characters=0;error=None
+    wall_seconds = (720 if response_limit == _REVIEW_RESPONSE_RETRY_TOKENS else
+                    480 if response_limit else 420 if bounded_review else 900)
     try:
         with (trace_dir/'stream.jsonl').open('w',encoding='utf8') as trace, urllib.request.urlopen(request,timeout=90 if bounded_review else 600) as response:
             for raw in response:
                 check_cancelled(stop, 'model response stream')
                 now=time.time()
-                if now-start>(420 if bounded_review else 900): raise TimeoutError('model wall-time budget exceeded')
+                if now-start>wall_seconds: raise TimeoutError('model wall-time budget exceeded')
                 line=raw.decode().strip()
                 if not line.startswith('data:'): continue
                 data=line[5:].strip()
@@ -291,6 +321,12 @@ def _completion_once(
         (trace_dir/'response.json').write_text(json.dumps({'model':body['model'],'content':''.join(pieces),'reasoning':''.join(thinking),'usage':usage,'finish_reason':finish,'done':done,'seconds':time.time()-start,'error':type(error).__name__ if error else None},ensure_ascii=False,indent=2),encoding='utf8')
     if error:raise error
     text=''.join(pieces)
+    if responses and finish == 'max_output_tokens':
+        reasoning = (usage.get('output_tokens_details') or {}).get('reasoning_tokens')
+        raise ModelOutputLimitError(
+            f'Model output budget exhausted ({token_limit} tokens, reasoning_tokens={reasoning}); '
+            'the scene review JSON was incomplete'
+        )
     if not done or finish!='stop' or not text:
         raise ValueError(f'model response incomplete: done={done}, finish_reason={finish}, completion_tokens={usage.get("completion_tokens", usage.get("output_tokens"))}, max_tokens={token_limit}. If length-limited, return compact JSON or field edits when the task accepts them.')
     return _parse_saved({'content':text},trace_dir/'response.json')

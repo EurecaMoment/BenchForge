@@ -128,3 +128,33 @@ class ModelReasoningTests(unittest.TestCase):
             scene_review_model(registry, RunContext(review_provider='sol-max', review_model='different'))
         registry['providers']['FastQwen']['roles'] = {'scene': {'model': 'fixed-reviewer'}}
         self.assertIsNone(scene_review_model(registry, context))
+
+    def test_responses_review_retries_an_exhausted_budget_once_with_the_same_images_and_effort(self):
+        model = {'model': 'sol', 'url': 'https://configured.example/v1',
+                 'api': 'openai-responses', 'reasoning_effort': 'max'}
+        incomplete = {'type':'response.incomplete', 'response':{
+            'incomplete_details':{'reason':'max_output_tokens'}, 'usage':{
+                'output_tokens':32768, 'output_tokens_details':{'reasoning_tokens':32768},
+            },
+        }}
+        completed = {'type':'response.completed', 'response': {'output':[
+            {'content':[{'type':'output_text','text':'{"passed":true}'}]},
+        ]}}
+        bodies = []
+
+        def respond(request, **_):
+            bodies.append(json.loads(request.data))
+            event = incomplete if len(bodies) == 1 else completed
+            return io.BytesIO(('data: ' + json.dumps(event) + '\n\n').encode())
+
+        with TemporaryDirectory() as tmp, patch('service_access.openai_client.urllib.request.urlopen',
+                                                 side_effect=respond):
+            p = Path(tmp)
+            image = p / 'view.png'
+            Image.new('RGB', (32, 24), 'red').save(image)
+            result = completion('Review this image with JSON.', p / 'scene_review',
+                                [image], bounded_review=True, model=model)
+        self.assertEqual(result, {'passed': True})
+        self.assertEqual([body['max_output_tokens'] for body in bodies], [32768, 49152])
+        for key in ('input', 'reasoning', 'text'):
+            self.assertEqual(bodies[0][key], bodies[1][key])

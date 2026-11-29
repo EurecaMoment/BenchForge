@@ -18,13 +18,16 @@ from pipelines.scene_production.service_failures import (
 def retryable_review_failure(failure):
     """Recognize transport failures and restored model credentials in stored review failures."""
     kind = failure.get('error')
-    if kind == 'SceneReviewConfigurationError':
+    if kind in {'SceneReviewConfigurationError', 'ModelOutputLimitError'}:
         return True
     if kind == 'HTTPError':
         return str(failure.get('detail', '')).startswith(tuple(
             f'HTTP Error {code}:' for code in (408, 429, 500, 502, 503, 504)
         ))
     if kind == 'ValueError':
+        if str(failure.get('detail', '')).startswith(
+                'model response incomplete: done=True, finish_reason=max_output_tokens,'):
+            return True
         name = environment_value('BENCHFORGE_MODEL_API_KEY_ENV')
         return bool(name and failure.get('detail') == f'The scene model token_env references unset variable {name}'
                     and environment_value(name))
