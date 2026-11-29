@@ -28,8 +28,9 @@ from capabilities.scene_library.source_policy import check_source
 from capabilities.scene_library.source_policy import check_evidence
 from capabilities.dataset_authoring.quality import validate_choice
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
-from capabilities.dataset_authoring.source_binding import observation_sources, validate_source_binding
-from service_access.production_receipts import SceneReceipts
+from capabilities.dataset_authoring.source_binding import observation_sources, open_workspace_source, validate_source_binding
+from service_access.access_scope import current_access
+from service_access.production_receipts import SceneReceipts, retained_references
 
 PARTITIONS = ('train', 'dev', 'test', 'sealed')
 PRIVATE_ASSET_FIELDS = {'answer', 'answers', 'oracle', 'oracle_detail', 'ground_truth', 'gold',
@@ -231,7 +232,7 @@ def _require_production_evidence(value):
 
 
 # 从已声明来源提取答案与准入事实，验证其生产资格和模板绑定。
-def bind_record(template, row, base):
+def bind_record(template, row, base, receipt=None):
     _require_production_evidence(row)
     source = row['provenance']
     if source['kind'] not in ('program', 'simulation', 'official'):
@@ -239,7 +240,12 @@ def bind_record(template, row, base):
     path = Path(source['path'])
     if not path.is_absolute():
         path = base/path
-    raw = read(path)
+    if (receipt and current_access() is not None and retained_references(source)
+            and str(path) not in receipt.get('artifacts', [])):
+        with open_workspace_source(path) as stream:
+            raw = json.load(stream)
+    else:
+        raw = read(path)
     _require_production_evidence(raw)
     answer = select(raw, row['answer_selector'])
     # Source stores actual checks and the instantiated protocol version, not model votes.
@@ -334,7 +340,7 @@ def produce(args, directory, config=None):
                     raise ValueError('Each evidence split must be train, dev, test or sealed')
                 if not preserve and item_split != split:
                     raise ValueError('Evidence split is immutable; select records from the requested partition')
-                sample = bind_record(template, row, evidence_path.parent)
+                sample = bind_record(template, row, evidence_path.parent, canonical.get(id(row)))
                 if id(row) in canonical:
                     observation_sources(row, evidence_path.parent, canonical[id(row)])
                     validate_source_binding(template, row, evidence_path.parent, canonical[id(row)], sample['oracle'])

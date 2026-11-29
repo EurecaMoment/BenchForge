@@ -30,6 +30,8 @@ def certified_frames(scene, requests):
     owner = [scope.host_id, scope.session_id, scope.workspace_id, scope.owner_id,
              scope.policy_epoch, scope.root_generation]
     directory = Path(scene['source_directory'])
+    if directory.resolve().is_relative_to(Path(access.root_path).resolve()):
+        raise PermissionError('Retained delivery receipts require service-owned storage outside the conversation')
     report = read(directory / 'capture/report.json')
     jobs = Path(report.get('native_receipts', ''))
     if (not scene.get('capture_token') or report.get('token') != scene['capture_token']

@@ -16,7 +16,7 @@ class MissingObservation(ValueError):
     """The declared frame or its required provenance is not available yet."""
 
 
-def _workspace_input(path):
+def open_workspace_source(path):
     path = workspace_path(path)
     if os.name == 'posix':
         return open_read(current_access().root_path, path)
@@ -63,14 +63,14 @@ def observation_sources(record, base, receipt):
             cert = _certificate(receipt, ref)
             native = Path(cert['rgb_path'])
             file = native if path == native else workspace_path(path)
-            with (native.open('rb') if file == native else _workspace_input(path)) as stream:
+            with (native.open('rb') if file == native else open_workspace_source(path)) as stream:
                 if os.fstat(stream.fileno()).st_size != cert['size'] or not _matches_rgb(stream, cert):
                     raise ValueError('Public observation bytes differ from the certified retained RGB')
             raw = provenance['retained_frames'][index] if 'retained_frames' in provenance else provenance
             archive_name = raw.get('frame_source_archive', raw.get('zip_path'))
             if archive_name:
                 archive = workspace_path(Path(base) / archive_name)
-                with _workspace_input(archive) as stream, zipfile.ZipFile(stream) as bundle:
+                with open_workspace_source(archive) as stream, zipfile.ZipFile(stream) as bundle:
                     if (bundle.namelist().count('frame.json') != 1 or bundle.namelist().count('rgb.png') != 1
                             or bundle.getinfo('frame.json').file_size > 128 * 1024
                             or bundle.getinfo('rgb.png').file_size != cert['size']
@@ -137,6 +137,10 @@ def validate_source_binding(template, record, base, receipt, answer):
     if source in approved:
         return {source}
     derivation = provenance.get('derivation') or {}
+    if (derivation.get('schema') == 'benchforge.native-derivation/v1'
+            and derivation.get('oracle') == 'native-mesh-axis/v1'):
+        from capabilities.dataset_authoring.native_axis import validate_mesh_axis
+        return {source, *validate_mesh_axis(template, record, receipt, derivation.get('entity_id'), answer)}
     if (derivation.get('schema') != 'benchforge.native-derivation/v1'
             or derivation.get('oracle') != 'builtin-template/v1'
             or template['id'] not in BUILTINS):

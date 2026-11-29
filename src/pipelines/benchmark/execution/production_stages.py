@@ -108,11 +108,17 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
                                    'oracle_version', 'reference_frame', 'question_spec') if key not in record]
         if not record['provenance'].get('path'):
             missing.append('provenance.path')
+        if not record['provenance'].get('kind'):
+            missing.append('provenance.kind')
         if missing or record.get('production_eligible') is False or record.get('non_production') is True:
             issues.append({'record': index, 'issue': 'A production annotation with source-bound GT and admission is required',
                            'missing': missing})
             continue
-        sample = bind_record(template, record, source.parent)
+        try:
+            sample = bind_record(template, record, source.parent, receipt)
+        except (FileNotFoundError, KeyError, IndexError) as error:
+            issues.append({'record': index, 'issue': 'Declared annotation source or selector is missing: ' + str(error)})
+            continue
         dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
         require_episode = (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False)
         interactive = template['protocol']['interaction_required']

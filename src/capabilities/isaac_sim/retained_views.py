@@ -168,7 +168,9 @@ class RetainedViewService:
                 'views': views, 's3_usage': 'Use the exact exported rgb.png as media and s3_provenance for its frame. '
                 'Add the annotation provenance.path, answer_selector and admission_selector. In supported native '
                 'derivations, use {media_index, artifact, selector} for frame.json or labels.json JSON pointers, '
-                'or annotations.npz /channel/row/column[/component]. Each reference binds the corresponding media slot.'}
+                'or annotations.npz /channel/row/column[/component]. Each reference binds the corresponding media slot. '
+                'For C07-T01 use derivation={schema:"benchforge.native-derivation/v1",oracle:"native-mesh-axis/v1",'
+                'entity_id:"accepted entity ID"} with parameters.object set to its native ID or label, axis x/y/z and unit m/cm.'}
 
     def _group(self, value, batch_id, count, explicit):
         task_id = _identifier(value.get('task_id'), 'task_id')
