@@ -214,6 +214,12 @@ class ProductionContractTests(unittest.TestCase):
         assessment = {'scenes': {'allow_new_scenes': True, 'designs': [design]}}
         source = {'task_id': 'sf_example.scene0', 'revision': 0, 'scene_design': design}
         validate_planned_scenes([source], assessment)
+        source['source_directory'] = '/captures/room/revision_0'
+        assessment['scenes']['designs'] = [dict(design, previous_capture_directory=source['source_directory'],
+                                               revision_history=[{'changes': ['Adjusted fill light']}])]
+        validate_planned_scenes([source], assessment)
+        with self.assertRaisesRegex(ValueError, 'saved scene design'):
+            validate_planned_scenes([{**source, 'source_directory': '/captures/other/revision_0'}], assessment)
         source['scene_design'] = {**design, 'hard_requirements': []}
         with self.assertRaisesRegex(ValueError, 'saved scene design'):
             validate_planned_scenes([source], assessment)

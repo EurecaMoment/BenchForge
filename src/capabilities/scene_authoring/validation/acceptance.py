@@ -67,7 +67,7 @@ def native_capture(report, evidence, capture):
         return False
     return True
 
-SCENE_ACCEPTANCE_POLICY_VERSION = 3
+SCENE_ACCEPTANCE_POLICY_VERSION = 4
 
 VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
                  'functional_layout', 'access_and_clearance'}
@@ -83,6 +83,23 @@ def captured_observation(row, frames):
     """A real view and useful text are required; verbosity is not evidence."""
     return (isinstance(row,dict) and isinstance(row.get('view'),str) and row['view'] in frames and
             isinstance(row.get('observation'),str) and bool(row['observation'].strip()))
+
+
+def visual_issue(row, fallback):
+    issue = row.get('issue') if isinstance(row, dict) else None
+    return issue.strip() if isinstance(issue, str) and issue.strip() else fallback
+
+
+def task_fitness_issues(fitness, frames):
+    """Every task-level verdict needs evidence from this capture, including positive verdicts."""
+    issues = []
+    for criterion in ('user_requirements', 'answerability', 'ground_truth'):
+        row = fitness.get(criterion) if isinstance(fitness, dict) else None
+        if not captured_observation(row, frames) or type(row.get('passed')) is not bool:
+            issues.append('Missing captured-view assessment: ' + criterion)
+        elif not row['passed']:
+            issues.append(visual_issue(row, row['observation']))
+    return issues
 
 
 
@@ -256,13 +273,14 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
     if not expected or not expected <= frames:
         issues.append('Every planned camera must have an actual captured view for production acceptance')
     visual_pending = bool(physical_issues) and review.get('visual_review_skipped') is True
+    task_review = 'task_fitness' in review
     checks = review.get('life_review', {}).get('checks', [])
     if visual_pending:
         issues.append('Visual review not assessed: repair the physical precheck and capture again')
     for name in ([] if visual_pending else sorted(VISUAL_CHECKS)):
         rows = [row for row in checks if isinstance(row,dict) and row.get('check') == name]
         if len(rows) != 1 or rows[0].get('passed') is not True:
-            issues.append('Visual/life check failed or missing: ' + name);continue
+            issues.append(visual_issue(rows[0] if len(rows) == 1 else None, 'Visual/life check failed or missing: ' + name));continue
         observations = rows[0].get('evidence', [])
         if not observations or any(not captured_observation(item,frames) for item in observations):
             issues.append('Life check lacks a concrete captured-view observation: ' + name)
@@ -273,15 +291,11 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             issues.append('Scene brief changed during production; start a new capture for the revised brief')
     if brief and not visual_pending:
         alignment = review.get('brief_alignment', {})
-        if alignment.get('passed') is not True or alignment.get('hard_requirements_preserved') is not True:
-            issues.append('Captured scene does not satisfy the saved scene brief and protected requirements')
         observed = alignment.get('observations', [])
         if not observed or any(not captured_observation(row,frames) for row in observed):
             issues.append('Scene brief alignment needs actual per-view observations')
         if not expected <= {row['view'] for row in observed if captured_observation(row,frames)}:
             issues.append('Scene brief alignment must account for every captured camera view')
-        if alignment.get('unresolved') != []:
-            issues.append('Scene brief has unresolved spatial or functional contradictions')
         from capabilities.scene_authoring.contracts.requirements import scene_requirements
         for key, expected_indices in (('requirement_checks', {row['index'] for row in scene_requirements(brief)}),
                                      ('relation_checks', visual_indices)):
@@ -299,9 +313,13 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
 
             if (not isinstance(checks, list) or len(relevant) != len(expected_indices) or
                     {row.get('index') for row in relevant} != expected_indices or
-                    any((row.get('passed') is not True and not advisory_relation(row))
-                        or not captured_observation(row, frames) for row in relevant)):
+                    any(not captured_observation(row, frames) for row in relevant)):
                 issues.append('Scene brief needs complete captured evidence for ' + key)
+            for row in relevant:
+                if row.get('passed') is not True and not advisory_relation(row):
+                    fallback = (f"Scene brief {key}[{row['index']}] failed: {row.get('observation', '')}" if task_review
+                                else 'Scene brief needs complete captured evidence for ' + key)
+                    issues.append(visual_issue(row, fallback))
             if key == 'relation_checks':
                 for row in relevant:
                     relation = brief['relations'][row['index']]
@@ -312,8 +330,18 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                         if issue:
                             issues.append(issue)
     expected_status='matches_declared_geometry' if style=='simplified_geometry' else 'visually_plausible'
-    if not visual_pending and (review.get('acceptable') is not True or review.get('visual_realism', {}).get('status') != expected_status):
-        issues.append('Captured views failed appearance/semantic acceptance')
+    if not visual_pending:
+        if task_review:
+            issues.extend(task_fitness_issues(review['task_fitness'], frames))
+        else:
+            # Older reviewers report the same visual judgment in several summaries.
+            alignment = review.get('brief_alignment', {})
+            if (review.get('acceptable') is not True or review.get('visual_realism', {}).get('status') != expected_status
+                    or (brief and (alignment.get('passed') is not True or alignment.get('hard_requirements_preserved') is not True
+                                   or alignment.get('unresolved') != []))):
+                details = review.get('issues')
+                issues.extend(details if isinstance(details, list) and details and all(isinstance(x, str) and x.strip() for x in details)
+                              else ['Captured views did not establish task and scene brief acceptance'])
     files = [Path(capture).parent/'program.json',Path(capture)/'report.json',Path(capture)/'evidence.json']
     for entity in entities.values():
         geometry = entity.get('geometry_evidence') or {}
@@ -344,8 +372,16 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             if isinstance(name, str) and Path(name).name == name:
                 files.append(Path(capture) / name)
     versions = {file.relative_to(Path(capture).parent).as_posix():[file.stat().st_size,file.stat().st_mtime_ns] for file in files if file.is_file()}
+    issues = list(dict.fromkeys(issues))
+    suggestions = list(review.get('optional_suggestions') or [])
+    if task_review and not issues:
+        # Keep nonblocking observations when a reviewer's prose disagrees with its evidence checks.
+        alignment = review.get('brief_alignment') or {}
+        suggestions.extend(review.get('issues') or [])
+        suggestions.extend(alignment.get('unresolved') or [])
     return {'schema':'benchforge.scene-acceptance/v1','policy_version':SCENE_ACCEPTANCE_POLICY_VERSION,
             'enforced':True,'passed':not issues,'issues':issues,
+            'optional_suggestions':list(dict.fromkeys(s for s in suggestions if isinstance(s, str) and s.strip())),
             'physical_issues':physical_issues,'physical_advisories':physical_advisories,'visual_status':'not_assessed' if visual_pending else 'assessed',
             'native_relation_checks':native_relation_checks,
             'mesh_bound_checks':mesh_bound_checks,'mesh_versions':mesh_versions,

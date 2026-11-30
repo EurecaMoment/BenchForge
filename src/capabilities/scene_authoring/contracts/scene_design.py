@@ -19,6 +19,18 @@ def _document(path, root=None):
     return json.loads(raw.decode('utf-8-sig')), version
 
 
+def scene_review_task(brief):
+    """Read the evaluation objective and public inputs from the same admitted plan."""
+    if not brief.get('plan_path'):
+        return {}
+    plan, version = _document(Path(brief['plan_path']))
+    if version != brief['plan_version']:
+        raise ValueError('The admitted scene plan changed while preparing its visual review')
+    assessment = plan.get('assessment', plan)
+    return {'objective': plan.get('objective'), 'objectives': assessment.get('objectives', []),
+            'public_observations': assessment.get('questions', {}).get('public_observations')}
+
+
 # 按当前访问范围解析自有资源路径，并按需要求文件存在。
 def _resource(path, root=None, *, must_exist=True):
     return resolve_owned_resource(None, root, path, must_exist=must_exist)

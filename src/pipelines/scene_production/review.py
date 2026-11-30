@@ -17,6 +17,7 @@ from capabilities.scene_authoring.validation.review_reference import review_spat
 from capabilities.scene_authoring.validation.review_reference import GUIDANCE as REFERENCE_GUIDANCE
 from capabilities.scene_authoring.validation.review_reference import FACING_GUIDANCE
 from capabilities.scene_authoring.contracts.requirements import scene_requirements
+from capabilities.scene_authoring.contracts.scene_design import scene_review_task
 
 
 
@@ -71,7 +72,7 @@ def review_scene(store,task,stop,*,capture_only=False,model_config=None):
     repair_base=load_baseline(store,task,physical_precheck) if not review_only else None
     spatial_context=None
     if report['status']=='captured' and any(capture.glob('view_*.png')):
-        prompt='检查实际 Isaac 视图和执行证据是否满足原始场景需求：'+json.dumps(unit['intent'],ensure_ascii=False)+'''。
+        prompt='检查实际 Isaac 视图和执行证据。以下是本次场景提交者的实现说明：'+json.dumps(unit['intent'],ensure_ascii=False)+'''。
 返回 JSON：{"acceptable":boolean,"visual_quality":1到5,"semantic_fidelity":1到5,"issues":[string],"repair_suggestions":[string],"visual_realism":{"status":"needs_improvement"|"visually_plausible"|"matches_declared_geometry"|"not_requested","issues":[string],"prioritized_repairs":[string],"basis":"rendered_views_only"}}。
 依据原始任务判断物体身份、尺度、支撑、功能分区、材质、采光和机位。每项阻塞问题标出对应视图或执行记录、受影响的任务或要求，以及可执行的修改。
 执行回执说明实际使用的资产、尺寸、姿态和材质；视觉评价说明是否可辨识且符合任务，两者分别陈述。采用最终世界姿态和实际尺寸；组合体的 size 是整体布局包络，geometry_parts 记录执行器实际创建的局部零件及 USD 类型，零件尺寸和偏移来自执行程序。区分几何构成与图片中的可辨识程度。AABB 是保守包围盒，预览警告不能单独证明穿透。材质 applied/skipped、纹理 fallback、未校准参数按回执解释。
@@ -94,6 +95,7 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                 brief=admission['scene_brief']
                 context={k:brief[k] for k in ('name','summary','object_roles','physical_assumptions')}
                 context['scene_requirements']=scene_requirements(brief)
+                context['evaluation_task']=scene_review_task(brief)
                 if brief.get('spatial_reference'):context['spatial_reference']=brief['spatial_reference']
                 spatial_context=review_spatial_context(brief,evidence,physical_precheck.get('native_relation_checks',[]))
                 write_json(directory/'scene_spatial_context.json',spatial_context)
@@ -156,7 +158,16 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         if geometry_path.is_file() and not strict_policy:
             prompt+='\n仿真前的程序几何建议：'+json.dumps(compact_preview(
                 json.loads(geometry_path.read_text()), full_report=str(geometry_path)),ensure_ascii=False)
-        camera_receipts=[{'frame_id':frame.get('frame_id'),'image':frame.get('image'),'camera':frame.get('camera'),'step_id':frame.get('step_id')} for frame in _review_frames(evidence.get('frames',[]))]
+        camera_receipts=[]
+        for frame in _review_frames(evidence.get('frames',[])):
+            row = {key: frame.get(key) for key in ('frame_id', 'image', 'camera', 'step_id', 'depth_unit')}
+            frame_id = row['frame_id']
+            if isinstance(frame_id, str) and Path(frame_id).name == frame_id:
+                row['saved_arrays'] = [kind for kind in ('depth', 'instance', 'semantic')
+                                       if (capture/f'{frame_id}_{kind}.npy').is_file()]
+            row['visible_ids'] = [obj['object_id'] for obj in frame.get('objects', [])
+                                  if obj.get('valid_for_question_generation') and 'object_id' in obj]
+            camera_receipts.append(row)
         prompt+='\n相机执行记录：'+json.dumps(camera_receipts,ensure_ascii=False)
         prompt+='\n实际外力动作证据：'+json.dumps(evidence.get('interaction',{}),ensure_ascii=False)
         if evidence.get('environment_dependencies'):
@@ -177,6 +188,17 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         prompt+='\n关系判断须区分画面坐标、世界坐标及使用者视角；左右前后按摘要明确参照判断，不得随相机换位而改变场景关系。未定义参照时指出文字歧义，不臆造世界方向。相机高度以执行位置为准，不能仅凭俯视构图判断拍摄高度。外观名称须由实际形态和材质支持，禁止把未观察到的颜色或品牌当事实。'
         prompt+='\n全部机位共同覆盖场景，不要求每张照片同时看见所有物体。单一视角遮挡不能证明物体缺失、穿插或悬空；须检查其它对应机位和原生姿态证据。全部机位仍无法验证的关键项目应失败并列为未解；清晰可见且影响任务的缺陷必须保留，不能由程序名称替代外观。'
         prompt+='\n'+REFERENCE_GUIDANCE
+        if strict_policy:
+            prompt += (
+                '\n另返回 task_fitness 对象，含 user_requirements、answerability、ground_truth 三项。'
+                '每项为 {passed:boolean,view:"view_N.png",observation:"当前实拍的具体事实及其影响"}。'
+                '按 evaluation_task 的真实题型、公开输入、明确的用户要求及本阶段硬要求判断。'
+                'user_requirements 核对明确要求，answerability 核对所需对象及关系能否在计划允许的观测中辨认，'
+                'ground_truth 同时核对原生身份、标定、几何或动作依据。仅检查本阶段应具备的条件。'
+                '对明确要求的照明、颜色等必须给正面证据；提交者自行选择的摆位、照明方式及每次修订的预期外观，'
+                '除非违反明确要求或具体妨碍作答、真值、必要的功能与物理可信度，只列 optional_suggestions。'
+                '失败的检查行（包括 life_review、requirement_checks、relation_checks）附 issue，写出具体受影响的要求、对象或测量；'
+                '同一缺陷在多项检查中引用同一句 issue。总体布尔值和分数只总结这些证据，不新增否决项。')
         layout_reference=directory/'layout_reference.png'
         if layout_reference.is_file():
             review_images.append(layout_reference)
@@ -245,6 +267,13 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             raise ValueError('Review-only retry requires an enabled production policy')
     if acceptance.get('enforced'):
         review['production_acceptance']=acceptance
+        if 'task_fitness' in review:
+            # Expose the service verdict to consumers of the older summary fields too.
+            review['acceptable'] = acceptance['passed']
+            review['issues'] = list(acceptance['issues'])
+            review['optional_suggestions'] = acceptance.get('optional_suggestions', [])
+            if acceptance['passed'] and review.get('brief_alignment'):
+                review['brief_alignment'].update(passed=True, hard_requirements_preserved=True, unresolved=[])
         write_json(directory/'scene_acceptance.json',acceptance)
         if acceptance.get('scene_brief'):
             write_json(directory/'scene_brief_alignment.json', {'brief': acceptance['scene_brief'],

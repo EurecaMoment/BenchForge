@@ -85,6 +85,37 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.review['life_review']['checks'][0]['passed'] = False
         self.assertFalse(self.accept()['passed'])
 
+    def test_task_evidence_decides_and_one_defect_is_reported_once(self):
+        self.review['task_fitness'] = {key: {**self.observation, 'passed': True}
+                                       for key in ('user_requirements', 'answerability', 'ground_truth')}
+        self.review['acceptable'] = False
+        self.review['visual_realism']['status'] = 'needs_improvement'
+        self.review['brief_alignment'].update(passed=False, unresolved=['Cabinet gloss differs'])
+        receipt = self.accept()
+        self.assertTrue(receipt['passed'], receipt['issues'])
+        self.assertEqual(receipt['optional_suggestions'], ['Tone down cabinet gloss', 'Cabinet gloss differs'])
+
+        issue = 'Glare obscures the two requested object identities in view_0.png'
+        self.brief['hard_requirements'] = ['The two identities must be visible']
+        failure = {**self.observation, 'passed': False, 'issue': issue}
+        self.review['brief_alignment']['requirement_checks'] = [dict(failure, index=0)]
+        self.review['task_fitness']['answerability'] = failure
+        self.review['life_review']['checks'][0].update(passed=False, issue=issue)
+        self.assertEqual(self.accept()['issues'], [issue])
+
+    def test_missing_evidence_and_explicit_requirements_still_block(self):
+        fitness = self.review['task_fitness'] = {key: {**self.observation, 'passed': True}
+                                                for key in ('user_requirements', 'answerability', 'ground_truth')}
+        self.brief['hard_requirements'] = ['Warm illumination on the seat is required']
+        self.review['brief_alignment']['requirement_checks'] = [
+            {**self.observation, 'index': 0, 'passed': False, 'advisory': True, 'issue': 'Required seat lighting absent'}]
+        self.assertEqual(self.accept()['issues'], ['Required seat lighting absent'])
+        self.review['brief_alignment']['requirement_checks'][0]['passed'] = True
+        fitness['ground_truth']['view'] = 'view_99.png'
+        self.assertFalse(self.accept()['passed'])
+        fitness['ground_truth'] = {**self.observation, 'passed': False, 'issue': 'Object ID does not match native state'}
+        self.assertEqual(self.accept()['issues'], ['Object ID does not match native state'])
+
     def test_dynamic_broad_phase_overlap_does_not_override_clearance_evidence(self):
         self.program['objects'][1]['dynamic'] = True
         self.brief['relations'] = [{'type': 'clearance', 'source': 'cabinet', 'target': 'decor'}]

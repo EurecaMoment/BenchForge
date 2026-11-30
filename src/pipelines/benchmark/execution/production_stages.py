@@ -27,8 +27,18 @@ def validate_planned_scenes(accepted, assessment):
         if scenes.get('allow_new_scenes') is False:
             raise ValueError('S2 scene is outside the saved user selection')
         design = receipt.get('scene_design') or {}
-        if design.get('id') not in designs or designs[design['id']] != design:
-            raise ValueError('S2 capture does not match a saved scene design; capture the planned scene or explicitly select an accepted revision')
+        planned = designs.get(design.get('id'))
+        if planned == design:
+            continue
+        # A plan may record a later repair attempt against the explicitly bound capture.
+        # Its audit trail changes even when every actual design field stays identical.
+        if (planned and receipt.get('source_directory')
+                and planned.get('previous_capture_directory') == receipt['source_directory']):
+            audit_fields = {'revision_history', 'previous_capture_directory'}
+            if ({k: v for k, v in planned.items() if k not in audit_fields}
+                    == {k: v for k, v in design.items() if k not in audit_fields}):
+                continue
+        raise ValueError('S2 capture does not match a saved scene design; capture the planned scene or explicitly select an accepted revision')
 
 
 # 收集并验证源场景生产验收回执，缺少真实来源时返回需要证据的阶段状态。
