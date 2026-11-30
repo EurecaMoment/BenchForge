@@ -185,6 +185,25 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual((Path(result['output_dir']) / 'rgb.png').read_bytes(), b'image')
 
     # 验证显式指定的运行在多次调用间恢复同一私有文件状态。
+    def test_delivery_reads_new_questions_before_the_run_is_published(self):
+        from pipelines.benchmark.execution.delivery_contract import verify_delivery
+
+        destination = self.workspace / 'operations/existing/pipeline_run'
+        config = {'artifacts': str(self.outside / 'service-artifacts')}
+        plan = {'inputs': {'selections': [{'template_ids': ['C01-T01'], 'count': 1}]}}
+        dataset = destination / 'steps/questions/dataset'
+        with access_context(self.access), persistent_outputs(destination, config) as private:
+            folder = private / 'steps/questions/dataset'
+            folder.mkdir(parents=True)
+            jsonl(folder / 'questions.jsonl', [{'template_id': 'C01-T01'}])
+            self.assertFalse((dataset / 'questions.jsonl').exists())
+            outputs = [{'uses': 'templates.produce', 'result': {'dataset': str(dataset)}}]
+            self.assertEqual(verify_delivery(plan, outputs, 'S4'), {'C01-T01': 1})
+            write(private / 'steps/package/request.json', {'dataset': str(dataset)})
+            outputs = [{'uses': 'data.package', 'result': {},
+                        'result_path': str(destination / 'steps/package/result.json')}]
+            self.assertEqual(verify_delivery(plan, outputs, 'S5'), {'C01-T01': 1})
+
     def test_explicit_run_restores_private_outputs_across_calls(self):
         destination = self.workspace / 'operations/old/pipeline_run'
         config = {'artifacts': str(self.outside / 'service-artifacts')}

@@ -4,6 +4,7 @@ from collections import Counter
 from pathlib import Path
 from capabilities.task_catalog.allocation import counts_for
 from storage.artifacts import read, rows
+from storage.operation_outputs import physical_path
 
 
 # 统计实际保存的公开条目并与计划模板配额核对，避免相信生产者自报数量。
@@ -18,10 +19,10 @@ def verify_delivery(plan, outputs, stage):
         result = output["result"]
         dataset = result.get("dataset")
         if not dataset and output.get("result_path"):
-            dataset = read(Path(output["result_path"]).with_name("request.json")).get("dataset")
+            dataset = read(physical_path(Path(output["result_path"]).with_name("request.json"))).get("dataset")
         if not dataset:
             raise ValueError("Delivery requires the original dataset reference")
-        root = Path(dataset).resolve()
+        root = physical_path(dataset).resolve()
         if root in datasets:
             raise ValueError("A dataset cannot count twice toward planned delivery")
         datasets.add(root)
