@@ -42,4 +42,5 @@
 1. 从已验收场景开始时，用 `benchforge_scene_evidence` 取得原样导出的 `scene.usdz`。上传时传入 `request={task_id,revision}`，再用返回的资产句柄执行 `asset.import`，保留原场景的几何和物理设置。保存源修订、导入作业和新会话 ID。新会话使用自己的仿真时钟。
 2. 查在线目录确认后续操作均受支持。用 `scene.inspect` 查出实际 Camera prim 和刚体路径。需要移动相机时，在同一个开放会话中用 `scene.edit` 修改该相机的位姿，再按计划中的 `dt` 执行 `physics.step`。
 3. 等步进成功后，用 `world.observe` 读取本步刚体状态，用 `scene.capture` 传入 `cameras=[相机 prim 路径]` 和 `annotations=true`。两项作业均成功后再推进下一步。计划要求五个时刻时，保留五个严格递增的原生 tick，逐组按会话、tick 和帧 ID 对齐图像、深度、实例、相机标定与体状态，保存原生作业和产物。
-4. 从已关闭的验收快照补拍静态测量视角可用 `capture_views`。其机位共享同一 tick。将逐时观测与静态样本的来源分别提交阶段审核，按生产校验回执记录实际通过项。若运行时缺少必需操作，报告缺失的操作和观测。
+4. 完成移动相机轨迹后，在原会话用 `register_trajectory` 提交导入作业和每个时刻的四个原生作业 ID。先取得 `episode.id`，再标注和生成候选，通过 `provenance.native_episode_id` 引用。详见[登记示例](tool-api.md#登记已有相机轨迹)。
+5. 从已关闭的验收快照补拍静态测量视角可用 `capture_views`。其机位共享同一 tick。将逐时观测与静态样本的来源分别提交阶段审核，按生产校验回执记录实际通过项。若运行时缺少必需操作，报告缺失的操作和观测。

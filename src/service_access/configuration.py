@@ -3,6 +3,7 @@
 import math
 import re
 from ipaddress import IPv6Address
+from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 
@@ -183,7 +184,20 @@ def validate_providers(config):
     field = f'providers.{ISAAC_PROVIDER}'
     _validate_fields(isaac, field, {'grpc', 'capture_timeout_seconds', 'max_concurrent_captures',
                                   'image_size', 'samples_per_pixel', 'asset_sources', 'interactive_preview',
-                                  'mesh_assets', 'unified_capture'})
+                                  'mesh_assets', 'unified_capture', 'trajectory_asset_roots'})
+    roots = isaac.get('trajectory_asset_roots', {})
+    if not isinstance(roots, dict):
+        raise ValueError(f'{field}.trajectory_asset_roots must map simulator endpoints to absolute directories')
+    for endpoint, root in roots.items():
+        host, _, port = str(endpoint).rpartition(':')
+        try:
+            canonical = isaac_endpoint({'host': host, 'port': int(port)})
+        except ValueError:
+            canonical = None
+        if canonical is None or canonical != endpoint:
+            raise ValueError(f'{field}.trajectory_asset_roots keys must be simulator host:port endpoints')
+        if not isinstance(root, str) or not (PurePosixPath(root).is_absolute() or PureWindowsPath(root).is_absolute()):
+            raise ValueError(f'{field}.trajectory_asset_roots[{endpoint}] must be an absolute directory')
     for key, low, high, default in (('max_concurrent_captures', 1, 32, 4),
                                    ('image_size', 64, 2**32 - 1, 1024), ('samples_per_pixel', 1, 2**32 - 1, 256)):
         value = isaac.get(key, default)

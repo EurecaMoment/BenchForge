@@ -36,6 +36,8 @@ SceneProgram 可以直接使用本会话上传的原生资产：对象设为 `ki
 
 提交响应丢失时复用原 `request_id` 和完全相同的请求。参数改变必须使用新身份。`request_id` 放在工具参数顶层，不放进 `request`。停止观察不等于取消远端工作；`cancel` 是否成功以服务确认的状态为准。
 
+S3 使用移动相机轨迹时，先在原会话用 `register_trajectory` 登记已有导入作业和逐帧作业。拿到 `episode.id` 后再标注、生成候选，将该值写入 `provenance.native_episode_id`。具体参数见[轨迹登记示例](references/tool-api.md#登记已有相机轨迹)。
+
 ## 选对操作族
 
 能力名、提交操作名、产品功能 ID 是三种不同标识。`extension.asset.import` 对应提交中的 `asset.import`；`invoke.feature_id` 必须从目录获取，不把能力名直接填过去。

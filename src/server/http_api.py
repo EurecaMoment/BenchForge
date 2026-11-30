@@ -335,6 +335,8 @@ def main():
                     self.reply(evidence(store,value['task_id'],value.get('revision'),value.get('file'),value.get('workspace_id')))
                 elif self.path=='/capture/retained-view':
                     self.binary(retained_views.capture(value), 'application/zip')
+                elif self.path=='/production/register-trajectory':
+                    self.reply(_scene_requests.register_trajectory_request(store, config, value))
                 elif self.path=='/production/acceptance':
                     from capabilities.scene_library.acceptance import accepted_scenes
                     self.reply(accepted_scenes(store, value.get('scene_sources')))

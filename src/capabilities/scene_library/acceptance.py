@@ -5,6 +5,7 @@ import re
 from capabilities.scene_library.source_policy import scene_design_parser
 from capabilities.scene_library.episodes import native_episodes
 from capabilities.scene_library.retained_frames import certified_frames
+from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
 from service_access.access_scope import current_access
 from service_access.task_access import task_access
 
@@ -70,7 +71,7 @@ def accepted_scenes(store, sources):
         if type(revision) is not int or revision < 0:
             raise ValueError('Production scenes require an explicit nonnegative revision')
         run_id = task_id.split('.')[0]
-        if 'retained_frames' in source and current_access() is not None:
+        if ('retained_frames' in source or 'native_episode_ids' in source) and current_access() is not None:
             task_access(store.repo.engine, task_id)
         if run_id not in snapshots:
             snapshots[run_id] = store.snapshot(run_id)
@@ -78,12 +79,28 @@ def accepted_scenes(store, sources):
         if task is None or task['unit']['revision'] != revision:
             raise ValueError('Scene revision is missing or superseded: ' + task_id)
         scene = verified_scene(store.root, task)
+        episode_ids = source.get('native_episode_ids', [])
+        if not isinstance(episode_ids, list) or not all(isinstance(x, str) and x for x in episode_ids):
+            raise ValueError('Native episode references must be a list of IDs')
+        original_ids = {episode['id'] for episode in scene['native_episodes']}
+        registered_ids = [x for x in dict.fromkeys(episode_ids)
+                          if x not in original_ids and re.fullmatch(r'trajectory-[0-9a-f]{32}', x)]
+        registered = registered_native_episodes(scene, registered_ids) if registered_ids else []
+        scene['native_episodes'].extend(registered)
         if 'retained_frames' in source:
             refs = source['retained_frames']
             if not isinstance(refs, list) or any(
                     not isinstance(ref, dict) or set(ref) != {'batch_id', 'job_id', 'view_id'}
                     or not all(isinstance(value, str) and value for value in ref.values()) for ref in refs):
                 raise ValueError('Retained frames require explicit batch_id, job_id and view_id')
-            scene['retained_frames'] = certified_frames(scene, refs)
+            # An episode frame uses the episode ID as its batch. Resolve the full
+            # (batch, job, view) tuple so identical view names cannot cross jobs.
+            episode_frames = {(episode['id'], frame['job_id'], frame['view_id']):
+                              {**frame, 'batch_id': episode['id']}
+                              for episode in registered for frame in episode['frames']}
+            standalone = [ref for ref in refs if ref['batch_id'] not in registered_ids]
+            scene['retained_frames'] = certified_frames(scene, standalone) if standalone else []
+            scene['retained_frames'].extend(episode_frames[key] for ref in refs
+                                            if (key := (ref['batch_id'], ref['job_id'], ref['view_id'])) in episode_frames)
         receipts.append(scene)
     return {'schema': 'benchforge.accepted-scenes/v1', 'state': 'completed', 'scenes': receipts}

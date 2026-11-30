@@ -45,19 +45,27 @@ class SceneReceipts:
             if not task_id or type(revision) is not int:
                 raise ValueError('Evidence provenance must include the captured task_id and revision')
             key = (task_id, revision)
-            frames = requested.setdefault(key, [])
+            frames, episodes = requested.setdefault(key, ([], []))
+            episode = source.get('native_episode_id')
+            if isinstance(episode, str) and episode and episode not in episodes:
+                episodes.append(episode)
             for ref in retained_references(source):
                 if ref and all(isinstance(v, str) and v for v in ref.values()) and ref not in frames:
                     frames.append(ref)
         pending = {}
-        for key, frames in requested.items():
+        for key, (frames, episodes) in requested.items():
             previous = self.receipts.get(key)
             known = previous.get('_requested_frames', []) if previous else []
-            if previous is None or any(ref not in known for ref in frames):
+            known_episodes = previous.get('_requested_episodes', []) if previous else []
+            if (previous is None or any(ref not in known for ref in frames)
+                    or any(episode not in known_episodes for episode in episodes)):
                 combined = known + [ref for ref in frames if ref not in known]
+                combined_episodes = known_episodes + [episode for episode in episodes if episode not in known_episodes]
                 pending[key] = {'task_id': key[0], 'revision': key[1]}
                 if combined:
                     pending[key]['retained_frames'] = combined
+                if combined_episodes:
+                    pending[key]['native_episode_ids'] = combined_episodes
         if pending:
             result = self.call('/production/acceptance', {'scene_sources': list(pending.values())}, self.config_path)
             returned = set()
@@ -69,6 +77,8 @@ class SceneReceipts:
                     raise ValueError('Production service returned an unrequested scene')
                 if 'retained_frames' in pending[key]:
                     row = {**row, '_requested_frames': pending[key]['retained_frames']}
+                if 'native_episode_ids' in pending[key]:
+                    row = {**row, '_requested_episodes': pending[key]['native_episode_ids']}
                 self.receipts[key] = row
                 returned.add(key)
             if pending.keys() != returned:

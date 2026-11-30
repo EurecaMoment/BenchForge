@@ -79,9 +79,13 @@ def scene_acceptance(arguments, directory, environment, client):
 def validate_collection(arguments, directory, environment, client, *, legacy=False):
     """Validate actual collected sources; this operation does not acquire missing data."""
     source = arguments.get('evidence')
+    require_episode = (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False)
     if not source or not Path(source).is_file():
+        instruction = (' For stepped Isaac capture, register the completed import, step, observe and capture jobs '
+                       'with benchforge_isaac_sim action=register_trajectory before authoring annotations. '
+                       'Use its episode.id and certified frame references in evidence provenance.') if require_episode else ''
         return {'state': 'needs_evidence', 'stage': 'S3', 'next':
-                'S3 collects the planned trajectories, sensor observations and states in accepted S2 scenes, including derived annotations and alignment. Reused captures must satisfy the same contract. Save source-bound evidence JSONL and resume this run with bindings.evidence; scene previews alone do not complete collection.'}
+                'S3 collects the planned trajectories, sensor observations and states in accepted S2 scenes, including derived annotations and alignment. Reused captures must satisfy the same contract. Save source-bound evidence JSONL and resume this run with bindings.evidence; scene previews alone do not complete collection.' + instruction}
     source = Path(source).resolve()
     records = rows(source)
     receipts = SceneReceipts(environment['inputs'].get('service_config'), client)
@@ -108,6 +112,14 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         if record.get('template_id') not in counts:
             raise ValueError('S3 annotations must belong to the saved template allocation')
         template = templates[record['template_id']]
+        interactive = template['protocol']['interaction_required']
+        require_locomotion = (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False)
+        try:
+            episode = validate_native_episode(record, receipt, required=require_episode or interactive or require_locomotion,
+                                              interaction=interactive, robot_locomotion=require_locomotion)
+        except ValueError as error:
+            issues.append({'record': index, 'issue': str(error)})
+            continue
         try:
             files, media_dependencies = observation_sources(record, source.parent, receipt)
         except (MissingObservation, FileNotFoundError) as error:
@@ -130,15 +142,6 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
             issues.append({'record': index, 'issue': 'Declared annotation source or selector is missing: ' + str(error)})
             continue
         dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
-        require_episode = (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False)
-        interactive = template['protocol']['interaction_required']
-        require_locomotion = (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False)
-        try:
-            episode = validate_native_episode(record, receipt, required=require_episode or interactive or require_locomotion,
-                                              interaction=interactive, robot_locomotion=require_locomotion)
-        except ValueError as error:
-            issues.append({'record': index, 'issue': str(error)})
-            continue
         if episode:
             episode_id = (receipt['task_id'], receipt['revision'], episode['id'])
             if require_locomotion and episode_id in episodes:

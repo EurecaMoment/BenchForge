@@ -106,7 +106,8 @@ class GuideTests(unittest.TestCase):
         self.assertNotIn('details', result['live']['operations'][0])
         self.assertEqual(result['live']['feature_domains'][0]['feature_count'], 2)
         self.assertEqual(set(result['actions']), {'guide', 'capabilities', 'catalog', 'assets', 'upload',
-                                                'submit', 'invoke', 'status', 'wait', 'cancel', 'download'})
+                                                'submit', 'invoke', 'status', 'wait', 'cancel', 'download',
+                                                'register_trajectory'})
 
     def test_recording_workflow_reports_missing_routes_even_on_an_operation_detail_page(self):
         from capabilities.isaac_sim.guide import usage
@@ -121,6 +122,13 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(recording['operation_availability']['world.observe'], 'ABSENT')
         self.assertIn('cameras=[camera_prim]', recording['sample'])
         self.assertIn('closed', recording['static'])
+        self.assertIn('provenance.native_episode_id', recording['register'])
+        registration = result['workspace_operations']['benchforge.register_trajectory']
+        self.assertEqual(registration['action'], 'invoke')
+        self.assertEqual(set(registration['request']), {'task_id', 'revision', 'import_job_id', 'samples'})
+        self.assertEqual(len(registration['request']['samples']), 3)
+        self.assertEqual(set(registration['request']['samples'][0]),
+                         {'camera_edit', 'physics_step', 'state_observation', 'sensor_capture'})
 
     # 验证标准与扩展操作族各自保留在线 schema 和支持状态。
     def test_standard_and_extended_families_preserve_separate_live_schemas_and_support(self):

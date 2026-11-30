@@ -1,5 +1,6 @@
 """Bind interactive answers to recorded service episodes, not a boolean claim."""
 import math
+from service_access.production_receipts import retained_references
 
 
 # 将证据绑定到已验收的原生执行录像，按需检查真实交互和机器人运动采样。
@@ -9,7 +10,12 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         return
     episode = next((row for row in receipt.get('native_episodes', []) if row['id'] == identifier), None)
     if not episode or not episode['succeeded'] or episode['samples'] < 3:
-        raise ValueError('Native episode requires provenance.native_episode_id bound to a service-accepted recording with intermediate states; endpoint resets and interpolated paths are not execution evidence')
+        raise ValueError('Native episode requires provenance.native_episode_id bound to a service-accepted recording with intermediate states. For a stepped Isaac session, register the completed jobs with benchforge_isaac_sim action=register_trajectory and use the returned episode.id.')
+    if 'frames' in episode and record.get('media'):
+        frames = {(frame['job_id'], frame['view_id']) for frame in episode['frames']}
+        refs = retained_references(record['provenance'])
+        if not any(ref and ref['batch_id'] == identifier and (ref['job_id'], ref['view_id']) in frames for ref in refs):
+            raise ValueError('The public observations must include a certified frame from the registered trajectory; supplemental views alone cannot represent its samples')
     if interaction and episode['action'] == 'record_trajectory':
         raise ValueError('Camera recording alone does not establish an executed object or robot interaction')
     if robot_locomotion:

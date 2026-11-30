@@ -17,8 +17,33 @@
 | `wait` | `job_id`；可选 `timeout_seconds` | 观察时间大于 0、至多 60 秒，默认 30 秒；超时仍返回同一作业，不重新提交 |
 | `cancel` | `job_id` | 服务确认是否取消；已运行的 GPU 作业可能拒绝取消 |
 | `download` | `job_id` | 仅接受成功作业，下载清单文件至当前工作区；返回 `files`、`artifacts` 和回执 |
+| `register_trajectory` | `request={task_id,revision,import_job_id,samples}` | 登记原会话已采集的移动相机轨迹，返回 `episode.id` 供 S3 引用 |
 
 `operation` 只用于 `guide` 过滤，不用于代替 `submit.request.extension.operation`。未指定 `request_id` 时，DSH 以会话与工具调用身份产生稳定提交身份；需显式恢复一次不确定提交时保留原身份和请求，不创建另一份相同工作。
+
+## 登记已有相机轨迹
+
+在原会话中，按仿真时刻先后列出 3 至 64 组已成功的原生作业。下面以三个时刻为例。将占位符替换成实际作业 ID，`task_id` 和 `revision` 取自源场景验收回执，`import_job_id` 取自将该场景导入录制会话的 `asset.import` 作业。
+
+```json
+{
+  "action": "register_trajectory",
+  "request": {
+    "task_id": "<已验收的场景任务 ID>",
+    "revision": 0,
+    "import_job_id": "<导入作业 ID>",
+    "samples": [
+      {"camera_edit":"<edit-1>","physics_step":"<step-1>","state_observation":"<observe-1>","sensor_capture":"<capture-1>"},
+      {"camera_edit":"<edit-2>","physics_step":"<step-2>","state_observation":"<observe-2>","sensor_capture":"<capture-2>"},
+      {"camera_edit":"<edit-3>","physics_step":"<step-3>","state_observation":"<observe-3>","sensor_capture":"<capture-3>"}
+    ]
+  }
+}
+```
+
+已有会话的工具菜单若只提供旧动作，可用 `action="invoke"`、`feature_id="benchforge.register_trajectory"` 并传入同一份 `request`。登记会复用已有作业，无需重渲染。取得返回的 `episode.id` 后再标注、生成 S3 候选，并将它写入相应记录的 `provenance.native_episode_id`。登记失败时，先根据返回的具体原因核对作业或源修订。
+
+公开样本中使用轨迹帧时，`media` 指向对应的原生 RGB 图像。`provenance.retained_frames` 按 `media` 的顺序逐项填写，其中每个轨迹帧的 `batch_id` 取 `episode.id`，`job_id`、`view_id` 取 `episode.frames` 中该帧的返回值。
 
 ## 能力与产品入口
 

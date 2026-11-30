@@ -38,6 +38,9 @@ BenchForge 的 DSH 预设通过 `benchforge_isaac_sim` 使用 `isaacsim_rpc.v1.S
 | `wait` | `GetJob` + `WatchJob` | `job_id`、`timeout_seconds` | 每次观察最长 60 秒。超时保留远端任务，不重新提交，也不等于失败或取消 |
 | `cancel` | `GetJob` + `CancelJob` | `job_id` | 取消由服务确认；已执行的 GPU 作业可能无法取消，不能把断开观察当成停止 |
 | `download` | `GetJob` + `DownloadArtifact` | 已成功的 `job_id` | 仅下载该作业清单中的产物到当前工作区；返回实际文件路径和展示引用 |
+| `register_trajectory` | BenchForge 轨迹登记 | 已验收的 `task_id`、`revision`、`import_job_id` 和逐时刻的 `samples` | 核验本会话已完成的作业，返回 S3 可引用的 `episode.id` |
+
+生产后端的 `POST /production/register-trajectory` 接收工具的 `request` 对象，沿用 Host 签发的原会话票据。工具与 HTTP 接口均返回 `{"action":"register_trajectory","episode":{...}}`。使用回执中的 `episode.id` 填写 `provenance.native_episode_id`。[完整调用示例](../src/dsh/skills/isaac-sim/references/tool-api.md#登记已有相机轨迹)
 
 并发任务分别通过 `SubmitJob` 提交，客户端保存各自的作业 ID。断线后可用 `GetJob` 或 `WatchJob` 续查同一作业。
 

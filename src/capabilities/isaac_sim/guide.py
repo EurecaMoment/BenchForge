@@ -26,6 +26,16 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 'request': {'task_id': '<source task ID>', 'revision': 0,
                             'cameras': [{'id': 'front', 'position': [2, 0, 1.5], 'target': [0, 0, 0.5]}]},
             },
+            'benchforge.register_trajectory': {
+                'description': 'Register a recorded camera trajectory from completed native jobs in this conversation. '
+                               'Supply 3 to 64 samples in native tick order. Each sample references the jobs that '
+                               'edited the camera, advanced physics, observed the world and captured that tick.',
+                'action': 'invoke', 'feature_id': 'benchforge.register_trajectory',
+                'request': {'task_id': '<accepted task ID>', 'revision': 0, 'import_job_id': '<asset.import job ID>',
+                            'samples': [{'camera_edit': f'<scene.edit job {n}>', 'physics_step': f'<physics.step job {n}>',
+                                         'state_observation': f'<world.observe job {n}>', 'sensor_capture': f'<scene.capture job {n}>'}
+                                        for n in range(1, 4)]},
+            },
         },
         'capability_source': 'Live GetCapabilities and GetApiCatalog responses; no repository inspection',
         'retained_scene_recording': {
@@ -44,6 +54,11 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                       'calibration by session, tick and frame ID. Keep the job IDs and downloaded artifacts.',
             'static': 'capture_views uses camera_views on a settled, closed source. All views share its retained '
                       'tick. Count distinct native ticks for temporal coverage. Submit evidence for S3 validation.',
+            'register': 'After recording and before annotating or building S3 candidates, call register_trajectory '
+                        'with the existing import and per-tick job IDs. If registration rejects a reference, '
+                        'resolve its diagnostic first. Set provenance.native_episode_id to the returned episode.id. '
+                        'For each public trajectory image, use the original RGB and put its batch_id (episode.id), '
+                        'job_id and view_id from episode.frames in the corresponding provenance.retained_frames slot.',
         },
         'rules': [
             'Use public capability and catalog responses to select operations. Do not inspect Git, '
@@ -92,6 +107,8 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             'wait': 'WatchJob/GetJob: observe job_id for timeout_seconds in (0, 60], without resubmission.',
             'cancel': 'CancelJob: a running GPU job can refuse cancellation; inspect the returned state.',
             'download': 'DownloadArtifact: only SUCCEEDED job-manifest artifacts are copied into this workspace.',
+            'register_trajectory': 'Register completed moving-camera job references, preserving the accepted task '
+                                   'and revision. Use the request example in workspace_operations.',
         },
         'example_note': 'Placeholders must be replaced with returned identities and the selected live schema. '
                         'Empty argument objects below are structural templates, not ready-to-submit requests.',

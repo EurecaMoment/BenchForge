@@ -19,6 +19,10 @@ def isaac_sim(args, directory, config):
         return create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
 
     # Catalog-only/base installations do not need the optional gRPC dependencies.
+    if (args.get('action') == 'register_trajectory' or
+            (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.register_trajectory')):
+        from server.scene_requests import register_trajectory_request
+        return register_trajectory_request(capture_store(), config, args.get('request'))
     if (args.get('action') == 'capture_views' or
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.capture_views')):
         from uuid import NAMESPACE_URL, uuid5

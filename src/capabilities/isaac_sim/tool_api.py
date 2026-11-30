@@ -95,6 +95,9 @@ def execute(args, directory, config, *, capture_store=None):
             else:
                 asset = client.upload(source, asset_id=args.get('asset_id', ''), relative_path=args.get('relative_path'))
             resources.remember('asset', asset['asset_id'], origin='upload')
+            if resources.access is not None:
+                from capabilities.scene_library.trajectory_lineage import remember_upload
+                remember_upload(resources, asset)
             return {'action': action, 'asset': asset,
                     **({'warnings': warnings} if warnings else {})}
         if action in ('submit', 'invoke'):

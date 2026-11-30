@@ -10,6 +10,17 @@ from capabilities.scene_authoring.validation.policy import policy_for
 from capabilities.scene_authoring.validation.policy import resolve_execution_mode
 
 
+def register_trajectory_request(store, config, value):
+    """Register completed native jobs under the originating conversation's scene revision."""
+    from service_access.access_scope import current_access
+    if current_access() is None:
+        raise PermissionError("Trajectory registration requires the original conversation scope")
+    if not isinstance(value, dict):
+        raise ValueError("Trajectory registration requires a request object")
+    from capabilities.scene_library.registered_trajectory import register_native_trajectory
+    return {"action": "register_trajectory", "episode": register_native_trajectory(store, config, value)}
+
+
 # 校验单个场景意图的必填字段、允许字段、数量约定及程序引用。
 def scene_intent(intent):
     required = {"name", "description", "split"}

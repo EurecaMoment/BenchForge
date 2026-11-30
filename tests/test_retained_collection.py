@@ -126,6 +126,29 @@ class RetainedCollectionTests(unittest.TestCase):
                 self.assertIn(str(self.delivered), result['source_versions'])
                 self.assertIn(str(self.archive), result['source_versions'])
 
+    def test_stepped_episode_binds_its_own_public_frames_and_reuses_one_lookup(self):
+        episode_id = 'trajectory-' + 'a' * 32
+        self.environment['_assessment'] = {'annotations': {'require_native_episode': True}}
+        row = deepcopy(self.record)
+        row['provenance']['native_episode_id'] = episode_id
+        with access_context(self.owner), patch('capabilities.scene_library.acceptance.task_access'):
+            original, = accepted_scenes(self.store, [{**self.scene_ref, 'retained_frames': [self.claim]}])['scenes']
+        frame = {**original['retained_frames'][0], 'job_id': 'step-capture', 'batch_id': episode_id}
+        episode = {'id': episode_id, 'action': 'record_trajectory', 'succeeded': True, 'samples': 5,
+                   'frames': [frame]}
+        with patch('capabilities.scene_library.acceptance.registered_native_episodes', return_value=[episode]):
+            rejected = self.collect([row])
+            self.assertIn('supplemental views alone', rejected['issues'][0]['issue'])
+            row['provenance'] = {**self.scene_ref, 'kind': 'simulation', 'path': str(self.source),
+                                 'native_episode_id': episode_id, 'retained_frames': [
+                                     {'batch_id': episode_id, 'job_id': 'step-capture', 'view_id': 'view_2'}]}
+            self.calls.clear()
+            result = self.collect([row])
+            self.assertEqual(result['state'], 'completed', result.get('issues'))
+            self.assertEqual(result['collection']['native_samples'], 5)
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(self.calls[0]['scene_sources'][0]['native_episode_ids'], [episode_id])
+
     def test_original_probe_counts_only_the_certified_observation(self):
         row = deepcopy(self.record)
         for field in ('admission_selector', 'answer_selector', 'question_spec'):

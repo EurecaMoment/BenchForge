@@ -48,7 +48,9 @@ BenchForge 预设按已配置模型的窗口和回答预算生成压缩策略。
 场景工具的 `reportMaxChars=6000` 为原生结果裁剪预留空间，支持 `json_pointer`、`offset`、`limit` 和 `detail=true`；
 原始证据始终完整保留，概览和分页都明确标记未读部分，不能作为验收通过的依据。
 
-### Isaac Sim 场景预览
+### Isaac Sim 轨迹与场景预览
+
+登记历史轨迹时，若原上传作业未保存文件摘要，可在私有配置的 `providers.IsaacSim4A100.trajectory_asset_roots` 中将原 gRPC 端点映射到仿真器资产目录，例如 `{"127.0.0.1:50051":"/mnt/isaac/assets"}`。填写 BenchForge 登记进程可读取、由部署维护者管理的实际绝对路径。新上传的资产使用原生上传回执中的文件身份，此配置默认为空。
 
 在启用预览的部署上，可在私有配置的 `providers.IsaacSim4A100` 中设置 `interactive_preview`。物理稳定后，BenchForge 通过同一个 gRPC 服务提交 `scene.preview`，将服务返回的版本化 PNG 展示在工作台。正式采集的分辨率、采样和标注由采集配置控制。
 
