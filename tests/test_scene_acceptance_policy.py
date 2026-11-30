@@ -116,6 +116,20 @@ class AcceptancePolicyTests(unittest.TestCase):
         fitness['ground_truth'] = {**self.observation, 'passed': False, 'issue': 'Object ID does not match native state'}
         self.assertEqual(self.accept()['issues'], ['Object ID does not match native state'])
 
+    def test_free_text_summary_cannot_add_a_user_requirement_to_an_approved_brief(self):
+        self.brief['hard_requirements'] = ['Use a newly captured indoor room']
+        self.review['brief_alignment']['requirement_checks'] = [
+            {**self.observation, 'index': 0, 'passed': True}]
+        self.review['task_fitness'] = {
+            'user_requirements': {**self.observation, 'passed': False, 'issue': 'No local warm light on cushion'},
+            'answerability': {**self.observation, 'passed': True},
+            'ground_truth': {**self.observation, 'passed': True}}
+        receipt = self.accept()
+        self.assertTrue(receipt['passed'], receipt['issues'])
+        self.assertIn('No local warm light on cushion', receipt['optional_suggestions'])
+        self.review['brief_alignment']['requirement_checks'] = []
+        self.assertFalse(self.accept()['passed'])
+
     def test_dynamic_broad_phase_overlap_does_not_override_clearance_evidence(self):
         self.program['objects'][1]['dynamic'] = True
         self.brief['relations'] = [{'type': 'clearance', 'source': 'cabinet', 'target': 'decor'}]

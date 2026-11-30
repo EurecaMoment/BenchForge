@@ -67,7 +67,7 @@ def native_capture(report, evidence, capture):
         return False
     return True
 
-SCENE_ACCEPTANCE_POLICY_VERSION = 4
+SCENE_ACCEPTANCE_POLICY_VERSION = 5
 
 VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
                  'functional_layout', 'access_and_clearance'}
@@ -90,10 +90,13 @@ def visual_issue(row, fallback):
     return issue.strip() if isinstance(issue, str) and issue.strip() else fallback
 
 
-def task_fitness_issues(fitness, frames):
+def task_fitness_issues(fitness, frames, *, has_brief):
     """Every task-level verdict needs evidence from this capture, including positive verdicts."""
     issues = []
-    for criterion in ('user_requirements', 'answerability', 'ground_truth'):
+    # A frozen brief already has an evidence-backed verdict for each S2 hard
+    # requirement. A free-text summary cannot introduce a new protected one.
+    criteria = ('answerability', 'ground_truth') if has_brief else ('user_requirements', 'answerability', 'ground_truth')
+    for criterion in criteria:
         row = fitness.get(criterion) if isinstance(fitness, dict) else None
         if not captured_observation(row, frames) or type(row.get('passed')) is not bool:
             issues.append('Missing captured-view assessment: ' + criterion)
@@ -332,7 +335,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
     expected_status='matches_declared_geometry' if style=='simplified_geometry' else 'visually_plausible'
     if not visual_pending:
         if task_review:
-            issues.extend(task_fitness_issues(review['task_fitness'], frames))
+            issues.extend(task_fitness_issues(review['task_fitness'], frames, has_brief=bool(brief)))
         else:
             # Older reviewers report the same visual judgment in several summaries.
             alignment = review.get('brief_alignment', {})
@@ -379,6 +382,9 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         alignment = review.get('brief_alignment') or {}
         suggestions.extend(review.get('issues') or [])
         suggestions.extend(alignment.get('unresolved') or [])
+        unindexed = review['task_fitness'].get('user_requirements') if brief else None
+        if isinstance(unindexed, dict) and unindexed.get('passed') is False:
+            suggestions.append(visual_issue(unindexed, unindexed.get('observation')))
     return {'schema':'benchforge.scene-acceptance/v1','policy_version':SCENE_ACCEPTANCE_POLICY_VERSION,
             'enforced':True,'passed':not issues,'issues':issues,
             'optional_suggestions':list(dict.fromkeys(s for s in suggestions if isinstance(s, str) and s.strip())),

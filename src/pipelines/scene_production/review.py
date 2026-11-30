@@ -189,11 +189,16 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         prompt+='\n全部机位共同覆盖场景，不要求每张照片同时看见所有物体。单一视角遮挡不能证明物体缺失、穿插或悬空；须检查其它对应机位和原生姿态证据。全部机位仍无法验证的关键项目应失败并列为未解；清晰可见且影响任务的缺陷必须保留，不能由程序名称替代外观。'
         prompt+='\n'+REFERENCE_GUIDANCE
         if strict_policy:
+            if physical_precheck.get('scene_brief'):
+                prompt += ('\n受保护的用户场景要求以 scene_requirements 为准，只在 requirement_checks 按原 index 逐项判定；'
+                           '每条必须引用实际观测。摘要、物体角色、提交说明和修订目标描述实现，不增加用户硬要求。'
+                           '另返回 task_fitness 对象，只含 answerability、ground_truth 两项。')
+            else:
+                prompt += '\n另返回 task_fitness 对象，含 user_requirements、answerability、ground_truth 三项。'
             prompt += (
-                '\n另返回 task_fitness 对象，含 user_requirements、answerability、ground_truth 三项。'
                 '每项为 {passed:boolean,view:"view_N.png",observation:"当前实拍的具体事实及其影响"}。'
                 '按 evaluation_task 的真实题型、公开输入、明确的用户要求及本阶段硬要求判断。'
-                'user_requirements 核对明确要求，answerability 核对所需对象及关系能否在计划允许的观测中辨认，'
+                'answerability 核对所需对象及关系能否在计划允许的观测中辨认，'
                 'ground_truth 同时核对原生身份、标定、几何或动作依据。仅检查本阶段应具备的条件。'
                 '对明确要求的照明、颜色等必须给正面证据；提交者自行选择的摆位、照明方式及每次修订的预期外观，'
                 '除非违反明确要求或具体妨碍作答、真值、必要的功能与物理可信度，只列 optional_suggestions。'
