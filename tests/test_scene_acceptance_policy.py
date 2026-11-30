@@ -53,10 +53,24 @@ class AcceptancePolicyTests(unittest.TestCase):
                                            'requirement_checks': [], 'relation_checks': []}}
         (self.capture / 'view_0.png').write_bytes(b'native-view-fixture')
 
-    def accept(self):
+    def accept(self, **kwargs):
         with patch('capabilities.scene_authoring.validation.acceptance._policy_for_mode', return_value={'enabled': True}), \
                 patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=self.admission):
-            return capture_acceptance(self.root, self.program, self.report, self.evidence, self.review, self.capture)
+            return capture_acceptance(self.root, self.program, self.report, self.evidence, self.review, self.capture, **kwargs)
+
+    def test_source_conflict_blocks_even_when_all_visual_checks_pass(self):
+        self.review['scene_source_receipt'] = {'status': 'verified'}
+        receipt = {'status': 'conflict', 'reason': 'new capture outside frozen selection'}
+        verdict = self.accept(source_receipt=receipt)
+        self.assertFalse(verdict['passed'])
+        self.assertEqual(verdict['scene_source_receipt'], receipt)
+        self.assertIn('new capture outside frozen selection', verdict['issues'][0])
+
+    def test_verified_source_cannot_override_missing_visual_evidence(self):
+        self.review['life_review']['checks'][0]['evidence'] = []
+        verdict = self.accept(source_receipt={'status': 'verified'})
+        self.assertFalse(verdict['passed'])
+        self.assertTrue(any('captured-view observation' in issue for issue in verdict['issues']))
 
     def test_unified_capture_requires_bound_native_job_and_published_rgb(self):
         protocol = 'isaacsim_rpc.v1.SimulationService'
@@ -266,7 +280,9 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertEqual((unit['phase'], unit['revision'], unit['capture_token']), ('review', 0, 'token'))
         self.assertEqual(unit['scene_review_policy_version'], SCENE_ACCEPTANCE_POLICY_VERSION)
 
+        source = {'status': 'verified', 'task_id': self.task['id'], 'revision': 0}
         with patch('pipelines.scene_production.review._strict_policy', return_value={'enabled': True}), \
+                patch('pipelines.scene_production.review.capture_source_evidence', return_value=source), \
                 patch('capabilities.scene_authoring.validation.acceptance._policy_for_mode', return_value={'enabled': True}), \
                 patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=self.admission), \
                 patch('pipelines.scene_production.review.completion', return_value=self.review) as model, \
@@ -274,11 +290,14 @@ class AcceptancePolicyTests(unittest.TestCase):
             review_scene(store, self.task, Event(), capture_only=True)
 
         self.assertEqual(model.call_args.args[1].name, f'policy_{SCENE_ACCEPTANCE_POLICY_VERSION}')
+        self.assertIn(json.dumps(source), model.call_args.args[0])
         self.assertEqual(model.call_args.args[2], [self.capture / 'view_0.png'])
         archive = self.directory / 'previous_scene_review' / f'before_policy_{SCENE_ACCEPTANCE_POLICY_VERSION}'
         self.assertEqual(json.loads((archive / 'scene_acceptance.json').read_text()), self.old_receipt)
         self.assertFalse(json.loads((archive / 'scene_review.json').read_text())['passed'])
-        self.assertTrue(json.loads((self.directory / 'scene_acceptance.json').read_text())['passed'])
+        current = json.loads((self.directory / 'scene_acceptance.json').read_text())
+        self.assertTrue(current['passed'])
+        self.assertEqual(current['scene_source_receipt'], source)
         self.assertEqual(store.update.call_args.kwargs['state'], 'SUCCEEDED')
         self.assertEqual((self.capture / 'view_0.png').read_bytes(), b'native-view-fixture')
 

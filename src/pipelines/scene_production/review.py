@@ -24,6 +24,7 @@ from capabilities.scene_authoring.contracts.scene_design import scene_review_tas
 from pipelines.scene_production.lifecycle import review_retry_evidence
 from pipelines.scene_production.planning import _strict_policy
 from pipelines.scene_production.repair_progress import capture_ref, comparison_prompt, load_baseline, repair_decision
+from pipelines.scene_production.source_provenance import capture_source_evidence
 
 def _review_frames(frames):
     """Keep the final cameras and at most three time samples per camera in the review prompt."""
@@ -68,6 +69,9 @@ def review_scene(store,task,stop,*,capture_only=False,model_config=None):
     evidence=json.loads((capture/'evidence.json').read_text()) if (capture/'evidence.json').is_file() else {}
     strict_policy = _strict_policy(store.root, execution_mode)
     physical_precheck=capture_acceptance(store.root,program,report,evidence,{},capture,execution_mode) if strict_policy else {}
+    source_receipt = (capture_source_evidence(store, task, directory, program, report, evidence,
+                                              physical_precheck.get('scene_brief'))
+                      if strict_policy else None)
     physical_issues=physical_precheck.get('physical_issues',[])
     repair_base=load_baseline(store,task,physical_precheck) if not review_only else None
     spatial_context=None
@@ -96,6 +100,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                 context={k:brief[k] for k in ('name','summary','object_roles','physical_assumptions')}
                 context['scene_requirements']=scene_requirements(brief)
                 context['evaluation_task']=scene_review_task(brief)
+                if source_receipt and source_receipt['status'] != 'not_applicable':
+                    context['scene_source_receipt'] = source_receipt
                 if brief.get('spatial_reference'):context['spatial_reference']=brief['spatial_reference']
                 spatial_context=review_spatial_context(brief,evidence,physical_precheck.get('native_relation_checks',[]))
                 write_json(directory/'scene_spatial_context.json',spatial_context)
@@ -113,7 +119,11 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                            '摘要有遗漏或自身矛盾时提出具体修订，保留用户硬要求；不能通过改写摘要为已有缺陷开脱。'
                            '修订建议只是待执行设计，未重新采集验收不得把它当成修复证据。')
                 prompt += ('\nbrief_alignment 另须完整返回 requirement_checks 与 relation_checks 数组：'
-                           '按 scene_requirements 和 visual_relations 的原始 index 逐项检查，每条 {index:整数,passed:boolean,view:"view_0.png",observation:"具体可见依据"}。仅当某条视觉关系是计划自拟的非关键细节且与原始任务、功能、通行、观测和真值无关时，可标记 advisory:true 并说明该关系和当前实际可见事实。明确的 clearance 或任何 S2 硬要求均须有正面证据，不能列为可选。'
+                           '按 scene_requirements 和 visual_relations 的原始 index 逐项检查，每条 {index:整数,passed:boolean,view:"view_0.png",observation:"具体依据"}。'
+                           '新建许可、是否复用和采集修订身份依据服务核验的 scene_source_receipt。status=verified 时，在 observation 引用其中的选择版本、任务与修订，view 只标识该次采集的机位。'
+                           '照片无法证明授权，不得要求用照片或提交者自述证明来源。验收通过后才登记通过的修订，由 S2 流水线核对登记结果。'
+                           '同一条中另有可见、物理或测量要求的，仍须分别核对实拍、原生数据。'
+                           '仅当某条视觉关系是计划自拟的非关键细节且与原始任务、功能、通行、观测和真值无关时，可标记 advisory:true 并说明该关系和当前实际可见事实。明确的 clearance 或任何 S2 硬要求均须有正面证据，不能列为可选。'
                            '当前只验收S2场景。摘要或任务中提到的S3轨迹数量、逐帧关节读数、标注及S4题目、S5打包，留给对应阶段验证；不得因为尚未采集而判场景失败。机器人资产身份、布局和可执行条件仍必须在S2检查。'
                            '不得遗漏、重复或笼统声称全部通过。当前实际证据无法确认的关键要求应失败并留在 unresolved，可选建议单独记录。')
                 prompt += ('\n支撑和固定安装原生核查列出逐跳证据。仅对 visual_relations 中仍待核查的静态支撑或安装，'
@@ -191,7 +201,7 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         if strict_policy:
             if physical_precheck.get('scene_brief'):
                 prompt += ('\n受保护的用户场景要求以 scene_requirements 为准，只在 requirement_checks 按原 index 逐项判定；'
-                           '每条必须引用实际观测。摘要、物体角色、提交说明和修订目标描述实现，不增加用户硬要求。'
+                           '按要求的性质引用本次实拍、原生观测或服务核验的来源回执。摘要、物体角色、提交说明和修订目标描述实现，不增加用户硬要求。'
                            '另返回 task_fitness 对象，只含 answerability、ground_truth 两项。')
             else:
                 prompt += '\n另返回 task_fitness 对象，含 user_requirements、answerability、ground_truth 三项。'
@@ -265,7 +275,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         review.setdefault('repair_suggestions',[]).append('Repair action force, duration, surface clearance or dynamic support using the captured action trace')
     review['interaction_requested']=bool(requested_actions)
     review['interaction_passed']=interaction_passed
-    acceptance=capture_acceptance(store.root,program,report,evidence,review,capture,execution_mode)
+    acceptance=capture_acceptance(store.root,program,report,evidence,review,capture,execution_mode,
+                                  source_receipt=source_receipt)
     if review_only:
         verify_capture_versions(directory, old_acceptance['evidence_versions'])
         if not acceptance.get('enforced'):
@@ -301,8 +312,11 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             # Strict production never exports exploration/failed scenes. DSH can
             # read these receipts and submit a revised, fully checked program.
             record_progress(directory,'scene_acceptance_failed',issues=review.get('issues',[]))
+            next_action = ('inspect_frozen_selection_and_capture_lineage'
+                           if source_receipt and source_receipt['status'] in {'conflict', 'unverified'}
+                           else 'repair_complete_program_and_resubmit')
             store.update(task['id'],state='FAILED_FINAL',failure={'scene_review':review,'artifacts_preserved':str(directory),
-                'next_action':'repair_complete_program_and_resubmit','data_exported':False},result={'directory':str(directory)})
+                'next_action':next_action,'data_exported':False},result={'directory':str(directory)})
             return
         # The operator owns revisions of a submitted SceneProgram. Keep its
         # capture/review and export eligible observations without a second planner.

@@ -55,5 +55,15 @@ def inspect_capture_submission(root, source_path, *, execution_mode=None, settin
 
 # 要求程序提交通过采集预检后返回规范化提交对象。
 def read_capture_submission(root, source_path, *, execution_mode=None, settings=None, capture_options=None):
-    return read_program_submission(root, source_path, execution_mode=execution_mode,
-                                   inspector=partial(inspect_capture_program, settings=settings, capture_options=capture_options))
+    submission = read_program_submission(root, source_path, execution_mode=execution_mode, include_preflight=True,
+                                         inspector=partial(inspect_capture_program, settings=settings, capture_options=capture_options))
+    report = submission.pop('preflight')
+    if report.get('scene_brief'):
+        from pipelines.scene_production.source_provenance import freeze_submission_selection
+        selection = freeze_submission_selection(report['scene_brief'], submission['program'])
+        if selection is not None:
+            if selection['status'] != 'verified':
+                raise ValueError('Scene source admission failed: ' + selection['reason']
+                                 + '. Reconcile the scene plan with the saved workbench selection before submitting.')
+            submission['workbench_selection'] = selection
+    return submission

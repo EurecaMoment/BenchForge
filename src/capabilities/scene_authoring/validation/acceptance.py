@@ -67,7 +67,7 @@ def native_capture(report, evidence, capture):
         return False
     return True
 
-SCENE_ACCEPTANCE_POLICY_VERSION = 5
+SCENE_ACCEPTANCE_POLICY_VERSION = 6
 
 VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
                  'functional_layout', 'access_and_clearance'}
@@ -123,7 +123,7 @@ def admit_program(root, program, *, allow_generated=False, execution_mode=None):
 
 
 # 综合真实采集、物理、几何和逐视图审查，生成生产场景验收结论。
-def capture_acceptance(root, program, report, evidence, review, capture, execution_mode=None):
+def capture_acceptance(root, program, report, evidence, review, capture, execution_mode=None, *, source_receipt=None):
     """Require actual native capture, physics, geometry and per-view life review."""
     policy = _policy_for_mode(root, execution_mode)
     if execution_mode == 'exploration' or not policy:
@@ -265,6 +265,9 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         })
     visual_indices = visual_relation_indices(brief, native_relation_checks) if brief else set()
     physical_issues=list(issues)
+    source_issue = source_receipt and source_receipt['status'] not in {'verified', 'not_applicable'}
+    if source_issue:
+        issues.append('Scene source verification failed: ' + source_receipt['reason'])
     frames = {row.get('frame_id') + '.png' for row in evidence.get('frames', []) if isinstance(row.get('frame_id'), str)}
     frames = {name for name in frames if (Path(capture)/name).is_file()}
     for result in evidence.get('interaction',{}).get('action_results',[]):
@@ -387,6 +390,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             suggestions.append(visual_issue(unindexed, unindexed.get('observation')))
     return {'schema':'benchforge.scene-acceptance/v1','policy_version':SCENE_ACCEPTANCE_POLICY_VERSION,
             'enforced':True,'passed':not issues,'issues':issues,
+            **({'scene_source_receipt': source_receipt} if source_receipt and source_receipt['status'] != 'not_applicable' else {}),
             'optional_suggestions':list(dict.fromkeys(s for s in suggestions if isinstance(s, str) and s.strip())),
             'physical_issues':physical_issues,'physical_advisories':physical_advisories,'visual_status':'not_assessed' if visual_pending else 'assessed',
             'native_relation_checks':native_relation_checks,
@@ -395,7 +399,9 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             'scene_style':style,'geometry_exception':admission.get('geometry_exception'),'scene_brief':brief,
             'physical_scope':'native settling and collider receipts; conservative contact, support and clearance leads are evaluated using capture evidence',
             'life_scope':'per-view model visual judgment, not measured truth or human certification',
-            'on_failure':'retain all failed evidence; gather independent physical and visual issues, batch-preflight a complete repair candidate, then recapture within budget; never export or mark complete'}
+            'on_failure': ('inspect the frozen selection and capture lineage before any scene resubmission; keep the captured images'
+                           if source_issue else
+                           'retain all failed evidence; gather independent physical and visual issues, batch-preflight a complete repair candidate, then recapture within budget; never export or mark complete')}
 
 
 # 校验复评绑定的原有证据版本，在发布复评结果前再次核对。
