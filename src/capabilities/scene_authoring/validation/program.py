@@ -603,19 +603,32 @@ def _validate_object_fields(obj, index, checks):
         require(isinstance(physics, dict), 'invalid physics properties')
         require(set(physics) <= {'static_friction', 'dynamic_friction', 'restitution',
                                 'mass_source', 'collider', 'gravity_enabled', 'linear_damping',
-                                'angular_damping', 'center_of_mass', 'diagonal_inertia'}, 'invalid physics properties')
-        if 'gravity_enabled' in physics:
-            require(type(physics['gravity_enabled']) is bool, 'gravity_enabled must be boolean')
+                                'angular_damping', 'center_of_mass', 'diagonal_inertia', 'principal_axes',
+                                'density_kg_m3', 'starts_asleep', 'kinematic_enabled', 'collision_enabled',
+                                'linear_velocity_m_s', 'angular_velocity_deg_s'}, 'invalid physics properties')
+        for key in ('gravity_enabled', 'starts_asleep', 'kinematic_enabled', 'collision_enabled'):
+            if key in physics:
+                require(type(physics[key]) is bool, key + ' must be boolean')
         for key in ('linear_damping', 'angular_damping'):
             if key in physics:
                 numbers([physics[key]], 1, 0, math.inf, key)
-        if 'center_of_mass' in physics:
-            numbers(physics['center_of_mass'], 3, -math.inf, math.inf, 'center_of_mass')
+        for key in ('center_of_mass', 'linear_velocity_m_s', 'angular_velocity_deg_s'):
+            if key in physics:
+                numbers(physics[key], 3, -math.inf, math.inf, key)
+        if 'density_kg_m3' in physics:
+            numbers([physics['density_kg_m3']], 1, 0, math.inf, 'density_kg_m3')
+            require(physics['density_kg_m3'] > 0, 'density_kg_m3 must be positive')
+        if 'principal_axes' in physics:
+            numbers(physics['principal_axes'], 4, -1, 1, 'principal_axes')
+            require(math.isclose(math.hypot(*physics['principal_axes']), 1, abs_tol=1e-3),
+                    'principal_axes must be a unit quaternion [w,x,y,z]')
         if 'diagonal_inertia' in physics:
             numbers(physics['diagonal_inertia'], 3, 0, math.inf, 'diagonal_inertia')
             require(min(physics['diagonal_inertia']) > 0, 'principal moments of inertia must be positive')
         if not obj.get('dynamic'):
-            require(not set(physics).intersection({'linear_damping','angular_damping','center_of_mass','diagonal_inertia'})
+            require(not set(physics).intersection({'linear_damping','angular_damping','center_of_mass','diagonal_inertia',
+                    'principal_axes','density_kg_m3','starts_asleep','kinematic_enabled',
+                    'linear_velocity_m_s','angular_velocity_deg_s'})
                     and not physics.get('gravity_enabled'), 'rigid-body parameters need a dynamic object')
         for key, maximum in (('static_friction', 3), ('dynamic_friction', 3), ('restitution', 1)):
             if key in physics:
@@ -641,9 +654,10 @@ def _validate_object_fields(obj, index, checks):
                           context + ': dynamic must be boolean')
     if dynamic_valid:
         mass = obj.get('mass_kg')
+        auto_mass = isinstance(physics, dict) and 'density_kg_m3' in physics and mass == 0
         check('mass_kg', require, type(mass) in (float, int) and math.isfinite(mass) and
-              (.001 if obj['dynamic'] else 0) <= mass <= 1000000,
-              context + ': invalid mass_kg; dynamic bodies require mass >= 0.001, '
+              (.001 if obj['dynamic'] and not auto_mass else 0) <= mass <= 1000000,
+              context + ': invalid mass_kg; dynamic bodies require mass >= 0.001 or zero with density_kg_m3, '
               'static bodies allow unused mass=0')
     check('support', require, isinstance(obj.get('support'), str),
           context + ': support must be ground or an object ID')

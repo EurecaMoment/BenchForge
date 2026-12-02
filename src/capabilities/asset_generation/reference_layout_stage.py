@@ -241,6 +241,8 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     def reconstruct(batch):
         def build(row, source, mask):
             directory = work / 'assets' / row['object_id']
+            if row['asset_source'].get('reference_extent_mask'):
+                directory /= 'completed_view'
             if row['asset_source'].get('border_completion'):
                 directory /= 'outpaint'
             return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
@@ -300,8 +302,8 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     geometry_inputs = []
     for row in proposals:
         value = {'object_id': row['object_id'], 'label': row['label'], 'mask': row['mask']}
-        if row.get('asset_source', {}).get('diffusion_completed'):
-            with Image.open(row['asset_source']['mask']) as mask:
+        if row.get('asset_source', {}).get('reference_extent_mask'):
+            with Image.open(row['asset_source']['reference_extent_mask']) as mask:
                 value['extent_mask'] = np.asarray(mask.convert('L'))
         bounds = row.get('asset_geometry', {}).get('bounds')
         if row.get('asset_id') and bounds:

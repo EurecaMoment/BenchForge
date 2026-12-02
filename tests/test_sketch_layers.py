@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 from pxr import Sdf, Usd
 from capabilities.asset_generation.layout_draft import draft_program
-from capabilities.asset_generation.layout_layers import _complete_at_border, instance_sources
+from capabilities.asset_generation.layout_layers import _complete_at_border, _reveal, instance_sources
 from capabilities.isaac_sim.authoring import compile_scene
+from capabilities.scene_authoring.validation.program import validate_program
 from service_access.configuration import sketch_review_model
 from service_access.request_context import RunContext
 from server.scene_requests import _bind_new_design
@@ -43,6 +44,32 @@ class SketchLayerTests(unittest.TestCase):
             rows.append({'object_id': name, 'label': name, 'representation': 'trellis',
                          'mask_path': str(path), 'occluded_by': blockers})
         return image, rows
+
+    def test_revealed_instance_uses_coherent_pixels_and_preserves_measured_extent(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            image, (front, back) = self.rows(folder, {'a':[], 'b':['a']})
+            back.update(reference_box=[0., 0., .2, .5], segmentation_prompt='box')
+            def execute(tool, spec, work, stop):
+                if tool == 'diffusion':
+                    Image.new('RGB', (48,32), 'blue').save(spec['output'])
+                    return {}
+                self.assertEqual(Path(spec['image']).name, 'flux.png')
+                output = Path(spec['output_dir'])
+                output.mkdir()
+                mask = Image.new('L', (48,32))
+                ImageDraw.Draw(mask).rectangle((1,3,10,12), fill=255)
+                mask.save(output/'box.png')
+                return {'segments':[{'instance_id':'b','mask':'box.png'}]}
+            result = _reveal(Mock(execute=execute), image, [front], [back], folder/'layer', Event(), 42)
+            rgb, silhouette = result['b']
+            with Image.open(rgb) as source, Image.open(silhouette) as mask:
+                self.assertEqual(source.getpixel((2,6)), (0,0,255))
+                self.assertEqual(mask.getpixel((10,6)), 255)
+            with Image.open(back['reference_extent_mask']) as extent, Image.open(image) as original:
+                self.assertEqual(extent.getpixel((2,6)), 255)
+                self.assertEqual(extent.getpixel((10,6)), 0)
+                self.assertEqual(original.getpixel((2,6)), (255,255,255))
 
     def test_mutual_occlusion_and_five_layer_budget(self):
         def reveal(tools, image, removed, targets, directory, stop, seed):
@@ -117,7 +144,10 @@ class SketchLayerTests(unittest.TestCase):
         obj = program['objects'][0]
         obj.update(dynamic=True, mass_kg=2.5, physics={'gravity_enabled':False,'linear_damping':.2,
                    'angular_damping':.3,'static_friction':.6,'dynamic_friction':.4,'restitution':.1,
-                   'center_of_mass':[0,0,.03],'diagonal_inertia':[.1,.1,.1]})
+                   'center_of_mass':[0,0,.03],'diagonal_inertia':[.1,.1,.1],
+                   'principal_axes':[1,0,0,0],'starts_asleep':False,'kinematic_enabled':False,
+                   'linear_velocity_m_s':[0,0,1],'angular_velocity_deg_s':[0,45,0]})
+        validate_program(program)
         with TemporaryDirectory() as directory:
             result = compile_scene(program,Path(directory),{})
         layer = Sdf.Layer.CreateAnonymous('physics.usda')
@@ -129,7 +159,33 @@ class SketchLayerTests(unittest.TestCase):
         body = stage.GetPrimAtPath('/World/Objects/'+obj['id'])
         self.assertEqual(body.GetAttribute('physics:mass').Get(), 2.5)
         self.assertTrue(body.GetAttribute('physxRigidBody:disableGravity').Get())
+        self.assertFalse(body.GetAttribute('physics:kinematicEnabled').Get())
+        self.assertFalse(body.GetAttribute('physics:startsAsleep').Get())
+        self.assertEqual(tuple(body.GetAttribute('physics:velocity').Get()), (0,0,1))
+        self.assertEqual(tuple(body.GetAttribute('physics:angularVelocity').Get()), (0,45,0))
+        self.assertEqual(body.GetAttribute('physics:principalAxes').Get().GetReal(), 1)
         self.assertAlmostEqual(body.GetAttribute('physxRigidBody:angularDamping').Get(), .3)
         self.assertIn('PhysxRigidBodyAPI', body.GetMetadata('apiSchemas').GetAddedOrExplicitItems())
         material = stage.GetPrimAtPath('/World/Physics/'+obj['id'])
         self.assertAlmostEqual(material.GetAttribute('physics:staticFriction').Get(), .6)
+
+    def test_density_mass_and_collision_switch_reach_usd(self):
+        program = sample()
+        obj = program['objects'][0]
+        obj.update(dynamic=True, mass_kg=0, physics={'density_kg_m3':780})
+        validate_program(program)
+        other = {**sample()['objects'][0], 'id':'decor', 'physics':{'collision_enabled':False}}
+        program['objects'].append(other)
+        with TemporaryDirectory() as directory:
+            result = compile_scene(program,Path(directory),{})
+        layer = Sdf.Layer.CreateAnonymous('density.usda')
+        self.assertTrue(layer.ImportFromString(result['usd']))
+        stage = Usd.Stage.Open(layer)
+        body = stage.GetPrimAtPath('/World/Objects/'+obj['id'])
+        self.assertFalse(body.GetAttribute('physics:mass').HasAuthoredValue())
+        self.assertEqual(body.GetAttribute('physics:density').Get(), 780)
+        visual = stage.GetPrimAtPath('/World/Objects/'+other['id']+'/Part0')
+        self.assertFalse(visual.GetAttribute('physics:collisionEnabled').Get())
+        del obj['physics']['density_kg_m3']
+        with self.assertRaisesRegex(ValueError, 'mass_kg'):
+            validate_program(program)

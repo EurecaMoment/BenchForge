@@ -58,13 +58,21 @@ def physics_lines(obj):
     settings = obj.get('physics', {})
     result = []
     if obj.get('dynamic'):
-        result += ['bool physics:rigidBodyEnabled = true', f'float physics:mass = {usd(obj["mass_kg"])}']
+        result.append('bool physics:rigidBodyEnabled = true')
+        if obj['mass_kg'] > 0:
+            result.append('float physics:mass = ' + usd(obj['mass_kg']))
         if 'gravity_enabled' in settings:
             result.append('bool physxRigidBody:disableGravity = ' + ('false' if settings['gravity_enabled'] else 'true'))
         for key, attr in (('linear_damping','float physxRigidBody:linearDamping'),
                           ('angular_damping','float physxRigidBody:angularDamping'),
                           ('center_of_mass','point3f physics:centerOfMass'),
-                          ('diagonal_inertia','float3 physics:diagonalInertia')):
+                          ('diagonal_inertia','float3 physics:diagonalInertia'),
+                          ('principal_axes','quatf physics:principalAxes'),
+                          ('density_kg_m3','float physics:density'),
+                          ('kinematic_enabled','bool physics:kinematicEnabled'),
+                          ('starts_asleep','bool physics:startsAsleep'),
+                          ('linear_velocity_m_s','vector3f physics:velocity'),
+                          ('angular_velocity_deg_s','vector3f physics:angularVelocity')):
             if key in settings:
                 result.append(attr + ' = ' + usd(settings[key]))
     return result
@@ -193,6 +201,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
         if kind == 'generated':
             raise ValueError('Generate and register the mesh before Isaac Sim capture')
         physics = obj.get('physics', {})
+        collision_attr = 'bool physics:collisionEnabled = ' + usd(physics.get('collision_enabled', True))
         collider = physics.get('collider')
         settings_material = material(program, obj)
         parts = obj.get('parts') if kind == 'composite' else None
@@ -250,7 +259,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
                     if collision:
                         apis += ['PhysicsCollisionAPI', 'PhysicsMeshCollisionAPI']
                         part_attrs += [
-                            'bool physics:collisionEnabled = true',
+                            collision_attr,
                             'rel material:binding:physics = </World/Physics/' + identity + '>',
                             'uniform token physics:approximation = ' + usd(collider or ('convexDecomposition' if obj['dynamic'] else 'none')),
                         ]
@@ -271,7 +280,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
                     if shape == 'cylinder':
                         attrs += ['double height = 1', 'uniform token axis = "Z"']
                 attrs.append('color3f[] primvars:displayColor = [' + usd(mat['base_color']) + ']')
-            attrs += ['bool physics:collisionEnabled = true',
+            attrs += [collision_attr,
                 'rel material:binding = </World/Materials/' + mat_name + '>',
                 'rel material:binding:physics = </World/Physics/' + identity + '>',
                 'double3 xformOp:translate = ' + usd(part.get('offset', [0, 0, 0])),

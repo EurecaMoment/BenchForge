@@ -89,7 +89,7 @@ def _write_once(image, path):
 
 
 def _reveal(tools, original, removed, targets, directory, stop, seed):
-    """FLUX edits one fixed view. Only pixels originally covered by the removed masks can change."""
+    """Segment in the coherent FLUX view and keep layout evidence anchored to the original."""
     directory.mkdir(parents=True, exist_ok=True)
     with Image.open(original) as source:
         source = source.convert('RGB')
@@ -106,20 +106,22 @@ def _reveal(tools, original, removed, targets, directory, stop, seed):
     prompt = ('Remove the foreground objects ' + ', '.join(row['label'] for row in removed) +
               '. Complete the hidden portions of ' + labels + ' in place. Preserve the original camera, '
               'scale, silhouettes of visible portions and lighting. Do not add or relocate objects.')
-    image = directory / 'revealed.png'
-    if not image.is_file():
-        generated = directory / 'flux.png'
+    generated = directory / 'flux.png'
+    if not generated.is_file():
         tools.execute('diffusion', {**generation_defaults('diffusion'), 'width': source.width,
                       'height': source.height, 'seed': seed, 'prompt': prompt, 'image': str(original),
                       'output': str(generated)}, directory / 'flux', stop)
-        with Image.open(generated) as edited:
-            if edited.size != source.size:
-                raise ValueError('FLUX edit changed the reference canvas size')
-            _write_once(Image.composite(edited.convert('RGB'), source, region), image)
-    spec = {'image': str(image), 'output_dir': str(directory / 'segmentation'),
+    with Image.open(generated) as edited:
+        if edited.size != source.size:
+            raise ValueError('FLUX edit changed the reference canvas size')
+    # Pasting just the edited region back leaves a color seam shaped like the
+    # removed foreground object. SAM3 can turn that seam into a hole in a solid asset.
+    completed = directory / 'completed_instances'
+    completed.mkdir(exist_ok=True)
+    spec = {'image': str(generated), 'output_dir': str(completed / 'segmentation'),
             'confidence': generation_defaults('sam3').get('threshold', .2),
             'instances': image_instances([{**row, 'box': row['reference_box']} for row in targets], source.size)}
-    segments = tools.execute('sam3', spec, directory / 'sam3', stop).get('segments', [])
+    segments = tools.execute('sam3', spec, completed / 'sam3', stop).get('segments', [])
     by_id = {segment.get('instance_id'): segment for segment in segments}
     recovered = {}
     for target in targets:
@@ -132,8 +134,11 @@ def _reveal(tools, original, removed, targets, directory, stop, seed):
         overlap = ImageChops.multiply(candidate, original_mask).histogram()[255]
         if overlap < original_mask.histogram()[255] * .5 or not added.getbbox():
             continue
-        completed = ImageChops.lighter(original_mask, added)
-        recovered[identity] = (image, _write_once(completed, directory / (identity + '.png')))
+        # Only newly revealed pixels inside the original occlusion can affect extent.
+        # The asset uses the full, self-consistent edited image and its own SAM3 mask.
+        extent = ImageChops.lighter(original_mask, added)
+        target['reference_extent_mask'] = str(_write_once(extent, completed / (identity + '.png')))
+        recovered[identity] = (generated, Path(spec['output_dir']) / by_id[identity]['mask'])
     return recovered
 
 
@@ -240,13 +245,20 @@ def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
             if key in recovered:
                 sources[key] = (*recovered[key], level)
                 source, mask = recovered[key]
+                asset_dir = work / 'assets' / key
+                border_dir = work / 'layers' / str(level) / ('outpaint_' + key)
+                extent = row.pop('reference_extent_mask', None)
+                if extent:
+                    asset_dir /= 'completed_view'
+                    border_dir = asset_dir / 'border'
                 # Extrapolated pixels are only used for appearance; camera geometry stays on the original image.
                 completed = (None if level == MAX_LAYERS else _complete_at_border(
-                    tools, source, mask, row, work / 'layers' / str(level) / ('outpaint_' + key), stop, seed))
-                crop_dir = work / 'assets' / key / ('crop_outpaint' if completed else 'crop')
+                    tools, source, mask, row, border_dir, stop, seed))
+                crop_dir = asset_dir / ('crop_outpaint' if completed else 'crop')
                 crop = crop_instance(*(completed or (source, mask)), crop_dir)
                 row['asset_source'] = {'layer': level, 'image': str(recovered[key][0]),
                                        'mask': str(recovered[key][1]), 'crop': str(crop[0]),
+                                       **({'reference_extent_mask': extent} if extent else {}),
                                        'diffusion_completed': recovered[key][0] != image,
                                        'border_completion': str(completed[0]) if completed else None}
                 batch.append((row, *crop))
