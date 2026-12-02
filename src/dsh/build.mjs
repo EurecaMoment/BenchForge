@@ -74,6 +74,7 @@ const client = await build({
   format: 'iife',
   globalName: 'benchforgeClient',
   target: ['es2022'],
+  loader: {'.png': 'dataurl'},
   write: false,
   legalComments: 'none',
   banner: {js: [

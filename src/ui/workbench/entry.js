@@ -1,4 +1,5 @@
 import {dictionaries} from './i18n.js';
+import {registerBenchForgeBranding} from './benchforge-branding.js';
 import {styles, workbenchPolish} from './styles.js';
 import {createPrimitives} from './primitives.js';
 import {createWorkbenchState} from './state.js';
@@ -71,6 +72,7 @@ function createClient(React, defineStore, ui) {
     await ctx.remote.$mount(workbenchRemote);
     ctx.effect(() => ctx.locale.register(NS, dictionaries));
     const t = ctx.locale.bind(NS);
+    registerBenchForgeBranding(ctx, React, t);
     ctx.inject(['remote.benchforgeWorkbench', 'remote.agentTeams', 'resources'], /** 在原生远程、团队与资源服务可用后注册工作台资源、按会话隔离的存储及界面插槽。 */ (workbenchCtx) => {
       const requestWorkbench = createWorkbenchRequest(workbenchCtx.remote);
       workbenchCtx.effect(() => workbenchCtx.resources.register(createProductsResource(workbenchCtx.remote)),
