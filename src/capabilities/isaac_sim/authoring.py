@@ -295,6 +295,8 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
             uniform token[] xformOpOrder = ["xformOp:transform"]
             float focalLength = {usd(camera.get('focal_length_mm', 24))}
             float horizontalAperture = {usd(camera.get('horizontal_aperture_mm', 36))}
+            float verticalAperture = {usd(camera.get('horizontal_aperture_mm', 36))}
+            float2 clippingRange = (0.01, 1000000)
         }}''')
     lights = []
     for index, light in enumerate(program.get('lights') or [{'kind': 'environment', 'intensity': 1}]):
