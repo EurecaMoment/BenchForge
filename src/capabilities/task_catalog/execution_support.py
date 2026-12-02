@@ -5,8 +5,24 @@ BUILTINS = {
 } | {"C43-T01", "C43-T03"}
 
 
+NATIVE_CENTER_COUNT = "native-center-count/v1"
+
+
 # 报告模板是否有内置程序生成器及证据绑定能力，并明确验证范围。
 def supports(template_id):
+    if template_id == "C11-T01":
+        return {
+            "program_generator": False,
+            "evidence_binding": True,
+            "scope": "count distinct accepted 3D centers within the stated radius, excluding the anchor",
+            "validation": "service replay from accepted native JSON selectors",
+            "native_derivation": {
+                "schema": "benchforge.native-derivation/v1",
+                "oracle": NATIVE_CENTER_COUNT,
+                "inputs": {"objects": [{"id": "accepted entity ID selector", "center": "accepted 3D center selector"}]},
+                "parameters": {"anchor": "matching native entity ID", "radius": "positive radius in metres"},
+            },
+        }
     return {
         "program_generator": template_id in BUILTINS,
         "evidence_binding": True,

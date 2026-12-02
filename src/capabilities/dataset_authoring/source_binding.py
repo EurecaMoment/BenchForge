@@ -1,11 +1,13 @@
 """Bind observations and deterministic answers to service-certified inputs."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import zipfile
 
 from capabilities.dataset_authoring.adapters import BUILTINS, oracle
+from capabilities.task_catalog.execution_support import NATIVE_CENTER_COUNT
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import retained_references
 from storage.artifacts import read, select
@@ -122,6 +124,22 @@ def _retained_input(node, refs, receipt, dependencies, cache):
     return cache[key][tuple(map(int, parts[2:]))].tolist()
 
 
+def _radius_count(native_inputs, parameters):
+    radius = parameters['radius']
+    if type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0:
+        raise ValueError('Native radius count requires a positive finite radius in metres')
+    centers = {}
+    for item in native_inputs['objects']:
+        identifier, center = item['id'], item['center']
+        if (not isinstance(identifier, str) or not identifier or identifier in centers
+                or not isinstance(center, list) or len(center) != 3
+                or not all(type(value) in (int, float) and math.isfinite(value) for value in center)):
+            raise ValueError('Native radius count requires distinct entity IDs and finite 3D centers')
+        centers[identifier] = center
+    anchor = centers.pop(parameters['anchor'])
+    return {'value': sum(math.dist(anchor, center) <= radius for center in centers.values())}
+
+
 # 验证答案直接来自已验收文件，或可由受支持裁判从全部已验收输入精确重算。
 def validate_source_binding(template, record, base, receipt, answer):
     """Return every source that must remain unchanged after S3 validation.
@@ -141,9 +159,9 @@ def validate_source_binding(template, record, base, receipt, answer):
             and derivation.get('oracle') == 'native-mesh-axis/v1'):
         from capabilities.dataset_authoring.native_axis import validate_mesh_axis
         return {source, *validate_mesh_axis(template, record, receipt, derivation.get('entity_id'), answer)}
-    if (derivation.get('schema') != 'benchforge.native-derivation/v1'
-            or derivation.get('oracle') != 'builtin-template/v1'
-            or template['id'] not in BUILTINS):
+    native_count = template['id'] == 'C11-T01' and derivation.get('oracle') == NATIVE_CENTER_COUNT
+    builtin = template['id'] in BUILTINS and derivation.get('oracle') == 'builtin-template/v1'
+    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count):
         raise ValueError('Answer source is not covered by the service acceptance and has no supported native derivation')
     dependencies = {source}
     refs = retained_references(provenance)
@@ -167,7 +185,9 @@ def validate_source_binding(template, record, base, receipt, answer):
         raise ValueError('Every derived oracle input must reference an accepted native JSON field')
 
     try:
-        replayed = oracle(template['id'], resolve(derivation.get('inputs')))
+        native_inputs = resolve(derivation.get('inputs'))
+        replayed = (_radius_count(native_inputs, record['parameters']) if native_count
+                    else oracle(template['id'], native_inputs))
     except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise ValueError('Accepted native fields do not satisfy this template oracle') from error
     if replayed != answer:

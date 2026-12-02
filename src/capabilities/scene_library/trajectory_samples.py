@@ -89,9 +89,16 @@ def deliver_frame(client, job, frame, root, identity):
                           'sha256': item['sha256'], 'version': [stat.st_size, stat.st_mtime_ns]}
     rgb = delivered.pop('rgb')
     name = by_id[rgb['artifact_id']]['name']
-    view = frame.get('view_id', Path(name).stem)
-    if not re.fullmatch(r'view_[0-9]+', view) or name != view + '.png':
-        raise ValueError('Captured RGB has no unambiguous native view ID')
+    view = frame.get('view_id')
+    if view is None and name == 'render.png':
+        # sample_evidence already matched the only frame to the requested camera.
+        # The native RGB artifact and job ID identify this frame across samples.
+        view = 'view_0'
+    else:
+        if view is None:
+            view = Path(name).stem
+        if not isinstance(view, str) or not re.fullmatch(r'view_[0-9]+', view) or name != view + '.png':
+            raise ValueError('Captured RGB has no unambiguous native view ID')
     # The rendered optical readout supplies the target direction and FOV for
     # the same artifact/array/calibration validator as retained view delivery.
     matrix, fov = frame['camera_world'], frame.get('fov_degrees')
