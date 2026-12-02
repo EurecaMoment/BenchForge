@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-/** 读取已配置的模型提供方列表；配置未指定或文件不存在时返回空映射。 */
-export async function configuredProviders(configPath) {
+/** 读取模型提供方和附加配置；配置未指定或文件不存在时返回空映射。 */
+export async function configuredRegistry(configPath) {
   if (!configPath) return {};
-  try { return JSON.parse(await fs.readFile(path.resolve(configPath), 'utf8')).providers || {}; }
+  try { return JSON.parse(await fs.readFile(path.resolve(configPath), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
 }
 

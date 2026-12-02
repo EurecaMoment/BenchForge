@@ -49,7 +49,7 @@ PRESETS = {
         'description': 'Scene and data production with an expandable workbench in the same conversation.',
     },
 }
-MODEL_TOOLS = ['model_infer']
+MODEL_TOOLS = ['model_infer', 'model_eval']
 DEFAULT_SERVICE_CONFIG = Path('config/generated/benchforge-client.local.json')
 # 集中设置预设声明编号和展示元数据，使身份与工具组合保持一致。
 def set_identity(row, preset_id):
@@ -169,7 +169,12 @@ def model_tools(config_path, *, portable=False):
         return []
     settings = json.loads(path.read_text(encoding='utf-8'))
     annotation = provider_config.selected_model(settings, 'annotation')
-    return MODEL_TOOLS if annotation.get('url') and annotation.get('model') else []
+    candidates = [annotation, *provider_config.dsh_model_profiles(settings).values()]
+    tools = ['model_infer'] if any(model.get('url') and model.get('model') for model in candidates) else []
+    if any(model.get('evaluation', True) and model.get('url') and model.get('model')
+           and 'python' not in model and 'path' not in model for model in settings.get('models', {}).values()):
+        tools.append('model_eval')
+    return tools
 
 
 # 只从具有插件列表的预设配置中提取稳定预设编号。

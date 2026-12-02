@@ -367,8 +367,8 @@ def model_eval(args,directory,config):
     # Construct allowlisted request rows even if caller accidentally passes audit items.
     configs=config.get('models',{})
     names=args.get('models') or [name for name, spec in configs.items()
-                                 if spec.get('url') and spec.get('model') and 'python' not in spec
-                                 and 'path' not in spec]
+                                 if spec.get('evaluation', True) and spec.get('url') and spec.get('model')
+                                 and 'python' not in spec and 'path' not in spec]
     if not names:raise ValueError('Configure named models or explicitly request baselines')
     items_path=_input_path(args['public_items'])
     results=[]
@@ -376,7 +376,17 @@ def model_eval(args,directory,config):
         if name not in configs:raise ValueError(f'Model not configured: {name}')
         cfg=configs[name];predictions=[];failures=[]
         if not cfg.get('url') or not cfg.get('model'):
-            raise ValueError(f'Model {name} must declare an HTTP chat URL and model ID for evaluation')
+            raise ValueError(f'Model {name} must declare an HTTP API URL and model ID for evaluation')
+        api=cfg.get('api','openai-completions')
+        if api not in ('openai-completions','openai-responses'):
+            raise ValueError(f'Model {name} has an unsupported evaluation API: {api}')
+        responses=api=='openai-responses'
+        if responses:
+            from service_access.model_inference import responses_payload
+        suffix='/responses' if responses else '/chat/completions'
+        url=cfg['url'].rstrip('/')
+        if not url.endswith(suffix):
+            url+=suffix if url.endswith('/v1') else '/v1'+suffix
         for index,row in enumerate(public):
             content=[{'type':'text','text':json.dumps(public_row(row,[]),ensure_ascii=False)+'\nReturn only the option key for a choice question (e.g. A), a number for a numeric question, or the requested JSON array/object. Do not include reasoning.'}]
             media=row.get('media',[])
@@ -385,13 +395,16 @@ def model_eval(args,directory,config):
                 path=_input_path(value,base=items_path.parent)
                 mime=mimetypes.guess_type(path.name)[0] or 'image/png'
                 content.append({'type':'image_url','image_url':{'url':'data:'+mime+';base64,'+base64.b64encode(_input_bytes(path)).decode()}})
-            body={'model':cfg['model'],'messages':[{'role':'user','content':content}],
-                  'temperature':cfg.get('temperature',0),'max_tokens':cfg.get('max_tokens',4096),'stream':False,**cfg.get('parameters',{})}
+            messages=[{'role':'user','content':content}]
+            if responses:
+                body=responses_payload({'messages':messages,'max_output_tokens':cfg.get('max_tokens',4096),
+                                        **cfg.get('parameters',{})},cfg)
+            else:
+                body={'model':cfg['model'],'messages':messages,'temperature':cfg.get('temperature',0),
+                      'max_tokens':cfg.get('max_tokens',4096),'stream':False,**cfg.get('parameters',{})}
             headers={'Content-Type':'application/json'}
             token=cfg.get('token') or os.environ.get(cfg.get('token_env',''))
             if token:headers['Authorization']='Bearer '+token
-            url=cfg['url'].rstrip('/')
-            if not url.endswith('/chat/completions'):url+=('/chat/completions' if url.endswith('/v1') else '/v1/chat/completions')
             last=None
             for attempt in range(cfg.get('retries',1)+1):
                 try:
@@ -399,7 +412,11 @@ def model_eval(args,directory,config):
                     opener=urllib.request.build_opener(urllib.request.ProxyHandler({})) if urllib.parse.urlsplit(url).hostname in ('localhost','127.0.0.1') else urllib.request.build_opener()
                     with opener.open(request,timeout=cfg.get('timeout_seconds',180)) as response:raw=json.load(response)
                     write(directory/f'model_{names.index(name)}/response_{index:06d}_attempt_{attempt}.json',{'id':identity(row),'model':name,'response':raw,'attempt':attempt,'images_sent':len(media)})
-                    answer=raw['choices'][0]['message'].get('content') or ''
+                    if responses:
+                        answer=''.join(part.get('text','') for item in raw.get('output',[])
+                                       for part in item.get('content',[]) if part.get('type')=='output_text')
+                    else:
+                        answer=raw['choices'][0]['message'].get('content') or ''
                     answer=answer.strip()
                     if not answer:raise ValueError('Model returned an empty answer; check reasoning/output token budget. Raw response retained.')
                     try:answer=json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',answer))

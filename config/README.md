@@ -34,6 +34,8 @@ DSH 与后端共同设置 `BENCHFORGE_TASK_RUNTIME` 为该投影的绝对路径�
 支持看图的条目在 `input` 中声明 `image`，密钥继续通过 `token_env` 引用 `dsh.env`。如需为复核指定固定模型，
 可显式配置主提供方的 `roles.scene`。独立服务调用沿用服务配置中的模型。
 交互输出与重试上限可用 `dsh_max_tokens` 和 `dsh_retries` 单独设置。
+`benchforge_model_eval` 默认调用有 HTTP 端点的模型条目，`evaluation: false` 可将仅供对话的模型排除在默认名单外。
+评测可用 `api` 选择 Chat Completions 或 Responses。输入限于公开题目和媒体，标准答案留给评分器。
 
 在 `dsh.env` 中将 `TMPDIR`、`TMP` 和 `TEMP` 指向任务工作区之外的可写目录。DSH 启动器会将这些配置传给工具进程，供受限操作创建私有暂存目录；不要在 systemd 环境中再次覆盖它们。
 

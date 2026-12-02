@@ -4,13 +4,14 @@ import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
 import {toolName, qualifyToolNames, qualifyDescriptions} from '../tools/benchmark/names.mjs';
-import {configuredProviders, modelRole, providerEnvironment} from './tool_credentials.mjs';
+import {configuredRegistry, modelRole, providerEnvironment} from './tool_credentials.mjs';
 import {presentOperationCatalog} from '../tools/benchmark/catalog.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {releaseProcess, releaseProcesses} from './process_cleanup.mjs';
 import {databaseEnvironment} from './database_environment.mjs';
 import {currentAccessScope} from '../access/context.mjs';
 import {loadServiceConfig, signAccessScope} from '../tools/scene/service_client.mjs';
+import {sceneReviewContext} from '../tools/scene/request_identity.mjs';
 import {pythonHostDirectory, pythonHostEnvironment} from './python_environment.mjs';
 
 export const inject = ['tools', 'attachments', 'subprocess'];
@@ -100,13 +101,20 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
     /** 在结果元数据中附带精简回执，宿主截断可见文本后生产投影仍能读取状态。 */
     presentationMeta:(_args,value)=>({benchforgeReceipt:compactReceipt(value)})};
   const statusOutput = {...output,schema:{type:'object',properties:{operations:{type:'array',required:true,items:{type:'object',properties:{id:{type:'string',required:true},tool:{type:'string',required:true},state:{type:'string',required:true}},additionalProperties:true}}},additionalProperties:true}};
-  const providers = await configuredProviders(config.configPath);
+  const registry = await configuredRegistry(config.configPath);
+  const providers = registry.providers || {};
   const annotation = modelRole(providers, 'annotation');
-  const annotationEnvironment = providerEnvironment(environment, snapshot, annotation?.token_env);
+  const configuredModels = registry.models || {};
+  const profiles = Object.values(configuredModels);
+  const evaluationModels = Object.keys(configuredModels).filter(name => {
+    const spec = configuredModels[name];
+    return spec.evaluation !== false && spec.url && spec.model && !('python' in spec) && !('path' in spec);
+  });
   const isaacEnvironment = providerEnvironment(environment, snapshot, providers.IsaacSim4A100?.grpc?.token_env);
   for (const [tool, description] of Object.entries(definitions)) {
     if (config.includeTools && !config.includeTools.includes(tool)) continue;
-    if (tool === 'model_infer' && !annotation?.url) continue;
+    if (tool === 'model_infer' && !annotation?.url && !profiles.some(profile => profile.dsh_provider && profile.url)) continue;
+    if (tool === 'model_eval' && !evaluationModels.length) continue;
     ctx.tools.register(defineTool({name:toolName(tool), description:qualifyToolNames(description),
       parameters:{workspace:{type:'string',required:true,description:'Task workspace bound to the current conversation by the host.'},...qualifyDescriptions(schemas[tool])},
       output:tool==='catalog'?output:tool==='status'?statusOutput:operationOutput,
@@ -115,7 +123,19 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
         if (exec.agent?.session?.header?.cwd && await fs.realpath(workspace) !== await fs.realpath(exec.agent.session.header.cwd)) {
           throw new Error('Use this conversation workspace: ' + exec.agent.session.header.cwd + '. Save task files in its tasks/ subdirectory.');
         }
-        const scoped = tool === 'model_infer' ? annotationEnvironment : tool === 'isaac_sim' ? isaacEnvironment : environment;
+        let scoped = tool === 'isaac_sim' ? isaacEnvironment : environment;
+        if (tool === 'model_infer') {
+          const route = sceneReviewContext(exec.agent);
+          const model = !route ? annotation : route.review_provider === 'benchforge-models'
+            ? modelRole(providers, 'dsh')
+            : profiles.find(profile => profile.dsh_provider === route.review_provider && profile.model === route.review_model);
+          if (route) request.context = route;
+          scoped = providerEnvironment(environment, snapshot, model?.token_env);
+        }
+        if (tool === 'model_eval') {
+          const names = request.models?.length ? request.models : evaluationModels;
+          for (const name of names) scoped = providerEnvironment(scoped, snapshot, configuredModels[name]?.token_env);
+        }
         const sessionEnvironment = {...scoped, BENCHFORGE_DSH_SESSION_ID: exec.agent?.session?.id || '', BENCHFORGE_DSH_CALL_ID: exec.callId || ''};
         const access = currentAccessScope();
         if (access) {

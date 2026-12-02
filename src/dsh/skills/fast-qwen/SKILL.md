@@ -11,15 +11,15 @@ FastQwen 可以作为 DSH 对话模型，也可以提供 BenchForge 的标注模
 
 ## 工具与能力
 
-模型工具存在时，使用 `benchforge_model_infer`。它调用部署已选择的
-`roles.annotation` 路由，不接收任意服务器地址、凭证或模型切换参数。
-工具未注册或角色未配置时报告缺口，不读取 `third_party`、配置文件或凭证。
+模型工具存在时，使用 `benchforge_model_infer`。DSH 中使用当前会话选中的主模型和推理档位，
+独立 CLI 调用沿用部署配置的 `roles.annotation`。工具不接收任意服务器地址、凭证或模型切换参数。
+工具未注册或当前模型未配置时报告缺口，不读取 `third_party`、配置文件或凭证。
 
 | 参数 | 含义 |
 | --- | --- |
 | `workspace` | 当前 DSH 会话绑定的工作区，由宿主校验。 |
 | `action` | `models` 查询配置端点的模型列表；`infer` 请求推理。 |
-| `payload` | `infer` 的 OpenAI Chat Completions 请求内容，包括 `messages`；实际 model 由部署覆盖。 |
+| `payload` | `infer` 的 OpenAI Chat Completions 请求内容，包括 `messages`。工具按当前模型的接口发送文本和图片。 |
 | `timeout_seconds` | HTTP 请求等待时间，默认 300 秒；不是输出 token 数量或上下文大小。 |
 
 ```json

@@ -49,14 +49,8 @@ class SceneReviewConfigurationError(ValueError):
     """The review route must be corrected before retrying the retained images."""
 
 
-def scene_review_model(config, context):
-    """Resolve a selected DSH route using operator-owned endpoint settings."""
-    primary = config.get("providers", {}).get(llm_provider_name(config), {})
-    if primary.get("roles", {}).get("scene"):
-        spec = selected_model(config, "scene")
-        if spec.get("api") == "openai-responses":
-            return {**spec, "provider": "scene"}
-        return None  # Preserve the service's existing explicit Chat Completions route.
+def session_model(config, context, *, require_images=False):
+    """Resolve the current DSH model using operator-owned endpoint settings."""
     if context is None or context.review_provider is None:
         return None
     provider = context.review_provider
@@ -65,7 +59,7 @@ def scene_review_model(config, context):
     model = context.review_model
     if spec.get("model") != model or not spec.get("url"):
         raise SceneReviewConfigurationError(f"Scene review route {provider}/{model} is not in the BenchForge model configuration")
-    if "input" in spec and "image" not in spec["input"]:
+    if require_images and "input" in spec and "image" not in spec["input"]:
         raise SceneReviewConfigurationError(f"Scene review model {provider}/{model} does not accept images")
     api = spec.get("api", "openai-completions")
     if api not in {"openai-completions", "openai-responses"}:
@@ -73,6 +67,17 @@ def scene_review_model(config, context):
     effort = context.review_effort or spec.get("reasoning_effort")
     effort = spec.get("reasoning_efforts", {}).get(effort, effort)
     return {**spec, "provider": provider, "api": api, "reasoning_effort": effort}
+
+
+def scene_review_model(config, context):
+    """Resolve the visual review route, including an explicit scene override."""
+    primary = config.get("providers", {}).get(llm_provider_name(config), {})
+    if primary.get("roles", {}).get("scene"):
+        spec = selected_model(config, "scene")
+        if spec.get("api") == "openai-responses":
+            return {**spec, "provider": "scene"}
+        return None  # Preserve the service's existing explicit Chat Completions route.
+    return session_model(config, context, require_images=True)
 
 
 # 去除推理端点后缀，得到兼容接口的基础地址。
