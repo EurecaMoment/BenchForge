@@ -16,6 +16,7 @@ def is_floor(row):
 
 def draft_program(rows, camera, title):
     objects = []
+    scale_notes = []
     candidates = {r['object_id']: r for r in rows if r.get('mesh_asset_id') and
                   r['position_estimate'].get('trellis_fit')}
     floors = {r['object_id'] for r in rows if is_floor(r)}
@@ -32,6 +33,18 @@ def draft_program(rows, camera, title):
             fields = {**fields, 'size': fit['normalized_mesh_size_m'],
                       'mesh_transform': {'orientation_deg_xyz': [0., 0., 0.], 'scale_mode': 'uniform_fit'},
                       'yaw_deg': yaw}
+        # A single view only measures the visible silhouette. A partial sofa can look toy-sized.
+        # Apply a broad design prior to the mesh as a whole, preserving its aspect and the DA3 evidence.
+        limits = row.get('longest_dimension_range_m')
+        if (isinstance(limits, list) and len(limits) == 2
+                and all(type(n) in (int, float) and math.isfinite(n) for n in limits)
+                and 0 < limits[0] <= limits[1] <= 1000):
+            longest = max(estimate['trellis_fit']['normalized_mesh_size_m'])
+            target = max(limits[0], min(longest, limits[1]))
+            if target != longest:
+                fields = {**fields, 'size': [extent * target / longest for extent in fields['size']]}
+                scale_notes.append(f'{identity}: uniform size adjusted from {longest:.3g} to {target:.3g} m '
+                                   'using an approximate whole-object size prior.')
         obj = {**fields, 'id': identity, 'label': row['label'][:99], 'kind': 'mesh',
                'asset_id': row['mesh_asset_id'], 'support': 'ground',
                'base_z': 0.0 if on_floor else estimate['base_z_if_supported_by_ground_m'], 'dynamic': dynamic,
@@ -74,7 +87,8 @@ def draft_program(rows, camera, title):
         return None
     program = {'schema': 'benchforge.scene/v2', 'scene_id': 'reference_layout', 'title': title[:199],
                'assumptions': ['Initial positions, scale, support and physical parameters are design estimates. '
-                               'Add the scene structure, settle bodies and adjust the layout from native evidence.'],
+                               'Add the scene structure, settle bodies and adjust the layout from native evidence.',
+                               *([' '.join(scale_notes)] if scale_notes else [])],
                'objects': objects, 'cameras': [camera]}
     validate_program(program)
     return program

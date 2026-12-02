@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 from pxr import Sdf, Usd
+from capabilities.asset_generation.layout_draft import draft_program
 from capabilities.asset_generation.layout_layers import _complete_at_border, instance_sources
 from capabilities.isaac_sim.authoring import compile_scene
 from service_access.configuration import sketch_review_model
@@ -16,6 +17,20 @@ from test_scene_diagnostics import sample
 
 
 class SketchLayerTests(unittest.TestCase):
+    def test_partial_mesh_keeps_proportions_and_uses_whole_object_scale(self):
+        camera = {'position':[0,-2,1], 'target':[0,0,0]}
+        fit = {'normalized_mesh_size_m':[.7,.42,.35], 'scene_program_geometry_fields':{
+            'xy':[1.,2.], 'size':[.7,.42,.35], 'mesh_transform':{'orientation_deg_xyz':[0.,0.,0.]}}}
+        row = {'object_id':'sofa', 'label':'sofa', 'representation':'trellis', 'mesh_asset_id':'asset_sofa',
+               'support':'ground', 'position_estimate':{'trellis_fit':fit}}
+        for limits, expected in (([1.4,2.5],[1.4,.84,.7]), ([.6,2.5],[.7,.42,.35]),
+                                 (None,[.7,.42,.35])):
+            program = draft_program([{**row,'longest_dimension_range_m':limits}], camera, 'Lounge')
+            for actual, wanted in zip(program['objects'][0]['size'], expected):
+                self.assertAlmostEqual(actual, wanted)
+            self.assertEqual(program['objects'][0]['xy'], [1.,2.])
+        self.assertEqual(fit['normalized_mesh_size_m'], [.7,.42,.35])
+
     def rows(self, folder, edges):
         image = folder / 'sketch.png'
         Image.new('RGB', (48, 32), 'white').save(image)

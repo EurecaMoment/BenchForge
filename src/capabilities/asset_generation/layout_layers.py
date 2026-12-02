@@ -21,7 +21,8 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         'occluded objects and fixed structure. Do not add unseen objects from the brief. Return JSON '
         '{"objects":[{"object_id":"unique_ascii_id","label":"short English noun","box":[left,top,right,bottom],'
         '"occluded_by":["another_visible_id"],"support":"ground or visible support ID","dynamic":true,'
-        '"mass_kg":2.0,"static_friction":0.5,"dynamic_friction":0.4,"restitution":0.05}]}. '
+        '"mass_kg":2.0,"static_friction":0.5,"dynamic_friction":0.4,"restitution":0.05,'
+        '"longest_dimension_range_m":null}]}. '
         'Boxes cover visible evidence in normalized 0..1 image coordinates. Give each instance a separate row, '
         'including identical chairs. Use separate IDs for independent props; merge integral parts such as handles '
         'or attached upholstery into their parent unless separately needed by the task. Use plain class labels '
@@ -29,7 +30,10 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         'properties for the whole object. occluded_by lists ONLY foreground objects that hide enough of this instance '
         'to prevent a usable reconstruction. A minor overlap can be treated as complete. '
         'Set dynamic for realistically movable props, fixed for installed structure. Mass and contact parameters '
-        'are approximate physical priors. Reuse matching IDs from the optional hints. Mark requires_articulation '
+        'are approximate physical priors. For a recognizable object with a familiar real-world scale, give '
+        'a broad [minimum,maximum] in meters for the longest dimension of the WHOLE object, including '
+        'parts outside the frame. Leave it null for unknown scale, architecture or ambiguous miniatures. '
+        'Prefer any size specified by the brief. Reuse matching IDs from the optional hints. Mark requires_articulation '
         'only if the task calls for active joints. Scene brief: ' + description[:5000] +
         '\nOptional hints: ' + json.dumps(hints, ensure_ascii=False))
     response = completion(prompt, directory / 'inventory_model', [image], 8000, stop=stop,

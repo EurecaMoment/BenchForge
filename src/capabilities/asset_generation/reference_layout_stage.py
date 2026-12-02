@@ -223,7 +223,8 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
                 mask = np.asarray(source_mask.convert('L'))
             representation, reason = layout_representation(item)
             proposals.append({**{key: item[key] for key in ('occluded_by', 'support', 'dynamic', 'mass_kg',
-                              'static_friction', 'dynamic_friction', 'restitution') if key in item},
+                              'static_friction', 'dynamic_friction', 'restitution',
+                              'longest_dimension_range_m') if key in item},
                               'object_id': object_id, 'group_id': item['object_id'],
                               'label': item['label'], 'segmentation_prompt': prompt,
                               'score': detection.get('score'), 'box': detection['box'],
