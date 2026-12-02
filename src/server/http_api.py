@@ -310,7 +310,7 @@ def main():
                         settings=capture_settings))
                 elif self.path=='/asset':
                     intent=value['intent']
-                    if not isinstance(intent,dict) or not {'name','description'}<=set(intent) or set(intent)-{'name','description','label','source_image','source_mask','source_mesh','source_gaussian','asset_id','seed','source_up_axis','size_hint_m','subject_box','edit_reference'}:raise ValueError('invalid asset intent')
+                    if not isinstance(intent,dict) or not {'name','description'}<=set(intent) or set(intent)-{'name','description','label','source_image','source_mask','source_mesh','source_gaussian','asset_id','seed','source_up_axis','size_hint_m','subject_box','edit_reference','remesh'}:raise ValueError('invalid asset intent')
                     if not isinstance(intent['description'],str) or not 1<=len(intent['description'])<=12000:raise ValueError('invalid asset description')
                     context=_request_context(value)
                     kwargs={'context':context} if context is not None else {}

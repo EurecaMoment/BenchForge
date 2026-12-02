@@ -62,6 +62,8 @@ def validate_generation_request(tools, name, parameters):
                 if (not isinstance(object_id, str) or not object_id or object_id in {'.', '..'} or
                         '/' in object_id or '\\' in object_id or object_id in identities):
                     raise ValueError('trellis object_id must be a unique filename component')
+                if 'remesh' in item and type(item['remesh']) is not bool:
+                    raise ValueError('TRELLIS remesh must be a boolean')
                 identities.add(object_id)
                 objects.append({**item, 'source_mask': str(tools.source_path(item['source_mask']))})
             value['objects'] = objects
@@ -123,7 +125,8 @@ def execute_generation_stage(store, task, stop):
     elif name == 'trellis':
         output = work / 'meshes'
         objects = [{'object_id': item['object_id'], 'image': value['source_image'],
-                    'mask': item['source_mask'], 'seed': item.get('seed', value['seed'])} for item in value['objects']]
+                    'mask': item['source_mask'], 'seed': item.get('seed', value['seed']),
+                    **({'remesh': item['remesh']} if 'remesh' in item else {})} for item in value['objects']]
         request = {'output_dir': str(output), 'objects': objects}
         worker = tools.execute(name, request, work / 'worker', stop)
         result['worker'] = worker

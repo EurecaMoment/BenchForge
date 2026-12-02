@@ -24,6 +24,18 @@ class TrellisTimeoutTests(unittest.TestCase):
             'url': 'http://localhost/v1', 'model': 'trellis', 'timeout_seconds': 1800})
         self.stop = Event()
 
+    def test_surface_repair_uses_the_original_image_and_is_recorded(self):
+        self.request['objects'][0]['remesh'] = True
+        self.client._json = Mock(return_value={'id': 'repair'})
+        self.client._collect_mesh = Mock()
+        result = self.client.trellis(self.request, self.work, self.stop)
+        payload = self.client._json.call_args.args[2]
+        self.assertIs(payload['remesh'], True)
+        self.assertTrue(payload['image'].startswith('data:image/png;'))
+        self.assertTrue(payload['mask'].startswith('data:image/png;'))
+        self.assertEqual(result['assets'][0]['provider_job_id'], 'repair')
+        self.assertIs(result['assets'][0]['remesh'], True)
+
     # 提交使用部署的超时，受理未知时重入不会再次提交。
     def test_submission_timeout_keeps_unknown_receipt(self):
         with patch('service_access.http_tools.urlopen', side_effect=TimeoutError) as send:

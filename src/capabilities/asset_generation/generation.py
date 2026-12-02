@@ -391,8 +391,11 @@ class GenerationTools:
             if selected_mask.convert('L').getextrema()[1] < 128:
                 raise ValueError('subject mask is empty')
         seed = spec.get('seed', generation_defaults('trellis').get('seed', 42))
+        if 'remesh' in spec and type(spec['remesh']) is not bool:
+            raise ValueError('TRELLIS remesh must be a boolean')
         request = {'output_dir': str(work / 'mesh'), 'objects': [
-            {'object_id': 'subject', 'image': str(image), 'mask': str(mask), 'seed': seed}
+            {'object_id': 'subject', 'image': str(image), 'mask': str(mask), 'seed': seed,
+             **({'remesh': spec['remesh']} if 'remesh' in spec else {})}
         ]}
         reconstructed = self.execute('trellis', request, work / 'trellis', stop)
         selected_asset = next(a for a in reconstructed['assets'] if a['object_id'] == 'subject')

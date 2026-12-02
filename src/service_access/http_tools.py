@@ -234,6 +234,8 @@ class ModelClient:
                 payload = {**self.defaults, 'model': self.model, 'image': _png_data_url(reference),
                            'mask': _png_data_url(selection), 'seed': item['seed'], 'wait': False,
                            'timeout_seconds': self.timeout, 'response_format': 'url'}
+                if 'remesh' in item:
+                    payload['remesh'] = item['remesh']
                 try:
                     job_id = self._json('objects/generations', 'POST', payload)['id']
                 except TimeoutError as exc:
@@ -246,7 +248,8 @@ class ModelClient:
             if saved.get('state') != 'completed' or not target.is_file():
                 self._collect_mesh(job_id, receipt, target, stop)
             assets.append({'object_id': object_id, 'asset': filename, 'model': self.model,
-                           'source_frame': 'y_up', 'provider_job_id': job_id})
+                           'source_frame': 'y_up', 'provider_job_id': job_id,
+                           **({'remesh': item['remesh']} if 'remesh' in item else {})})
         return {'assets': assets}
 
     # 轮询网格生成任务直到完成、失败或取消，下载结果并更新持久回执。

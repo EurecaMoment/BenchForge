@@ -72,7 +72,7 @@ def _load_rows(store, section, item_id, settings=None):
         tools = {
             'diffusion':{'tool':'benchforge_diffusion','inputs':'prompt; optional source_image for editing','outputs':'image source_path'},
             'sam3':{'tool':'benchforge_scene_sam3','inputs':'source_image and prompts or pixel box instances','outputs':'all masks, boxes and scores'},
-            'trellis':{'tool':'benchforge_trellis','inputs':'source_image and objects with selected source_mask','outputs':'registered Y-up PBR meshes with asset_id and unmeasured scale'},
+            'trellis':{'tool':'benchforge_trellis','inputs':'source_image and objects with selected source_mask; optional per-object remesh repairs broken solid surfaces','outputs':'registered Y-up PBR meshes with asset_id and unmeasured scale'},
             'depth':{'tool':'benchforge_depth','provider':'FastDA3','inputs':'source_image; optional matching camera intrinsics and extrinsics','outputs':'estimated_metric_depth array with explicit meter units, camera parameters and visualization; relative or unitless responses fail'},
             'reference_layout':{'tool':'benchforge_layout',
                 'inputs':'name and description; optional object hints and layout.camera',

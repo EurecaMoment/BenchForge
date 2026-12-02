@@ -19,6 +19,7 @@ description: 使用 FastTrellis2 将选定图像对象重建为已登记的 Y-up
 | `objects` | 必填、非空数组；每项是同一张图中的一个选定对象。 |
 | `objects[].object_id` | 必填非空字符串，同一请求内唯一，不得为 `.`、`..`，不得含 `/` 或 `\`。 |
 | `objects[].source_mask` | 必填，所选遮罩的真实 `source_path`，尺寸须与 `source_image` 相同。 |
+| `objects[].remesh` | 可选布尔值。实体表面出现明显孔洞或撕裂时，可设为 true，用原图和遮罩重建表面并重新烘焙 PBR 材质。细杆、薄片等物体优先保留默认拓扑。 |
 | `objects[].seed` | 可选整数，优先于顶层 seed。 |
 | `seed` | 可选整数，为未单独指定 seed 的对象提供默认值。 |
 | `request_key` | 可选稳定请求身份。相同身份只用于同一请求；改变图像、遮罩或对象选择后新建请求。 |
