@@ -91,7 +91,9 @@ class LayoutAccessTests(unittest.TestCase):
                     resolve.return_value = access
                     self.connection.execute.reset_mock()
                     # 模型伪造身份也不能覆盖 HTTP 层绑定的可信会话。
-                    with post({**self.request, 'context': {'session_id': 'forged'}}) as response:
+                    with post({**self.request, 'layout': {**self.request['layout'], 'source_image': ''},
+                               'context': {'session_id': 'forged', 'review_provider': 'sol-route',
+                                                          'review_model': 'sol', 'review_effort': 'max'}}) as response:
                         result = json.load(response)
                     self.assertEqual(result['state'], 'accepted')
                     inserted = self.inserted()
@@ -100,7 +102,10 @@ class LayoutAccessTests(unittest.TestCase):
                     keys.append(next(row['id'] for row in inserted if 'run_id' in row and 'unit' not in row))
                     self.assertEqual(plan['context']['session_id'], access.scope.session_id)
                     self.assertEqual(plan['context']['workspace_id'], access.scope.workspace_id)
+                    self.assertEqual((plan['context']['review_provider'], plan['context']['review_model'],
+                                      plan['context']['review_effort']), ('sol-route', 'sol', 'max'))
                     self.assertEqual(unit['run_context'], plan['context'])
+                    self.assertNotIn('source_image', plan['intents'][0]['layout'])
                     self.assertEqual(set(plan['intents'][0]), {'name', 'description', 'layout'})
                     bind.assert_called_with(self.store.repo.engine, access.scope, result['run_id'])
                 self.assertNotEqual(*keys)
@@ -128,11 +133,11 @@ class LayoutAccessTests(unittest.TestCase):
         self.assertEqual(result['state'], 'accepted')
         self.assertNotIn('session_id', next(row['plan'] for row in self.inserted() if 'plan' in row)['context'])
 
-    def test_new_layout_requires_object_inventory(self):
+    def test_new_layout_accepts_a_brief_for_visual_inventory(self):
         request = {key: value for key, value in self.request.items() if key != 'layout'}
-        with self.assertRaisesRegex(ValueError, 'layout.objects'):
-            start_design_request(self.store, request)
-        self.store.lifecycle.admit.assert_not_called()
+        with patch('storage.scene_jobs.store.lock_entity'):
+            self.assertEqual(start_design_request(self.store, request)['state'], 'accepted')
+        self.store.lifecycle.admit.assert_called_once()
 
     def test_layout_object_ids_are_unique_after_count_expansion(self):
         request = {'mode': 'generate', 'prompt': 'Room interior', 'objects': [

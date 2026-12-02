@@ -602,7 +602,21 @@ def _validate_object_fields(obj, index, checks):
         physics = obj.get('physics', {})
         require(isinstance(physics, dict), 'invalid physics properties')
         require(set(physics) <= {'static_friction', 'dynamic_friction', 'restitution',
-                                'mass_source', 'collider'}, 'invalid physics properties')
+                                'mass_source', 'collider', 'gravity_enabled', 'linear_damping',
+                                'angular_damping', 'center_of_mass', 'diagonal_inertia'}, 'invalid physics properties')
+        if 'gravity_enabled' in physics:
+            require(type(physics['gravity_enabled']) is bool, 'gravity_enabled must be boolean')
+        for key in ('linear_damping', 'angular_damping'):
+            if key in physics:
+                numbers([physics[key]], 1, 0, math.inf, key)
+        if 'center_of_mass' in physics:
+            numbers(physics['center_of_mass'], 3, -math.inf, math.inf, 'center_of_mass')
+        if 'diagonal_inertia' in physics:
+            numbers(physics['diagonal_inertia'], 3, 0, math.inf, 'diagonal_inertia')
+            require(min(physics['diagonal_inertia']) > 0, 'principal moments of inertia must be positive')
+        if not obj.get('dynamic'):
+            require(not set(physics).intersection({'linear_damping','angular_damping','center_of_mass','diagonal_inertia'})
+                    and not physics.get('gravity_enabled'), 'rigid-body parameters need a dynamic object')
         for key, maximum in (('static_friction', 3), ('dynamic_friction', 3), ('restitution', 1)):
             if key in physics:
                 checks.check(path + '/physics/' + key, numbers, [physics[key]], 1, 0,

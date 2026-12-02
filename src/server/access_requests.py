@@ -7,7 +7,7 @@ from service_access.request_context import REVIEW_ROUTE_FIELDS
 
 _START = {"/start", "/capture", "/layout", "/asset", "/diffusion", "/sam3",
           "/trellis", "/depth", "/mesh-import", "/extend", "/refine"}
-_SCENE_WRITES = {"/start", "/capture", "/refine", "/extend", "/retry"}
+_SCENE_WRITES = {"/start", "/capture", "/layout", "/refine", "/extend", "/retry"}
 _PATHS = {"source_image", "source_mask", "source_mesh", "source_gaussian", "scene_program_path"}
 
 
@@ -69,22 +69,21 @@ def authorize_request(store, route, value):
     # 递归校验声明的来源路径；任务程序须位于会话工作区，资源输入另走已授权来源解析。
     def paths(item):
         if isinstance(item, dict):
+            result = {}
             for key, child in item.items():
                 if key in _PATHS and isinstance(child, str):
+                    if key in {'source_image', 'source_mask', 'source_mesh', 'source_gaussian'} and not child.strip():
+                        continue
                     if key != 'scene_program_path':
                         from capabilities.asset_generation.generation import GenerationTools
                         GenerationTools(store.root, engine=store.repo.engine).source_path(child)
-                        continue
-                    # Scene submissions are task-authored JSON. Production
-                    # evidence has separate export APIs and is not an alternate
-                    # workspace for this input contract.
-                    workspace_path(child)
+                    else:
+                        workspace_path(child)
                 elif key == 'design_task_id' and isinstance(child, str):
                     require_run(store.repo.engine, child.split('.scene', 1)[0])
-                else:
-                    paths(child)
-        elif isinstance(item, list):
-            for child in item:
-                paths(child)
-    paths(result)
-    return result
+                result[key] = paths(child)
+            return result
+        if isinstance(item, list):
+            return [paths(child) for child in item]
+        return item
+    return paths(result)

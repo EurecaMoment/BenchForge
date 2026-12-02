@@ -132,7 +132,7 @@ test('capture and retry rejection expose the same structured history to DSH', as
   assert.deepEqual(requests.map(row=>row.route), ['/capture','/retry']);
 });
 
-test('capture and retry forward the active parent model chosen by DSH', async t => {
+test('layout, capture and retry forward the active parent model chosen by DSH', async t => {
   const {state, tools, requests} = await fixture(t);
   state.status = 400;
   state.reply = {error:'fixture rejection'};
@@ -146,13 +146,14 @@ test('capture and retry forward the active parent model chosen by DSH', async t 
     options:{provider:'child-provider',model:'child-model'},
   };
   for (const [name,args] of [
+    ['benchforge_layout',{name:'room',description:'A table with a mug'}],
     ['benchforge_capture',{scene_program_path:'/workspace/scene.json'}],
     ['benchforge_retry',{task_id:'sf_room.scene0'}],
   ]) {
     await assert.rejects(tools.get(name).execute(args, {callId:'fixture-call',agent,
       signal:new AbortController().signal}), /fixture rejection/);
   }
-  assert.deepEqual(requests.map(row => row.body.context), Array(2).fill({
+  assert.deepEqual(requests.map(row => row.body.context), Array(3).fill({
     review_provider:'sol-route',review_model:'sol',review_effort:'max',
   }));
 });

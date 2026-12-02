@@ -57,7 +57,7 @@ def _validate_layout_camera(camera):
 # 根据场景意图构建默认设计简报，优先采用显式提供的布局参考。
 def default_layout(intent):
     """New scenes begin with a visible design brief; explicit references take priority."""
-    return {'mode':'generate','prompt':'Real interior architectural photograph, slightly elevated wide three-quarter perspective showing the complete room layout, major objects, useful aisles and credible support surfaces. Natural window illumination with soft indirect light, contact shadows, restrained highlights retaining texture. Distinct ceramic, metal, wood and fabric roughness; subtle wear and material grain, realistic scale, recognizable object shapes. Show the functional character of a room in real use. Photographic realism, not a floor plan, sketch, watercolor, text-labelled diagram, toy scene or plastic CGI. Scene brief: '+intent['description'][:5000]}
+    return {'mode':'generate','prompt':'Photorealistic wide establishing view of the requested setting, indoor or outdoor. Show the overall spatial layout, distinct objects, paths and support surfaces. Keep identifiable silhouettes, plausible scale, material texture, lighting and contact shadows. Compose a single coherent view without labels. Scene brief: '+intent['description'][:5000]}
 
 
 # 规范图像布局中的对象清单，补齐可复现的分割提示和实例数量。
@@ -131,8 +131,10 @@ def validate_layout(spec):
 
 
 # 生成或复用布局参考图，并把设计依据和状态写入本次工作目录。
-def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_directory=None):
-    from capabilities.asset_generation.generation import _file_record, generation_defaults
+def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_directory=None,*,context=None):
+    from capabilities.asset_generation.generation import _file_record, _model_registry, generation_defaults
+    from capabilities.asset_generation.layout_layers import sketch_inventory
+    from service_access.configuration import sketch_review_model
 
     spec=intent.get('layout')
     inherited=None
@@ -178,7 +180,7 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
             with Image.open(source) as original:original.convert('RGB').save(image)
             tool='prepared_design_reference' if prepared else 'inherited_design_reference' if inherited else 'source_image'
         else:
-            prompt=spec['prompt']+'\nCreate a coherent spatial design reference, with readable room layout and furniture relationships. No text labels or invented numeric measurements. This image is a design proposal, not ground truth or a validated simulation.'
+            prompt=spec['prompt']+'\nUse a single coherent view with readable spatial relationships, correct proportions and natural materials. Respect the requested setting and object list. No text labels or numeric measurements.'
             if spec['mode']=='edit':prompt+=' Preserve relevant existing structure and implement the requested layout changes in the supplied view.'
             defaults = generation_defaults('diffusion')
             request = {**defaults, 'prompt': prompt, 'output': str(image), 'seed': spec.get('seed', defaults['seed'])}
@@ -213,12 +215,25 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
         overlay = parent_directory/'layout_estimate_overlay.png'
         if overlay.is_file() and not overlay.is_symlink():
             shutil.copy2(overlay, work/'layout_estimate_overlay.png')
-    elif spec.get('objects'):
+    else:
         from capabilities.asset_generation.reference_layout_stage import prepare_reference_layout
-        estimate = prepare_reference_layout(tools, image, spec, work, stop)
+        model = sketch_review_model(_model_registry(), context)
+        record_progress(directory, 'reference_layout', phase='identify_visible_instances')
+        hints = _validate_layout_objects(spec['objects']) if spec.get('objects') else []
+        inventory = sketch_inventory(image, hints, intent.get('description', ''), work, stop, context, model)
+        fields = _validate_layout_objects([{k: v for k, v in row.items() if k in _LAYOUT_OBJECT_FIELDS}
+                                           for row in inventory])
+        inventory = [{**row, **normalized} for row, normalized in zip(inventory, fields)]
+        estimate = prepare_reference_layout(tools, image, {**spec, 'objects': inventory,
+                                            'title': intent.get('name', 'Reference layout')}, work, stop)
+        result['inventory_model'] = (model or {}).get('model')
     if estimate is not None:
+        if 'inventory_model' not in result and (prepared or inherited):
+            result['inventory_model'] = original.get('inventory_model')
         estimate_path=directory/'layout_estimate.json'
         write_json(estimate_path,estimate)
+        if estimate.get('scene_program_draft'):
+            write_json(directory/'scene_program_draft.json', estimate['scene_program_draft'])
         overlay=Path(estimate.get('overlay_path',''))
         if overlay.is_file() and not overlay.is_symlink():
             shutil.copy2(overlay,directory/'layout_estimate_overlay.png')
@@ -255,7 +270,7 @@ def require_prior_reference(store, intent, parent_directory=None):
     design = design_directory(store, layout)
     if intent.get('scene_program_path'):
         return
-    if layout and layout.get('objects'):
+    if layout and not layout.get('design_task_id'):
         return
     if design and (design / 'layout_estimate.json').is_file():
         return
@@ -281,14 +296,8 @@ def start_design_request(store, value):
         and not layout.get('design_task_id')
     ):
         raise ValueError('standalone edit/reference needs source_image; copy a prior PNG with evidence and workspace_id')
-    design = design_directory(store, layout) if layout.get('design_task_id') else None
-    if not layout.get('objects') and not (
-        design and (design / 'layout_estimate.json').is_file()
-    ):
-        raise ValueError(
-            'benchforge_layout needs layout.objects to run FastSAM3, FastDA3 and FastTrellis, '
-            'or a completed design_task_id that already has layout_estimate.json'
-        )
+    if layout.get('design_task_id'):
+        design_directory(store, layout)
     intent = {'name': value['name'], 'description': value['description'], 'layout': layout}
     # 宿主附加的运行身份单独交给存储层，不能混入布局意图或模型参数。
     context = RunContext.from_request(value.get('context'))
@@ -302,7 +311,10 @@ def execute_design(store, task, stop):
     from capabilities.asset_generation.generation import GenerationTools
 
     directory = store.directory(task['id'], task['unit']['revision'])
-    prepare_layout(GenerationTools(store.root, engine=store.repo.engine, task_id=task['id']), task['unit']['intent'], directory, stop)
+    prepare_layout(GenerationTools(store.root, engine=store.repo.engine, task_id=task['id']),
+                   task['unit']['intent'], directory, stop,
+                   design_directory=design_directory(store, task['unit']['intent']['layout']),
+                   context=RunContext.from_record(task['unit'].get('run_context')))
     receipt = json.loads((directory / 'layout_reference.json').read_text())
     result = {'role': 'design_reference_only', 'gt_source': False, 'simulator_capture': False,
               'reference': {'tool': 'benchforge_scene_evidence', 'task_id': task['id'], 'file': 'layout/reference.png'},
@@ -312,5 +324,8 @@ def execute_design(store, task, stop):
     if receipt.get('layout_estimate'):
         result['layout_estimate']={'tool':'benchforge_scene_evidence','task_id':task['id'],
                                    'file':'layout_estimate.json','summary':receipt['layout_estimate']}
+    if (directory/'scene_program_draft.json').is_file():
+        result['scene_program_draft'] = {'task_id': task['id'], 'file': 'scene_program_draft.json',
+                                         'next_action': 'Fit supports and structure, preflight, capture, then inspect native views'}
     record_progress(directory, 'complete', role='design_reference_only')
     store.update(task['id'], state='SUCCEEDED', result=result, unit={**task['unit'], 'phase': 'complete'})

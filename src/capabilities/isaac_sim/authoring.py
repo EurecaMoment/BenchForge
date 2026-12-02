@@ -53,14 +53,20 @@ def material(program, obj, parent=None):
 
 
 
-# 生成刚体启用和质量的USD声明，需原生协议设置的阻尼参数会被拒绝。
+# 写入 PhysX 使用的刚体、重力、阻尼和可选质量分布。
 def physics_lines(obj):
     settings = obj.get('physics', {})
     result = []
     if obj.get('dynamic'):
         result += ['bool physics:rigidBodyEnabled = true', f'float physics:mass = {usd(obj["mass_kg"])}']
-    if 'linear_damping' in settings or 'angular_damping' in settings:
-        raise UnsupportedScene('Author damping through the native scene.edit protocol')
+        if 'gravity_enabled' in settings:
+            result.append('bool physxRigidBody:disableGravity = ' + ('false' if settings['gravity_enabled'] else 'true'))
+        for key, attr in (('linear_damping','float physxRigidBody:linearDamping'),
+                          ('angular_damping','float physxRigidBody:angularDamping'),
+                          ('center_of_mass','point3f physics:centerOfMass'),
+                          ('diagonal_inertia','float3 physics:diagonalInertia')):
+            if key in settings:
+                result.append(attr + ' = ' + usd(settings[key]))
     return result
 
 
@@ -188,8 +194,6 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
             raise ValueError('Generate and register the mesh before Isaac Sim capture')
         physics = obj.get('physics', {})
         collider = physics.get('collider')
-        if collider and collider != 'convexDecomposition':
-            raise UnsupportedScene('Unsupported collision approximation')
         settings_material = material(program, obj)
         parts = obj.get('parts') if kind == 'composite' else None
         if kind == 'container':
@@ -200,6 +204,8 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
                          ([t, y, z-t], [-(x-t)/2, 0, t/2]), ([t, y, z-t], [(x-t)/2, 0, t/2]),
                          ([x-2*t, t, z-t], [0, -(y-t)/2, t/2]), ([x-2*t, t, z-t], [0, (y-t)/2, t/2])]]
         parent_apis = ['PhysicsRigidBodyAPI', 'PhysicsMassAPI'] if obj['dynamic'] else []
+        if obj['dynamic'] and {'gravity_enabled', 'linear_damping', 'angular_damping'} & physics.keys():
+            parent_apis.append('PhysxRigidBodyAPI')
         header = ' (prepend apiSchemas = ' + json.dumps(parent_apis) + ')' if parent_apis else ''
         children = []
         geometries = parts or [{'shape': kind, 'size': size, 'offset': [0, 0, 0], 'color': settings_material['base_color']}]
@@ -246,7 +252,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
                         part_attrs += [
                             'bool physics:collisionEnabled = true',
                             'rel material:binding:physics = </World/Physics/' + identity + '>',
-                            'uniform token physics:approximation = ' + usd('convexDecomposition' if obj['dynamic'] else 'none'),
+                            'uniform token physics:approximation = ' + usd(collider or ('convexDecomposition' if obj['dynamic'] else 'none')),
                         ]
                         entity['geometry_parts'].append({'prim_path': root + '/' + part_name, 'shape': shape,
                             'size': part['size'], 'offset': part.get('offset', [0, 0, 0]),

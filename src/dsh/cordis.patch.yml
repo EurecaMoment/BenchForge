@@ -143,10 +143,7 @@
             discovery, explicit native session/robot/world commands and job artifact
             downloads. No separate capture process is required.
 
-            When an image helps plan a scene, benchforge_layout can estimate object
-            placement. Reuse suitable assets and any existing layout estimate. Author
-            supports and cameras in the complete SceneProgram, then preflight it and
-            inspect actual captures.
+            For each new S2 scene, call benchforge_layout first with the scene brief. The selected vision model inspects the FLUX image, SAM3 segments instances, DA3 projects their initial layout and TRELLIS reconstructs object crops in up to five layers. Read scene_program_draft.json and layout_estimate.json. Reuse the registered meshes, adjust supports, collisions, scale and cameras in Isaac, then submit the final SceneProgram with the completed design_task_id. Compare native views with the reference for overall layout and realism.
 
             Use benchforge_diffusion for images, benchforge_scene_sam3 for masks,
             benchforge_depth for DA3 depth, and benchforge_trellis for TRELLIS.2 meshes.
@@ -163,8 +160,7 @@
             For required articulated motion, verify the selected asset''s joints,
             drives and behavior using native simulation evidence.
 
-            Use an existing reference when supplied and create or reuse a design reference
-            when it helps the requested result. A reference guides composition and
+            Preserve the existing design reference for selected scenes and revisions. A reference guides composition and
             appearance; native Isaac, task programs and official records provide the
             relevant geometry or GT. Build and revise SceneProgram from observed evidence,
             and keep useful references linked to later captures.

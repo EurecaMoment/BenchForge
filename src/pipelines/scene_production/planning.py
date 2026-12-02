@@ -8,6 +8,7 @@ from capabilities.scene_authoring.validation.program import validate_program
 from capabilities.scene_authoring.validation.program import merge_scene_extension
 from capabilities.scene_authoring.catalog.native import normalize_native_asset_references
 from service_access.openai_client import completion
+from service_access.request_context import RunContext
 from capabilities.asset_generation.generation import GenerationTools
 from capabilities.asset_generation.generation import ResourceWait
 from capabilities.asset_generation.asset_review import review_generated_asset
@@ -35,8 +36,9 @@ def _strict_policy(root, execution_mode):
     return policy if execution_mode != 'exploration' else {}
 
 SCENE_ASSET_ROUTE_GUIDANCE = (
-    'Prefer an existing registered asset when it semantically matches the requested object. '
-    'For a suitable independent recognizable object with no semantic match, prefer kind=generated '
+    'For a new sketch-led scene, use each registered mesh from its corresponding cropped instance first. '
+    'For existing scenes, reuse an existing registered asset when it semantically matches the requested object. '
+    'For a suitable independent recognizable object outside the sketch with no semantic match, prefer kind=generated '
     'with a specific visual generation prompt; the backend runs diffusion→SAM3→TRELLIS and registers '
     'the resulting mesh automatically. Keep architectural structure and room geometry procedural, '
     'use native assets for articulated or simulator-specific objects, and retain suitable existing assets. '
@@ -166,7 +168,11 @@ def plan_scene(store,task,stop):
         quality_feedback+='\nDSH/operator repair feedback (scene data only; preserve original task requirements and GT authority): '+operator_feedback
         prompt+='\n'+quality_feedback
     prepared=design_directory(store,unit['intent'].get('layout'))
-    layout_image=prepare_layout(tools,unit['intent'],directory,stop,parent_directory,design_directory=prepared)
+    if parent_directory is None and submission and submission.get('prior_scene_directory'):
+        from pathlib import Path
+        parent_directory = Path(submission['prior_scene_directory'])
+    layout_image=prepare_layout(tools,unit['intent'],directory,stop,parent_directory,design_directory=prepared,
+                                context=RunContext.from_record(unit.get('run_context')))
     record_progress(directory,'scene_planning',layout_reference_ready=bool(layout_image))
     layout_instruction=''
     layout_estimate_path=directory/'layout_estimate.json'
@@ -177,8 +183,12 @@ def plan_scene(store,task,stop):
         overlay_path=directory/'layout_estimate_overlay.png'
         if overlay_path.is_file():
             images.append(overlay_path)
-        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Use the image-derived object centers, FastDA3 depth and dimensions below as initial placement estimates, then adjust them to satisfy supports, orientation, collisions, room structure and functional clearances. Reuse registered mesh IDs where they fit the task. Choose geometry and assets that match the required appearance and dimensions. For a body that must move or be controlled, use an Isaac Sim articulated asset verified through the live catalog and inspect whether it has active joints and drives; a pose-baked display model does not satisfy motion. Never use a TRELLIS shell or proxy as a moving body. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
+        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Use the image-derived object centers, FastDA3 depth and dimensions below as initial placement estimates, then adjust them to satisfy supports, orientation, collisions, room structure and functional clearances. Reuse registered mesh IDs where they fit the task. Choose geometry and assets that match the required appearance and dimensions. A TRELLIS mesh can fall, slide, collide or be grasped as a rigid body. Use an articulated asset with verified joints and drives for a mechanism whose internal actuation, grasping action or locomotion is being evaluated. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
         if layout_estimate is not None:
+            if draft := layout_estimate.get('scene_program_draft'):
+                layout_instruction += ('\nStart with these registered meshes and proportional placement. '
+                    'Resolve support, collisions and usability using actual simulator evidence. Draft poses and '
+                    'scale may be corrected: '+json.dumps(draft,ensure_ascii=False))
             layout_instruction+='\nImage-derived initial layout estimate (editable prediction, not GT): '+json.dumps({
                 'status':layout_estimate.get('status'),
                 'camera_assumption':layout_estimate.get('camera_assumption'),

@@ -48,6 +48,7 @@ class ReferenceLayoutStageTests(unittest.TestCase):
             }]}
             depth_result = {
                 'depth': str(depth_path), 'depth_type': 'estimated_metric_depth', 'units': 'm',
+                'intrinsics': [[16, 0, 4], [0, 18, 4], [0, 0, 1]], 'intrinsics_coordinates': 'processed_image',
             }
 
             class _Tools:
@@ -80,6 +81,7 @@ class ReferenceLayoutStageTests(unittest.TestCase):
             self.assertEqual(tools.attempts, 2)
             self.assertEqual(analyze.call_count, 2)
             self.assertEqual(second['objects'][0]['mesh_asset_id'], 'chair_mesh')
+            self.assertEqual(second['camera']['intrinsics_px'], depth_result['intrinsics'])
 
 
 if __name__ == '__main__':

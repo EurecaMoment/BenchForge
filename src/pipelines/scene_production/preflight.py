@@ -66,4 +66,14 @@ def read_capture_submission(root, source_path, *, execution_mode=None, settings=
                 raise ValueError('Scene source admission failed: ' + selection['reason']
                                  + '. Reconcile the scene plan with the saved workbench selection before submitting.')
             submission['workbench_selection'] = selection
+        brief = report['scene_brief']
+        history = brief.get('revision_history') or []
+        previous = brief.get('previous_capture_directory') or (history[-1].get('evidence_directory') if history else None)
+        if previous:
+            from service_access.resource_files import resolve_owned_resource
+            prior = resolve_owned_resource(None, root, previous, must_exist=True)
+            if prior.parent.parent == Path(root).resolve():
+                submission['prior_scene_directory'] = str(prior)
+        else:
+            submission['new_scene_design'] = True
     return submission

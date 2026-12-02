@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from capabilities.capture.capture_scope import capture_scope
-from capabilities.asset_generation.layout import validate_layout
+from capabilities.asset_generation.layout import default_layout, validate_layout
 from pipelines.scene_production.preflight import read_capture_submission
 from capabilities.dataset_authoring.quantity import validate_quantity_contract
 from service_access.request_context import RunContext
@@ -83,6 +83,17 @@ def context_from_request(request, parent_run_id=None):
     return context
 
 
+def _bind_new_design(store, intent, submission):
+    if not submission or not submission.get('new_scene_design') or intent.get('execution_mode') != 'production':
+        return
+    from capabilities.asset_generation.layout import design_directory
+    design = design_directory(store, intent.get('layout'))
+    if design is None or not (design / 'layout_estimate.json').is_file():
+        raise ValueError('New S2 scene: run benchforge_layout with the scene description first, use its '
+                         'scene_program_draft.json and registered assets, then submit layout={mode:"reference",'
+                         'design_task_id:<completed task ID>} with the final SceneProgram.')
+
+
 # 规范有限批次的场景意图，校验显式程序及参考后幂等提交生产运行。
 def start_scene_request(
     store,
@@ -98,10 +109,7 @@ def start_scene_request(
     normalized = [_scene_intent(item, {**value, "root": store.root}) for item in intents]
     for intent in normalized:
         if not intent.get("scene_program_path") and not intent.get("layout"):
-            raise ValueError(
-                "A new image-led scene needs layout.objects or a completed benchforge_layout "
-                "reference with layout_estimate.json before planning."
-            )
+            intent["layout"] = default_layout(intent)
     submissions = [
         submission_reader(store.root, intent["scene_program_path"], execution_mode=intent["execution_mode"])
         if "scene_program_path" in intent
@@ -112,7 +120,8 @@ def start_scene_request(
         from capabilities.asset_generation.layout import require_prior_reference
 
         prior_reference_checker = require_prior_reference
-    for intent in normalized:
+    for intent, submission in zip(normalized, submissions):
+        _bind_new_design(store, intent, submission)
         prior_reference_checker(store, intent)
     kwargs = {}
     context = context_from_request(value)
@@ -154,6 +163,7 @@ def start_capture_request(
     }
     if "layout" in value:
         intent["layout"] = validate_layout(value["layout"])
+    _bind_new_design(store, intent, submission)
     if "capture_options" in value:
         capture_scope(submission["program"], value["capture_options"])
         intent["capture_options"] = value["capture_options"]

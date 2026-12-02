@@ -10,7 +10,9 @@ import numpy as np
 from PIL import Image
 from PIL import ImageDraw
 
-from capabilities.scene_authoring.geometry.reference_layout import analyze_reference_layout
+from capabilities.scene_authoring.geometry.reference_layout import analyze_reference_layout, ground_camera_pose, scene_camera_calibration
+from capabilities.asset_generation.layout_layers import image_instances, instance_sources
+from capabilities.asset_generation.layout_draft import draft_program, is_floor
 from capabilities.scene_authoring.validation.asset_policy import layout_representation
 from storage.files import write_json
 from service_access.progress import record_progress
@@ -138,6 +140,10 @@ def _run_image_analysis(tools, image, spec, work, stop):
                    'input_size': depth_defaults.get('process_res', 1024)},
                   work / 'depth_worker'),
     }
+    if all('box' in item for item in spec['objects']):
+        with Image.open(image) as reference:
+            requests['sam3'][0]['instances'] = image_instances(spec['objects'], reference.size)
+        del requests['sam3'][0]['prompts']
     outputs = {}
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix='layout-analysis') as executor:
         pending = {executor.submit(tools.execute, name, request, worker_dir, stop): name
@@ -195,7 +201,10 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     assigned_detections = []
     for item in objects:
         prompt = item.get('segmentation_prompt', item['label'])
-        selected = _select_detections(detections, prompt, item['count'], assigned_detections)
+        if 'box' in item:
+            selected = [row for row in detections if row.get('instance_id') == item['object_id']][:1]
+        else:
+            selected = _select_detections(detections, prompt, item['count'], assigned_detections)
         assigned_detections.extend(selected)
         if len(selected) < item['count']:
             missing.append({'object_id': item['object_id'], 'expected': item['count'],
@@ -213,9 +222,12 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
                     raise ValueError(f'SAM3 mask dimensions differ from source image for {object_id}')
                 mask = np.asarray(source_mask.convert('L'))
             representation, reason = layout_representation(item)
-            proposals.append({'object_id': object_id, 'group_id': item['object_id'],
+            proposals.append({**{key: item[key] for key in ('occluded_by', 'support', 'dynamic', 'mass_kg',
+                              'static_friction', 'dynamic_friction', 'restitution') if key in item},
+                              'object_id': object_id, 'group_id': item['object_id'],
                               'label': item['label'], 'segmentation_prompt': prompt,
                               'score': detection.get('score'), 'box': detection['box'],
+                              'reference_box': [v / axis for v, axis in zip(detection['box'], image_size * 2)],
                               'mask_path': str(mask_path), 'mask': mask,
                               'representation': representation, 'representation_reason': reason,
                               'requires_articulation': item['requires_articulation'],
@@ -225,13 +237,18 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     record_progress(directory, 'reference_layout', phase='reconstruct_objects',
                     trellis_objects=len(trellis_rows), native_objects=len(proposals) - len(trellis_rows))
     reconstruction_errors = []
-    if trellis_rows:
-        with ThreadPoolExecutor(max_workers=min(3, len(trellis_rows)),
+    def reconstruct(batch):
+        def build(row, source, mask):
+            directory = work / 'assets' / row['object_id']
+            if row['asset_source'].get('border_completion'):
+                directory /= 'completed'
+            return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
+
+        with ThreadPoolExecutor(max_workers=min(3, len(batch)),
                                 thread_name_prefix='layout-trellis') as executor:
             pending = {
-                executor.submit(_reconstruct_instance, tools, image, row['mask_path'],
-                                row, work / 'assets' / row['object_id'], stop, row['seed']): row
-                for row in trellis_rows
+                executor.submit(build, row, source, mask): row
+                for row, source, mask in batch
             }
             for future in as_completed(pending):
                 row = pending[future]
@@ -246,10 +263,45 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
                     reconstruction_errors.append({'object_id': row['object_id'],
                                                    'detail': str(exc)[:500]})
 
-    camera = spec.get('camera') or _DEFAULT_LAYOUT_CAMERA
+    sources, layers = instance_sources(tools, image, proposals, work, stop, spec.get('seed', 42), reconstruct)
+    for row in trellis_rows:
+        if row['object_id'] not in sources:
+            row['reconstruction_status'] = 'unresolved_occlusion'
+            reconstruction_errors.append({'object_id': row['object_id'],
+                                         'detail': 'No complete instance grounded in the sketch within five layers'})
+
+    camera = dict(spec.get('camera') or _DEFAULT_LAYOUT_CAMERA)
+    projection = {'camera': camera}
+    camera_source = 'provided layout.camera' if spec.get('camera') else 'default virtual scene camera'
+    if not spec.get('camera') and depth_result.get('intrinsics') is not None:
+        coordinates = depth_result.get('intrinsics_coordinates')
+        if coordinates == 'processed_image':
+            processed_width, processed_height = depth_alignment['source_size']
+            sx, sy = image_size[0] / processed_width, image_size[1] / processed_height
+        elif coordinates in ('source_image', 'original_image'):
+            sx = sy = 1.
+        else:
+            raise ValueError('Cannot project DA3 intrinsics in unknown image coordinates')
+        intrinsics = np.diag([sx, sy, 1.]) @ np.asarray(depth_result['intrinsics'], dtype=float)
+        world_pose = scene_camera_calibration(camera, image_size)['camera_to_world']
+        camera['focal_length_mm'] = camera['horizontal_aperture_mm'] * float(intrinsics[0, 0]) / image_size[0]
+        camera_source = 'FastDA3 estimated intrinsics on the sketch, with a virtual world pose'
+        floor = max((row for row in proposals if is_floor(row)), key=lambda r: np.count_nonzero(r['mask']), default=None)
+        if floor is not None:
+            pose = ground_camera_pose(depth, floor['mask'] > 0, intrinsics)
+            if pose is not None:
+                position = pose[:3, 3]
+                camera.update(position=position.tolist(), target=(position + pose[:3, 2]).tolist(),
+                              up=(-pose[:3, 1]).tolist())
+                world_pose = pose.tolist()
+                camera_source = 'FastDA3 sketch intrinsics and camera height/orientation from the SAM3 floor mask'
+        projection = {'intrinsics_px': intrinsics, 'camera_to_world': world_pose}
     geometry_inputs = []
     for row in proposals:
         value = {'object_id': row['object_id'], 'label': row['label'], 'mask': row['mask']}
+        if row.get('asset_source', {}).get('diffusion_completed'):
+            with Image.open(row['asset_source']['mask']) as mask:
+                value['extent_mask'] = np.asarray(mask.convert('L'))
         bounds = row.get('asset_geometry', {}).get('bounds')
         if row.get('asset_id') and bounds:
             value.update(asset_id=row['asset_id'], mesh_bounds=bounds)
@@ -258,7 +310,7 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     if geometry_inputs:
         estimate = analyze_reference_layout(
             depth, geometry_inputs, image_size,
-            depth_type=depth_result['depth_type'], units=depth_result['units'], camera=camera)
+            depth_type=depth_result['depth_type'], units=depth_result['units'], **projection)
         estimate_by_id = {row['object_id']: row for row in estimate['objects']}
     else:
         estimate = {'schema': 'benchforge.reference-layout/v1', 'authority':
@@ -275,10 +327,12 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
     for row in proposals:
         estimate_row = estimate_by_id.get(row['object_id'], {})
         row.pop('mask', None)
-        row['mask'] = {'source_path': row.pop('mask_path'), 'bbox_xyxy_px': row['box']}
+        row['mask'] = {**estimate_row.get('mask', {}), 'source_path': row.pop('mask_path'),
+                       'bbox_xyxy_px': row['box']}
+        row['depth'] = estimate_row.get('depth', {})
         row['position_estimate'] = {
             key: estimate_row[key] for key in (
-                'camera_position_m', 'world_position_m', 'projected_size_m',
+                'camera_position_m', 'camera_bearing_deg', 'world_position_m', 'projected_size_m',
                 'trellis_fit', 'base_z_if_supported_by_ground_m') if key in estimate_row
         }
         if row.get('asset_id'):
@@ -302,9 +356,10 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
                            'units': depth_result['units'], 'alignment': depth_alignment},
         'sam3': {'model': sam_result.get('model'), 'detected_instances': len(detections),
                  'source_path': str(segmentation_dir)},
-        'camera_assumption': {'source': 'provided layout.camera' if spec.get('camera') else
-                              'default virtual scene camera', 'camera': camera},
+        'camera_assumption': {'source': camera_source, 'camera': camera},
         'objects': proposals,
+        'layers': layers,
+        'scene_program_draft': draft_program(proposals, camera, spec.get('title', 'Reference layout')),
         'missing_objects': missing,
         'reconstruction_errors': reconstruction_errors,
         'next_action': 'Use these coordinates and registered asset IDs as the SceneProgram starting point. Inspect the reference and adjust supports, orientation, collisions, room geometry and functional clearances before preflight and capture.',

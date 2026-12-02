@@ -27,7 +27,7 @@ _NONSTRUCTURAL_MOUNTED_OBJECT = re.compile(
 
 GUIDANCE = '''
 Asset representation policy:
-- Reuse suitable existing assets. FastTrellis is recommended for reconstructing recognizable standalone objects from images. Authored geometry and registered or imported assets can also meet the brief. Verify the required identity, appearance and function from the actual capture.
+- Reuse suitable assets for existing scenes. For new scenes reconstruct recognizable standalone instances from their own sketch crops with FastTrellis first. Use authored geometry for fixed structure and the specialized representation required by any explicitly tested function. Verify identity and function in the actual capture.
 - For image-led scenes, benchforge_layout can return initial positions, dimensions, masks and registered mesh IDs. Adjust the estimates against the actual supports, geometry and clearances when authoring the SceneProgram.
 - Author exact geometry where the scene requires precise dimensions or openings. For moving robots, select a compatible Isaac Sim articulated asset from the live catalog or upload a supported model. Verify its joints, drives and requested behavior from native evidence.
 - Only require specialist geometry or materials when the task explicitly depends on optical behavior, flexible deformation, or another property the generated mesh cannot provide. A visual approximation of glass, a cable, or a flexible part may still use FastTrellis when those properties are not evaluated.
@@ -76,7 +76,7 @@ def layout_native_reason(label, *, requires_articulation=False):
         return None
     normalized = re.sub(r'[_-]+', ' ', text).strip()
     normalized = re.sub(r'^(?:the|a|an)\s+', '', normalized, flags=re.I)
-    if normalized.casefold() in {'floor', 'ground', '地板', '地面'} or _STRUCTURE_TEXT.match(normalized):
+    if normalized.casefold() in {'floor', 'ground', 'baseboard', 'skirting board', '地板', '地面', '踢脚线'} or _STRUCTURE_TEXT.match(normalized):
         return 'fixed architectural geometry needs authored dimensions and openings'
     return None
 
@@ -84,6 +84,8 @@ def layout_native_reason(label, *, requires_articulation=False):
 # 按有限原生例外分类；普通可见对象始终优先交给 FastTrellis。
 def layout_representation(item):
     """Choose native only for authored structure or explicitly articulated function."""
+    if re.fullmatch(r'(?:sky|open sky|clouds?|sky and clouds|天空|云层|云彩)', item.get('label', '').strip(), re.I):
+        return 'environment', 'sky and clouds belong to the lighting and background'
     reason = layout_native_reason(
         item.get('label'), requires_articulation=item.get('requires_articulation', False))
     if reason:

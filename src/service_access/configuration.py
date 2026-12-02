@@ -80,6 +80,11 @@ def scene_review_model(config, context):
     return session_model(config, context, require_images=True)
 
 
+def sketch_review_model(config, context):
+    """Keep image inventory and cross-image review on the model selected in this conversation."""
+    return session_model(config, context, require_images=True) or scene_review_model(config, context)
+
+
 # 去除推理端点后缀，得到兼容接口的基础地址。
 def llm_base_url(url):
     return url.rstrip('/').removesuffix('/chat/completions').removesuffix('/responses')

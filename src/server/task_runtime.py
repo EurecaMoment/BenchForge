@@ -48,13 +48,17 @@ def python_command(workspace, script, *, workspace_fd, script_fd,
 
     for system in ("/usr/lib", "/lib", "/lib64", "/etc/ld.so.cache"):
         mount(system)
-    executable = Path(sys.executable).resolve()
-    mount(executable)
+    executable = Path(sys.executable).absolute()
+    mount(executable, executable)
+    if sys.prefix != sys.base_prefix:
+        mount(Path(sys.prefix) / "pyvenv.cfg")
     standard = Path(sysconfig.get_path("stdlib"))
     mount(standard)
     sites = {Path(sysconfig.get_path(name)) for name in ("purelib", "platlib")}
-    for site in sorted(sites):
+    for site in sorted(sites | {standard / "site-packages"}):
         command.extend(["--tmpfs", str(site)])
+        if site not in sites:
+            continue
         for package in PACKAGES:
             candidate = site / package
             if not candidate.exists():

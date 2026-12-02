@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from storage.files import write_json
 from service_access.openai_client import completion
-from service_access.configuration import scene_review_model
+from service_access.configuration import scene_review_model, sketch_review_model
 from service_access.request_context import RunContext
 from capabilities.dataset_authoring.scene_capture.products import produce
 from capabilities.scene_authoring.validation.quality import audit_scene
@@ -217,13 +217,17 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         layout_reference=directory/'layout_reference.png'
         if layout_reference.is_file():
             review_images.append(layout_reference)
-            prompt+=f'\n第 {len(review_images)} 张是扩散设计参考。额外返回 design_alignment:{{status:"aligned"|"partial"|"diverged",issues:[string]}}，比较功能分区、主要物体、材质、采光和氛围；参考仅用于设计比较，不是仿真成品、GT 或像素匹配目标。'
+            prompt += (f'\n第 {len(review_images)} 张是最初的设计参考，同前面的本次仿真实拍比较。'
+                       '返回 design_alignment:{status:"aligned"|"partial"|"diverged",observations:[string],issues:[string]}。'
+                       '说明实拍机位名、主要物体的分区与相对关系、比例和整体真实感是否相近。'
+                       '允许合理移动、调整尺度、支撑和机位以解决物理冲突。普通布局偏差、装饰、色温、纹理差异只列建议。'
+                       '只有实拍证明违反用户要求、影响可答性、真值或物理可信度的差异才进入正式阻塞项。')
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
 
         context = RunContext.from_record(unit.get('run_context'))
-        model = scene_review_model(model_config or {}, context)
+        model = (sketch_review_model if layout_reference.is_file() else scene_review_model)(model_config or {}, context)
 
         def assess(prompt_text, images):
             """沿用当前评审的模型预算、取消信号及恢复记录。"""

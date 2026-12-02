@@ -21,10 +21,12 @@ class SceneRequestLayoutTests(unittest.TestCase):
             }],
         }
 
-    def test_text_led_scene_requires_a_layout_inventory(self):
-        with self.assertRaisesRegex(ValueError, 'layout.objects'):
-            start_scene_request(self.store, self.request)
-        self.assertFalse(self.store.submitted)
+    def test_text_led_scene_starts_with_a_generated_reference(self):
+        result = start_scene_request(self.store, self.request)
+        self.assertEqual(result['state'], 'accepted')
+        layout = self.store.submitted[0][0][1][0]['layout']
+        self.assertEqual(layout['mode'], 'generate')
+        self.assertIn('living room', layout['prompt'])
 
     def test_complete_scene_program_remains_a_direct_input(self):
         result = start_scene_request(
