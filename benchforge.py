@@ -15,8 +15,8 @@ ROOT=Path(__file__).resolve().parent
 
 
 # Keep DSH-managed session/resource roots outside the selected project tree.
-def configured_dsh_home():
-    configured = os.environ.get('BENCHFORGE_DSH_HOME')
+def configured_dsh_home(configured=None):
+    configured = os.environ.get('BENCHFORGE_DSH_HOME') or configured
     if configured:
         return Path(configured).expanduser().resolve()
     return (ROOT.parent / f'{ROOT.name}-dsh-home').resolve()
@@ -64,6 +64,7 @@ def main():
                         help='Enable BenchForge tools using an existing service configuration')
     parser.add_argument('--port', type=int, help='Override the configured Web port')
     parser.add_argument('--check-config', action='store_true', help='Validate the Web setup before launching it')
+    parser.add_argument('--local-database', action='store_true', help='Use the local deployment database configuration')
     parser.add_argument('--config-synced', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     preset=ROOT/'config/generated/benchforge.local.yml'
@@ -152,9 +153,9 @@ def main():
     ) != benchforge_app.settings.CONFIG_VERSION
     if not args.config_synced and (upgrading or (preset.is_file() and uses_local_service(preset))):
         run([python, ROOT/'benchforge_app.py', 'sync'], cwd=ROOT)
-    env = benchforge_app.build_environment(database=False)
-    env['DSH_HOME'] = str(configured_dsh_home())
+    env = benchforge_app.build_environment(database=args.local_database)
     configured_env = benchforge_app.settings.read_env(ROOT / 'config/dsh.env', shell=True)
+    env['DSH_HOME'] = str(configured_dsh_home(env.get('BENCHFORGE_DSH_HOME')))
     apply_configured_temp_environment(env, configured_env)
     paths = [str(ROOT / 'src')]
     if env.get('PYTHONPATH'):

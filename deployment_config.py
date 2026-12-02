@@ -219,7 +219,7 @@ def read_configuration(config, *, overrides=None):
     original = read_object(path, optional=True)
     from service_access.config_migration import migrate_configuration
     local = migrate_configuration(original)
-    known = {'config_version', 'dsh', 'providers', 'collectors', 'cleaning', *SECTIONS}
+    known = {'config_version', 'dsh', 'providers', 'models', 'collectors', 'cleaning', *SECTIONS}
     if unknown := local.keys() - known:
         raise ValueError(f'Unknown BenchForge configuration sections: {", ".join(sorted(unknown))}')
     environment = {**read_env(config / 'dsh.env', shell=True), **os.environ}
@@ -244,6 +244,9 @@ def read_configuration(config, *, overrides=None):
     registry['config_version'] = CONFIG_VERSION
     registry['dsh'] = template['dsh']
     validate_providers(registry)
+    profiles = registry.get('models', {})
+    if not isinstance(profiles, dict) or any(not isinstance(spec, dict) for spec in profiles.values()):
+        raise ValueError('models must be an object of model profiles')
     return registry, original, environment
 
 

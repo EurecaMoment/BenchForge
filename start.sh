@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 一键启动：PostgreSQL -> BenchForge 服务 -> BenchForge DSH Web
+# start.sh web：由 systemd 或终端以前台进程启动 DSH Web，使用已就绪的后端。
 # 配置来自 config/benchforge.local.json；日志和运行记录写入 .benchforge/。
 # Isaac Sim gRPC 服务不在此管理：本地 mock 或远程仿真器请单独手动启动。
 set -euo pipefail
@@ -17,14 +18,20 @@ LEGACY_PID_FILE="$RUN_DIR/spatialforge.pid"
 DSH_PID_FILE="$RUN_DIR/dsh.pid"
 DB_PROJECT_FILE="$RUN_DIR/database-project"
 
-mkdir -p "$RUN_DIR" "$LOG_DIR"
-
 # 向标准错误输出启动失败原因，并以失败状态终止脚本。
 die() { echo "错误: $*" >&2; exit 1; }
 
+[ "$#" -le 1 ] && [[ "${1:-}" == "" || "$1" == web ]] || die "用法: $0 [web]"
 for path in "$PY" "$PRESET" "$STATE/runtime.json"; do
   [ -e "$path" ] || die "缺少 $path，请先按 README 的安装步骤准备环境"
 done
+
+DSH_START=("$PY" "$ROOT/benchforge.py" start --config-synced --local-database --no-open)
+if [[ "${1:-}" == web ]]; then
+  exec "${DSH_START[@]}"
+fi
+
+mkdir -p "$RUN_DIR" "$LOG_DIR"
 SERVICE_PY="$("$PY" benchforge_app.py setting backend.python)"
 [ -x "$SERVICE_PY" ] || die "缺少 $SERVICE_PY，请先运行 python benchforge_app.py setup"
 
@@ -74,7 +81,7 @@ if [ -n "$PREVIOUS_PROJECT" ]; then
 fi
 "$PY" benchforge_app.py sync
 
-"$PY" benchforge.py start --port "$WEB_PORT" --config-synced --check-config
+"${DSH_START[@]}" --port "$WEB_PORT" --check-config
 
 # 每秒检查一次端口，在指定秒数内监听成功则返回，否则返回失败。
 wait_port() {
@@ -151,12 +158,13 @@ else
 fi
 
 echo "[3/3] 启动 BenchForge DSH Web (端口 $WEB_PORT)"
+WEB_STARTED=false
 if port_open "$WEB_PORT"; then
   echo "  端口已监听，保留现有进程"
 else
   TOKEN_BEFORE="$(token_line_count)"
   echo "==== $(date '+%F %T') start ====" >> "$LOG_DIR/dsh.log"
-  setsid "$PY" "$ROOT/benchforge.py" start --port "$WEB_PORT" --config-synced --no-open >> "$LOG_DIR/dsh.log" 2>&1 < /dev/null &
+  setsid "${DSH_START[@]}" --port "$WEB_PORT" >> "$LOG_DIR/dsh.log" 2>&1 < /dev/null &
   echo $! > "$DSH_PID_FILE"
   if ! wait_port "$WEB_PORT" 240; then
     tail -n 20 "$LOG_DIR/dsh.log" >&2 || true
@@ -174,14 +182,19 @@ else
     die "DSH 未完成启动，已停止该进程以免占用端口，见 $LOG_DIR/dsh.log"
   fi
   echo "  已启动 (PID $(<"$DSH_PID_FILE"))"
+  WEB_STARTED=true
 fi
 
 echo
-echo "验证："
 if "$PY" benchforge_app.py status > /dev/null 2>&1; then
-  echo "  数据库 / 服务 / 令牌：正常"
+  echo "  BenchForge 后端正常"
 else
-  die "数据库 / BenchForge 服务 / DSH 令牌健康检查失败；未报告启动成功。请查看 $LOG_DIR 下的服务日志并修复后重试。"
+  die "BenchForge 后端健康检查失败，请查看 $LOG_DIR 下的服务日志"
+fi
+
+if [ "$WEB_STARTED" = false ]; then
+  echo "  保留端口 $WEB_PORT 上运行的 DSH Web"
+  exit 0
 fi
 
 URL="$(latest_url)"
@@ -199,14 +212,3 @@ echo "  服务端: http://127.0.0.1:$SERVICE_PORT"
 echo "  Web:    ${URL:-http://127.0.0.1:$WEB_PORT/ （token 见 .benchforge/logs/dsh.log）}"
 echo "  日志:   $LOG_DIR"
 echo "  停止:   ./shutdown.sh"
-echo
-# --- 浏览器操作指引（重启翻车 99% 是旧 tab 没关）---
-HAS_SESSIONS=0
-[ -d "$STATE/dsh-home/sessions" ] && HAS_SESSIONS=1
-if [ "$HAS_SESSIONS" -eq 1 ]; then
-  echo "📋 浏览器操作：直接刷新你现有的 DSH tab 即可（session 文件保留了）"
-else
-  echo "⚠️  浏览器操作：关掉所有旧的 DSH tab，用上面的 Web URL 重新打开！"
-  echo "   （dsh-home/sessions 已被清理，旧 tab 会报 ENOENT）"
-fi
-echo "   不想关 tab? 只要你没手动 rm dsh-home，下次重启就能刷新续上"
