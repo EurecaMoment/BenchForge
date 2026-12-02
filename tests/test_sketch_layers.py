@@ -55,7 +55,7 @@ class SketchLayerTests(unittest.TestCase):
                             self.assertEqual(pixels.size, seg.size)
                             self.assertLess(pixels.width, 48)
 
-    def test_border_completion_preserves_visible_pixels_and_selects_overlapping_mask(self):
+    def test_border_completion_uses_coherent_asset_and_preserves_original_evidence(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root/'image.png'
@@ -78,9 +78,11 @@ class SketchLayerTests(unittest.TestCase):
             out, segmented = _complete_at_border(tools,source,mask,{'label':'chair','segmentation_prompt':'chair'},
                                                  root/'complete',Event(),42)
             with Image.open(out) as pixels, Image.open(segmented) as result_mask:
-                self.assertEqual(pixels.getpixel((24,24)), (255,0,0))
+                self.assertEqual(pixels.getpixel((24,24)), (0,0,255))
                 self.assertEqual(pixels.getpixel((0,0)), (0,0,255))
                 self.assertEqual(result_mask.getbbox(), (0,0,48,48))
+            with Image.open(source) as original:
+                self.assertEqual(original.getpixel((10,20)), (255,0,0))
 
     def test_session_vision_route_precedes_scene_override_for_sketches(self):
         config = {'providers': {'DSpark4A100': {'model':'default', 'roles':{'scene':{'model':'other'}}}},

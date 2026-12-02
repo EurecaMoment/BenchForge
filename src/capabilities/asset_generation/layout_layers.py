@@ -145,7 +145,7 @@ def _upstream(key, rows):
 
 
 def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
-    """Complete a frame-truncated standalone object for TRELLIS while preserving its observed pixels."""
+    """Complete a frame-truncated asset on a separate canvas while keeping its original evidence."""
     original_mask = _visible_mask(mask_path)
     width, height = original_mask.size
     x0, y0, x1, y1 = original_mask.getbbox()
@@ -174,7 +174,9 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
     with Image.open(generated) as edit:
         if edit.size != canvas.size:
             raise ValueError('FLUX object completion changed its canvas size')
-        result = _write_once(Image.composite(canvas, edit.convert('RGB'), visible), directory/'completed.png')
+        # The completed object can occupy a different footprint on this isolated canvas.
+        # Pasting the observed crop here would create duplicated parts and texture seams.
+        result = generated
     seg_dir = directory/'segmentation'
     segments = tools.execute('sam3', {'image':str(result), 'output_dir':str(seg_dir),
                              'confidence':generation_defaults('sam3').get('threshold', .2),
@@ -188,7 +190,7 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
             best, overlap = mask, common
     if best is None or overlap < .5 * visible.histogram()[255]:
         return None
-    return result, _write_once(ImageChops.lighter(best,visible), directory/'mask.png')
+    return result, _write_once(best, directory/'completed_mask.png')
 
 
 def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
@@ -236,8 +238,8 @@ def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
                 source, mask = recovered[key]
                 # Extrapolated pixels are only used for appearance; camera geometry stays on the original image.
                 completed = (None if level == MAX_LAYERS else _complete_at_border(
-                    tools, source, mask, row, work / 'layers' / str(level) / ('border_' + key), stop, seed))
-                crop_dir = work / 'assets' / key / ('crop_completed' if completed else 'crop')
+                    tools, source, mask, row, work / 'layers' / str(level) / ('outpaint_' + key), stop, seed))
+                crop_dir = work / 'assets' / key / ('crop_outpaint' if completed else 'crop')
                 crop = crop_instance(*(completed or (source, mask)), crop_dir)
                 row['asset_source'] = {'layer': level, 'image': str(recovered[key][0]),
                                        'mask': str(recovered[key][1]), 'crop': str(crop[0]),

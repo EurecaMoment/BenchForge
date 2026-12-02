@@ -241,7 +241,7 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
         def build(row, source, mask):
             directory = work / 'assets' / row['object_id']
             if row['asset_source'].get('border_completion'):
-                directory /= 'completed'
+                directory /= 'outpaint'
             return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
 
         with ThreadPoolExecutor(max_workers=min(3, len(batch)),
