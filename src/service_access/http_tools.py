@@ -29,6 +29,10 @@ class ResourceWait(RuntimeError):
     """The configured provider has no capacity for the request yet."""
 
 
+class CapacityRejected(ResourceWait):
+    """HTTP 429 explicitly declined a new provider request."""
+
+
 # 将输入图像编码成模型可接受的数据 URL，不支持的图像格式先转为 RGB PNG。
 def _data_url(path):
     path = Path(path)
@@ -97,7 +101,9 @@ class ModelClient:
                 except (ValueError, KeyError, TypeError):
                     error = exc.reason
             message = f'{self.provider} {method} {path}: HTTP {exc.code} {str(error)[:300]}'
-            if exc.code in (429, 503):
+            if exc.code == 429:
+                raise CapacityRejected(message) from None
+            if exc.code == 503:
                 raise ResourceWait(message) from None
             raise RuntimeError(message) from None
         except URLError as exc:
@@ -237,7 +243,19 @@ class ModelClient:
                 if 'remesh' in item:
                     payload['remesh'] = item['remesh']
                 try:
-                    job_id = self._json('objects/generations', 'POST', payload)['id']
+                    deadline = time.monotonic() + self.timeout
+                    delay = 2
+                    while True:
+                        check_cancelled(stop, 'reconstruction')
+                        try:
+                            job_id = self._json('objects/generations', 'POST', payload)['id']
+                            break
+                        except CapacityRejected:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise
+                            time.sleep(min(delay, remaining))
+                            delay = min(10, delay * 2)
                 except TimeoutError as exc:
                     detail = (f'FastTrellis2 submission timed out for {object_id} before a job ID was received. '
                               'Acceptance is unknown. Reconcile the provider job before resubmitting.')

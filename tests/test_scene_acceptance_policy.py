@@ -58,6 +58,16 @@ class AcceptancePolicyTests(unittest.TestCase):
                 patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=self.admission):
             return capture_acceptance(self.root, self.program, self.report, self.evidence, self.review, self.capture, **kwargs)
 
+    def test_unjustified_trellis_replacement_requires_view_evidence(self):
+        self.review['reference_mesh_usage'] = {'other_geometry': {'cabinet': 'composite'}}
+        self.review['trellis_substitutions'] = [
+            {'object_id': 'cabinet', 'view': 'view_0.png', 'issue': 'A plain box replaced a usable cabinet mesh.'}]
+        verdict = self.accept()
+        self.assertFalse(verdict['passed'])
+        self.assertIn('Restore a suitable TRELLIS mesh for cabinet', ' '.join(verdict['issues']))
+        self.review['trellis_substitutions'] = []
+        self.assertTrue(self.accept()['passed'])
+
     def test_source_conflict_blocks_even_when_all_visual_checks_pass(self):
         self.review['scene_source_receipt'] = {'status': 'verified'}
         receipt = {'status': 'conflict', 'reason': 'new capture outside frozen selection'}

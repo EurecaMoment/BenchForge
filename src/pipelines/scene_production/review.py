@@ -35,6 +35,8 @@ def reference_mesh_usage(estimate, program):
     objects = program['objects']
     return {
         'reference_mesh_count': len(crop_meshes),
+        'reference_roles': {row['object_id']: row.get('label', row['object_id']) for row in estimate.get('objects', [])
+                            if row.get('representation') == 'trellis' and row.get('mesh_asset_id')},
         'matching_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
                                     and o.get('asset_id') in crop_meshes],
         'other_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
@@ -250,7 +252,15 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                                'A different mesh ID may be a valid reuse from an earlier reconstruction. '
                                'Report material substitutions of principal objects in design_alignment. '
                                'Allow structural geometry, repeated meshes and physical adjustments. '
-                               'Do not score by raw mesh ID overlap.')
+                               'Do not score by raw mesh ID overlap. For realistic scenes explicitly report '
+                               'trellis_substitutions as an array; use [] when there is no unjustified replacement. '
+                               'Report only principal recognizable props replaced with primitives despite a suitable '
+                               'registered mesh. Each row is {object_id,view,issue}; cite the actual view and why '
+                               'the substitution lacks a serious reason. Exclude structural surfaces, justified '
+                               'wrong identity, broken geometry or necessary physics/articulation fixes. '
+                               'Color, minor cosmetic differences and ease of construction do not justify replacement. '
+                               'Inspect the submitted repair evidence and assumptions: ' +
+                               json.dumps(program.get('assumptions', []), ensure_ascii=False))
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
@@ -308,6 +318,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         review.setdefault('repair_suggestions',[]).append('Repair action force, duration, surface clearance or dynamic support using the captured action trace')
     review['interaction_requested']=bool(requested_actions)
     review['interaction_passed']=interaction_passed
+    if mesh_usage is not None:
+        review['reference_mesh_usage'] = mesh_usage
     acceptance=capture_acceptance(store.root,program,report,evidence,review,capture,execution_mode,
                                   source_receipt=source_receipt)
     if review_only:
@@ -339,8 +351,6 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
     review['publication_status']='pilot_candidate' if passed else 'exploration_requires_improvement'
     review['execution_mode']=execution_mode or 'exploration'
     review['evaluation_status']='not_evaluated' if not acceptance.get('enforced') else ('passed' if acceptance.get('passed') else 'failed')
-    if mesh_usage is not None:
-        review['reference_mesh_usage'] = mesh_usage
     write_json(directory/'scene_review.json',review)
     if not passed:
         if acceptance.get('enforced'):

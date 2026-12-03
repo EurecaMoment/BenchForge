@@ -130,6 +130,23 @@ def validate_layout(spec):
     return spec
 
 
+def _layout_reuse_key(contract, context, model):
+    if not context or not context.workspace_id or not context.session_id:
+        return None
+    return {'request': contract, 'workspace': context.workspace_id,
+            'session': context.session_id, 'review_model': model.get('model'),
+            'provider': context.review_provider, 'effort': context.review_effort}
+
+
+def _ready_cached_layout(path, key):
+    if not path or not path.is_file():
+        return None
+    cached = json.loads(path.read_text(encoding='utf-8'))
+    if cached.get('key') == key and cached.get('estimate', {}).get('status') == 'ready':
+        return cached
+    return None
+
+
 # 生成或复用布局参考图，并把设计依据和状态写入本次工作目录。
 def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_directory=None,*,context=None):
     from capabilities.asset_generation.generation import _file_record, _model_registry, generation_defaults
@@ -177,7 +194,8 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
     if not receipt.exists():
         if stop.is_set():raise RuntimeError('layout generation canceled')
         if spec['mode']=='reference':
-            with Image.open(source) as original:original.convert('RGB').save(image)
+            with Image.open(source) as source_image:
+                source_image.convert('RGB').save(image)
             tool='prepared_design_reference' if prepared else 'inherited_design_reference' if inherited else 'source_image'
         else:
             prompt=spec['prompt']+'\nUse a single coherent view with readable spatial relationships, correct proportions and natural materials. Respect the requested setting and object list. No text labels or numeric measurements.'
@@ -208,7 +226,21 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
         can_reuse_estimate = (source_contract.get('objects') == spec['objects'] and
                               source_contract.get('camera') == spec.get('camera') and
                               source_contract.get('seed', 42) == spec.get('seed', 42))
-    if can_reuse_estimate:
+    # Revisions can submit independent scene jobs against the same frozen design.
+    # Compare the caller's hints, before inventory expands them into individual instances.
+    cache_path = None
+    cached = None
+    if prepared and spec.get('objects') and not can_reuse_estimate:
+        model = sketch_review_model(_model_registry(), context) or {}
+        key = _layout_reuse_key(contract, context, model)
+        if key is not None:
+            cache_path = design_directory.parent / 'layout' / 'prepared_estimate_cache.json'
+            cached = _ready_cached_layout(cache_path, key)
+    if cached:
+        estimate = cached['estimate']
+        result['inventory_model'] = cached['key']['review_model']
+        result['estimate_reused_from'] = cached['task_revision']
+    elif can_reuse_estimate:
         estimate = json.loads(source_estimate.read_text(encoding='utf-8'))
     elif inherited and (parent_directory/'layout_estimate.json').is_file() and not spec.get('objects'):
         estimate = json.loads((parent_directory/'layout_estimate.json').read_text(encoding='utf-8'))
@@ -227,6 +259,9 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
         estimate = prepare_reference_layout(tools, image, {**spec, 'objects': inventory,
                                             'title': intent.get('name', 'Reference layout')}, work, stop)
         result['inventory_model'] = (model or {}).get('model')
+        if cache_path and estimate.get('status') == 'ready':
+            write_json(cache_path, {'key': key, 'estimate': estimate,
+                                    'task_revision': str(directory.relative_to(directory.parent.parent))})
     if estimate is not None:
         if 'inventory_model' not in result and (prepared or inherited):
             result['inventory_model'] = original.get('inventory_model')

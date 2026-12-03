@@ -337,6 +337,18 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                             issues.append(issue)
     expected_status='matches_declared_geometry' if style=='simplified_geometry' else 'visually_plausible'
     if not visual_pending:
+        usage = review.get('reference_mesh_usage')
+        if style != 'simplified_geometry' and usage and usage.get('other_geometry'):
+            substitutions = review.get('trellis_substitutions')
+            if not isinstance(substitutions, list):
+                issues.append('Visual review must assess principal TRELLIS asset substitutions on the saved views')
+            else:
+                for row in substitutions:
+                    if (not isinstance(row, dict) or row.get('object_id') not in usage['other_geometry']
+                            or not captured_observation({'view': row.get('view'), 'observation': row.get('issue')}, frames)):
+                        issues.append('TRELLIS substitution review needs a placed object, captured view and reason')
+                        continue
+                    issues.append(f"Restore a suitable TRELLIS mesh for {row['object_id']} ({row['view']}): {row['issue']}")
         if task_review:
             issues.extend(task_fitness_issues(review['task_fitness'], frames, has_brief=bool(brief)))
         else:
