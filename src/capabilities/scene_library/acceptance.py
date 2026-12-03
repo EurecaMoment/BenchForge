@@ -1,4 +1,5 @@
 """Read production acceptance from the service's task record, never a task copy."""
+import json
 from pathlib import Path
 import re
 
@@ -8,6 +9,7 @@ from capabilities.scene_library.retained_frames import certified_frames
 from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
 from service_access.access_scope import access_context, current_access
 from service_access.task_access import task_access
+from service_access.resource_files import read_owned_resource
 
 
 # 验证服务任务快照与冻结采集证据，返回规范的场景采集身份。
@@ -93,8 +95,12 @@ def accepted_scenes(store, sources):
         caller = current_access()
         task_session = (task['unit'].get('run_context') or {}).get('session_id')
         if caller and task_session and task_session != caller.scope.session_id:
-            from capabilities.scene_library.scene_library import library_folder, read_json, selection_file
-            selection = read_json(selection_file(library_folder(caller.root_path), caller.scope.session_id), {})
+            path = Path(caller.root_path) / 'scene-library' / 'selections' / (caller.scope.session_id + '.json')
+            try:
+                raw, _ = read_owned_resource(path, limit=2 * 1024 * 1024)
+                selection = json.loads(raw)
+            except FileNotFoundError:
+                selection = {}
             if (selection.get('session_id') == caller.scope.session_id and
                     any(row.get('id') == task_id and row.get('revision') == revision
                         for row in selection.get('selected', []))):
