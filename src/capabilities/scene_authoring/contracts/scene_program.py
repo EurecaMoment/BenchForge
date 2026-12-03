@@ -21,7 +21,7 @@ LIGHT_FIELDS = {'id', 'kind', 'position', 'direction', 'color', 'intensity', 'te
 
 RENDER_ENVIRONMENT_FIELDS = {'renderer', 'samples_per_pixel', 'exposure'}
 
-RENDERERS = {'RaytracedLighting', 'PathTracing'}
+RENDERERS = {'RaytracedLighting', 'PathTracing', 'CorexDirectLighting'}
 
 SPATIALTREE_RECORDING_FIELDS = {'scenario_id', 'split'}
 
@@ -45,7 +45,7 @@ Room:{id,name,bounds:{center:[x,y,z],size:[x,y,z]},floor_z?,representation:"boun
 Portal:{id,kind,position,size,from_room?,to_room?,passable?}. Navigation fields: agents,waypoints,edges,clearance_m,source. They declare intent, not proven traversability.
 Assets metadata:{id,kind,uri?,size?,provenance?:{source?,generator?,prompt_id?,license?,measured?}} does not import arbitrary paths. Scene graph:{nodes:[],edges:[{source,target,relation?}]}. Semantic layers:[{id,name,labels?,authority:"simulator"|"official"|"imported"|"generated"|"unknown"}]. Provenance fields:sources,generator,created_by,revision,notes. Generated labels are not official or measured.
 The scene adapter does not execute legacy apply_force,robot_push,record_trajectory declarations. For synchronized camera and body observations, consult benchforge_isaac_sim action=guide and use the supported open-session sequence: camera edit if needed, physics.step, world.observe and scene.capture with an authored Camera prim. For robot control or applied forces, verify the required action and session family in the live catalog. Preserve and report any unmet requirement.
-Portable render_environment accepts renderer:"PathTracing" or "RaytracedLighting", samples_per_pixel of at least 16, and exposure:0. The selected SimulationService determines the available renderer and sampling ceiling.
+Portable render_environment accepts renderer:"PathTracing", "RaytracedLighting", or "CorexDirectLighting", samples_per_pixel of at least 16, and exposure:0. The selected SimulationService determines the available renderer and sampling ceiling.
 Portable lights use id,kind:"environment"|"area",color,intensity,enabled. Area requires position and supports direction and size:[width,height] in meters. Environment is a constant dome. Intensity is passed as linear radiance, not calibrated lux; start with environment intensity 1 and inspect actual images. Point/spot/directional/sun, HDR environment_id, temperature and individual shadow overrides require another verified native route.
 Read benchforge_scene_catalog for adapter limits and benchforge_isaac_sim action="catalog" for current server-native capability and availability. Parameters are synthetic priors. Native job acceptance is not completion, and actual captures do not by themselves certify realism or benchmark acceptance.'''
 

@@ -367,7 +367,10 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
                                         path='/render/' + field)
     renderer = (program.get('render_environment') or {}).get('renderer')
     if views and renderer:
-        actual = 'RaytracedLighting' if health.native_rtx else 'PathTracing'
+        if health.render_backend == 'tianshu':
+            actual = 'CorexDirectLighting'
+        else:
+            actual = 'RaytracedLighting' if health.native_rtx else 'PathTracing'
         if actual != renderer:
             raise unified_service_error(f'{health.engine} provides {actual}; scene requires {renderer}',
                                         path='/render_environment/renderer')
