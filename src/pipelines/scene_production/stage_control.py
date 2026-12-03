@@ -2,7 +2,15 @@
 from threading import Event
 import time
 
-from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
+from sqlalchemy.exc import InternalError, OperationalError, TimeoutError as DatabaseTimeout
+
+
+DATABASE_ERRORS = (DatabaseTimeout, OperationalError, InternalError)
+
+
+def recoverable_database_error(error):
+    # PostgreSQL terminates an idle transaction with SQLSTATE 25P03.
+    return not isinstance(error, InternalError) or getattr(error.orig, 'sqlstate', None) == '25P03'
 
 
 class StageControl:
@@ -28,8 +36,9 @@ class StageControl:
         if time.monotonic() >= self.next_check:
             try:
                 self.canceled = self.store.run_state(self.task['run_id']) == 'CANCELED'
-            except (OperationalError, DatabaseTimeout):
-                pass
+            except DATABASE_ERRORS as exc:
+                if not recoverable_database_error(exc):
+                    raise
             self.next_check = time.monotonic() + 3
         return self.detached() or self.canceled
 
@@ -42,7 +51,10 @@ class StageControl:
                 return
             try:
                 owned = self.store.renew_stage(self.task['id'], self.owner, lease_seconds=60)
-            except (OperationalError, DatabaseTimeout):
+            except DATABASE_ERRORS as exc:
+                if not recoverable_database_error(exc):
+                    self.done.set()
+                    raise
                 delay = 2
                 continue
             except Exception:

@@ -183,7 +183,7 @@ class A100Client(SimulationClient):
 
     def _download_file(self, job, item, target, partial, stop):
         """Reconnect read-only streams at their committed local offset."""
-        deadline = None
+        deadline = time.monotonic() + self.job_timeout
         delay = .25
         while not target.exists():
             if stop is not None and stop.is_set():
@@ -194,7 +194,11 @@ class A100Client(SimulationClient):
             request = rpc.DownloadArtifactRequest(
                 job_id=job.job_id, artifact_id=item.artifact_id, offset=offset,
                 chunk_bytes=min(self.chunk_bytes, 1024 * 1024))
-            stream = self.call('DownloadArtifact', request)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Isaac Sim artifact download deadline expired; partial bytes retained')
+            stream_budget = max(self.timeout, 30. + (item.size_bytes - offset) / (256 * 1024))
+            stream = self.call('DownloadArtifact', request, timeout=min(remaining, stream_budget))
             try:
                 with partial.open('ab') as output:
                     for block in stream:
@@ -211,8 +215,6 @@ class A100Client(SimulationClient):
             except grpc.RpcError as error:
                 if error.code() not in TRANSIENT:
                     raise
-                if deadline is None:
-                    deadline = time.monotonic() + self.timeout
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise

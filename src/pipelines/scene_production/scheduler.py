@@ -4,16 +4,13 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from threading import Thread
 
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.exc import TimeoutError as DatabaseTimeout
-
 from capabilities.asset_generation.generation import GenerationTools
 from capabilities.asset_generation.generation import ResourceWait
 from service_access.request_context import RunCancelled
 from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
 from storage.scene_jobs.store import uid
 from pipelines.scene_production.service_failures import stage_failure
-from pipelines.scene_production.stage_control import StageControl
+from pipelines.scene_production.stage_control import DATABASE_ERRORS, StageControl, recoverable_database_error
 
 
 class _StageStore:
@@ -249,7 +246,9 @@ def coordinate(
             captures = {key: future for key, future in captures.items() if not future.done()}
             try:
                 work = store.all_work()
-            except (DatabaseTimeout, OperationalError):
+            except DATABASE_ERRORS as exc:
+                if not recoverable_database_error(exc):
+                    raise
                 traceback.print_exc()
                 stop.wait(2)
                 continue
@@ -289,7 +288,9 @@ def coordinate(
                 if callable(getattr(store, 'claim_stage', None)):
                     try:
                         claimed = store.claim_stage(task['id'], owner)
-                    except (DatabaseTimeout, OperationalError):
+                    except DATABASE_ERRORS as exc:
+                        if not recoverable_database_error(exc):
+                            raise
                         # 未确认领取成功时等待下一轮，已有租约防止重复执行。
                         break
                     if not claimed:
@@ -310,6 +311,8 @@ def coordinate(
                 )
             try:
                 store.settle_runs()
-            except (DatabaseTimeout, OperationalError):
+            except DATABASE_ERRORS as exc:
+                if not recoverable_database_error(exc):
+                    raise
                 traceback.print_exc()
             stop.wait(2)
