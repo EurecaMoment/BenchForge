@@ -26,6 +26,23 @@ from pipelines.scene_production.planning import _strict_policy
 from pipelines.scene_production.repair_progress import capture_ref, comparison_prompt, load_baseline, repair_decision
 from pipelines.scene_production.source_provenance import capture_source_evidence
 
+def reference_mesh_usage(estimate, program):
+    """Report exact crop mesh reuse; other mesh sources may be valid registered assets."""
+    crop_meshes = {row['mesh_asset_id'] for row in estimate.get('objects', [])
+                   if row.get('representation') == 'trellis' and row.get('mesh_asset_id')}
+    if not crop_meshes:
+        return None
+    objects = program['objects']
+    return {
+        'reference_mesh_count': len(crop_meshes),
+        'matching_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
+                                    and o.get('asset_id') in crop_meshes],
+        'other_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
+                                 and o.get('asset_id') not in crop_meshes],
+        'other_geometry': {o['id']: o['kind'] for o in objects if o.get('kind') != 'mesh'},
+    }
+
+
 def _review_frames(frames):
     """Keep the final cameras and at most three time samples per camera in the review prompt."""
     selected = []
@@ -74,6 +91,7 @@ def review_scene(store,task,stop,*,capture_only=False,model_config=None):
                       if strict_policy else None)
     physical_issues=physical_precheck.get('physical_issues',[])
     repair_base=load_baseline(store,task,physical_precheck) if not review_only else None
+    mesh_usage = None
     spatial_context=None
     if report['status']=='captured' and any(capture.glob('view_*.png')):
         prompt='检查实际 Isaac 视图和执行证据。以下是本次场景提交者的实现说明：'+json.dumps(unit['intent'],ensure_ascii=False)+'''。
@@ -222,6 +240,17 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                        '说明实拍机位名、主要物体的分区与相对关系、比例和整体真实感是否相近。'
                        '允许合理移动、调整尺度、支撑和机位以解决物理冲突。普通布局偏差、装饰、色温、纹理差异只列建议。'
                        '只有实拍证明违反用户要求、影响可答性、真值或物理可信度的差异才进入正式阻塞项。')
+            estimate_file = directory/'layout_estimate.json'
+            if estimate_file.is_file():
+                mesh_usage = reference_mesh_usage(json.loads(estimate_file.read_text()), program)
+                if mesh_usage:
+                    prompt += ('\nReference crop meshes and final object representations: ' + json.dumps(mesh_usage) +
+                               '\nCompare the principal objects and functional zones with the reference. '
+                               'Use the mesh records for source claims and the views for layout and realism. '
+                               'A different mesh ID may be a valid reuse from an earlier reconstruction. '
+                               'Report material substitutions of principal objects in design_alignment. '
+                               'Allow structural geometry, repeated meshes and physical adjustments. '
+                               'Do not score by raw mesh ID overlap.')
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
@@ -310,6 +339,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
     review['publication_status']='pilot_candidate' if passed else 'exploration_requires_improvement'
     review['execution_mode']=execution_mode or 'exploration'
     review['evaluation_status']='not_evaluated' if not acceptance.get('enforced') else ('passed' if acceptance.get('passed') else 'failed')
+    if mesh_usage is not None:
+        review['reference_mesh_usage'] = mesh_usage
     write_json(directory/'scene_review.json',review)
     if not passed:
         if acceptance.get('enforced'):
