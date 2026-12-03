@@ -165,6 +165,8 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed, *,
     with Image.open(observed) as crop:
         rgb = crop.convert('RGB')
     cutout_mask = _visible_mask(directory / 'observed/mask.png')
+    if missing_parts:
+        width = height = 1024
     canvas = Image.new('RGB', (width, height), 'white')
     factor = min(.55 * width / rgb.width, .55 * height / rgb.height)
     size = (max(1,round(rgb.width * factor)), max(1,round(rgb.height * factor)))
@@ -177,10 +179,10 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed, *,
     prompt = ('Complete the single cropped ' + row['label'] + ' in this product photograph. Extend the '
               'missing portions beyond its cut edges within the white margins. Keep the shown parts, '
               'material, proportions and viewing angle. Show one entire object isolated on white.')
+    if missing_parts:
+        prompt += ' Restore the visibly missing structure: ' + missing_parts
     tools.execute('diffusion', {**generation_defaults('diffusion'), 'width':width, 'height':height,
                   'seed':seed, 'prompt':prompt, 'image':str(input_path), 'output':str(generated)},
-    if missing_parts:
-        width = height = 1024
                   directory/'flux', stop)
     with Image.open(generated) as edit:
         if edit.size != canvas.size:
@@ -193,8 +195,6 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed, *,
                              'confidence':generation_defaults('sam3').get('threshold', .2),
                              'prompts':[row['segmentation_prompt']]}, directory/'sam3', stop).get('segments', [])
     best = None
-    if missing_parts:
-        prompt += ' Restore the visibly missing structure: ' + missing_parts
     overlap = 0
     for seg in segments:
         mask = _visible_mask(seg_dir/seg['mask'])
