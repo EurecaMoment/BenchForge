@@ -33,7 +33,7 @@ def inspect_mesh_appearance(mesh):
 
 
 class CrossedTreeCards(ValueError):
-    """A reconstructed tree collapsed to flat cards."""
+    """A reconstructed tree collapsed to one or more flat cards."""
 
 
 def check_tree_geometry(label, vertices):
@@ -44,6 +44,8 @@ def check_tree_geometry(label, vertices):
     if len(points) < 4096:
         return
     span = np.ptp(points, axis=0)
+    if span[2] > 0 and min(span[:2]) < .02 * span[2]:
+        raise CrossedTreeCards('Tree reconstruction is a sheet thinner than 2% of its height')
     if np.any(span <= 0):
         return
     # The portable mesh is Z-up. Compare top and upright silhouettes on the same grid.
