@@ -121,7 +121,23 @@ def _run_locked(args, directory, config, client):
     for step_id, prior in state.get('steps', {}).items():
         if prior.get('result') is not None:
             write(run_root/'steps'/step_id/'result.json', prior['result'])
-    state['bindings'] = {**state.get('bindings', {}), **args.get('bindings', {})}
+    bindings = dict(args.get('bindings', {}))
+    if previous_plan == plan and isinstance(bindings.get('scene_sources'), list):
+        # A partial resume must retain the exact reused revisions selected in this plan and already accepted.
+        selected = {(row.get('task_id') or row.get('id'), row.get('revision'))
+                    for row in plan.get('inputs', {}).get('scene_selection', {}).get('selected_scenes', [])}
+        submitted = {(row.get('task_id'), row.get('revision')) for row in bindings['scene_sources']
+                     if isinstance(row, dict)}
+        for step in plan.get('steps', []):
+            if step.get('uses') != 'scene.acceptance':
+                continue
+            prior = state.get('steps', {}).get(step['id'], {}).get('result') or {}
+            for row in prior.get('scenes', []):
+                key = (row.get('task_id'), row.get('revision'))
+                if row.get('state') == 'accepted' and key in selected and key not in submitted:
+                    bindings['scene_sources'] = [*bindings['scene_sources'], {'task_id': key[0], 'revision': key[1]}]
+                    submitted.add(key)
+    state['bindings'] = {**state.get('bindings', {}), **bindings}
     inputs = {**plan.get('inputs', {}), **state['bindings']}
     policy = load_policy(args['_workspace'], inputs.get('service_config'))
     check_source(policy, source_path=plan_path)
