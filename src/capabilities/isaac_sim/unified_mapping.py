@@ -345,19 +345,23 @@ def simulation_request(plan):
     return {**simulation, 'render': render, 'capture': capture}
 
 
-def snapshot_settings(program, settings):
+def snapshot_settings(program, settings, *, default_size=1024, default_spp=256):
     from service_access.configuration import isaac_unified_settings
     resolved = isaac_unified_settings(settings)
     environment = program.get('render_environment') or {}
-    resolved['render'] = {'image_size': resolved.get('image_size', 1024),
-                          'samples_per_pixel': max(resolved.get('samples_per_pixel', 256),
+    resolved['render'] = {'image_size': resolved.get('image_size', default_size),
+                          'samples_per_pixel': max(resolved.get('samples_per_pixel', default_spp),
                                                    environment.get('samples_per_pixel', 0))}
     return resolved
 
 
 def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, preview=False):
     """Return a faithful snapshot plan or select the advertised persistent scene service."""
-    config = snapshot_settings(program, settings)
+    if health.render_backend == 'tianshu' and not preview:
+        config = snapshot_settings(program, settings, default_size=health.max_image_size,
+                                   default_spp=health.max_samples_per_pixel)
+    else:
+        config = snapshot_settings(program, settings)
     views = scope['view_indices']
     capabilities = set(health.capabilities)
     limits = [('image_size', health.max_image_size), ('samples_per_pixel', health.max_samples_per_pixel)]
@@ -368,7 +372,7 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
     renderer = (program.get('render_environment') or {}).get('renderer')
     if views and renderer:
         if health.render_backend == 'tianshu':
-            actual = 'CorexDirectLighting'
+            actual = 'PathTracing' if health.renderer == 'COREX path tracing' else 'CorexDirectLighting'
         else:
             actual = 'RaytracedLighting' if health.native_rtx else 'PathTracing'
         if actual != renderer:
