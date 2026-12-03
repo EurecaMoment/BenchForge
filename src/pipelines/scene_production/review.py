@@ -264,6 +264,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
+            if mesh_usage:
+                trace_dir /= 'trellis_retention'
 
         context = RunContext.from_record(unit.get('run_context'))
         model = (sketch_review_model if layout_reference.is_file() else scene_review_model)(model_config or {}, context)
