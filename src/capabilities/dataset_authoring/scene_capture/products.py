@@ -67,7 +67,7 @@ def filter_readable_candidates(pairs):
 
 
 # 先验证场景验收与交付合同，再原子发布完整数据版本并保留失败导出供审计。
-def produce(directory,split='dev',intent=None,*,stop=None,context=None):
+def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=None):
     """Commit a complete release atomically; keep partial export attempts for audit."""
     intent = intent or {}
     requested_mode = intent.get('execution_mode')
@@ -101,6 +101,7 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None):
             intent,
             stop=stop,
             context=context,
+            model=model,
         )
         check_cancelled(stop, 'release finalization')
         write_json(attempt/'complete.json',summary)
@@ -145,7 +146,7 @@ def _select_question_images(directory,capture,frames,target):
 
 
 # 在有限审查预算内选择、渲染和审查题目，输出公开题目、私有答案及诊断报告。
-def _produce(directory,release,split,intent,*,stop=None,context=None):
+def _produce(directory,release,split,intent,*,stop=None,context=None,model=None):
     intent = intent or {}
     target = intent.get('target_items', 24)
     quantity_contract = validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
@@ -188,14 +189,14 @@ def _produce(directory,release,split,intent,*,stop=None,context=None):
         batch=_render_question_images(release,capture,evidence['frames'],pool[cursor:cursor+batch_count])
         cursor+=len(batch);selected.extend(batch)
         author_input=[{k:row[k] for k in ('item_id','question','options','task_contract')} for row,_ in batch]
-        authored=completion('你为人类撰写空间智能题目。下面每题的实体字母、可见标注框中心、关系方向、排序/单选要求是结构化任务语义，不得改变。仅润色表达，避免冗长机械化，保留作答依据与选项语义。不要猜答案。返回JSON {"items":[{"item_id":string,"question":string}]}。'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context)
+        authored=completion('你为人类撰写空间智能题目。下面每题的实体字母、可见标注框中心、关系方向、排序/单选要求是结构化任务语义，不得改变。仅润色表达，避免冗长机械化，保留作答依据与选项语义。不要猜答案。返回JSON {"items":[{"item_id":string,"question":string}]}。'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context,model=model)
         wording={item['item_id']:item['question'] for item in authored.get('items',[]) if isinstance(item.get('question'),str)}
         batch_index+=1
         for row,record in batch:
             check_cancelled(stop, 'question review')
             original=row['question'];row['question']=wording.get(row['item_id'],original)
             prompt='你是独立审题者。只依据给出的图片判断下面题目是否目标明确、标记对应正确、可以从图片作答、表达自然，同时检查改写是否保持原始题目语义（对象、方向、中心点定义、排序/单选）。不要给答案或改变GT。返回JSON {"valid":boolean,"issues":[string],"quality":1到5}。原始语义题目：'+original+'。待审题目：'+json.dumps({k:row[k] for k in ('question','options','answer_type')},ensure_ascii=False)
-            review=completion(prompt,release/'model_calls'/f'item_review_{len(reviews)}',[row['image']],2048,stop=stop,context=run_context)
+            review=completion(prompt,release/'model_calls'/f'item_review_{len(reviews)}',[row['image']],2048,stop=stop,context=run_context,model=model)
             reviews.append({**review,'item_id':row['item_id']})
             if review.get('valid') is True:
                 item={k:row[k] for k in ('item_id','template_id','question','options','answer_type','task_contract','scoring')}

@@ -195,6 +195,18 @@ def current_production_progress(config, workspace, session):
         design = plan.get('assessment', {}).get('scenes', {})
         targets = design.get('designs', [])
         total = design.get('target_scene_count')
+        selected_ids = {}
+        selected = design.get('selected_scenes', [])
+        if isinstance(targets, list) and isinstance(selected, list) and len(targets) < (total or 0):
+            targets = list(targets)
+            for item in selected:
+                task_id = item.get('task_id') or item.get('id')
+                revision = item.get('revision')
+                if not task_id or type(revision) is not int:
+                    return fallback
+                identity = f'{task_id}@{revision}'
+                selected_ids[(task_id, revision)] = identity
+                targets.append({'id': identity, 'name': item.get('name')})
         if (type(total) is not int or total < 1 or not isinstance(targets, list) or len(targets) != total or
                 any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in targets) or
                 len({row['id'] for row in targets}) != total):
@@ -236,7 +248,7 @@ def current_production_progress(config, workspace, session):
                     continue
                 result = steps.get(step['id'], {}).get('result', {})
                 for row in result.get('accepted_scenes', []):
-                    design_id = row.get('design_id')
+                    design_id = selected_ids.get((row.get('task_id'), row.get('revision')), row.get('design_id'))
                     if (design_id in target_ids and row.get('task_id') and row.get('run_id')
                             and type(row.get('revision')) is int and row['revision'] >= 0):
                         accepted.setdefault(design_id, row)

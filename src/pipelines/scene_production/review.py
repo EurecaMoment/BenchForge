@@ -370,6 +370,9 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             'report':report,'scene_review':review,'scene_quality_assessed':True,'data_exported':False},unit={**unit,'phase':'complete'})
         return
     record_progress(directory,'data_export')
-    summary=produce(directory,unit['intent'].get('split','dev'),unit['intent'],stop=stop,context=unit.get('run_context'))
+    export_context = RunContext.from_record(unit.get('run_context'))
+    export_model = sketch_review_model(model_config or {}, export_context)
+    summary=produce(directory,unit['intent'].get('split','dev'),unit['intent'],stop=stop,
+                    context=unit.get('run_context'),model=export_model)
     record_progress(directory,'complete')
     store.update(task['id'],state='SUCCEEDED',result={'summary':summary,'directory':str(directory),'scene_review':review},unit={**unit,'phase':'complete'})
