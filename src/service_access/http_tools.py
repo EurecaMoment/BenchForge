@@ -46,6 +46,37 @@ def _png_data_url(image):
     return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
 
 
+def _trellis_inputs(image_path, mask_path, object_id, resolution):
+    with Image.open(image_path) as image, Image.open(mask_path) as mask:
+        if image.size != mask.size:
+            raise ValueError(f'Image and mask dimensions differ for {object_id}')
+        mask = mask.convert('L')
+        if resolution == 1536:
+            # The CoreX endpoint accepts the original framing and applies its own foreground crop.
+            limit = 6 * 1024 * 1024
+            max_base64 = 4 * ((limit + 2) // 3)
+            path = Path(image_path)
+            if image.format in ('PNG', 'JPEG', 'WEBP') and path.stat().st_size <= limit:
+                mask_url = _png_data_url(mask)
+                if len(mask_url) <= len('data:image/png;base64,') + max_base64:
+                    data = base64.b64encode(path.read_bytes()).decode('ascii')
+                    return f'data:{Image.MIME[image.format]};base64,{data}', mask_url
+            # Bound oversized uploads while keeping the image and mask in the same coordinates.
+            image = image.convert('RGB')
+            image.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+            mask = mask.resize(image.size, Image.Resampling.NEAREST)
+            reference = _png_data_url(image)
+            if len(reference) > len('data:image/png;base64,') + max_base64:
+                encoded = BytesIO()
+                image.save(encoded, format='JPEG', quality=95)
+                reference = 'data:image/jpeg;base64,' + base64.b64encode(encoded.getvalue()).decode('ascii')
+            return reference, _png_data_url(mask)
+        size = (1024, 1024)
+        reference = ImageOps.pad(image.convert('RGB'), size, color='white')
+        selection = ImageOps.pad(mask, size, method=Image.Resampling.NEAREST, color=0)
+        return _png_data_url(reference), _png_data_url(selection)
+
+
 # 按比例扩展检测框并裁剪到图像尺寸内。
 def _pad_box(box, size, ratio):
     x0, y0, x1, y1 = box
@@ -225,14 +256,10 @@ class ModelClient:
             if not job_id and saved.get('state') == 'submission_unknown':
                 raise RuntimeError(saved['detail'])
             if not job_id or saved.get('state') in {'failed', 'cancelled'}:
-                with Image.open(item['image']) as image, Image.open(item['mask']) as mask:
-                    if image.size != mask.size:
-                        raise ValueError(f'Image and mask dimensions differ for {object_id}')
-                    size = (1024, 1024)
-                    reference = ImageOps.pad(image.convert('RGB'), size, color='white')
-                    selection = ImageOps.pad(mask.convert('L'), size, method=Image.Resampling.NEAREST, color=0)
-                payload = {**self.defaults, 'model': self.model, 'image': _png_data_url(reference),
-                           'mask': _png_data_url(selection), 'seed': item['seed'], 'wait': False,
+                reference, selection = _trellis_inputs(item['image'], item['mask'], object_id,
+                                                      self.defaults.get('resolution'))
+                payload = {**self.defaults, 'model': self.model, 'image': reference,
+                           'mask': selection, 'seed': item['seed'], 'wait': False,
                            'timeout_seconds': self.timeout, 'response_format': 'url'}
                 if 'remesh' in item:
                     payload['remesh'] = item['remesh']
