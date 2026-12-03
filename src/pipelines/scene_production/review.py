@@ -240,11 +240,24 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             prompt += (f'\n第 {len(review_images)} 张是最初的设计参考，同前面的本次仿真实拍比较。'
                        '返回 design_alignment:{status:"aligned"|"partial"|"diverged",observations:[string],issues:[string]}。'
                        '说明实拍机位名、主要物体的分区与相对关系、比例和整体真实感是否相近。'
-                       '允许合理移动、调整尺度、支撑和机位以解决物理冲突。普通布局偏差、装饰、色温、纹理差异只列建议。'
+                       '布局复核优先使用 DA3 参考机位的实拍，观察主要物体在前中后景的位置、左右次序、'
+                       '遮挡和大致画幅占比。其他机位可补充物体身份和支撑证据。'
+                       '保留原布局，仅对有证据的碰撞、支撑问题或严重网格破损提出局部修复。'
+                       '轻微构图、色温和纹理差异只列建议。'
                        '只有实拍证明违反用户要求、影响可答性、真值或物理可信度的差异才进入正式阻塞项。')
             estimate_file = directory/'layout_estimate.json'
             if estimate_file.is_file():
-                mesh_usage = reference_mesh_usage(json.loads(estimate_file.read_text()), program)
+                estimate = json.loads(estimate_file.read_text())
+                camera = (estimate.get('camera_assumption') or {}).get('camera')
+                if camera:
+                    matches = [f'view_{i}.png' for i, view in enumerate(program['cameras'])
+                               if all(view.get(key) == value for key, value in camera.items())
+                               and capture / f'view_{i}.png' in review_images]
+                    if matches:
+                        prompt += '\n参考图的同机位实拍为 ' + matches[0] + '，优先用这两张图对照主要物体。'
+                    else:
+                        prompt += '\n本次没有与 DA3 原始相机参数一致的实拍。请注明该限制，只评价可验证的相对布局。'
+                mesh_usage = reference_mesh_usage(estimate, program)
                 if mesh_usage:
                     prompt += ('\nReference crop meshes and final object representations: ' + json.dumps(mesh_usage) +
                                '\nCompare the principal objects and functional zones with the reference. '
