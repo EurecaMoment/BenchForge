@@ -1,4 +1,6 @@
 """Describe transported appearance, without claiming rendered or calibrated PBR."""
+import re
+
 import numpy as np
 
 
@@ -28,3 +30,25 @@ def inspect_mesh_appearance(mesh):
         'textured_scalar_overrides': ['roughness', 'metallic'] if slots else [],
         'scope': 'transport inspection; actual file availability and material bindings are reported by capture; not PBR calibration',
     }
+
+
+class CrossedTreeCards(ValueError):
+    """A reconstructed tree collapsed to flat cards."""
+
+
+def check_tree_geometry(label, vertices):
+    """Reject dense crossed upright rectangles where a volumetric tree was requested."""
+    if not re.search(r'\b(?:tree|trees|willow|sapling)\b|树|垂柳', label, re.I):
+        return
+    points = np.asarray(vertices, dtype=np.float32)
+    if len(points) < 4096:
+        return
+    span = np.ptp(points, axis=0)
+    if np.any(span <= 0):
+        return
+    # The portable mesh is Z-up. Compare top and upright silhouettes on the same grid.
+    cells = np.clip(((points - points.min(axis=0)) / span * 48).astype(int), 0, 47)
+    def coverage(i, j):
+        return np.count_nonzero(np.bincount(cells[:, i] * 48 + cells[:, j])) / (48 * 48)
+    if coverage(0, 1) < .15 and min(coverage(0, 2), coverage(1, 2)) > .93:
+        raise CrossedTreeCards('Tree reconstruction has rectangular upright faces and a nearly empty top view')

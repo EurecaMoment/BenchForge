@@ -11,6 +11,7 @@ from PIL import Image
 from PIL import ImageDraw
 
 from capabilities.scene_authoring.geometry.reference_layout import analyze_reference_layout, ground_camera_pose, scene_camera_calibration
+from capabilities.asset_generation.mesh_appearance import CrossedTreeCards
 from capabilities.asset_generation.layout_layers import image_instances, instance_sources, crop_instance, _complete_at_border
 from service_access.openai_client import completion
 from capabilities.asset_generation.layout_draft import draft_program, is_floor
@@ -275,18 +276,24 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
             if row['asset_source'].get('border_completion'):
                 directory /= 'outpaint'
             missing = defects.get(row['object_id'])
-            if missing:
-                directory = directory / 'silhouette_repair'
-                fixed = _complete_at_border(tools, source, mask, row, directory, stop,
-                                            row['seed'], missing_parts=missing)
-                if not fixed:
-                    raise ValueError('FLUX repair has no SAM3 mask matching the observed object: ' + missing)
-                source, mask = crop_instance(*fixed, directory / 'crop')
+            if not missing:
+                try:
+                    return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
+                except CrossedTreeCards:
+                    missing = ('Show a single freestanding tree in a three-quarter view with a distinct trunk '
+                               'and a full, rounded crown. Remove all flat backdrop cards and ground patches.')
+            directory = directory / 'silhouette_repair'
+            fixed = _complete_at_border(tools, source, mask, row, directory, stop,
+                                        row['seed'], missing_parts=missing)
+            if not fixed:
+                raise ValueError('FLUX repair has no SAM3 mask matching the observed object: ' + missing)
+            source, mask = crop_instance(*fixed, directory / 'crop')
+            if crop_model:
                 remaining = _inspect_crops([(row, source, mask)], directory / 'check', stop, context, crop_model)[row['object_id']]
                 if remaining:
                     raise ValueError('Repaired crop is still incomplete: ' + remaining)
-                row['asset_source'].update(original_crop=row['asset_source']['crop'], crop=str(source),
-                                           repaired_mask=str(mask), missing_parts=missing, diffusion_completed=True)
+            row['asset_source'].update(original_crop=row['asset_source']['crop'], crop=str(source),
+                                       repaired_mask=str(mask), missing_parts=missing, diffusion_completed=True)
             return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
 
         with ThreadPoolExecutor(max_workers=min(3, len(batch)),

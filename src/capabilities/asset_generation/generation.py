@@ -15,7 +15,7 @@ from service_access.runtime_config import environment_value
 from service_access.runtime_config import read_json
 from storage.files import write_json
 from service_access.progress import record_progress
-from capabilities.asset_generation.mesh_appearance import inspect_mesh_appearance
+from capabilities.asset_generation.mesh_appearance import check_tree_geometry, inspect_mesh_appearance
 from service_access.http_tools import ModelClient
 from service_access.http_tools import ResourceWait as ResourceWait
 from service_access.request_context import check_cancelled
@@ -248,6 +248,8 @@ class GenerationTools:
     def _publish(self, spec, work, source, frame, provenance, status, image=None, mask=None):
         conversion, glb = self._convert(source, work, frame)
         mesh = json.loads(conversion.read_text(encoding='utf-8'))
+        if status == 'generated' and frame in {'z_up', 'y_up'}:
+            check_tree_geometry(spec['label'], mesh['vertices'])
         source_receipt=source.with_suffix('.complete.json')
         if frame=='sam3d_camera' and source_receipt.is_file():
             reconstructed=json.loads(source_receipt.read_text(encoding='utf8'))['asset']
