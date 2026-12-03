@@ -17,7 +17,7 @@ from capabilities.isaac_sim.capture_contract import (
     checked_service_issues, capture_service_client, native_edit_arguments, native_import_arguments,
 )
 from capabilities.isaac_sim.asset_bundle import (
-    capture_layer, stage_texture_dependencies, upload_asset_bundle,
+    capture_layer, scene_upload_layers, stage_texture_dependencies, upload_asset_bundle,
 )
 from capabilities.isaac_sim.appearance_evidence import appearance_evidence, observe_render_sources
 from capabilities.scene_authoring.catalog.native_reference import native_references
@@ -132,6 +132,10 @@ def execute_capture(store, task, stop, *, config, client=None):
             packed_meshes.clear()
         texture_files = stage_texture_dependencies(
             compiled.get('texture_dependencies', []), attempt)
+        if not historical and ((attempt / 'scene-layered.usda').exists() or not any(
+                (attempt / name).exists() for name in ('asset.json', 'asset-upload-progress.json'))):
+            upload_source, object_layers = scene_upload_layers(upload_source, attempt)
+            texture_files.extend(object_layers)
         upload_sizes = [(upload_source.name, upload_source.stat().st_size)]
         upload_sizes.extend((item['relative_path'], item['path'].stat().st_size) for item in texture_files)
         own_client = client is None

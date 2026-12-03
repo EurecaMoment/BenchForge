@@ -153,12 +153,12 @@ def _upstream(key, rows):
     return seen
 
 
-def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
+def _complete_at_border(tools, source, mask_path, row, directory, stop, seed, *, missing_parts=None):
     """Complete a frame-truncated asset on a separate canvas while keeping its original evidence."""
     original_mask = _visible_mask(mask_path)
     width, height = original_mask.size
     x0, y0, x1, y1 = original_mask.getbbox()
-    if not (x0 == 0 or y0 == 0 or x1 == width or y1 == height):
+    if not missing_parts and not (x0 == 0 or y0 == 0 or x1 == width or y1 == height):
         return None
     directory.mkdir(parents=True, exist_ok=True)
     observed = crop_instance(source, mask_path, directory / 'observed')[0]
@@ -179,6 +179,8 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
               'material, proportions and viewing angle. Show one entire object isolated on white.')
     tools.execute('diffusion', {**generation_defaults('diffusion'), 'width':width, 'height':height,
                   'seed':seed, 'prompt':prompt, 'image':str(input_path), 'output':str(generated)},
+    if missing_parts:
+        width = height = 1024
                   directory/'flux', stop)
     with Image.open(generated) as edit:
         if edit.size != canvas.size:
@@ -191,6 +193,8 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
                              'confidence':generation_defaults('sam3').get('threshold', .2),
                              'prompts':[row['segmentation_prompt']]}, directory/'sam3', stop).get('segments', [])
     best = None
+    if missing_parts:
+        prompt += ' Restore the visibly missing structure: ' + missing_parts
     overlap = 0
     for seg in segments:
         mask = _visible_mask(seg_dir/seg['mask'])

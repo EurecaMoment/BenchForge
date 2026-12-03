@@ -87,7 +87,7 @@ def draft_program(rows, camera, title):
         return None
     program = {'schema': 'benchforge.scene/v2', 'scene_id': 'reference_layout', 'title': title[:199],
                'assumptions': ['Initial positions, scale, support and physical parameters are design estimates. '
-                               'Add the scene structure, settle bodies and adjust the layout from native evidence.',
+                               'Preserve this reference camera and relative layout. Limit corrections to evidenced collision, support or severe mesh damage.',
                                *([' '.join(scale_notes)] if scale_notes else [])],
                'objects': objects, 'cameras': [camera]}
     validate_program(program)

@@ -257,7 +257,7 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
                                            for row in inventory])
         inventory = [{**row, **normalized} for row, normalized in zip(inventory, fields)]
         estimate = prepare_reference_layout(tools, image, {**spec, 'objects': inventory,
-                                            'title': intent.get('name', 'Reference layout')}, work, stop)
+                                            'title': intent.get('name', 'Reference layout')}, work, stop, crop_model=model, context=context)
         result['inventory_model'] = (model or {}).get('model')
         if cache_path and estimate.get('status') == 'ready':
             write_json(cache_path, {'key': key, 'estimate': estimate,
