@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -263,14 +264,20 @@ class A100Client(SimulationClient):
         manifest = document(job)
         manifest_path = directory / 'job.json'
         if manifest_path.exists():
-            import json
             previous = json.loads(manifest_path.read_text())
             if (previous.get('job_id'), previous.get('artifacts')) != (job.job_id, manifest['artifacts']):
                 raise ValueError('Immutable Isaac Sim artifact manifest changed')
         write_json(manifest_path, manifest)
         expected = self.artifact_checksums(job, required=False) if self.shared_download_roots else {}
+        receipt_path = directory / 'files.json'
+        prior_files = {}
+        if receipt_path.is_file():
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            if receipt.get('job_id') == job.job_id:
+                prior_files = {row['artifact_id']: row for row in receipt['files']}
         def fetch(item, name, target, partial_path):
             target.parent.mkdir(parents=True, exist_ok=True)
+            cached = target.is_file()
             started = time.monotonic()
             shared = self._shared_download(job, item, target, partial_path, expected.get(item.artifact_id), stop)
             if not shared:
@@ -285,9 +292,13 @@ class A100Client(SimulationClient):
                 if expected.get(item.artifact_id, digest) != digest:
                     target.unlink()
                     raise ValueError('Downloaded Isaac artifact disagrees with its transport manifest')
-            return {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
-                    'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type,
-                    'transport': 'shared' if shared else 'grpc_or_cached', 'seconds': time.monotonic() - started}
+            record = {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
+                    'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type}
+            previous_file = prior_files.get(item.artifact_id, {})
+            if cached and all(previous_file.get(key) == value for key, value in record.items()):
+                return previous_file
+            return {**record, 'transport': 'shared' if shared else 'grpc_or_cached',
+                    'seconds': time.monotonic() - started}
         files = download_manifest_files(directory, ((item, item.name) for item in job.artifacts), fetch)
         write_json(directory / 'files.json', {'job_id': job.job_id, 'files': files})
         return files

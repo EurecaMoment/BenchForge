@@ -309,7 +309,7 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                     value = preview_geometry(root, access, asset_id)
                 else:
                     if path.stat().st_size < 64 * 1024 * 1024:
-                        value = json.loads(path.read_bytes())
+                        value = json.loads(path.read_text(encoding='utf-8'))
                     else:
                         from capabilities.scene_authoring.geometry.preview_io import read_vertices
                         value = read_vertices(path)
