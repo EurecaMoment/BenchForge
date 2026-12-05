@@ -19,7 +19,7 @@ export function createProductComponents({React, helpers, components}) {
     if (received.current.value !== value) received.current={value,at:Date.now()};
     if (!value?.review_id) return null;
     const waiting = value.state === 'waiting_user';
-    const remaining = Math.max(0,Math.ceil(value.deadline-value.server_time-(tick-received.current.at)/1000));
+    const remaining = Math.max(0,Math.ceil(value.deadline-value.server_time-Math.max(0,tick-received.current.at)/1000));
     const label = {waiting_user:value.check_pending || !remaining ? 'reviewChecking' : 'reviewWaiting',
       paused:'reviewPaused',needs_input:'reviewInstruction',check_failed:'reviewCheckFailed'}[value.state] || 'reviewFinished';
     return h('section',{className:'bfw-review','data-stage-review':value.stage,'data-review-state':value.state,'aria-live':'polite'},
