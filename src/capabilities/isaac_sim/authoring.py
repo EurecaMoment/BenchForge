@@ -159,7 +159,7 @@ def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, ma
 
 
 # 将场景程序编译为USD与显式输入清单，真实执行证据仍由后续原生回执提供。
-def compile_scene(program, assets_root, settings, *, packed_meshes=None):
+def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_vertices=False):
     """Return USD bytes plus declared inputs; only later native receipts are evidence."""
     import numpy as np
 
@@ -266,7 +266,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None):
                         entity['geometry_parts'].append({'prim_path': root + '/' + part_name, 'shape': shape,
                             'size': part['size'], 'offset': part.get('offset', [0, 0, 0]),
                             'rotation_deg_xyz': part.get('rotation_deg_xyz', [0, 0, 0]),
-                            'vertices': points.tolist()})
+                            'vertices': points if array_vertices else points.tolist()})
                     children.append(f'def Mesh "{part_name}" (prepend apiSchemas = {json.dumps(apis)}) {{\n' +
                                     '\n'.join(part_attrs) + '\n}')
                 entity['mesh_transform'] = transform

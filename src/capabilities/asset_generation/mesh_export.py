@@ -88,7 +88,7 @@ def _material_record(material, texture_dir, material_index, *, gltf):
 
 
 # 加载源网格，转换坐标系并导出几何、材质和可选GLB文件。
-def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera'):
+def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *, array_writer=None):
     source, output = Path(source), Path(output)
     scene = trimesh.load(source, force='scene', process=False)
     if not isinstance(scene, trimesh.Scene):
@@ -163,12 +163,15 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera'):
     elif source_frame not in {'z_up', 'sam3d_camera'}:
         raise ValueError('unsupported source coordinate frame')
     merged = trimesh.Trimesh(vertices=vertex_data, faces=face_data, process=False)
+    def values(array):
+        return array if array_writer else array.tolist()
+
     has_textures = any(bool(item['textures']) for item in materials)
     record = {
-        'schema': 'benchforge.mesh/v1', 'vertices': vertex_data.round(7).tolist(), 'faces': face_data.tolist(),
-        'normals': normal_data.round(7).tolist() if any(n['origin'] == 'source_vertex_normals' for n in normal_sources) else [],
+        'schema': 'benchforge.mesh/v1', 'vertices': values(vertex_data.round(7)), 'faces': values(face_data),
+        'normals': values(normal_data.round(7)) if any(n['origin'] == 'source_vertex_normals' for n in normal_sources) else [],
         'normals_interpolation': 'faceVarying', 'normal_sources': normal_sources,
-        'colors': color_data.round(5).tolist(), 'texcoords': uv_data.round(7).tolist() if any(v['source_uv_present'] for v in visuals) else [], 'material_index': material_data.tolist(),
+        'colors': values(color_data.round(5)), 'texcoords': values(uv_data.round(7)) if any(v['source_uv_present'] for v in visuals) else [], 'material_index': values(material_data),
         'materials': materials, 'bounds': merged.bounds.tolist(),
         'coordinate_frame': 'sam3d_camera' if source_frame == 'sam3d_camera' else 'z_up',
         'source_coordinate_frame': source_frame, 'watertight': bool(merged.is_watertight),
@@ -176,7 +179,28 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera'):
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(output.suffix + '.part')
-    temporary.write_text(json.dumps(record, separators=(',', ':'), allow_nan=False), encoding='utf-8')
+    if array_writer:
+        with temporary.open('wb') as stream:
+            stream.write(b'{')
+            for index, (key, value) in enumerate(record.items()):
+                if index:
+                    stream.write(b',')
+                stream.write(array_writer.dumps(key) + b':')
+                if isinstance(value, np.ndarray):
+                    stream.write(b'[')
+                    for start in range(0, len(value), 65536):
+                        chunk = np.ascontiguousarray(value[start:start + 65536])
+                        if not np.isfinite(chunk).all():
+                            raise ValueError('nonfinite mesh array: ' + key)
+                        if start:
+                            stream.write(b',')
+                        stream.write(array_writer.dumps(chunk, option=array_writer.OPT_SERIALIZE_NUMPY)[1:-1])
+                    stream.write(b']')
+                else:
+                    stream.write(json.dumps(value, separators=(',', ':'), allow_nan=False).encode())
+            stream.write(b'}')
+    else:
+        temporary.write_text(json.dumps(record, separators=(',', ':'), allow_nan=False), encoding='utf-8')
     temporary.replace(output)
     if glb_output:
         glb_output = Path(glb_output); glb_output.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +212,18 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera'):
 # 解析网格转换命令行参数，执行导出并写入转换结果。
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--source', required=True); parser.add_argument('--output', required=True); parser.add_argument('--glb-output'); parser.add_argument('--source-frame', choices=['sam3d_camera', 'y_up', 'z_up'], default='sam3d_camera')
-    args = parser.parse_args(); result = export_mesh(args.source, args.output, args.glb_output, args.source_frame)
+    parser.add_argument('--summary')
+    args = parser.parse_args()
+    try:
+        import orjson
+    except ImportError:
+        orjson = None
+    result = export_mesh(args.source, args.output, args.glb_output, args.source_frame, array_writer=orjson)
+    if args.summary:
+        from capabilities.asset_generation.mesh_appearance import inspect_mesh_appearance
+        summary = {key: result[key] for key in ('materials', 'bounds', 'watertight', 'coordinate_frame', 'appearance')}
+        summary['transport'] = inspect_mesh_appearance(result)
+        Path(args.summary).write_text(json.dumps(summary, allow_nan=False))
     print(json.dumps({'status': 'ok', 'vertices': len(result['vertices']), 'triangles': len(result['faces']), 'materials': len(result['materials']), 'coordinate_frame': result['coordinate_frame']}))
 
 

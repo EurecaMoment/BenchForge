@@ -104,6 +104,7 @@ class SimulationClient:
         self.timeout = connection.get('timeout_seconds', 60)
         self.job_timeout = settings.get('capture_timeout_seconds', 1800)
         artifacts = settings.get('artifacts', {})
+        self.shared_download_roots = tuple(Path(x) for x in artifacts.get('shared_download_roots', ()))
         self.chunk_bytes = int(artifacts.get('chunk_bytes', 2 * 1024 * 1024))
         token_name = connection.get('token_env')
         token = os.environ.get(token_name, '') if token_name else ''

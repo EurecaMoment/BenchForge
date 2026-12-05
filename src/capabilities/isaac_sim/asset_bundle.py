@@ -38,6 +38,15 @@ def write_mesh_layer(scene_text, packed_meshes, destination):
     layer = Sdf.Layer.CreateAnonymous('.usda')
     if not layer.ImportFromString(scene_text):
         raise ValueError('Invalid compiled USD layer')
+    from concurrent.futures import ThreadPoolExecutor
+    from tempfile import TemporaryDirectory
+    from capabilities.isaac_sim.upload_access import MAX_UPLOAD_BYTES
+
+    # USDC may compress below this estimate. Partition eagerly to avoid encoding
+    # the entire stage a second time when the upload would exceed the limit.
+    partition = sum(np.asarray(v).size * 4 for attrs in packed_meshes.values()
+                    for v in attrs.values()) >= MAX_UPLOAD_BYTES
+    children = []
     for prim_path, attributes in packed_meshes.items():
         for name, values in attributes.items():
             spec = layer.GetAttributeAtPath(prim_path + '.' + name)
@@ -45,10 +54,73 @@ def write_mesh_layer(scene_text, packed_meshes, destination):
             data = np.asarray(values, dtype=dtype, order='C')
             if dtype == np.float32 and not np.isfinite(data).all():
                 raise ValueError('USD numbers must be finite')
-            spec.default = type(spec.typeName.defaultValue).FromNumpy(data)
-    if not layer.Export(str(destination)):
-        raise ValueError('OpenUSD could not export the scene as binary USDC')
+            value = type(spec.typeName.defaultValue).FromNumpy(data)
+            if partition and data.nbytes >= 1024 * 1024:
+                child = Sdf.Layer.CreateAnonymous('.usda')
+                prim = Sdf.CreatePrimInLayer(child, spec.path.GetPrimPath())
+                attr = Sdf.AttributeSpec(prim, spec.name, spec.typeName, spec.variability, spec.custom)
+                attr.default = value
+                spec.ClearDefaultValue()
+                children.append(child)
+            else:
+                spec.default = value
+
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        staging = Path(temporary)
+        names = [f'mesh_array_{i}.usdc' for i in range(len(children))]
+        def export(entry):
+            child, name = entry
+            path = staging / name
+            if not child.Export(str(path)):
+                raise ValueError(f'Could not export USD layer {name}')
+            if path.stat().st_size > MAX_UPLOAD_BYTES:
+                raise ValueError(f'USD attribute exceeds single-file upload limit: {name}')
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(export, zip(children, names)))
+        layer.subLayerPaths = list(layer.subLayerPaths) + names
+        root = staging / destination.name
+        if not layer.Export(str(root)):
+            raise ValueError('OpenUSD could not export the scene as binary USDC')
+        for name in names:
+            (staging / name).replace(destination.parent / name)
+        root.replace(destination)
     return destination
+
+
+def split_large_layer(source, limit):
+    """Move oversized mesh attributes to sibling USD layers, preserving composed values."""
+    from pxr import Sdf
+    layer = Sdf.Layer.FindOrOpen(str(source))
+    def dependencies():
+        return [{'relative_path': name, 'path': safe_path(source.parent, name, must_exist=True)}
+                for name in layer.subLayerPaths]
+    if source.stat().st_size <= limit:
+        return dependencies()
+    paths = []
+    layer.Traverse(Sdf.Path.absoluteRootPath, paths.append)
+    names = list(layer.subLayerPaths)
+    for path in paths:
+        attr = layer.GetAttributeAtPath(path)
+        if not attr or not attr.typeName.isArray or not attr.HasDefaultValue():
+            continue
+        value = attr.default
+        if len(value) < 65536:
+            continue
+        name = f'mesh_array_{len(names)}.usdc'
+        child = Sdf.Layer.CreateAnonymous('.usda')
+        prim = Sdf.CreatePrimInLayer(child, path.GetPrimPath())
+        target = Sdf.AttributeSpec(prim, attr.name, attr.typeName, attr.variability, attr.custom)
+        target.default = value
+        if not child.Export(str(source.parent / name)):
+            raise ValueError('Could not export geometry attribute: ' + str(path))
+        attr.ClearDefaultValue()
+        names.append(name)
+    layer.subLayerPaths = names
+    temporary = source.with_name('scene-partitioned.usdc')
+    if not layer.Export(str(temporary)):
+        raise ValueError('Could not export partitioned scene')
+    temporary.replace(source)
+    return dependencies()
 
 
 def capture_layer(directory, scene_text, packed_meshes):

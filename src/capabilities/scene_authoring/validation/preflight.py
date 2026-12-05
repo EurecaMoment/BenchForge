@@ -308,7 +308,11 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                     from capabilities.asset_generation.shared_library import preview_geometry
                     value = preview_geometry(root, access, asset_id)
                 else:
-                    value = json.loads(path.read_text(encoding='utf-8'))
+                    if path.stat().st_size < 64 * 1024 * 1024:
+                        value = json.loads(path.read_bytes())
+                    else:
+                        from capabilities.scene_authoring.geometry.preview_io import read_vertices
+                        value = read_vertices(path)
                 if not isinstance(value, dict):
                     raise ValueError('mesh record must be an object')
                 if policy and len(value.get('vertices', [])) <= 8 and asset_id not in simplified_assets:

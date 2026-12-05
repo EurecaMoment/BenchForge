@@ -4,7 +4,7 @@ import json
 import shutil
 import zipfile
 import uuid
-import threading
+from storage.file_lock import file_lock
 from pathlib import Path
 from types import SimpleNamespace
 from service_access.runtime_config import environment_value
@@ -24,7 +24,6 @@ from capabilities.dataset_authoring.scene_capture.product_packaging import captu
 from capabilities.dataset_authoring.scene_capture.product_packaging import package_capture as _package_capture
 
 
-_PUBLISH_LOCK=threading.Lock()
 
 
 # 只按中心标记所需空间筛选候选，保留原始几何和真值并记录筛除原因。
@@ -83,7 +82,7 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None):
     require_accepted(directory.parent.parent,directory,policy_mode)
     if split not in {'dev','train'}:raise ValueError('split must be dev or train')
     published=directory/'release'
-    with _PUBLISH_LOCK:
+    with file_lock(directory / '.release.lock'):
         receipt=published/'complete.json'
         if receipt.exists():
             summary=json.loads(receipt.read_text(encoding='utf-8'))

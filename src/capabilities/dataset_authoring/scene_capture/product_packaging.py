@@ -6,6 +6,9 @@ import zipfile
 from service_access.request_context import check_cancelled
 
 
+SCENE_COMPRESSION_LEVEL = 1
+
+
 # 解析采集目录内非空证据文件，拒绝绝对路径和目录越界。
 def capture_file(capture, relative):
     path = capture / relative
@@ -107,7 +110,7 @@ def package_capture(directory, release, evidence, *, stop=None):
             'This package preserves captured files; it does not copy the installed asset library or rewrite USD references.',
         ],
     }
-    with zipfile.ZipFile(release / 'scene_bundle.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(release / 'scene_bundle.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=SCENE_COMPRESSION_LEVEL) as archive:
         for relative, path in files.items():
             check_cancelled(stop, 'capture packaging')
             archive.write(path, relative)

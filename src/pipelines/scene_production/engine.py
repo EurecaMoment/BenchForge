@@ -1,4 +1,6 @@
 """Coordinate queued scene authoring, asset generation, review and delivery."""
+import os
+
 from pipelines.scene_production.planning import plan_scene
 from pipelines.scene_production.review import review_scene
 from pipelines.scene_production.scheduler import capture_handoff as _scheduler_capture_handoff
@@ -32,5 +34,6 @@ def coordinate(store,stop,config=None):
         generated_asset_reviewer=review_generated_asset,
         resource_wait=ResourceWait,
         capture_scene=partial(execute_capture, config=settings),
+        production_concurrency=int(os.environ.get('BENCHFORGE_PRODUCTION_CONCURRENCY', '3')),
         capture_concurrency=isaac_config(settings).get('max_concurrent_captures', 4),
     )

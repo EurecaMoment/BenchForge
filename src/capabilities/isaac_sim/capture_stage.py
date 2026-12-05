@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import subprocess
+import sys
 
 from capabilities.capture.capture_scope import capture_scope
 from capabilities.isaac_sim.authoring import compile_scene
@@ -17,7 +19,7 @@ from capabilities.isaac_sim.capture_contract import (
     checked_service_issues, capture_service_client, native_edit_arguments, native_import_arguments,
 )
 from capabilities.isaac_sim.asset_bundle import (
-    capture_layer, stage_texture_dependencies, upload_asset_bundle,
+    capture_layer, split_large_layer, stage_texture_dependencies, upload_asset_bundle,
 )
 from capabilities.isaac_sim.appearance_evidence import appearance_evidence, observe_render_sources
 from capabilities.scene_authoring.catalog.native_reference import native_references
@@ -123,15 +125,28 @@ def execute_capture(store, task, stop, *, config, client=None):
             write_json(frozen_path, frozen)
         record_progress(directory, 'isaac_sim_preparing', protocol=PROTOCOL, mode='persistent_scene')
         packed_meshes = {} if 'mesh_encoding' in frozen else None
-        compiled = _compile_for_task(store, task, program, settings, packed_meshes=packed_meshes)
+        compiled_path = attempt / 'compiled-inputs.json'
+        if packed_meshes is not None and not native_references(program) and client is None and any(
+            obj.get('kind') == 'mesh' for obj in program['objects']
+        ):
+            if not compiled_path.is_file() or not (attempt / 'scene.usdc').is_file():
+                subprocess.run([sys.executable, '-m', 'capabilities.isaac_sim.compile_worker',
+                                str(attempt), str(store.root / 'generated_assets')], check=True)
+            from capabilities.isaac_sim.compile_worker import load_compiled
+            compiled = load_compiled(compiled_path)
+            upload_source = attempt / 'scene.usdc'
+        else:
+            compiled = _compile_for_task(store, task, program, settings, packed_meshes=packed_meshes)
+            upload_source = capture_layer(attempt, compiled['usd'], packed_meshes)
         if not historical:
             compiled['samples_per_pixel'] = max(settings.get('samples_per_pixel', 256),
                                                 (program.get('render_environment') or {}).get('samples_per_pixel', 0))
-        upload_source = capture_layer(attempt, compiled['usd'], packed_meshes)
         if packed_meshes is not None:
             packed_meshes.clear()
         texture_files = stage_texture_dependencies(
             compiled.get('texture_dependencies', []), attempt)
+        from capabilities.isaac_sim.upload_access import MAX_UPLOAD_BYTES
+        texture_files.extend(split_large_layer(upload_source, MAX_UPLOAD_BYTES))
         upload_sizes = [(upload_source.name, upload_source.stat().st_size)]
         upload_sizes.extend((item['relative_path'], item['path'].stat().st_size) for item in texture_files)
         own_client = client is None

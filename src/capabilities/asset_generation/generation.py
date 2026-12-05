@@ -238,16 +238,18 @@ class GenerationTools:
         from capabilities.asset_generation.shared_library import verify_reference_closure
         verify_reference_closure(source)
         conversion, glb = work / 'mesh_data.json', work / 'portable.glb'
-        command = [sys.executable, '-m', 'capabilities.asset_generation.mesh_export', '--source', str(source), '--output', str(conversion), '--glb-output', str(glb), '--source-frame', frame]
+        command = [sys.executable, '-m', 'capabilities.asset_generation.mesh_export', '--source', str(source), '--output', str(conversion), '--glb-output', str(glb), '--source-frame', frame, '--summary', str(work / 'mesh_summary.json')]
         env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[2])}
         with (work / 'conversion.log').open('a', encoding='utf-8') as log:
-            subprocess.run(command, check=True, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+            subprocess.run(command, check=True, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=900)
         return conversion, glb
 
     # 转换并登记网格、纹理与可选高斯数据，保留输入来源和坐标系依据。
     def _publish(self, spec, work, source, frame, provenance, status, image=None, mask=None):
         conversion, glb = self._convert(source, work, frame)
-        mesh = json.loads(conversion.read_text(encoding='utf-8'))
+        summary = work / 'mesh_summary.json'
+        metadata_only = frame != 'sam3d_camera' and not (spec.get('source_gaussian') or source.with_suffix('.gaussian.npz').is_file()) and summary.is_file()
+        mesh = json.loads((summary if metadata_only else conversion).read_text(encoding='utf-8'))
         source_receipt=source.with_suffix('.complete.json')
         if frame=='sam3d_camera' and source_receipt.is_file():
             reconstructed=json.loads(source_receipt.read_text(encoding='utf8'))['asset']
@@ -270,7 +272,10 @@ class GenerationTools:
             gaussian_source = self.source_path(gaussian_source) if gaussian_source else paired
             mesh['gaussian'] = register_gaussian(gaussian_source, dest / 'gaussian.npz', frame)
             provenance = {**provenance, 'gaussian_input': _file_record(gaussian_source)}
-        write_json(dest / 'mesh.json', mesh)
+        if metadata_only:
+            shutil.copyfile(conversion, dest / 'mesh.json')
+        else:
+            write_json(dest / 'mesh.json', mesh)
         shutil.copy2(glb, dest / 'asset.glb')
         source_textures = work / 'textures'
         if source_textures.is_dir():
@@ -283,7 +288,7 @@ class GenerationTools:
                   'source': provenance['tools'], 'provenance': provenance, 'source_work': str(work), 'size_bounds': size,
                   'geometry': {'coordinate_frame': mesh['coordinate_frame'], 'bounds': mesh['bounds'], 'watertight': mesh['watertight'], 'gravity_alignment': 'unmeasured' if frame == 'sam3d_camera' else 'declared_up_axis'},
                   'physics': {'origin': 'synthetic_prior', 'calibration': 'unmeasured', 'metric_size_origin': 'requested_dimension' if size else 'unspecified'},
-                  'appearance': {'encoding': mesh['appearance']['encoding'], 'pbr_textures': 'transported' if any(m.get('textures') for m in mesh.get('materials', [])) else 'absent_in_mesh_transport', 'desktop_texture_sampling': 'pending_capture', 'transport': inspect_mesh_appearance(mesh), 'materials': len(mesh.get('materials', [])), 'texture_files': sorted(str(p.relative_to(dest)) for p in (dest / 'textures').rglob('*') if p.is_file()) if (dest / 'textures').is_dir() else []},
+                  'appearance': {'encoding': mesh['appearance']['encoding'], 'pbr_textures': 'transported' if any(m.get('textures') for m in mesh.get('materials', [])) else 'absent_in_mesh_transport', 'desktop_texture_sampling': 'pending_capture', 'transport': mesh['transport'] if metadata_only else inspect_mesh_appearance(mesh), 'materials': len(mesh.get('materials', [])), 'texture_files': sorted(str(p.relative_to(dest)) for p in (dest / 'textures').rglob('*') if p.is_file()) if (dest / 'textures').is_dir() else []},
                   'files': {p.name: p.stat().st_size for p in dest.iterdir()}}
         if mesh.get('gaussian'):record['gaussian']=mesh['gaussian']
         if 'camera_coordinates' in mesh:record['geometry']['camera_coordinates']=mesh['camera_coordinates']

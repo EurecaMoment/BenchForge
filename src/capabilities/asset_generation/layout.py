@@ -177,7 +177,7 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
     if not receipt.exists():
         if stop.is_set():raise RuntimeError('layout generation canceled')
         if spec['mode']=='reference':
-            with Image.open(source) as original:original.convert('RGB').save(image)
+            with Image.open(source) as reference_image:reference_image.convert('RGB').save(image)
             tool='prepared_design_reference' if prepared else 'inherited_design_reference' if inherited else 'source_image'
         else:
             prompt=spec['prompt']+'\nUse a single coherent view with readable spatial relationships, correct proportions and natural materials. Respect the requested setting and object list. No text labels or numeric measurements.'

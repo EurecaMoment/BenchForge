@@ -181,6 +181,39 @@ class A100Client(SimulationClient):
             raise ValueError('Isaac Sim asset upload receipt does not match source bytes')
         return document(result)
 
+    def _shared_download(self, job, item, target, partial, expected, stop):
+        if (target.exists() or not expected or item.size_bytes < 16 * 1024 * 1024
+                or not re.fullmatch('[a-f0-9]{32}', job.job_id)
+                or Path(item.name).name != item.name):
+            return False
+        for root in self.shared_download_roots:
+            source = root / job.job_id / item.name
+            if source.resolve() != source or not source.is_file():
+                continue
+            try:
+                stream = source.open('rb')
+            except FileNotFoundError:
+                continue
+            with stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size != item.size_bytes:
+                    continue
+                digest = hashlib.sha256()
+                with partial.open('wb') as out:
+                    while block := stream.read(4 * 1024 * 1024):
+                        if stop is not None and stop.is_set():
+                            raise RunCancelled('Isaac Sim shared download paused')
+                        digest.update(block)
+                        out.write(block)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if digest.hexdigest() != expected:
+                    partial.unlink()
+                    continue
+                partial.replace(target)
+                return True
+        return False
+
     def _download_file(self, job, item, target, partial, stop):
         """Reconnect read-only streams at their committed local offset."""
         deadline = None
@@ -233,15 +266,26 @@ class A100Client(SimulationClient):
             if (previous.get('job_id'), previous.get('artifacts')) != (job.job_id, manifest['artifacts']):
                 raise ValueError('Immutable Isaac Sim artifact manifest changed')
         write_json(manifest_path, manifest)
+        expected = self.artifact_checksums(job, required=False) if self.shared_download_roots else {}
         def fetch(item, name, target, partial_path):
             target.parent.mkdir(parents=True, exist_ok=True)
-            self._download_file(job, item, target, partial_path, stop)
+            started = time.monotonic()
+            shared = self._shared_download(job, item, target, partial_path, expected.get(item.artifact_id), stop)
+            if not shared:
+                self._download_file(job, item, target, partial_path, stop)
             if target.stat().st_size != item.size_bytes:
                 raise ValueError('Downloaded Isaac Sim artifact size changed')
-            with target.open('rb') as stream:
-                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if shared:
+                digest = expected[item.artifact_id]
+            else:
+                with target.open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if expected.get(item.artifact_id, digest) != digest:
+                    target.unlink()
+                    raise ValueError('Downloaded Isaac artifact disagrees with its transport manifest')
             return {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
-                    'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type}
+                    'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type,
+                    'transport': 'shared' if shared else 'grpc_or_cached', 'seconds': time.monotonic() - started}
         files = download_manifest_files(directory, ((item, item.name) for item in job.artifacts), fetch)
         write_json(directory / 'files.json', {'job_id': job.job_id, 'files': files})
         return files

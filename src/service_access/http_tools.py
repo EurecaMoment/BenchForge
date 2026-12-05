@@ -291,7 +291,7 @@ class ModelClient:
                                    f'{self.timeout}s. Its receipt is retained for resuming.')
             try:
                 job = self._json(route, timeout=min(120, remaining))
-            except TimeoutError:
+            except (TimeoutError, ResourceWait):
                 time.sleep(min(2, max(0, deadline - time.monotonic())))
                 continue
             deadline = time.monotonic() + self.timeout

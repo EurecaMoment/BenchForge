@@ -4,7 +4,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from threading import Thread
 
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
 from capabilities.asset_generation.generation import GenerationTools
@@ -73,6 +73,7 @@ def coordinate(
     resource_wait=ResourceWait,
     capture_scene=None,
     capture_concurrency=4,
+    production_concurrency=3,
 ):
     """Run work only after durable single-owner stage acquisition."""
 
@@ -239,7 +240,7 @@ def coordinate(
     handoffs = {}
     captures = {}
     handoff_concurrency = min(capture_concurrency, 3)
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix='production') as pool, ThreadPoolExecutor(
+    with ThreadPoolExecutor(max_workers=production_concurrency, thread_name_prefix='production') as pool, ThreadPoolExecutor(
         max_workers=handoff_concurrency, thread_name_prefix='capture-handoff'
     ) as capture_pool, ThreadPoolExecutor(max_workers=capture_concurrency,
                                           thread_name_prefix='isaac-sim-rpc') as simulation_pool:
@@ -249,7 +250,7 @@ def coordinate(
             captures = {key: future for key, future in captures.items() if not future.done()}
             try:
                 work = store.all_work()
-            except (DatabaseTimeout, OperationalError):
+            except (DatabaseTimeout, OperationalError, InternalError):
                 traceback.print_exc()
                 stop.wait(2)
                 continue
@@ -281,7 +282,7 @@ def coordinate(
                 if phase == 'review' and strict_review:
                     lightweight = False
                 pending = captures if phase == 'capture' else handoffs if lightweight else active
-                capacity = capture_concurrency if phase == 'capture' else handoff_concurrency if lightweight else 3
+                capacity = capture_concurrency if phase == 'capture' else handoff_concurrency if lightweight else production_concurrency
                 if len(pending) >= capacity:
                     continue
 
@@ -289,7 +290,7 @@ def coordinate(
                 if callable(getattr(store, 'claim_stage', None)):
                     try:
                         claimed = store.claim_stage(task['id'], owner)
-                    except (DatabaseTimeout, OperationalError):
+                    except (DatabaseTimeout, OperationalError, InternalError):
                         # 未确认领取成功时等待下一轮，已有租约防止重复执行。
                         break
                     if not claimed:
@@ -310,6 +311,6 @@ def coordinate(
                 )
             try:
                 store.settle_runs()
-            except (DatabaseTimeout, OperationalError):
+            except (DatabaseTimeout, OperationalError, InternalError):
                 traceback.print_exc()
             stop.wait(2)

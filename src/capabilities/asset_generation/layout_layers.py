@@ -23,7 +23,7 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         '"occluded_by":["another_visible_id"],"support":"ground or visible support ID","dynamic":true,'
         '"mass_kg":2.0,"static_friction":0.5,"dynamic_friction":0.4,"restitution":0.05,'
         '"longest_dimension_range_m":null}]}. '
-        'Boxes cover visible evidence in normalized 0..1 image coordinates. Give each instance a separate row, '
+        'Set box_scale to 1 when coordinates are normalized fractions or 1000 when using integer coordinates on a 0..1000 grid, as a top-level field. Boxes cover visible evidence in normalized 0..1 image coordinates. Give each instance a separate row, '
         'including identical chairs. Use separate IDs for independent props; merge integral parts such as handles '
         'or attached upholstery into their parent unless separately needed by the task. Use plain class labels '
         'such as floor, wall and sky for background surfaces. Identify dynamic support and material '
@@ -41,6 +41,16 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
     rows = response.get('objects') if isinstance(response, dict) else None
     if not isinstance(rows, list) or not rows:
         raise ValueError('Sketch inventory needs visible objects from the selected vision model')
+    scale = response.get('box_scale', 1)
+    if scale not in (1, 1000):
+        raise ValueError('Unsupported sketch coordinate scale')
+    # Qwen sometimes labels a thousand-unit grid as fractions even on a full-frame edge.
+    boxes = [r.get('box') for r in rows if isinstance(r, dict)]
+    if (scale == 1 and boxes and
+            all(isinstance(b, list) and len(b) == 4 and
+                all(type(v) is int and 0 <= v <= 1000 for v in b) for b in boxes)
+            and any(1000 in b for b in boxes)):
+        scale = 1000
     hint_by_id = {h['object_id']: h for h in hints}
     objects = []
     seen = set()
@@ -49,6 +59,9 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
             raise ValueError('Sketch inventory entries need an object_id and a label')
         identity = row['object_id']
         box = row.get('box')
+        if scale == 1000 and isinstance(box, list) and all(type(v) in (float, int) for v in box):
+            box = [v / scale for v in box]
+            row = {**row, 'box': box}
         if (not isinstance(box, list) or len(box) != 4 or
                 not all(type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1 for v in box) or
                 not (box[0] < box[2] and box[1] < box[3])):

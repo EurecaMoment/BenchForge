@@ -6,9 +6,9 @@ import numpy as np
 def inspect_mesh_appearance(mesh):
     materials = mesh.get('materials') or []
     slots = sorted({slot for material in materials for slot, path in material.get('textures', {}).items() if path})
-    raw_uv = mesh.get('texcoords') or []
+    raw_uv = mesh.get('texcoords')
     state = 'missing'
-    if raw_uv:
+    if raw_uv is not None and len(raw_uv):
         try:
             uv = np.asarray(raw_uv, dtype=float)
             valid = uv.shape == (len(mesh.get('vertices', [])), 2) and bool(np.isfinite(uv).all())

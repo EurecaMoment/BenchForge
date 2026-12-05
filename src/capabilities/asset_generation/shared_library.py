@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import subprocess
+import sys
 from urllib.parse import unquote, urlsplit
 import uuid
 
@@ -153,7 +155,16 @@ _GEOMETRY_FILE = "benchforge-preview-geometry-v1.npz"
 # 验证发布包的几何、纹理和文件依赖，并生成可核验的文件摘要清单。
 def verify_bundle(root, *, write_geometry=False):
     root = Path(root).resolve(strict=True)
-    mesh = json.loads(_file(root, "mesh.json").read_text(encoding="utf-8"))
+    mesh_path = _file(root, "mesh.json")
+    if mesh_path.stat().st_size >= 64 * 1024 * 1024:
+        args = [sys.executable, "-m", __name__, str(root), str(int(write_geometry))]
+        result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
+        return json.loads(result.stdout)
+    return _verify_bundle_files(root, write_geometry)
+
+
+def _verify_bundle_files(root, write_geometry):
+    mesh = json.loads(_file(root, "mesh.json").read_bytes())
     verify_reference_closure(_file(root, "asset.glb"))
     for material in mesh.get("materials", []):
         for reference in material.get("textures", {}).values():
@@ -285,3 +296,7 @@ def catalog(artifact_root, access, asset_ids=None, *, engine=None):
         after = page["next"]
         if not after:
             return records
+
+
+if __name__ == "__main__":
+    print(json.dumps(_verify_bundle_files(Path(sys.argv[1]), bool(int(sys.argv[2])))))
