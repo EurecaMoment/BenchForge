@@ -78,6 +78,21 @@ class CaptureBudgetTests(unittest.TestCase):
                 self.reserve(task, program)
         return pairs
 
+    def test_approved_extra_attempt_still_caps_native_reservations(self):
+        first, second = (self.submit(key) for key in ('approved-slot', 'unapproved-slot'))
+        self.seed(LIMIT)
+        for task, program in (first, second):
+            self.queue(task, program)
+            self.store.claim_stage(task, 'worker')
+        task, program = first
+        with self.assertRaises(CaptureBudgetExhausted):
+            self.reserve(task, program)
+        self.store.reserve_capture(task, task, program, expected_owner='worker', approved_extra_attempt=True)
+        self.assertEqual(self.reserve(task, program)['used'], LIMIT + 1)
+        task, program = second
+        with self.assertRaises(CaptureBudgetExhausted):
+            self.store.reserve_capture(task, task, program, expected_owner='worker', approved_extra_attempt=True)
+
     def test_concurrent_attempts_claim_only_one_remaining_capture(self):
         self.seed(LIMIT - 1)
         pairs = [self.submit(f'candidate-{i}', capture_only=i == 0) for i in range(2)]

@@ -14,6 +14,19 @@ from storage.files import write_json
 MAX_LAYERS = 5
 
 
+def normalized_inventory_boxes(rows):
+    """Accept a whole inventory on the VLM's integer 0..1000 grid."""
+    boxes = [row.get('box') if isinstance(row, dict) else None for row in rows]
+    if not boxes or not all(isinstance(box, list) and len(box) == 4
+                            and all(type(v) is int and 0 <= v <= 1000 for v in box)
+                            and max(box) > 1 for box in boxes):
+        return rows
+    # A full-extent edge distinguishes the normalized grid from arbitrary pixel boxes.
+    if not any(1000 in box for box in boxes):
+        return rows
+    return [{**row, 'box': [v / 1000 for v in row['box']]} for row in rows]
+
+
 def sketch_inventory(image, hints, description, directory, stop, context, model):
     """Inspect the actual image once. Repeated instances receive distinct IDs and boxes."""
     prompt = (
@@ -41,6 +54,7 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
     rows = response.get('objects') if isinstance(response, dict) else None
     if not isinstance(rows, list) or not rows:
         raise ValueError('Sketch inventory needs visible objects from the selected vision model')
+    rows = normalized_inventory_boxes(rows)
     hint_by_id = {h['object_id']: h for h in hints}
     objects = []
     seen = set()

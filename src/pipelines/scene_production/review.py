@@ -11,7 +11,8 @@ from service_access.progress import record_progress
 from capabilities.scene_authoring.geometry.preview import compact_preview
 from capabilities.scene_authoring.validation.support_relations import visual_relation_indices
 from capabilities.scene_authoring.validation.acceptance import (
-    SCENE_ACCEPTANCE_POLICY_VERSION, capture_acceptance, native_capture, verify_capture_versions,
+    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, capture_acceptance,
+    native_capture, verify_capture_versions,
 )
 from capabilities.scene_authoring.validation.review_reference import review_spatial_context
 from capabilities.scene_authoring.validation.review_reference import GUIDANCE as REFERENCE_GUIDANCE
@@ -279,6 +280,11 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
             if mesh_usage:
                 trace_dir /= 'trellis_retention'
+                if review_only and old_acceptance.get('issues') == [MISSING_TRELLIS_REVIEW]:
+                    trace_dir /= 'incomplete_review_retry'
+                    prompt += ('\nThe previous review omitted trellis_substitutions. Include that top-level '
+                               'array in this fresh review of the saved captures, with a view and reason for '
+                               'each unjustified substitution, or an empty array after assessing all principal props.')
 
         context = RunContext.from_record(unit.get('run_context'))
         model = (sketch_review_model if layout_reference.is_file() else scene_review_model)(model_config or {}, context)

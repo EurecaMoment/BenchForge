@@ -12,6 +12,7 @@ from capabilities.isaac_sim.evidence import (
     common_render_metadata, measured_entities, physics_summary, render_metadata, resolve_artifact, save_frame,
 )
 from capabilities.isaac_sim.native_geometry import exported_entities
+from capabilities.isaac_sim.recovery import RECOVERED_EXPORT_KEY
 from capabilities.isaac_sim.scene_requirements import UnsupportedScene, validate_scene_requirements
 from capabilities.isaac_sim.capture_contract import (
     checked_service_issues, capture_service_client, native_edit_arguments, native_import_arguments,
@@ -222,8 +223,10 @@ def execute_capture(store, task, stop, *, config, client=None):
                                 mode='persistent_scene', operation='scene.capture', job_id=job.job_id,
                                 frames_done=len(frames), frames_total=len(views))
             if scope['scene_export_requested']:
-                job, exported = requests.extension('export', 'scene.export', {'session_id': identity, 'format': 'usdz'})
-                files = requests.download('export', job)
+                export_key = RECOVERED_EXPORT_KEY if task['unit'].get('capture_export_key') == RECOVERED_EXPORT_KEY else 'export'
+                job, exported = requests.extension(export_key, 'scene.export',
+                                                  {'session_id': identity, 'format': 'usdz'})
+                files = requests.download(export_key, job)
                 downloaded_jobs.append(job.job_id)
                 shutil.copyfile(resolve_artifact(exported['scene'], files), incoming / 'scene.usdc')
                 shutil.copyfile(resolve_artifact(exported['package'], files), incoming / 'scene.usdz')

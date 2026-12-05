@@ -16,7 +16,7 @@ from service_access.request_context import RunCancelled, RunContext
 from service_access.access_scope import current_access
 from service_access.runtime_config import resolve_database_url
 from storage.scene_jobs.capture_budget import (
-    RESERVATION_EVENT, CaptureBudgetExhausted, admitted_scene_key, capture_budget, scene_key,
+    LIMIT, RESERVATION_EVENT, CaptureBudgetExhausted, admitted_scene_key, capture_budget, scene_key,
 )
 
 
@@ -320,7 +320,7 @@ class Store:
         directory.mkdir(parents=True,exist_ok=True)
         return directory
 
-    def reserve_capture(self, tid, token, program, *, expected_owner, retained=False):
+    def reserve_capture(self, tid, token, program, *, expected_owner, retained=False, approved_extra_attempt=False):
         """Claim one native capture for this token before issuing its first view request."""
         with self.repo.transaction() as connection:
             task = connection.execute(select(tasks).where(tasks.c.id == tid).with_for_update()).mappings().one()
@@ -350,7 +350,8 @@ class Store:
             workspace = run['workspace_id'] or context.get('workspace_id')
             session = run['session_id'] or context.get('session_id')
             attempts, budget = capture_budget(connection, self.root, workspace, session, key,
-                                              reservation=reservation, retained=retained)
+                                              reservation=reservation, retained=retained,
+                                              limit=LIMIT + int(approved_extra_attempt is True))
             if token not in attempts:
                 raise CaptureBudgetExhausted(budget)
             if attempts[token]['event_id'] is None and not attempts[token]['captured']:

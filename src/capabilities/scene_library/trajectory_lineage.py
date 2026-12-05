@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
+from capabilities.isaac_sim.recovery import published_export_directory
 from storage.access_documents import DocumentConflict, read_document, write_document
 from storage.files import safe_path
 
@@ -53,7 +54,7 @@ def verify_import(client, resources, attempt, identity, arguments, render_backen
         raise ValueError('Episode import must create a fresh world from one native asset')
     asset_id, entry = source['asset_id'], source['relative_path']
     resources.require('asset', asset_id)
-    export = safe_path(attempt, 'jobs/export')
+    export = published_export_directory(attempt)
     req, receipt, files = (json.loads(safe_path(export, name, must_exist=True).read_bytes())
                            for name in ('request.json', 'receipt.json', 'artifacts/files.json'))
     session = identity['session_id']

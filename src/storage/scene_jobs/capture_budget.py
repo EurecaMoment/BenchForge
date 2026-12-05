@@ -18,7 +18,7 @@ class CaptureBudgetExhausted(ValueError):
     def __init__(self, budget):
         self.budget = budget
         message = (
-            f"Production S2 scene {budget['scene_id']} used {budget['used']} of {LIMIT} native "
+            f"Production S2 scene {budget['scene_id']} used {budget['used']} of {budget['limit']} native "
             'capture attempts for this frozen design. Inspect captured revisions with '
             'benchforge_scene_evidence. Reuse an accepted revision or review retained native '
             'evidence. Scene acceptance still requires native physics and visual evidence. '
@@ -52,7 +52,7 @@ def scene_fingerprint(key):
     return hashlib.sha256(json.dumps(key, separators=(',', ':')).encode()).hexdigest()
 
 
-def capture_budget(connection, root, workspace, session, key, *, reservation=None, retained=False):
+def capture_budget(connection, root, workspace, session, key, *, reservation=None, retained=False, limit=LIMIT):
     """Count distinct native capture tokens using durable reservations and old receipts."""
     if reservation is not None:
         lock_entity(connection, 's2-capture-budget', workspace, session, *key)
@@ -118,11 +118,11 @@ def capture_budget(connection, root, workspace, session, key, *, reservation=Non
             if admitted_scene_key(admission, admission) != key:
                 continue
         attempts[row['token']] = dict(row)
-    if reservation is not None and reservation['token'] not in attempts and (retained or len(attempts) < LIMIT):
+    if reservation is not None and reservation['token'] not in attempts and (retained or len(attempts) < limit):
         attempts[reservation['token']] = {**reservation, 'accepted': False, 'captured': False, 'event_id': None}
     evidence = sorted(attempts.values(), key=lambda row: (row['accepted'], row['captured'],
                       row['event_id'] or 0, row['task_id']), reverse=True)
-    return attempts, {'scene_id': scene, 'scene_design_id': design, 'scene_key': scene_fingerprint(key), 'limit': LIMIT,
-                      'used': len(attempts), 'remaining': max(0, LIMIT - len(attempts)),
+    return attempts, {'scene_id': scene, 'scene_design_id': design, 'scene_key': scene_fingerprint(key), 'limit': limit,
+                      'used': len(attempts), 'remaining': max(0, limit - len(attempts)),
                       'evidence': [{k: row[k] for k in ('task_id', 'revision', 'token', 'accepted', 'captured')}
-                                   for row in evidence[:LIMIT]]}
+                                   for row in evidence[:limit]]}

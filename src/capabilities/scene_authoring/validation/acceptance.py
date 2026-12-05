@@ -68,6 +68,7 @@ def native_capture(report, evidence, capture):
     return True
 
 SCENE_ACCEPTANCE_POLICY_VERSION = 6
+MISSING_TRELLIS_REVIEW = 'Visual review must assess principal TRELLIS asset substitutions on the saved views'
 
 VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
                  'functional_layout', 'access_and_clearance'}
@@ -341,7 +342,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         if style != 'simplified_geometry' and usage and usage.get('other_geometry'):
             substitutions = review.get('trellis_substitutions')
             if not isinstance(substitutions, list):
-                issues.append('Visual review must assess principal TRELLIS asset substitutions on the saved views')
+                issues.append(MISSING_TRELLIS_REVIEW)
             else:
                 for row in substitutions:
                     if (not isinstance(row, dict) or row.get('object_id') not in usage['other_geometry']

@@ -10,6 +10,34 @@ NATIVE_CENTER_COUNT = "native-center-count/v1"
 
 # 报告模板是否有内置程序生成器及证据绑定能力，并明确验证范围。
 def supports(template_id):
+    if template_id == "C05-T01":
+        return {
+            "program_generator": False,
+            "evidence_binding": True,
+            "scope": "optical-axis depth ordering for two objects in an accepted camera frame",
+            "validation": "replay using the certified camera transform and accepted object centers",
+            "native_derivation": {
+                "schema": "benchforge.native-derivation/v1",
+                "oracle": "native-camera-depth-order/v1",
+                "inputs": {"camera": "accepted view identity, convention, layout, depth kind and matrix",
+                           "objects": "two accepted entity IDs and current center selectors"},
+                "parameters": {"camera": "public frame ID", "A": "accepted entity ID",
+                               "B": "distinct accepted entity ID", "epsilon": "depth tolerance in metres"},
+            },
+        }
+    if template_id == "C09-T01":
+        return {
+            "program_generator": False,
+            "evidence_binding": True,
+            "scope": "compare the longest local geometric extent of two accepted meshes",
+            "validation": "replay from accepted settled transforms and flattened USD geometry",
+            "native_derivation": {
+                "schema": "benchforge.native-derivation/v1",
+                "oracle": "native-mesh-size-order/v1",
+                "parameters": {"A": "accepted entity ID", "B": "distinct accepted entity ID",
+                               "dimension": "longest_local_span", "epsilon": "size tolerance in metres"},
+            },
+        }
     if template_id == "C11-T01":
         return {
             "program_generator": False,
