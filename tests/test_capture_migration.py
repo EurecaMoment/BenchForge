@@ -13,7 +13,7 @@ from sqlalchemy import Column, JSON, MetaData, String, Table, inspect
 
 import deployment_config
 from service_access.configuration import isaac_config, isaac_endpoint
-from capabilities.isaac_sim.recovery import prepare_retry
+from capabilities.isaac_sim.recovery import prepare_retry, published_export_directory
 from service_access.config_migration import migrate_configuration
 from storage.files import write_json
 from storage.scene_jobs.metadata import tasks
@@ -122,6 +122,49 @@ class CaptureStoreTests(unittest.TestCase):
         retry = prepare_retry(directory, {}, 'auto')
         self.assertEqual(retry['capture_generation'], 1)
         self.assertEqual(retry['capture_attempt_history'][0]['jobs'], ['snapshot-job'])
+
+
+class RetainedExportRecoveryTests(unittest.TestCase):
+    def test_verified_same_scene_export_reuses_original_capture_attempt(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            jobs = directory / 'isaac_sim/attempt_0/jobs'
+            original = {'job_id': 'failed-export', 'state': 'FAILED'}
+            replacement = {'job_id': 'new-export', 'state': 'SUCCEEDED', 'request_id': 'retry-id'}
+            payload = {'extension': {'operation': 'scene.export',
+                                     'arguments': {'session_id': 'original', 'format': 'usdz'}}}
+            write_json(jobs / 'views-0/receipt.json', {'job_id': 'views', 'state': 'SUCCEEDED'})
+            write_json(jobs / 'export/receipt.json', original)
+            write_json(jobs / 'export/request.json', {'endpoint': 'test', 'payload': payload})
+            write_json(jobs / 'export-recovery/receipt.json', replacement)
+            write_json(jobs / 'export-recovery/request.json',
+                       {'endpoint': 'test', 'payload': payload, 'request_id': 'retry-id'})
+            proof = directory / 'isaac_sim/service_recovery/verified_receipt.json'
+            write_json(proof, {'schema': 'benchforge.isaac-service-recovery/v1',
+                               'failed_job_id': 'failed-export', 'verified_job': replacement})
+
+            with self.assertRaisesRegex(ValueError, 'terminal'):
+                prepare_retry(directory, {}, 'resume')
+            recovered = prepare_retry(directory, {}, 'resume', recover_export=True)
+            self.assertEqual(recovered['capture_generation'], 0)
+            self.assertEqual(recovered['capture_export_key'], 'export-recovery')
+            self.assertIn('failed-export', recovered['capture_attempt_history'][0]['jobs'])
+            self.assertEqual(prepare_retry(directory, recovered, 'resume')['capture_generation'], 0)
+            self.assertEqual(json.loads((jobs / 'export/receipt.json').read_text()), original)
+            write_json(directory / 'capture/report.json', {'token': 'capture-token'})
+            evidence = directory / 'capture/evidence.json'
+            write_json(evidence, {'token': 'capture-token', 'job_ids': ['views', 'new-export']})
+            self.assertEqual(published_export_directory(jobs.parent), jobs / 'export-recovery')
+            write_json(evidence, {'token': 'capture-token', 'job_ids': ['views']})
+            with self.assertRaisesRegex(ValueError, 'not used in the published capture'):
+                published_export_directory(jobs.parent)
+            restarted = prepare_retry(directory, recovered, 'restart')
+            self.assertEqual(restarted['capture_generation'], 1)
+            self.assertNotIn('capture_export_key', restarted)
+            write_json(proof, {'schema': 'benchforge.isaac-service-recovery/v1',
+                               'failed_job_id': 'other-failure', 'verified_job': replacement})
+            with self.assertRaisesRegex(ValueError, 'verified replacement export'):
+                prepare_retry(directory, {}, 'resume', recover_export=True)
 
 
 class ConfigurationMigrationTests(unittest.TestCase):

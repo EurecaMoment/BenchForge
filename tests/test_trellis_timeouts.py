@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from service_access.http_tools import ModelClient
+from service_access.http_tools import CapacityRejected, ModelClient
 
 
 class TrellisTimeoutTests(unittest.TestCase):
@@ -23,6 +23,15 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.client = ModelClient('FastTrellis2', {
             'url': 'http://localhost/v1', 'model': 'trellis', 'timeout_seconds': 1800})
         self.stop = Event()
+
+    def test_full_queue_reuses_input_until_provider_accepts(self):
+        self.client._json = Mock(side_effect=[CapacityRejected('full'), {'id': 'one-job'}])
+        self.client._collect_mesh = Mock()
+        with patch('service_access.http_tools.time.sleep'):
+            result = self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual(result['assets'][0]['provider_job_id'], 'one-job')
+        self.assertEqual(self.client._json.call_count, 2)
+        self.client._collect_mesh.assert_called_once()
 
     def test_surface_repair_uses_the_original_image_and_is_recorded(self):
         self.request['objects'][0]['remesh'] = True

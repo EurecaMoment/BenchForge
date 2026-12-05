@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from capabilities.scene_authoring.geometry.relations import native_part_bounds
 from capabilities.scene_authoring.validation.acceptance import (
-    SCENE_ACCEPTANCE_POLICY_VERSION, VISUAL_CHECKS, capture_acceptance, native_capture,
+    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, VISUAL_CHECKS, capture_acceptance, native_capture,
 )
 from capabilities.scene_authoring.validation.support_relations import support_check, support_path
 from pipelines.scene_production.lifecycle import SceneLifecycle, retryable_review_failure
@@ -57,6 +57,16 @@ class AcceptancePolicyTests(unittest.TestCase):
         with patch('capabilities.scene_authoring.validation.acceptance._policy_for_mode', return_value={'enabled': True}), \
                 patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=self.admission):
             return capture_acceptance(self.root, self.program, self.report, self.evidence, self.review, self.capture, **kwargs)
+
+    def test_unjustified_trellis_replacement_requires_view_evidence(self):
+        self.review['reference_mesh_usage'] = {'other_geometry': {'cabinet': 'composite'}}
+        self.review['trellis_substitutions'] = [
+            {'object_id': 'cabinet', 'view': 'view_0.png', 'issue': 'A plain box replaced a usable cabinet mesh.'}]
+        verdict = self.accept()
+        self.assertFalse(verdict['passed'])
+        self.assertIn('Restore a suitable TRELLIS mesh for cabinet', ' '.join(verdict['issues']))
+        self.review['trellis_substitutions'] = []
+        self.assertTrue(self.accept()['passed'])
 
     def test_source_conflict_blocks_even_when_all_visual_checks_pass(self):
         self.review['scene_source_receipt'] = {'status': 'verified'}
@@ -300,6 +310,23 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertEqual(current['scene_source_receipt'], source)
         self.assertEqual(store.update.call_args.kwargs['state'], 'SUCCEEDED')
         self.assertEqual((self.capture / 'view_0.png').read_bytes(), b'native-view-fixture')
+
+    def test_review_only_retries_only_an_incomplete_current_trellis_review(self):
+        self.write_old_review()
+        lifecycle = SceneLifecycle(self.root)
+        path = self.directory / 'scene_acceptance.json'
+        current = {**self.old_receipt, 'policy_version': SCENE_ACCEPTANCE_POLICY_VERSION,
+                   'issues': [MISSING_TRELLIS_REVIEW]}
+        path.write_text(json.dumps(current), encoding='utf-8')
+        with patch('pipelines.scene_production.lifecycle.policy_for', return_value={'enabled': True}), \
+                patch('pipelines.scene_production.lifecycle.admit_program', return_value=self.admission):
+            unit = lifecycle.review_only(self.task)
+            self.assertTrue(lifecycle.review_only_requested(unit))
+            self.assertEqual((unit['revision'], unit['capture_token']), (0, 'token'))
+            current['issues'].append('The object does not rest on its support.')
+            path.write_text(json.dumps(current), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'older scene policy'):
+                lifecycle.review_only(self.task)
 
     def test_review_only_rejects_changed_native_evidence_and_current_policy(self):
         self.write_old_review()

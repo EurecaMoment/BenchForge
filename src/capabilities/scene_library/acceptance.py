@@ -1,4 +1,5 @@
 """Read production acceptance from the service's task record, never a task copy."""
+import json
 from pathlib import Path
 import re
 
@@ -6,12 +7,13 @@ from capabilities.scene_library.source_policy import scene_design_parser
 from capabilities.scene_library.episodes import native_episodes
 from capabilities.scene_library.retained_frames import certified_frames
 from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
-from service_access.access_scope import current_access
+from service_access.access_scope import access_context, current_access
 from service_access.task_access import task_access
+from service_access.resource_files import read_owned_resource
 
 
 # 验证服务任务快照与冻结采集证据，返回规范的场景采集身份。
-def verified_scene(root, task):
+def verified_scene(root, task, *, declaration_owner=None):
     """Validate a service task snapshot and return its canonical capture identity."""
     task_id, revision = task['id'], task['unit']['revision']
     review = (task.get('result') or {}).get('scene_review') or {}
@@ -37,7 +39,18 @@ def verified_scene(root, task):
                 or version != [file.stat().st_size, file.stat().st_mtime_ns]):
             raise ValueError('Service-accepted artifact changed; recapture and review: ' + name)
     for declaration in (receipt.get('geometry_exception'), receipt.get('scene_brief')):
-        if declaration and not scene_design_parser().plan_declaration_current(declaration):
+        if not declaration:
+            continue
+        if declaration_owner is None:
+            current = scene_design_parser().plan_declaration_current(declaration)
+        else:
+            # Only translate the registered workspace prefix after a host storage migration.
+            origin = Path(declaration_owner.root_path)
+            relative = Path(declaration['plan_path']).relative_to(origin)
+            with access_context(declaration_owner):
+                current = scene_design_parser().plan_declaration_current(
+                    {**declaration, 'plan_path': str(origin.resolve() / relative)})
+        if not current:
             raise ValueError('Service-accepted scene design changed; recapture and review')
     for name, version in receipt.get('mesh_versions', {}).items():
         file = Path(name)
@@ -78,7 +91,25 @@ def accepted_scenes(store, sources):
         task = next((row for row in snapshots[run_id]['tasks'] if row['id'] == task_id), None)
         if task is None or task['unit']['revision'] != revision:
             raise ValueError('Scene revision is missing or superseded: ' + task_id)
-        scene = verified_scene(store.root, task)
+        declaration_owner = None
+        caller = current_access()
+        task_session = (task['unit'].get('run_context') or {}).get('session_id')
+        if caller and task_session and task_session != caller.scope.session_id:
+            path = Path(caller.root_path) / 'scene-library' / 'selections' / (caller.scope.session_id + '.json')
+            try:
+                raw, _ = read_owned_resource(path, limit=2 * 1024 * 1024)
+                selection = json.loads(raw)
+            except FileNotFoundError:
+                selection = {}
+            if (selection.get('session_id') == caller.scope.session_id and
+                    any(row.get('id') == task_id and row.get('revision') == revision
+                        for row in selection.get('selected', []))):
+                # Check the producer's frozen declaration in its own workspace only for selected receipts.
+                with access_context(None):
+                    owner = task_access(store.repo.engine, task_id)
+                if owner and (owner.scope.host_id, owner.scope.owner_id) == (caller.scope.host_id, caller.scope.owner_id):
+                    declaration_owner = owner
+        scene = verified_scene(store.root, task, declaration_owner=declaration_owner)
         episode_ids = source.get('native_episode_ids', [])
         if not isinstance(episode_ids, list) or not all(isinstance(x, str) and x for x in episode_ids):
             raise ValueError('Native episode references must be a list of IDs')

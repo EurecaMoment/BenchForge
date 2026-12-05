@@ -1663,8 +1663,10 @@ var benchforgeClient = (() => {
     }
     function registeredCollectionProgress(plan, current) {
       const design = plan?.assessment?.scenes;
-      const targets = design?.designs || [];
-      const total = Number(design?.target_scene_count ?? plan?.inputs?.target_scene_count) || targets.length;
+      const designs = design?.designs || [];
+      const total = Number(design?.target_scene_count ?? plan?.inputs?.target_scene_count) || designs.length;
+      const reused = design?.selected_scenes || [];
+      const targets = designs.length < total && designs.length + reused.length === total ? [...designs, ...reused.map((row) => ({ ...row, id: (row.task_id || row.id) + "@" + row.revision }))] : designs;
       const saved = new Map((current.rows || []).map((row) => [row.design_id, row]));
       const accepted = (current.rows || []).filter((row) => row.state === "completed").length;
       const trusted = current.status === "current" && current.target === total && targets.length === total && saved.size === total && targets.every((row) => saved.has(row.id)) && current.accepted === accepted && (current.rows || []).every((row) => ["completed", "waiting"].includes(row.state));

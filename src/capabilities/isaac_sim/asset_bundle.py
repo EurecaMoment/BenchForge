@@ -123,6 +123,35 @@ def split_large_layer(source, limit):
     return dependencies()
 
 
+def scene_upload_layers(source, directory, *, max_bytes=512 * 1024 * 1024):
+    """Split a large USD into composition layers so identical geometry fits per-file transport limits."""
+    from pxr import Sdf
+    if source.stat().st_size <= max_bytes:
+        return source, []
+    destination = directory / 'scene-layered.usda'
+    if not destination.exists():
+        root = Sdf.Layer.OpenAsAnonymous(str(source))
+        objects = root.GetPrimAtPath('/World/Objects')
+        if not objects:
+            raise ValueError('Cannot partition this USD: missing authored object scope')
+        for index, obj in enumerate(list(objects.nameChildren)):
+            name = f'object-{index}.usdc'
+            part = Sdf.Layer.CreateAnonymous('.usda')
+            Sdf.CreatePrimInLayer(part, objects.path)
+            if not Sdf.CopySpec(root, obj.path, part, obj.path) or not part.Export(str(directory / name)):
+                raise ValueError(f'Could not export scene object {obj.path}')
+            if (directory / name).stat().st_size > max_bytes:
+                raise ValueError(f'Object {obj.path} exceeds the per-file USD upload limit')
+            del objects.nameChildren[obj.name]
+            root.subLayerPaths.append(name)
+        temp = directory / 'scene-layered.tmp.usda'
+        if not root.Export(str(temp)):
+            raise ValueError('Could not export composed scene layer')
+        temp.replace(destination)
+    layers = Sdf.Layer.FindOrOpen(str(destination))
+    return destination, [{'relative_path': name, 'path': directory / name} for name in layers.subLayerPaths]
+
+
 def capture_layer(directory, scene_text, packed_meshes):
     """Reuse an uploaded layer byte-for-byte when resuming a frozen attempt."""
     destination = directory / 'scene.usdc'

@@ -11,7 +11,8 @@ from service_access.progress import record_progress
 from capabilities.scene_authoring.geometry.preview import compact_preview
 from capabilities.scene_authoring.validation.support_relations import visual_relation_indices
 from capabilities.scene_authoring.validation.acceptance import (
-    SCENE_ACCEPTANCE_POLICY_VERSION, capture_acceptance, native_capture, verify_capture_versions,
+    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, capture_acceptance,
+    native_capture, verify_capture_versions,
 )
 from capabilities.scene_authoring.validation.review_reference import review_spatial_context
 from capabilities.scene_authoring.validation.review_reference import GUIDANCE as REFERENCE_GUIDANCE
@@ -25,6 +26,25 @@ from pipelines.scene_production.lifecycle import review_retry_evidence
 from pipelines.scene_production.planning import _strict_policy
 from pipelines.scene_production.repair_progress import capture_ref, comparison_prompt, load_baseline, repair_decision
 from pipelines.scene_production.source_provenance import capture_source_evidence
+
+def reference_mesh_usage(estimate, program):
+    """Report exact crop mesh reuse; other mesh sources may be valid registered assets."""
+    crop_meshes = {row['mesh_asset_id'] for row in estimate.get('objects', [])
+                   if row.get('representation') == 'trellis' and row.get('mesh_asset_id')}
+    if not crop_meshes:
+        return None
+    objects = program['objects']
+    return {
+        'reference_mesh_count': len(crop_meshes),
+        'reference_roles': {row['object_id']: row.get('label', row['object_id']) for row in estimate.get('objects', [])
+                            if row.get('representation') == 'trellis' and row.get('mesh_asset_id')},
+        'matching_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
+                                    and o.get('asset_id') in crop_meshes],
+        'other_mesh_instances': [o['id'] for o in objects if o.get('kind') == 'mesh'
+                                 and o.get('asset_id') not in crop_meshes],
+        'other_geometry': {o['id']: o['kind'] for o in objects if o.get('kind') != 'mesh'},
+    }
+
 
 def _review_frames(frames):
     """Keep the final cameras and at most three time samples per camera in the review prompt."""
@@ -74,6 +94,7 @@ def review_scene(store,task,stop,*,capture_only=False,model_config=None):
                       if strict_policy else None)
     physical_issues=physical_precheck.get('physical_issues',[])
     repair_base=load_baseline(store,task,physical_precheck) if not review_only else None
+    mesh_usage = None
     spatial_context=None
     if report['status']=='captured' and any(capture.glob('view_*.png')):
         prompt='检查实际 Isaac 视图和执行证据。以下是本次场景提交者的实现说明：'+json.dumps(unit['intent'],ensure_ascii=False)+'''。
@@ -220,11 +241,50 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             prompt += (f'\n第 {len(review_images)} 张是最初的设计参考，同前面的本次仿真实拍比较。'
                        '返回 design_alignment:{status:"aligned"|"partial"|"diverged",observations:[string],issues:[string]}。'
                        '说明实拍机位名、主要物体的分区与相对关系、比例和整体真实感是否相近。'
-                       '允许合理移动、调整尺度、支撑和机位以解决物理冲突。普通布局偏差、装饰、色温、纹理差异只列建议。'
+                       '布局复核优先使用 DA3 参考机位的实拍，观察主要物体在前中后景的位置、左右次序、'
+                       '遮挡和大致画幅占比。其他机位可补充物体身份和支撑证据。'
+                       '保留原布局，仅对有证据的碰撞、支撑问题或严重网格破损提出局部修复。'
+                       '轻微构图、色温和纹理差异只列建议。'
                        '只有实拍证明违反用户要求、影响可答性、真值或物理可信度的差异才进入正式阻塞项。')
+            estimate_file = directory/'layout_estimate.json'
+            if estimate_file.is_file():
+                estimate = json.loads(estimate_file.read_text())
+                camera = (estimate.get('camera_assumption') or {}).get('camera')
+                if camera:
+                    matches = [f'view_{i}.png' for i, view in enumerate(program['cameras'])
+                               if all(view.get(key) == value for key, value in camera.items())
+                               and capture / f'view_{i}.png' in review_images]
+                    if matches:
+                        prompt += '\n参考图的同机位实拍为 ' + matches[0] + '，优先用这两张图对照主要物体。'
+                    else:
+                        prompt += '\n本次没有与 DA3 原始相机参数一致的实拍。请注明该限制，只评价可验证的相对布局。'
+                mesh_usage = reference_mesh_usage(estimate, program)
+                if mesh_usage:
+                    prompt += ('\nReference crop meshes and final object representations: ' + json.dumps(mesh_usage) +
+                               '\nCompare the principal objects and functional zones with the reference. '
+                               'Use the mesh records for source claims and the views for layout and realism. '
+                               'A different mesh ID may be a valid reuse from an earlier reconstruction. '
+                               'Report material substitutions of principal objects in design_alignment. '
+                               'Allow structural geometry, repeated meshes and physical adjustments. '
+                               'Do not score by raw mesh ID overlap. For realistic scenes explicitly report '
+                               'trellis_substitutions as an array; use [] when there is no unjustified replacement. '
+                               'Report only principal recognizable props replaced with primitives despite a suitable '
+                               'registered mesh. Each row is {object_id,view,issue}; cite the actual view and why '
+                               'the substitution lacks a serious reason. Exclude structural surfaces, justified '
+                               'wrong identity, broken geometry or necessary physics/articulation fixes. '
+                               'Color, minor cosmetic differences and ease of construction do not justify replacement. '
+                               'Inspect the submitted repair evidence and assumptions: ' +
+                               json.dumps(program.get('assumptions', []), ensure_ascii=False))
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
+            if mesh_usage:
+                trace_dir /= 'trellis_retention'
+                if review_only and old_acceptance.get('issues') == [MISSING_TRELLIS_REVIEW]:
+                    trace_dir /= 'incomplete_review_retry'
+                    prompt += ('\nThe previous review omitted trellis_substitutions. Include that top-level '
+                               'array in this fresh review of the saved captures, with a view and reason for '
+                               'each unjustified substitution, or an empty array after assessing all principal props.')
 
         context = RunContext.from_record(unit.get('run_context'))
         model = (sketch_review_model if layout_reference.is_file() else scene_review_model)(model_config or {}, context)
@@ -279,6 +339,8 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         review.setdefault('repair_suggestions',[]).append('Repair action force, duration, surface clearance or dynamic support using the captured action trace')
     review['interaction_requested']=bool(requested_actions)
     review['interaction_passed']=interaction_passed
+    if mesh_usage is not None:
+        review['reference_mesh_usage'] = mesh_usage
     acceptance=capture_acceptance(store.root,program,report,evidence,review,capture,execution_mode,
                                   source_receipt=source_receipt)
     if review_only:
@@ -339,6 +401,9 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             'report':report,'scene_review':review,'scene_quality_assessed':True,'data_exported':False},unit={**unit,'phase':'complete'})
         return
     record_progress(directory,'data_export')
-    summary=produce(directory,unit['intent'].get('split','dev'),unit['intent'],stop=stop,context=unit.get('run_context'))
+    export_context = RunContext.from_record(unit.get('run_context'))
+    export_model = sketch_review_model(model_config or {}, export_context)
+    summary=produce(directory,unit['intent'].get('split','dev'),unit['intent'],stop=stop,
+                    context=unit.get('run_context'),model=export_model)
     record_progress(directory,'complete')
     store.update(task['id'],state='SUCCEEDED',result={'summary':summary,'directory':str(directory),'scene_review':review},unit={**unit,'phase':'complete'})

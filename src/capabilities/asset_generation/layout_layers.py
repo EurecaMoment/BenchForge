@@ -14,6 +14,19 @@ from storage.files import write_json
 MAX_LAYERS = 5
 
 
+def normalized_inventory_boxes(rows):
+    """Accept a whole inventory on the VLM's integer 0..1000 grid."""
+    boxes = [row.get('box') if isinstance(row, dict) else None for row in rows]
+    if not boxes or not all(isinstance(box, list) and len(box) == 4
+                            and all(type(v) is int and 0 <= v <= 1000 for v in box)
+                            and max(box) > 1 for box in boxes):
+        return rows
+    # A full-extent edge distinguishes the normalized grid from arbitrary pixel boxes.
+    if not any(1000 in box for box in boxes):
+        return rows
+    return [{**row, 'box': [v / 1000 for v in row['box']]} for row in rows]
+
+
 def sketch_inventory(image, hints, description, directory, stop, context, model):
     """Inspect the actual image once. Repeated instances receive distinct IDs and boxes."""
     prompt = (
@@ -44,13 +57,8 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
     scale = response.get('box_scale', 1)
     if scale not in (1, 1000):
         raise ValueError('Unsupported sketch coordinate scale')
-    # Qwen sometimes labels a thousand-unit grid as fractions even on a full-frame edge.
-    boxes = [r.get('box') for r in rows if isinstance(r, dict)]
-    if (scale == 1 and boxes and
-            all(isinstance(b, list) and len(b) == 4 and
-                all(type(v) is int and 0 <= v <= 1000 for v in b) for b in boxes)
-            and any(1000 in b for b in boxes)):
-        scale = 1000
+    if scale == 1:
+        rows = normalized_inventory_boxes(rows)
     hint_by_id = {h['object_id']: h for h in hints}
     objects = []
     seen = set()
@@ -166,18 +174,20 @@ def _upstream(key, rows):
     return seen
 
 
-def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
+def _complete_at_border(tools, source, mask_path, row, directory, stop, seed, *, missing_parts=None):
     """Complete a frame-truncated asset on a separate canvas while keeping its original evidence."""
     original_mask = _visible_mask(mask_path)
     width, height = original_mask.size
     x0, y0, x1, y1 = original_mask.getbbox()
-    if not (x0 == 0 or y0 == 0 or x1 == width or y1 == height):
+    if not missing_parts and not (x0 == 0 or y0 == 0 or x1 == width or y1 == height):
         return None
     directory.mkdir(parents=True, exist_ok=True)
     observed = crop_instance(source, mask_path, directory / 'observed')[0]
     with Image.open(observed) as crop:
         rgb = crop.convert('RGB')
     cutout_mask = _visible_mask(directory / 'observed/mask.png')
+    if missing_parts:
+        width = height = 1024
     canvas = Image.new('RGB', (width, height), 'white')
     factor = min(.55 * width / rgb.width, .55 * height / rgb.height)
     size = (max(1,round(rgb.width * factor)), max(1,round(rgb.height * factor)))
@@ -190,6 +200,8 @@ def _complete_at_border(tools, source, mask_path, row, directory, stop, seed):
     prompt = ('Complete the single cropped ' + row['label'] + ' in this product photograph. Extend the '
               'missing portions beyond its cut edges within the white margins. Keep the shown parts, '
               'material, proportions and viewing angle. Show one entire object isolated on white.')
+    if missing_parts:
+        prompt += ' Restore the visibly missing structure: ' + missing_parts
     tools.execute('diffusion', {**generation_defaults('diffusion'), 'width':width, 'height':height,
                   'seed':seed, 'prompt':prompt, 'image':str(input_path), 'output':str(generated)},
                   directory/'flux', stop)

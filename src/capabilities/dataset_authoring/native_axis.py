@@ -95,3 +95,35 @@ def validate_mesh_axis(template, record, receipt, entity_id, answer):
             or not math.isclose(answer['value'], expected, rel_tol=1e-12, abs_tol=1e-12)):
         raise ValueError('Local-axis answer does not match the accepted mesh surface and declared unit')
     return {geometry, evidence}
+
+
+
+def validate_mesh_size_order(template, record, receipt, answer):
+    if template['id'] != 'C09-T01':
+        raise ValueError('Native mesh size comparison requires C09-T01')
+    capture = Path(receipt['source_directory']).resolve()/'capture'
+    evidence = capture/'evidence.json'
+    approved = set(receipt.get('artifacts', []))
+    geometry = next((p for p in (capture/'native_geometry.usdc', capture/'scene.usdc') if str(p) in approved), None)
+    if str(evidence) not in approved or geometry is None:
+        raise ValueError('Size comparison requires accepted entity evidence and a flattened scene')
+    parameters = record['parameters']
+    first, second = (parameters[key] for key in ('A','B'))
+    if first == second or parameters.get('dimension') != 'longest_local_span':
+        raise ValueError('Size comparison requires distinct objects measured by the same local geometric extent')
+    entities = read(evidence)['entities']
+    stat = geometry.stat()
+    lengths = []
+    for entity_id in (first,second):
+        entity = entities.get(entity_id)
+        if not entity or entity['id'] != entity_id:
+            raise ValueError('Size comparison object does not match accepted evidence')
+        lengths.append(max(_mesh_lengths(geometry, (stat.st_size,stat.st_mtime_ns),entity['prim_path'],
+                                         tuple(np.asarray(entity['world_transform'],dtype=float).ravel()))))
+    epsilon = parameters['epsilon']
+    if not math.isfinite(epsilon) or epsilon < 0 or abs(lengths[0]-lengths[1]) <= epsilon:
+        raise ValueError('Size comparison does not have a distinct answer at the public tolerance')
+    expected = {'choice_id': first if lengths[0] > lengths[1] else second}
+    if answer != expected:
+        raise ValueError('Size comparison mismatches the accepted geometry')
+    return {evidence,geometry}

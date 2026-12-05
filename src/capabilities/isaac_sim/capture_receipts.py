@@ -6,6 +6,7 @@ import re
 
 from sqlalchemy import select
 
+from capabilities.isaac_sim.recovery import published_export_directory
 from capabilities.isaac_sim.retained_views import _source
 from capabilities.scene_library.acceptance import accepted_scenes
 from database.access import read_transaction
@@ -47,7 +48,7 @@ def _package_digest(store, source, size, endpoint):
     scene, = accepted_scenes(store, [source])['scenes']
     if scene['capture_token'] != identity['capture_token']:
         return None
-    export = safe_path(attempt, 'jobs/export')
+    export = published_export_directory(attempt)
     request, receipt, manifest = [json.loads(safe_path(export, name, must_exist=True).read_bytes())
                                   for name in ('request.json', 'receipt.json', 'artifacts/files.json')]
     extension = request['payload']['extension']

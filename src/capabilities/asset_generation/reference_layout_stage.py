@@ -11,7 +11,9 @@ from PIL import Image
 from PIL import ImageDraw
 
 from capabilities.scene_authoring.geometry.reference_layout import analyze_reference_layout, ground_camera_pose, scene_camera_calibration
-from capabilities.asset_generation.layout_layers import image_instances, instance_sources
+from capabilities.asset_generation.mesh_appearance import CrossedTreeCards
+from capabilities.asset_generation.layout_layers import image_instances, instance_sources, crop_instance, _complete_at_border
+from service_access.openai_client import completion
 from capabilities.asset_generation.layout_draft import draft_program, is_floor
 from capabilities.scene_authoring.validation.asset_policy import layout_representation
 from storage.files import write_json
@@ -163,8 +165,29 @@ def _run_image_analysis(tools, image, spec, work, stop):
     return outputs['sam3'], outputs['depth'], segmentation
 
 
+def _inspect_crops(group, folder, stop, context, model):
+    ids = [r['object_id'] for r, _, _ in group]
+    labels = [r['label'] for r, _, _ in group]
+    prompt = ('Inspect each isolated object crop in order. Return JSON '
+              '{"objects":[{"object_id":"...","missing_parts":""}]}, one entry for each exact ID. '
+              'Report clearly severed or missing functional parts, a truncated silhouette or disconnected '
+              'fragments that prevent single-image 3D reconstruction. An intact object seen from one '
+              'side, a thin pole and ordinary texture variation need no repair. '
+              'Use an empty string for a usable crop. '
+              + json.dumps(list(zip(ids, labels)), ensure_ascii=False))
+    result = completion(prompt, folder, [src for _, src, _ in group], 1500,
+                        stop=stop, context=context, model=model, bounded_review=True)
+    rows = result.get('objects', [])
+    if (len(rows) != len(ids) or any(not isinstance(r, dict) or
+            not isinstance(r.get('missing_parts'), str) for r in rows) or
+            {r.get('object_id') for r in rows} != set(ids)):
+        raise ValueError('Crop inspection did not identify every supplied object')
+    return {r['object_id']: r['missing_parts'].strip() for r in rows}
+
+
+
 # 以可复用的生产回执运行参考布局分析，登记网格并输出逐对象摆放建议。
-def prepare_reference_layout(tools, image, spec, directory, stop):
+def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=None, context=None):
     image = Path(image).resolve(strict=True)
     directory = Path(directory).resolve()
     work = directory / 'reference_layout'
@@ -239,12 +262,38 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
                     trellis_objects=len(trellis_rows), native_objects=len(proposals) - len(trellis_rows))
     reconstruction_errors = []
     def reconstruct(batch):
+        defects = {}
+        if crop_model:
+            for offset in range(0, len(batch), 6):
+                group = batch[offset:offset + 6]
+                folder = work / 'crop_checks' / group[0][0]['object_id']
+                defects.update(_inspect_crops(group, folder, stop, context, crop_model))
+
         def build(row, source, mask):
             directory = work / 'assets' / row['object_id']
             if row['asset_source'].get('reference_extent_mask'):
                 directory /= 'completed_view'
             if row['asset_source'].get('border_completion'):
                 directory /= 'outpaint'
+            missing = defects.get(row['object_id'])
+            if not missing:
+                try:
+                    return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
+                except CrossedTreeCards:
+                    missing = ('Show a single freestanding tree in a three-quarter view with a distinct trunk '
+                               'and a full, rounded crown. Remove all flat backdrop cards and ground patches.')
+            directory = directory / 'silhouette_repair'
+            fixed = _complete_at_border(tools, source, mask, row, directory, stop,
+                                        row['seed'], missing_parts=missing)
+            if not fixed:
+                raise ValueError('FLUX repair has no SAM3 mask matching the observed object: ' + missing)
+            source, mask = crop_instance(*fixed, directory / 'crop')
+            if crop_model:
+                remaining = _inspect_crops([(row, source, mask)], directory / 'check', stop, context, crop_model)[row['object_id']]
+                if remaining:
+                    raise ValueError('Repaired crop is still incomplete: ' + remaining)
+            row['asset_source'].update(original_crop=row['asset_source']['crop'], crop=str(source),
+                                       repaired_mask=str(mask), missing_parts=missing, diffusion_completed=True)
             return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
 
         with ThreadPoolExecutor(max_workers=min(3, len(batch)),
@@ -365,7 +414,7 @@ def prepare_reference_layout(tools, image, spec, directory, stop):
         'scene_program_draft': draft_program(proposals, camera, spec.get('title', 'Reference layout')),
         'missing_objects': missing,
         'reconstruction_errors': reconstruction_errors,
-        'next_action': 'Use these coordinates and registered asset IDs as the SceneProgram starting point. Inspect the reference and adjust supports, orientation, collisions, room geometry and functional clearances before preflight and capture.',
+        'next_action': 'Use these coordinates and registered asset IDs as the SceneProgram starting point. Preserve the reference camera and relative layout; locally correct collisions, support or severely damaged geometry using evidence.',
         'limitations': [
             'SAM3 masks, FastDA3 metric depth and projected dimensions are predictions, not simulator truth.',
             'A generated reference has no measured camera calibration; default-camera world coordinates are an explicit layout assumption.',

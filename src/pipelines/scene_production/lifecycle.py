@@ -6,13 +6,23 @@ from storage.files import safe_path, write_json
 from service_access.runtime_config import environment_value
 from capabilities.scene_authoring.program_submission import submission_identity
 from capabilities.scene_authoring.validation.acceptance import (
-    SCENE_ACCEPTANCE_POLICY_VERSION, admit_program, native_capture, require_accepted, verify_capture_versions,
+    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, admit_program, native_capture,
+    require_accepted, verify_capture_versions,
 )
 from capabilities.scene_authoring.validation.policy import policy_for, check_references
 from capabilities.isaac_sim.scene_requirements import validate_scene_requirements
 from pipelines.scene_production.service_failures import (
     is_execution_diagnosis, is_service_failure, verify_capture_service_recovery,
 )
+
+
+def planning_storage_failure(task):
+    """A full disk during handoff leaves the frozen submission and capture budget intact."""
+    failure = task.get('failure') or {}
+    unit = task['unit']
+    return (unit.get('phase') == 'plan' and bool(unit.get('submitted_program'))
+            and failure.get('error') == 'OSError'
+            and str(failure.get('detail', '')).startswith('[Errno 28] No space left on device'))
 
 
 def retryable_review_failure(failure):
@@ -138,9 +148,13 @@ class SceneLifecycle:
         directory = capture_retry_directory(self.root, task['id'], unit['revision'])
         receipt = review_retry_evidence(directory, unit, archived=False)
         old_policy = receipt.get('policy_version', 1)
+        older_policy = type(old_policy) is int and old_policy < SCENE_ACCEPTANCE_POLICY_VERSION
+        incomplete_review = (old_policy == SCENE_ACCEPTANCE_POLICY_VERSION
+                             and receipt.get('issues') == [MISSING_TRELLIS_REVIEW])
         if (receipt.get('enforced') is not True or receipt.get('passed') is not False
-                or type(old_policy) is not int or old_policy >= SCENE_ACCEPTANCE_POLICY_VERSION):
-            raise ValueError('Review-only retry requires a failed acceptance under an older scene policy')
+                or not (older_policy or incomplete_review)):
+            raise ValueError('Review-only retry requires a failed acceptance under an older scene policy '
+                             'or a review missing only the TRELLIS substitution assessment')
         admit_program(self.root, json.loads((directory / 'program.json').read_text(encoding='utf-8')), execution_mode=mode)
         return {**unit, 'scene_review_policy_version': SCENE_ACCEPTANCE_POLICY_VERSION}
 
@@ -150,6 +164,11 @@ class SceneLifecycle:
         tid = task["id"]
         recovery_id = None
         failure = task.get('failure') or {}
+        if feedback is None and planning_storage_failure(task):
+            import shutil
+            if shutil.disk_usage(self.root).free == 0:
+                raise ValueError('Free space on the production volume before retrying this task')
+            return False, None
         remote = failure.get('remote_job_failure') or {}
         export_probe = (remote.get('operation') in ('scene.export', 'extension.scene.export')
                         and (directory_for(tid, task['unit']['revision']) /
@@ -246,10 +265,14 @@ class SceneLifecycle:
         }:
             from capabilities.isaac_sim.recovery import prepare_retry
 
+            remote_failure = (task.get('failure') or {}).get('remote_job_failure') or {}
+            recover_export = (capture_mode == 'resume' and not settings_changed
+                              and remote_failure.get('operation') in ('scene.export', 'extension.scene.export'))
             unit = prepare_retry(
                 directory_for(tid, unit["revision"]),
                 unit,
                 'restart' if settings_changed else capture_mode,
+                recover_export=recover_export,
                 retired_protocol=(task.get("failure") or {}).get("code")
                 == "CAPTURE_PROTOCOL_MIGRATED",
             )
@@ -259,7 +282,7 @@ class SceneLifecycle:
                     "retry feedback requires a failed planning stage; use refine for captured scenes"
                 )
             unit["operator_feedback"] = feedback
-        if phase == "plan":
+        if phase == "plan" and not planning_storage_failure(task):
             # Failed structural proposals and model traces remain immutable.
             # A repaired planner must not replay cached invalid responses.
             if unit.get("quality_repairs"):

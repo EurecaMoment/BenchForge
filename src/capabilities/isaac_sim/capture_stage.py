@@ -14,12 +14,13 @@ from capabilities.isaac_sim.evidence import (
     common_render_metadata, measured_entities, physics_summary, render_metadata, resolve_artifact, save_frame,
 )
 from capabilities.isaac_sim.native_geometry import exported_entities
+from capabilities.isaac_sim.recovery import RECOVERED_EXPORT_KEY
 from capabilities.isaac_sim.scene_requirements import UnsupportedScene, validate_scene_requirements
 from capabilities.isaac_sim.capture_contract import (
     checked_service_issues, capture_service_client, native_edit_arguments, native_import_arguments,
 )
 from capabilities.isaac_sim.asset_bundle import (
-    capture_layer, split_large_layer, stage_texture_dependencies, upload_asset_bundle,
+    capture_layer, split_large_layer, scene_upload_layers, stage_texture_dependencies, upload_asset_bundle,
 )
 from capabilities.isaac_sim.appearance_evidence import appearance_evidence, observe_render_sources
 from capabilities.scene_authoring.catalog.native_reference import native_references
@@ -146,7 +147,11 @@ def execute_capture(store, task, stop, *, config, client=None):
         texture_files = stage_texture_dependencies(
             compiled.get('texture_dependencies', []), attempt)
         from capabilities.isaac_sim.upload_access import MAX_UPLOAD_BYTES
-        texture_files.extend(split_large_layer(upload_source, MAX_UPLOAD_BYTES))
+        if (attempt / 'scene-layered.usda').is_file():
+            upload_source, layers = scene_upload_layers(upload_source, attempt)
+        else:
+            layers = split_large_layer(upload_source, MAX_UPLOAD_BYTES)
+        texture_files.extend(layers)
         upload_sizes = [(upload_source.name, upload_source.stat().st_size)]
         upload_sizes.extend((item['relative_path'], item['path'].stat().st_size) for item in texture_files)
         own_client = client is None
@@ -233,8 +238,10 @@ def execute_capture(store, task, stop, *, config, client=None):
                                 mode='persistent_scene', operation='scene.capture', job_id=job.job_id,
                                 frames_done=len(frames), frames_total=len(views))
             if scope['scene_export_requested']:
-                job, exported = requests.extension('export', 'scene.export', {'session_id': identity, 'format': 'usdz'})
-                files = requests.download('export', job)
+                export_key = RECOVERED_EXPORT_KEY if task['unit'].get('capture_export_key') == RECOVERED_EXPORT_KEY else 'export'
+                job, exported = requests.extension(export_key, 'scene.export',
+                                                  {'session_id': identity, 'format': 'usdz'})
+                files = requests.download(export_key, job)
                 downloaded_jobs.append(job.job_id)
                 shutil.copyfile(resolve_artifact(exported['scene'], files), incoming / 'scene.usdc')
                 shutil.copyfile(resolve_artifact(exported['package'], files), incoming / 'scene.usdz')

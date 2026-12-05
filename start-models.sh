@@ -119,7 +119,10 @@ serve() {
     export CUDA_DEVICE_ORDER=PCI_BUS_ID PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
     case "$name" in
         trellis)
-            export CUDA_VISIBLE_DEVICES=0 FASTTRELLIS2_CONDA_PREFIX="$prefix" CONDA_EXE="$conda"
+            if [[ -n "${BENCHFORGE_TRELLIS_CONFIG:-}" ]]; then
+                export FASTTRELLIS2_CONFIG="$BENCHFORGE_TRELLIS_CONFIG"
+            fi
+            export FASTTRELLIS2_CONDA_PREFIX="$prefix" CONDA_EXE="$conda"
             cd "$trellis"
             exec bash fasttrellis2/deploy/launch.sh "${FASTTRELLIS2_CONFIG:?}"
             ;;

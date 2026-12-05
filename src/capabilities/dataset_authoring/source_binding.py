@@ -141,6 +141,31 @@ def _radius_count(native_inputs, parameters):
 
 
 # 验证答案直接来自已验收文件，或可由受支持裁判从全部已验收输入精确重算。
+def _camera_depth_order(native_inputs, parameters):
+    camera = native_inputs['camera']
+    if (camera['id'] != parameters['camera'] or camera['matrix_layout'] != 'usd_row_vectors'
+            or camera['depth_kind'] != 'optical_axis_z_m'
+            or camera['convention'] != 'USD camera -Z forward +Y up'):
+        raise ValueError('Depth comparison requires the designated calibrated USD frame')
+    first, second = native_inputs['objects']
+    if (first['id'], second['id']) != (parameters['A'], parameters['B']) or first['id'] == second['id']:
+        raise ValueError('Depth comparison targets must match the two public object IDs')
+    matrix = camera['transform']
+    origin = matrix[3][:3]
+    forward = [-axis for axis in matrix[2][:3]]
+    epsilon = parameters['epsilon']
+    if (not math.isclose(math.hypot(*forward), 1.0, abs_tol=1e-5)
+            or not math.isfinite(epsilon) or epsilon < 0):
+        raise ValueError('Depth ordering requires a unit optical axis and a finite tolerance')
+    depths = [sum((value-origin[i])*forward[i] for i,value in enumerate(obj['center'])) for obj in (first,second)]
+    if any(not math.isfinite(value) or value <= 0 for value in depths):
+        raise ValueError('Both objects must be in front of the selected camera')
+    delta = depths[0] - depths[1]
+    if abs(delta) <= epsilon:
+        return {'label': '相同'}
+    return {'label': '更小' if delta < 0 else '更大'}
+
+
 def validate_source_binding(template, record, base, receipt, answer):
     """Return every source that must remain unchanged after S3 validation.
 
@@ -159,9 +184,13 @@ def validate_source_binding(template, record, base, receipt, answer):
             and derivation.get('oracle') == 'native-mesh-axis/v1'):
         from capabilities.dataset_authoring.native_axis import validate_mesh_axis
         return {source, *validate_mesh_axis(template, record, receipt, derivation.get('entity_id'), answer)}
+    if derivation.get('schema') == 'benchforge.native-derivation/v1' and derivation.get('oracle') == 'native-mesh-size-order/v1':
+        from capabilities.dataset_authoring.native_axis import validate_mesh_size_order
+        return {source, *validate_mesh_size_order(template, record, receipt, answer)}
     native_count = template['id'] == 'C11-T01' and derivation.get('oracle') == NATIVE_CENTER_COUNT
+    camera_depth_order = template['id'] == 'C05-T01' and derivation.get('oracle') == 'native-camera-depth-order/v1'
     builtin = template['id'] in BUILTINS and derivation.get('oracle') == 'builtin-template/v1'
-    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count):
+    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count or camera_depth_order):
         raise ValueError('Answer source is not covered by the service acceptance and has no supported native derivation')
     dependencies = {source}
     refs = retained_references(provenance)
@@ -186,8 +215,28 @@ def validate_source_binding(template, record, base, receipt, answer):
 
     try:
         native_inputs = resolve(derivation.get('inputs'))
-        replayed = (_radius_count(native_inputs, record['parameters']) if native_count
-                    else oracle(template['id'], native_inputs))
+        if camera_depth_order:
+            selected_view = next((ref for ref in record.get('media', []) if Path(ref).stem == record['parameters']['camera']), None)
+            expected_camera = Path(receipt['source_directory']).resolve()/'capture'/(record['parameters']['camera'] + '.json')
+            camera_nodes = derivation['inputs']['camera'].values()
+            if not selected_view or any(Path(node['path']).resolve() != expected_camera for node in camera_nodes):
+                raise ValueError('Optical-depth truth must use the public image’s calibrated native observation')
+            expected_fields = {'id':'/frame_id','matrix_layout':'/camera/matrix_layout','depth_kind':'/depth_kind',
+                               'convention':'/camera/convention','transform':'/camera/T_world_camera_usd'}
+            if {key:node.get('selector') for key,node in derivation['inputs']['camera'].items()} != expected_fields:
+                raise ValueError('Optical-depth oracle requires the certified camera frame and transform')
+            for node in derivation['inputs']['objects']:
+                center=node['center']
+                entity_id=resolve(node['id'])
+                entity_path=Path(receipt['source_directory']).resolve()/'capture/evidence.json'
+                if (Path(center['path']).resolve()!=entity_path
+                        or center.get('selector')!=f'/entities/{entity_id}/current_center'):
+                    raise ValueError('Depth comparison object center must match the accepted entity ID')
+            replayed = _camera_depth_order(native_inputs, record['parameters'])
+        elif native_count:
+            replayed = _radius_count(native_inputs, record['parameters'])
+        else:
+            replayed = oracle(template['id'], native_inputs)
     except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise ValueError('Accepted native fields do not satisfy this template oracle') from error
     if replayed != answer:

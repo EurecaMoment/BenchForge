@@ -1,3 +1,4 @@
+from capabilities.scene_authoring.geometry.reference_placement import retain_reference_placement
 import json
 from copy import deepcopy
 from functools import lru_cache
@@ -46,10 +47,11 @@ SCENE_ASSET_ROUTE_GUIDANCE = (
 )
 
 # 在资产生成前校验完整候选、父场景继承、保存简报和生产准入。
-def _validate_scene_candidate(root, program, execution_mode, *, base=None, complete=False):
+def _validate_scene_candidate(root, program, execution_mode, *, base=None, complete=False, estimate=None):
     candidate = deepcopy(program)
     if base and not complete:
         candidate = merge_scene_extension(base, candidate)
+    candidate = retain_reference_placement(candidate, estimate, base=base)
     validate_program(candidate)
     if base:
         candidate_objects = {obj['id']: obj for obj in candidate['objects']}
@@ -183,7 +185,7 @@ def plan_scene(store,task,stop):
         overlay_path=directory/'layout_estimate_overlay.png'
         if overlay_path.is_file():
             images.append(overlay_path)
-        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Use the image-derived object centers, FastDA3 depth and dimensions below as initial placement estimates, then adjust them to satisfy supports, orientation, collisions, room structure and functional clearances. Reuse registered mesh IDs where they fit the task. Choose geometry and assets that match the required appearance and dimensions. A TRELLIS mesh can fall, slide, collide or be grasped as a rigid body. Use an articulated asset with verified joints and drives for a mechanism whose internal actuation, grasping action or locomotion is being evaluated. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
+        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Keep the DA3 camera and relative layout. Retain object IDs or give renamed objects metadata.reference_object_id. Author added structure and extra measurement cameras in that same frame. For a newly added duplicate mesh instance use metadata.reference_new=true. Local exceptions require metadata.reference_adjustment with reason collision, support, or severe_mesh_damage and concrete evidence for that object. Keep a suitable TRELLIS mesh for each recognizable prop, including across revisions. Fix placement, orientation, scale, support or material on the same mesh first. Minor cosmetic differences are advisory. Replace a mesh only for demonstrated wrong identity, broken geometry, or a physical or task requirement it cannot meet. Record the affected role, original asset ID and evidence in the SceneProgram assumptions; try another registered TRELLIS mesh or reconstruct just that prop. Use procedural geometry for structure and surfaces or a documented necessary exception. Choose geometry and assets that match the required appearance and dimensions. A TRELLIS mesh can fall, slide, collide or be grasped as a rigid body. Use an articulated asset with verified joints and drives for a mechanism whose internal actuation, grasping action or locomotion is being evaluated. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
         if layout_estimate is not None:
             if draft := layout_estimate.get('scene_program_draft'):
                 layout_instruction += ('\nStart with these registered meshes and proportional placement. '
@@ -212,7 +214,7 @@ def plan_scene(store,task,stop):
         write_json(directory/'repair_context.json',repair_context)
     if submission:write_json(directory/'submitted_program.json',submission['program'])
     if direct:
-        p=deepcopy(submission['program'])
+        p=retain_reference_placement(submission['program'], layout_estimate, base=base)
         validate_program(p)
         if base:
             submitted={obj['id']:obj for obj in normalize_native_asset_references(p)['objects']}
@@ -223,7 +225,7 @@ def plan_scene(store,task,stop):
         admit_program(store.root,p,allow_generated=True,execution_mode=execution_mode)
         write_json(directory/'proposal.json',p)
     elif (directory/'proposal.json').exists() and not strict:
-        p=json.loads((directory/'proposal.json').read_text())
+        p=retain_reference_placement(json.loads((directory/'proposal.json').read_text()), layout_estimate, base=base)
         validate_program(p)
     else:
         previous_traces=list((directory/'model_calls').glob('scene_plan_*'))
@@ -249,7 +251,7 @@ def plan_scene(store,task,stop):
             error=quality_feedback
         if raw is not None:
             try:
-                p=_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete)
+                p=_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate)
             except (ValueError,KeyError,TypeError,IndexError) as exc:error=str(exc);p=None
             if needs_quality_repair:p=None
         if p is None:
@@ -284,7 +286,7 @@ def plan_scene(store,task,stop):
                         raw=response if isinstance(response,dict) and isinstance(response.get('objects'),list) else None
                         if raw is None:raise ValueError('planner response must be a scene object with objects list')
                     p=_validate_scene_candidate(store.root,raw,execution_mode,
-                                                base=base,complete=cached_complete)
+                                                base=base,complete=cached_complete,estimate=layout_estimate)
                     break
                 except (ValueError,KeyError,TypeError,IndexError) as exc:
                     error=str(exc)
@@ -299,7 +301,7 @@ def plan_scene(store,task,stop):
                     # A malformed replacement must not hide the still-invalid
                     # scene field behind an unrelated JSON-pointer error.
                     if raw is not None:
-                        try:_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete)
+                        try:_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate)
                         except (ValueError,KeyError,TypeError,IndexError) as remaining:
                             if str(remaining)!=error:error+='\nUnresolved scene validation: '+str(remaining)
                     if attempt==2:raise ValueError('scene planning exhausted 3 attempts: '+error) from exc
