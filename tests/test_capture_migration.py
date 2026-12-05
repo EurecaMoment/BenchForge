@@ -154,7 +154,7 @@ class RetainedExportRecoveryTests(unittest.TestCase):
             write_json(directory / 'capture/report.json', {'token': 'capture-token'})
             evidence = directory / 'capture/evidence.json'
             write_json(evidence, {'token': 'capture-token', 'job_ids': ['views', 'new-export']})
-            self.assertEqual(published_export_directory(jobs.parent), jobs / 'export-recovery')
+            self.assertTrue(published_export_directory(jobs.parent).samefile(jobs / 'export-recovery'))
             write_json(evidence, {'token': 'capture-token', 'job_ids': ['views']})
             with self.assertRaisesRegex(ValueError, 'not used in the published capture'):
                 published_export_directory(jobs.parent)

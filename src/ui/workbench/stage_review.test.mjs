@@ -4,7 +4,7 @@ import {createProductComponents} from './components/products.js';
 
 /** 将组件渲染调用转换为可断言的普通节点结构。 */
 const h=(type,props,...children)=>({type,props,children});
-const React={createElement:h,/** 提供确定性时间状态和空更新器，避免组件测试依赖真实 React 渲染器。 */ useState:()=>[Date.now(),()=>{}],/** 在静态渲染测试中忽略生命周期副作用。 */ useEffect:()=>{},/** 提供可写引用容器，供静态组件渲染保存接收时间。 */ useRef:()=>({current:{}})};
+const React={createElement:h,/** 提供确定性时间状态和空更新器，避免组件测试依赖真实 React 渲染器。 */ useState:()=>[Date.now()-1000,()=>{}],/** 在静态渲染测试中忽略生命周期副作用。 */ useEffect:()=>{},/** 提供可写引用容器，供静态组件渲染保存接收时间。 */ useRef:()=>({current:{}})};
 const {StageReviewPanel}=createProductComponents({React,components:{},helpers:{
   STAGES:[{id:'S1',key:'plan'}],/** 将复核操作按钮转换为可检索的测试节点。 */ button:(label,click,props)=>h('button',props,label),
 }});
