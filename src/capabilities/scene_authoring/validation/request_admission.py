@@ -32,6 +32,9 @@ def check_request(root, route, arguments):
 
         if arguments.get("feedback") not in (None, ""):
             raise ValueError("Scene design changes require capture/refine, not review retries")
+        if arguments.get("capture_mode") == "review_only":
+            # The lifecycle validates the exact retained revision and authorized plan correction.
+            return
         directory = capture_retry_directory(root, arguments.get("task_id"))
         admit_program(
             root,

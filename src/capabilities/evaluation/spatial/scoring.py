@@ -45,7 +45,9 @@ def score(authority,prediction):
             if success:success=all(prediction[a]<prediction[b] for a,relation,b in authority['facts'] if relation=='left_of')
     elif kind=='ordering':
         if expected is None:success=prediction is None
-        elif isinstance(prediction,list) and all(isinstance(x,str) for x in prediction) and len(set(prediction))==len(expected) and set(prediction)==set(expected):
+        elif (isinstance(prediction,list) and len(prediction)==len(expected)
+              and all(isinstance(x,str) for x in prediction)
+              and len(set(prediction))==len(prediction) and set(prediction)==set(expected)):
             positions={n:i for i,n in enumerate(prediction)}
             success=all(positions[a]<positions[b] for a,relation,b in authority['facts'] if relation=='left_of')
     else:success=close(prediction,expected,authority.get('tolerance',.08 if kind=='numeric' else 0))

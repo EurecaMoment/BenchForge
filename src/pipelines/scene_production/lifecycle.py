@@ -10,10 +10,33 @@ from capabilities.scene_authoring.validation.acceptance import (
     require_accepted, verify_capture_versions,
 )
 from capabilities.scene_authoring.validation.policy import policy_for, check_references
+from capabilities.scene_authoring.validation.visual_fidelity import incomplete_only
+from capabilities.isaac_sim.grpc.receipts import retained_observation_timeout
 from capabilities.isaac_sim.scene_requirements import validate_scene_requirements
 from pipelines.scene_production.service_failures import (
-    is_execution_diagnosis, is_service_failure, verify_capture_service_recovery,
+    failure_issues, is_execution_diagnosis, is_service_failure, verify_capture_service_recovery,
 )
+
+
+def missing_imported_session(remote, directory, generation):
+    """A missing retained state after a successful import needs a fresh session."""
+    error = remote.get('failure') or {}
+    if (remote.get('operation') != 'extension.physics.step' or
+            error.get('code') != 'FAILED_PRECONDITION'):
+        return False
+    jobs = directory / 'isaac_sim' / f'attempt_{generation}' / 'jobs'
+    try:
+        imported = json.loads((jobs / 'import/receipt.json').read_bytes())
+        request = json.loads((jobs / 'settle/request.json').read_bytes())
+        session = imported['result']['session_id']
+        expected = request['payload']['extension']['arguments']['session_id']
+    except (KeyError, TypeError, OSError, ValueError):
+        return False
+    message = str(error.get('message', ''))
+    return (imported['state'] == 'SUCCEEDED' and session and session == expected
+            and request.get('request_id') == remote.get('request_id')
+            and 'No such file or directory' in message
+            and f'/sessions/{session}/session.json' in message)
 
 
 def planning_storage_failure(task):
@@ -45,6 +68,28 @@ def retryable_review_failure(failure):
                     'ConnectionResetError', 'ConnectionAbortedError'}
 
 
+def frozen_review_capture(directory, unit):
+    paths = ['program.json', 'capture/report.json', 'capture/evidence.json']
+    program, report, evidence = (json.loads(safe_path(directory, name, must_exist=True).read_bytes())
+                                 for name in paths)
+    token = unit.get('capture_token')
+    frame_ids = {row.get('frame_id') for row in evidence.get('frames', [])}
+    views = {f'view_{index}' for index, _ in enumerate(program.get('cameras', []))}
+    if (not token or token != report.get('token') or token != evidence.get('token')
+            or report.get('status') != 'captured' or report.get('renderable') is not True
+            or evidence.get('origin') not in {'isaac_native', 'isaacsim_rpc'}
+            or not views or not views <= frame_ids):
+        raise ValueError('Review-only recovery requires a completed native capture for every planned camera')
+    if evidence['origin'] == 'isaacsim_rpc':
+        paths.append('capture/manifest.json')
+    paths.extend(f'capture/{name}.png' for name in sorted(views))
+    versions = {}
+    for name in paths:
+        stat = safe_path(directory, name, must_exist=True).stat()
+        versions[name] = [stat.st_size, stat.st_mtime_ns]
+    return versions
+
+
 def review_retry_evidence(directory, unit, *, archived):
     """Bind a re-review to the same admitted native capture and every planned view."""
     relative = (f'previous_scene_review/before_policy_{SCENE_ACCEPTANCE_POLICY_VERSION}/scene_acceptance.json'
@@ -73,10 +118,35 @@ def review_retry_evidence(directory, unit, *, archived):
 
 class SceneLifecycle:
     # 绑定场景工作区，供策略解析和生命周期操作使用。
-    def __init__(self, root):
+    def __init__(self, root, *, capture_settings=None):
         self.root = Path(root)
+        self.capture_settings = capture_settings
 
     # 提取提交程序及其回执的稳定身份，用于幂等任务比对。
+    def auxiliary_cleanup_only(self, previous, current):
+        from capabilities.scene_authoring.validation.program import is_auxiliary_scene_object
+
+        removed = {obj['id'] for obj in previous['objects'] if is_auxiliary_scene_object(obj)}
+        if not removed or not current['objects']:
+            return False
+        expected = {**previous, 'objects': [obj for obj in previous['objects'] if obj['id'] not in removed]}
+        if len(previous['cameras']) != len(current['cameras']):
+            return False
+        real_ids = {obj['id'] for obj in expected['objects']}
+        expected['cameras'] = []
+        for camera, revised in zip(previous['cameras'], current['cameras']):
+            clean = dict(camera)
+            if 'required_object_ids' in clean:
+                old_targets = set(clean['required_object_ids'])
+                new_targets = set(revised.get('required_object_ids', []))
+                if not (old_targets - removed <= new_targets <= real_ids):
+                    return False
+                if len(new_targets - old_targets) > len(old_targets & removed):
+                    return False
+                clean['required_object_ids'] = revised['required_object_ids']
+            expected['cameras'].append(clean)
+        return current == expected
+
     def submission_identity(self, submission):
         return submission_identity(submission)
 
@@ -105,7 +175,8 @@ class SceneLifecycle:
                 for intent, submission in zip(intents, submitted_programs):
                     mode = intent.get("execution_mode")
                     admission = admit_program(
-                        self.root, submission["program"], allow_generated=True, execution_mode=mode
+                        self.root, submission["program"], allow_generated=True, execution_mode=mode,
+                        reviewed_mesh_bindings=submission.get('reviewed_mesh_bindings'),
                     )
                     if len(intents) == 1:
                         declaration = admission.get('scene_brief') or admission.get('geometry_exception') or {}
@@ -136,9 +207,10 @@ class SceneLifecycle:
             require_accepted(self.root, directory, unit.get("intent", {}).get("execution_mode"))
 
     def review_only_requested(self, unit):
-        return unit.get('scene_review_policy_version') == SCENE_ACCEPTANCE_POLICY_VERSION
+        return (unit.get('scene_review_policy_version') == SCENE_ACCEPTANCE_POLICY_VERSION
+                or bool(unit.get('review_transport_capture_versions')))
 
-    def review_only(self, task):
+    def review_only(self, task, *, engine=None):
         unit = task['unit']
         mode = unit['intent'].get('execution_mode')
         if unit.get('workflow', 'scene') != 'scene' or unit['phase'] != 'review' or not policy_for(self.root, mode):
@@ -146,24 +218,79 @@ class SceneLifecycle:
         from capabilities.scene_authoring.contracts.scene_design import capture_retry_directory
 
         directory = capture_retry_directory(self.root, task['id'], unit['revision'])
+        failure = task.get('failure') or {}
+        if failure.get('stage', 'review') == 'review' and retryable_review_failure(failure):
+            resumes = unit.get('review_transport_resumes', int(bool(unit.get('review_transport_capture_versions'))))
+            if resumes >= 2:
+                raise ValueError('Retained review retried twice without a verdict. Confirm the review model stream before retrying.')
+            versions = unit.get('review_transport_capture_versions') or frozen_review_capture(directory, unit)
+            verify_capture_versions(directory, versions)
+            admit_program(self.root, json.loads((directory / 'program.json').read_bytes()), execution_mode=mode)
+            return {**unit, 'review_transport_capture_versions': versions, 'review_transport_resumes': resumes + 1}
         receipt = review_retry_evidence(directory, unit, archived=False)
+        if (receipt.get('enforced') is True and receipt.get('passed') is False
+                and incomplete_only(receipt.get('issues', []))):
+            resumes = unit.get('review_transport_resumes', 0)
+            if resumes >= 2:
+                raise ValueError('Retained review still has incomplete visual evidence after two retries')
+            return {**unit, 'review_transport_capture_versions': receipt['evidence_versions'],
+                    'review_transport_resumes': resumes + 1}
         old_policy = receipt.get('policy_version', 1)
         older_policy = type(old_policy) is int and old_policy < SCENE_ACCEPTANCE_POLICY_VERSION
         incomplete_review = (old_policy == SCENE_ACCEPTANCE_POLICY_VERSION
                              and receipt.get('issues') == [MISSING_TRELLIS_REVIEW])
+        amendment = None
+        if engine is not None and receipt.get('enforced') is True and receipt.get('passed') is False:
+            from pipelines.scene_production.review_amendment import resolve_support_amendment
+
+            amendment = resolve_support_amendment(engine, task, directory, receipt)
         if (receipt.get('enforced') is not True or receipt.get('passed') is not False
-                or not (older_policy or incomplete_review)):
+                or not (older_policy or incomplete_review or amendment)):
             raise ValueError('Review-only retry requires a failed acceptance under an older scene policy '
-                             'or a review missing only the TRELLIS substitution assessment')
-        admit_program(self.root, json.loads((directory / 'program.json').read_text(encoding='utf-8')), execution_mode=mode)
-        return {**unit, 'scene_review_policy_version': SCENE_ACCEPTANCE_POLICY_VERSION}
+                             'a missing TRELLIS assessment, or an authorized support-target correction')
+        admit_program(self.root, json.loads((directory / 'program.json').read_text(encoding='utf-8')),
+                      execution_mode=mode, prior_scene_directory=directory,
+                      review_brief=amendment['brief'] if amendment else None)
+        return {**unit, 'scene_review_policy_version': SCENE_ACCEPTANCE_POLICY_VERSION,
+                **({'review_amendment': amendment} if amendment else {})}
 
     # 依据失败阶段、操作反馈和恢复模式构造下一次尝试，同时保留既有成功产物。
+    def interrupted_layout(self, task):
+        if task['state'] != 'SUCCEEDED' or task['unit'].get('workflow') != 'layout':
+            return False
+        from capabilities.asset_generation.reference_layout_stage import interrupted_reconstruction
+        from capabilities.scene_authoring.validation.incremental import read_record
+        path = self.root / task['id'] / f"revision_{task['unit']['revision']}" / 'layout_estimate.json'
+        return interrupted_reconstruction(read_record(path))
+
     def validate_retry(self, task, feedback, directory_for):
         """Validate frozen scene and service inputs without holding a database transaction."""
         tid = task["id"]
         recovery_id = None
+        settings_changed = False
         failure = task.get('failure') or {}
+        compile_issue = next((issue for issue in failure_issues(failure)
+                              if issue.get('code') == 'scene_compile_inputs_invalid'), None)
+        if compile_issue and feedback is None:
+            from capabilities.isaac_sim.compile_worker import compiler_failure
+            unit = task['unit']
+            attempt = directory_for(tid, unit['revision']) / 'isaac_sim' / f"attempt_{unit.get('capture_generation', 0)}"
+            if (attempt / 'compile-failure.json').is_file() and compiler_failure(attempt):
+                from service_access.configuration import capture_request_settings, isaac_unified_settings
+
+                frozen = json.loads((attempt / 'capture.json').read_bytes())
+                if self.capture_settings is not None and not any((attempt / 'jobs').glob('*/request.json')):
+                    current = capture_request_settings(self.capture_settings)
+                    current.pop('interactive_preview', None)
+                    if frozen['protocol'] == 'a100sim.v1.Simulator':
+                        current.pop('unified_capture', None)
+                    else:
+                        current = isaac_unified_settings(current)
+                    settings_changed = capture_request_settings(frozen['settings']) != current
+                if not settings_changed:
+                    raise ValueError('The frozen inputs and compiler still match the failed compilation. '
+                                     'Refine the scene or deploy the corrected compiler before retrying: '
+                                     + compile_issue['message'])
         if feedback is None and planning_storage_failure(task):
             import shutil
             if shutil.disk_usage(self.root).free == 0:
@@ -171,20 +298,26 @@ class SceneLifecycle:
             return False, None
         remote = failure.get('remote_job_failure') or {}
         export_probe = (remote.get('operation') in ('scene.export', 'extension.scene.export')
-                        and (directory_for(tid, task['unit']['revision']) /
-                             'isaac_sim/service_recovery.json').is_file())
-        if is_execution_diagnosis(failure) and not export_probe:
+                        and bool(remote.get('job_id')))
+        capture_observer_detached = (
+            remote.get('operation') == 'extension.scene.capture'
+            and failure.get('native_receipts_retained') is True
+            and retained_observation_timeout(remote)
+        )
+        missing_session = (remote.get('operation') == 'extension.physics.step'
+                           and missing_imported_session(remote, directory_for(tid, task['unit']['revision']),
+                                                        task['unit'].get('capture_generation', 0)))
+        if is_execution_diagnosis(failure) and not (export_probe or capture_observer_detached or missing_session):
             raise ValueError(
                 'Inspect the retained Isaac Sim failure and correct the asset or execution path '
                 'before retrying; unchanged capture is blocked'
             )
         service_recovery = export_probe or is_service_failure(failure)
-        settings_changed = False
         if service_recovery:
             if task['unit']['phase'] != 'capture' or feedback is not None:
                 raise ValueError('Resolve the service contract and recheck the saved capture; scene repair feedback cannot fix this failure')
             settings_changed = verify_capture_service_recovery(
-                task, directory_for(tid, task['unit']['revision']))
+                task, directory_for(tid, task['unit']['revision']), capture_settings=self.capture_settings)
         if policy_for(self.root) and task["unit"].get("workflow", "scene") == "scene":
             from capabilities.scene_authoring.contracts.scene_design import capture_retry_directory
             from capabilities.scene_authoring.contracts.scene_design import review_retry_directory
@@ -214,23 +347,20 @@ class SceneLifecycle:
                 self.root, json.loads((directory / "program.json").read_text()), execution_mode=mode
             )
             if review_failure and task["unit"].get("review_transport_retries", 0) >= 2:
-                marker = self.root / "model_transport_recovery.json"
-                recovery = (
-                    json.loads(marker.read_text())
-                    if marker.is_file() and marker.stat().st_size < 4096
-                    else {}
-                )
-                recovery_id = (
-                    recovery.get("recovery_id")
-                    if recovery.get("status") == "transport_verified"
-                    else None
-                )
-                if (
-                    not isinstance(recovery_id, str)
-                    or not recovery_id
-                    or recovery_id == task["unit"].get("review_transport_recovery_id")
-                ):
-                    raise ValueError("Review transport recovery budget exhausted")
+                import time
+                from pipelines.scene_production.service_failures import ServiceRecoveryPending
+
+                retries = task["unit"]["review_transport_retries"]
+                if retries >= 5:
+                    raise ValueError("Repeated model transport failures. Check provider health before retrying.")
+                updated = task.get('updated_at') or task.get('ready_at') or 0
+                if hasattr(updated, 'timestamp'):
+                    updated = updated.timestamp()
+                remaining = 45 * (retries - 1) - (time.time() - updated)
+                if remaining > 0:
+                    raise ServiceRecoveryPending(
+                        f"Model transport retry available in {int(remaining) + 1}s",
+                        code='MODEL_TRANSPORT_RECOVERY_PENDING')
         return settings_changed, recovery_id
 
     def retry(self, task, feedback, capture_mode, directory_for, *, validation=None):

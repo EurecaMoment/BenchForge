@@ -3,6 +3,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from threading import Thread
+from urllib.error import HTTPError, URLError
 
 from capabilities.asset_generation.generation import GenerationTools
 from capabilities.asset_generation.generation import ResourceWait
@@ -11,6 +12,41 @@ from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
 from storage.scene_jobs.store import uid
 from pipelines.scene_production.service_failures import stage_failure
 from pipelines.scene_production.stage_control import DATABASE_ERRORS, StageControl, recoverable_database_error
+
+
+def review_transport_delay(task, error):
+    """Bound automatic review retries to transient transport failures."""
+    unit = task['unit']
+    retry_count = unit.get('review_transport_retries', 0)
+    delays = (5, 20)
+    if unit['phase'] != 'review' or retry_count >= len(delays):
+        return None
+    if isinstance(error, HTTPError):
+        return delays[retry_count] if error.code in {408, 429, 500, 502, 503, 504} else None
+    cause = error.reason if isinstance(error, URLError) else error
+    return delays[retry_count] if isinstance(cause, (TimeoutError, ConnectionError)) else None
+
+
+def retained_capture(store, task, now):
+    """Recover an expired lease for an already submitted native job before admitting new work."""
+    unit = task['unit']
+    expires = task.get('lease_expires_at')
+    if (unit['phase'] != 'capture' or task['state'] != 'RUNNING' or expires is None or expires > now
+            or (task.get('ready_at') or 0) > now or not callable(getattr(store, 'directory', None))):
+        return False
+    import json
+    directory = store.directory(task['id'], unit['revision'])
+    jobs = directory / 'isaac_sim' / f"attempt_{unit.get('capture_generation', 0)}" / 'jobs'
+    # A durable provider ID is the evidence that a recovery consumes an existing
+    # upstream queue entry. Missing or unreadable receipts use ordinary admission.
+    for receipt in jobs.glob('*/receipt.json'):
+        try:
+            job = json.loads(receipt.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if job.get('job_id') and str(job.get('state')).upper() in {'RUNNING', 'QUEUED', 'PENDING'}:
+            return True
+    return False
 
 
 class _StageStore:
@@ -71,6 +107,8 @@ def coordinate(
     capture_scene=None,
     capture_concurrency=4,
     production_concurrency=3,
+    review_concurrency=None,
+    capture_admission=None,
 ):
     """Run work only after durable single-owner stage acquisition."""
 
@@ -223,11 +261,17 @@ def coordinate(
                         failure={'stage': claimed_task['unit'].get('phase'), 'error': str(exc)},
                     )
                 elif not task_stop.detached():
-                    stage_store.update(
-                        claimed_task['id'],
-                        state='FAILED_FINAL',
-                        failure=stage_failure(exc, claimed_task['unit'].get('phase')),
-                    )
+                    unit = claimed_task['unit']
+                    failure = stage_failure(exc, unit.get('phase'))
+                    delay = review_transport_delay(claimed_task, exc)
+                    if delay is None:
+                        stage_store.update(claimed_task['id'], state='FAILED_FINAL', failure=failure)
+                    else:
+                        stage_store.update(
+                            claimed_task['id'], state='READY', ready_at=time.time() + delay,
+                            unit={**unit, 'review_transport_retries': unit.get('review_transport_retries', 0) + 1},
+                            failure={**failure, 'stage': 'review_transport_retry', 'retry_after_seconds': delay},
+                        )
         finally:
             task_stop.done.set()
             if lease_thread is not None:
@@ -236,14 +280,17 @@ def coordinate(
     active = {}
     handoffs = {}
     captures = {}
+    reviews = {}
+    review_concurrency = review_concurrency or production_concurrency
     handoff_concurrency = min(capture_concurrency, 3)
     with ThreadPoolExecutor(max_workers=production_concurrency, thread_name_prefix='production') as pool, ThreadPoolExecutor(
         max_workers=handoff_concurrency, thread_name_prefix='capture-handoff'
-    ) as capture_pool, ThreadPoolExecutor(max_workers=capture_concurrency,
+    ) as capture_pool, ThreadPoolExecutor(max_workers=review_concurrency, thread_name_prefix='scene-review') as review_pool, ThreadPoolExecutor(max_workers=capture_concurrency,
                                           thread_name_prefix='isaac-sim-rpc') as simulation_pool:
         while not stop.is_set():
             active = {key: future for key, future in active.items() if not future.done()}
             handoffs = {key: future for key, future in handoffs.items() if not future.done()}
+            reviews = {key: future for key, future in reviews.items() if not future.done()}
             captures = {key: future for key, future in captures.items() if not future.done()}
             try:
                 work = store.all_work()
@@ -255,8 +302,24 @@ def coordinate(
                 continue
 
             now = time.time()
-            for task in work:
-                if task['id'] in active or task['id'] in handoffs or task['id'] in captures:
+            capture_limit = capture_concurrency
+            foreign_captures = 0
+            if capture_admission is not None:
+                waiting = 0
+                for row in work:
+                    if row['unit']['phase'] != 'capture' or row['id'] in captures:
+                        continue
+                    if row['state'] == 'RUNNING' and (row.get('lease_expires_at') or 0) > now:
+                        foreign_captures += 1
+                    elif row['state'] in {'PENDING', 'READY', 'RUNNING'} and (row.get('ready_at') or 0) <= now:
+                        waiting += 1
+                target = capture_admission.limit(len(captures) + foreign_captures, waiting)
+                capture_limit = max(0, target - foreign_captures)
+
+            recovering = {task['id'] for task in work if task['id'] not in captures
+                          and retained_capture(store, task, now)}
+            for task in sorted(work, key=lambda row: row['id'] not in recovering):
+                if task['id'] in active or task['id'] in handoffs or task['id'] in captures or task['id'] in reviews:
                     continue
                 phase = task['unit']['phase']
                 if phase not in {'plan', 'review', 'asset', 'dataset', 'layout', 'generation', 'capture'}:
@@ -278,10 +341,12 @@ def coordinate(
                 except ValueError:
                     # Stage execution records a durable policy failure on the task.
                     strict_review = True
-                if phase == 'review' and strict_review:
-                    lightweight = False
-                pending = captures if phase == 'capture' else handoffs if lightweight else active
-                capacity = capture_concurrency if phase == 'capture' else handoff_concurrency if lightweight else production_concurrency
+                isolated_review = phase == 'review' and strict_review
+                pending = captures if phase == 'capture' else reviews if isolated_review else handoffs if lightweight else active
+                capacity = (capture_limit if phase == 'capture' else review_concurrency if isolated_review
+                            else handoff_concurrency if lightweight else production_concurrency)
+                if task['id'] in recovering:
+                    capacity = max(0, capture_concurrency - foreign_captures)
                 if len(pending) >= capacity:
                     continue
 
@@ -306,7 +371,8 @@ def coordinate(
                     task = {**task, 'state': 'RUNNING'}
                     owner = None
 
-                executor = simulation_pool if phase == 'capture' else capture_pool if lightweight else pool
+                executor = (simulation_pool if phase == 'capture' else review_pool if isolated_review
+                            else capture_pool if lightweight else pool)
                 pending[task['id']] = executor.submit(
                     execute, task, owner
                 )

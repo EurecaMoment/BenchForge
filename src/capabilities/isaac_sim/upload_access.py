@@ -244,6 +244,14 @@ def _validate(path, name, warnings, certified_package=None):
 
 
 # 校验服务器实际接收的文件名和冻结字节，限制文件大小并验证其格式依赖。
+def validate_compiled_usd(path, relative_path):
+    """Check inert dependencies of an internally compiled layer from shared staging."""
+    name = _relative(relative_path)
+    if PurePosixPath(name).suffix.lower() not in {'.usd', '.usda', '.usdc'}:
+        raise ValueError('Compiled shared upload requires a USD layer')
+    _usd(path, name, [])
+
+
 def validate_upload(path, relative_path=None, *, certified_package=None):
     """Validate the upload and return nonblocking format warnings for its layers."""
     path = Path(path)

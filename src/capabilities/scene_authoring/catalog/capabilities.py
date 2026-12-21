@@ -3,6 +3,7 @@ from capabilities.scene_authoring.contracts.scene_program import SCENE_V1_MAX_OB
 from capabilities.scene_authoring.contracts.scene_program import SCENE_V2_MAX_OBJECTS
 from capabilities.scene_authoring.contracts.scene_program import APPEARANCE_FIELDS
 from capabilities.scene_authoring.catalog.native import ASSETS
+from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
 from capabilities.scene_authoring.contracts.mounting import CONTRACT as MOUNTING_CONTRACT
 
 # 返回场景编写合同的机器可读能力摘要，不进行运行时能力探测。
@@ -27,11 +28,13 @@ def scene_contract_capabilities():
             'unsupported': ['texture_id', 'uv_scale_m', 'texture_tint', 'native_opacity_multiplier', 'ior', 'specular'],
             'imported_materials': 'source-authored materials must be supported by the deployed renderer'},
         'texture_ids': [],
-        'environment_maps': {},
+        'environment_maps': {identity: {key: value for key, value in record.items() if key not in {'path', 'root'}}
+                             for identity, record in ENVIRONMENTS.items()},
         'lighting_controls': {'kinds': ['environment', 'area'],
             'area_size': 'width and height in meters',
             'intensity': 'direct linear radiance input; not calibrated lux',
-            'unsupported': ['temperature', 'environment_id', 'cast_shadows']},
+            'environment_id': 'choose a registered HDR map from environment_maps for directional illumination and reflections',
+            'unsupported': ['temperature', 'cast_shadows']},
         'render_controls': {'renderers': ['PathTracing', 'RaytracedLighting'],
             'min_samples_per_pixel': 1, 'min_image_size': 64,
             'runtime_limits': 'SimulationService.Health: native_rtx, max_image_size, max_samples_per_pixel, max_views',

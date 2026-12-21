@@ -29,6 +29,8 @@ class LayoutAccessTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.store = object.__new__(Store)
         self.store.root = self.root
+        self.store.artifact_free_reserve = 0
+        self.store.default_view_render_mode = None
         self.store.lifecycle = MagicMock()
         self.store.repo = MagicMock()
         self.store.keys = request_keys
@@ -67,6 +69,7 @@ class LayoutAccessTests(unittest.TestCase):
             patch.object(http_api, 'coordinate'),
             patch.object(http_api, 'ThreadingHTTPServer', side_effect=server_factory),
             patch('service_access.access_scope.resolve_ticket') as resolve,
+            patch('storage.plan_versions.current', return_value=None),
             patch('storage.access_identity.bind_run_scope') as bind,
             patch('storage.scene_jobs.store.lock_entity'),
             ThreadPoolExecutor(max_workers=1) as pool,
@@ -138,6 +141,101 @@ class LayoutAccessTests(unittest.TestCase):
         with patch('storage.scene_jobs.store.lock_entity'):
             self.assertEqual(start_design_request(self.store, request)['state'], 'accepted')
         self.store.lifecycle.admit.assert_called_once()
+
+    def test_planned_layout_freezes_current_reviewed_scene_design(self):
+        from server.scene_requests import start_layout_request
+
+        plan_path = self.root / 'plan.json'
+        design = {
+            'id': 'villa', 'name': 'Drone inside a villa',
+            'summary': 'Keep the camera above the two-floor lobby.',
+            'hard_requirements': ['The drone has native active control.', 'Capture ten trajectories.'],
+            'requirement_stages': ['S2', 'S3'],
+            'physical_assumptions': ['The sofa remains fixed.'],
+            'object_roles': [
+                {'object_id': 'drone', 'role': 'Flight platform', 'representation': 'articulated_robot'},
+                {'object_id': 'sofa', 'role': 'Static landmark'},
+            ],
+            'relations': [{'type': 'supported_by', 'source': 'sofa', 'target': 'ground',
+                           'description': 'The sofa feet rest on the floor.'}],
+        }
+        plan_path.write_text(json.dumps({'assessment': {'scenes': {'designs': [design]}}}))
+        request = {**self.request, 'plan_path': str(plan_path), 'scene_design_id': 'villa'}
+        with (
+            access_context(self.access),
+            patch('pipelines.benchmark.execution.review_artifacts.current',
+                  return_value={'plan': str(plan_path), 'pending': False}),
+            patch('pipelines.reviews.service.gate', return_value={'can_continue': False}) as gate,
+            patch('storage.scene_jobs.store.lock_entity'),
+            patch('storage.access_identity.bind_run_scope'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'review must allow continuation'):
+                start_layout_request(self.store, request)
+            self.store.lifecycle.admit.assert_not_called()
+            gate.return_value = {'can_continue': True}
+            self.assertEqual(start_layout_request(self.store, request)['state'], 'accepted')
+        unit = next(row['unit'] for row in self.inserted() if 'unit' in row)
+        binding = unit['intent']['scene_design']
+        self.assertEqual(binding['source'], {'kind': 'scene_plan', 'path': str(plan_path), 'scene_design_id': 'villa'})
+        self.assertEqual(binding['hard_requirements'], [{'index': 0, 'requirement': design['hard_requirements'][0]}])
+        self.assertEqual(binding['object_roles'], design['object_roles'])
+
+    def test_legacy_layout_resolves_the_reviewed_scene_by_name_or_id(self):
+        from server.scene_requests import start_layout_request
+
+        plan_path = self.root / 'plan.json'
+        design = {
+            'id': 'villa', 'name': 'Drone inside a villa', 'summary': 'Keep the lobby visible.',
+            'hard_requirements': ['Keep a native flight platform.'],
+            'physical_assumptions': ['The sofa remains fixed.'],
+            'object_roles': [{'object_id': 'sofa', 'role': 'Static landmark'}],
+            'relations': [{'type': 'supported_by', 'source': 'sofa', 'target': 'ground',
+                           'description': 'The sofa feet rest on the floor.'}],
+        }
+
+        def write_plan(*designs):
+            plan_path.write_text(json.dumps({'assessment': {'scenes': {'designs': designs}}}))
+
+        write_plan(design)
+        active = {'plan': str(plan_path), 'pending': False}
+        with (
+            access_context(self.access),
+            patch('storage.plan_versions.current', return_value=active) as current,
+            patch('pipelines.benchmark.execution.review_artifacts.current',
+                  return_value=active),
+            patch('pipelines.reviews.service.gate', return_value={'can_continue': False}) as gate,
+            patch('storage.scene_jobs.store.lock_entity'),
+            patch('storage.access_identity.bind_run_scope'),
+        ):
+            named = {**self.request, 'name': 'Drone inside a villa\uff08seed42\uff09'}
+            with self.assertRaisesRegex(ValueError, 'review must allow continuation'):
+                start_layout_request(self.store, named)
+            self.store.lifecycle.admit.assert_not_called()
+            current.assert_called_once_with(str(self.root), self.access.scope.session_id)
+            gate.assert_called_once_with(str(self.root), self.access.scope.session_id, 'S1',
+                                         str(plan_path), str(plan_path))
+            gate.return_value = {'can_continue': True}
+            for name in (named['name'], 'villa'):
+                with self.subTest(name=name):
+                    self.connection.execute.reset_mock()
+                    start_layout_request(self.store, {**named, 'name': name})
+                    unit = next(row['unit'] for row in self.inserted() if 'unit' in row)
+                    self.assertEqual(unit['intent']['scene_design']['source'], {
+                        'kind': 'scene_plan', 'path': str(plan_path), 'scene_design_id': 'villa',
+                    })
+
+            write_plan(design, {**design, 'id': 'other-villa'})
+            self.store.lifecycle.admit.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'matches multiple S1 designs'):
+                start_layout_request(self.store, named)
+            self.store.lifecycle.admit.assert_not_called()
+
+            self.connection.execute.reset_mock()
+            gate.reset_mock()
+            start_layout_request(self.store, {**named, 'name': 'Unrelated layout'})
+            unit = next(row['unit'] for row in self.inserted() if 'unit' in row)
+            self.assertNotIn('scene_design', unit['intent'])
+            gate.assert_not_called()
 
     def test_layout_object_ids_are_unique_after_count_expansion(self):
         request = {'mode': 'generate', 'prompt': 'Room interior', 'objects': [

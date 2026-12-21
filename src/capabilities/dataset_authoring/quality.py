@@ -1,17 +1,26 @@
-"""Validate the public answer contract without calling a model."""
+"""Validate the public choice contract against the authority answer."""
+
+import unicodedata
 
 
-# 检查选择题答案确实存在于公开选项的显式标识中。
 def validate_choice(template, answer, presentation):
     if template.get('output_kind') != 'choice':
         return
     choices = presentation.get('options', [])
     identifiers = set()
+    labels = set()
     for option in choices:
-        # A bare ID or an explicit `ID: label` / `ID：label` is unambiguous.
-        identifier = option.split('：', 1)[0].split(':', 1)[0].strip()
+        identifier, separator, label = option.replace('：', ':', 1).partition(':')
+        identifier = identifier.strip()
+        label = label if separator else identifier
+        label = ' '.join(unicodedata.normalize('NFKC', label).casefold().split()).strip('。.!！?？')
+        if not identifier or not label or identifier in identifiers or label in labels:
+            raise ValueError('Choice options need distinct identifiers and distinct visible labels')
         identifiers.add(identifier)
+        labels.add(label)
     selected = answer.get('choice_id')
     selected = selected if isinstance(selected, list) else [selected]
-    if not selected or not identifiers or any(value not in identifiers for value in selected):
-        raise ValueError('Choice answer is absent from public option IDs; use explicit ID: label options')
+    if not selected or any(value not in identifiers for value in selected):
+        raise ValueError('Choice answer is absent from the public options')
+    if len(identifiers) <= len(set(selected)):
+        raise ValueError('Choice question needs at least one incorrect option')

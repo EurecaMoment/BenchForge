@@ -1,17 +1,20 @@
 import json
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from storage.files import write_json
-from service_access.openai_client import completion
+from storage.capture_arrays import capture_array_path
+from service_access.openai_client import ModelOutputLimitError, completion
 from service_access.configuration import scene_review_model, sketch_review_model
 from service_access.request_context import RunContext
 from capabilities.dataset_authoring.scene_capture.products import produce
 from capabilities.scene_authoring.validation.quality import audit_scene
+from capabilities.scene_authoring.validation import visual_fidelity
 from service_access.progress import record_progress
+from capabilities.capture.quality import captured_exposure
 from capabilities.scene_authoring.geometry.preview import compact_preview
 from capabilities.scene_authoring.validation.support_relations import visual_relation_indices
 from capabilities.scene_authoring.validation.acceptance import (
-    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, capture_acceptance,
+    MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, VISUAL_CHECKS, captured_observation, capture_acceptance,
     native_capture, verify_capture_versions,
 )
 from capabilities.scene_authoring.validation.review_reference import review_spatial_context
@@ -24,17 +27,94 @@ from capabilities.scene_authoring.contracts.scene_design import scene_review_tas
 
 from pipelines.scene_production.lifecycle import review_retry_evidence
 from pipelines.scene_production.planning import _strict_policy
-from pipelines.scene_production.repair_progress import capture_ref, comparison_prompt, load_baseline, repair_decision
+from pipelines.scene_production.repair_progress import (
+    capture_ref, comparison_images, comparison_prompt, load_baseline, repair_decision,
+)
 from pipelines.scene_production.source_provenance import capture_source_evidence
 
-def reference_mesh_usage(estimate, program):
-    """Report exact crop mesh reuse; other mesh sources may be valid registered assets."""
-    crop_meshes = {row['mesh_asset_id'] for row in estimate.get('objects', [])
-                   if row.get('representation') == 'trellis' and row.get('mesh_asset_id')}
-    if not crop_meshes:
+TRELLIS_REVIEW_GUIDANCE = (
+    'Use the per-object source record for claims about which registered mesh was used, and the '
+    'actual current views for appearance, visible function and acceptance. '
+    'A supporting base or mounted component is a separate placed object. Attribute a missing or '
+    'malformed functional part to the object that actually implements it in the program and views. '
+    'Registration alone does not establish that the crop mesh has the required shape or function. '
+    'Compare its recorded dimensions, available prior captures and object-specific repair reasons. '
+    'A wrong-identity or broken source mesh, or a task requiring different physics or articulation, '
+    'can justify replacement. Do not request restoring a known unsuitable mesh. '
+    'If a replacement visibly fails a required identity or function, report the actual defect '
+    'under task_fitness and its corresponding evidence check. '
+    'An unresolved reconstruction or service outage does not establish that a crude principal proxy meets '
+    'the required appearance. When it visibly fails recognizability, describe the missing features '
+    'and the need for suitable reconstruction without claiming an original asset was registered. '
+    'Accept structural geometry, repeated instances and suitable alternative assets. '
+    'A raw mesh ID difference or cosmetic change alone does not establish an unjustified replacement.'
+)
+
+
+def _trellis_baseline_program(repair_base):
+    if not repair_base or not repair_base.get('images'):
         return None
+    program_file = repair_base['images'][0].parent.parent / 'program.json'
+    version = repair_base['receipt'].get('evidence_versions', {}).get('program.json')
+    try:
+        stat = program_file.stat()
+        if version == [stat.st_size, stat.st_mtime_ns]:
+            return json.loads(program_file.read_text(encoding='utf-8'))
+    except (ValueError, OSError):
+        return None
+    return None
+
+
+def reference_mesh_usage(estimate, program, previous_program=None):
+    """Associate each placed object with its registered crop and verified prior instance."""
+    reference = {row['object_id']: row for row in estimate.get('objects', [])
+                 if row.get('representation') == 'trellis' and row.get('object_id')}
+    if not reference:
+        return None
+    asset_roles = {}
+    for key, row in reference.items():
+        if asset_id := row.get('mesh_asset_id'):
+            asset_roles.setdefault(asset_id, []).append(key)
+    draft = (estimate.get('scene_program_draft') or {}).get('objects', [])
+    draft_by_id = {obj['id']: obj for obj in draft if obj.get('kind') == 'mesh'}
+    previous_by_id = {obj['id']: obj for obj in (previous_program or {}).get('objects', [])}
     objects = program['objects']
+    supported_by = {}
+    for obj in objects:
+        if support := obj.get('support'):
+            supported_by.setdefault(support, []).append(obj['id'])
+    instance_context = {}
+    for obj in objects:
+        key = obj['id']
+        role = (obj.get('metadata') or {}).get('reference_object_id', key)
+        previous = previous_by_id.get(key, {})
+        prior_asset = previous.get('asset_id') if previous.get('kind') == 'mesh' else None
+        row = reference.get(role, {}) if isinstance(role, str) else {}
+        previous_roles = asset_roles.get(prior_asset, [])
+        if not row and len(previous_roles) == 1:
+            row = reference[previous_roles[0]]
+        record = {'id': key, 'label': obj.get('label'), 'kind': obj['kind'],
+                  'support_object_id': obj.get('support'), 'asset_id': obj.get('asset_id')}
+        if 'size' in obj:
+            record['authored_size_m'] = obj['size']
+        if key in supported_by:
+            record['supported_object_ids'] = supported_by[key]
+        if prior_asset:
+            record['prior_asset_id'] = prior_asset
+            record['prior_authored_size_m'] = previous.get('size')
+        if row:
+            crop_id = row['object_id']
+            record['reference_object_id'] = crop_id
+            record['crop_registration_status'] = row.get('reconstruction_status')
+            record['crop_asset_id'] = row.get('mesh_asset_id')
+            record['crop_reconstruction_error'] = row.get('reconstruction_error')
+            draft_obj = draft_by_id.get(crop_id)
+            if draft_obj and draft_obj.get('asset_id') == row.get('mesh_asset_id'):
+                record['crop_draft_size_m'] = draft_obj.get('size')
+        instance_context[key] = record
+    crop_meshes = set(asset_roles)
     return {
+        'instance_context': instance_context,
         'reference_mesh_count': len(crop_meshes),
         'reference_roles': {row['object_id']: row.get('label', row['object_id']) for row in estimate.get('objects', [])
                             if row.get('representation') == 'trellis' and row.get('mesh_asset_id')},
@@ -46,23 +126,64 @@ def reference_mesh_usage(estimate, program):
     }
 
 
-def _review_frames(frames):
-    """Keep the final cameras and at most three time samples per camera in the review prompt."""
-    selected = []
-    by_camera = {}
-    for frame in frames:
-        name = frame.get('frame_id', '')
-        if not name.startswith('process_view_'):
-            selected.append(frame)
+def complete_life_observations(review, images, trace_dir, *, context, model, stop):
+    """Recover omitted observations on saved views while retaining actual failures."""
+    life = review.get('life_review')
+    checks = life.get('checks') if isinstance(life, dict) else None
+    if not isinstance(checks, list):
+        return
+    by_view = {image.name: image for image in images}
+    missing = {}
+    by_check = {}
+    for check in VISUAL_CHECKS:
+        rows = [row for row in checks if isinstance(row, dict) and row.get('check') == check]
+        if len(rows) != 1 or rows[0].get('passed') is not True:
             continue
-        camera = name.partition('_step_')[0]
-        by_camera.setdefault(camera, []).append(frame)
-    for samples in by_camera.values():
-        samples.sort(key=lambda row: row.get('step_id', 0))
-        if len(samples) > 3:
-            samples = [samples[0], samples[len(samples) // 2], samples[-1]]
-        selected.extend(samples)
-    return selected
+        row = rows[0]
+        observations = row.get('evidence')
+        valid = [item for item in observations if captured_observation(item, by_view)] if isinstance(observations, list) else []
+        covered = {item['view'] for item in valid}
+        needed = set(by_view) - covered if check == 'scene_completeness' else (set(by_view) if not valid else set())
+        if needed:
+            missing[check] = sorted(needed)
+            by_check[check] = row
+    if not missing:
+        return
+    selected = [by_view[name] for name in by_view if any(name in views for views in missing.values())]
+    prompt = (
+        '补齐同一次场景审查中遗漏的实拍观察。仅返回 life_review:{checks:['
+        '{check:string,passed:boolean,evidence:[{view:string,observation:string}],issue:string}]}。'
+        '仅核查下列检查和机位。scene_completeness 按真实场景类型检查围护、功能组成、'
+        '资产种类与密度及明显缺失。每个指定机位给出实际具体观察。'
+        '若发现真实缺陷，passed=false 并说明影响。'
+        + json.dumps(missing, ensure_ascii=False)
+    )
+    try:
+        recovered = completion(prompt, trace_dir/'life_observation_recovery', selected, 3500,
+                               bounded_review=True, stop=stop, context=context, model=model,
+                               transport_timeout=120)
+    except (URLError, TimeoutError, ModelOutputLimitError):
+        return
+    life = recovered.get('life_review')
+    rows = life.get('checks', []) if isinstance(life, dict) else []
+    if not isinstance(rows, list):
+        return
+    for check, views in missing.items():
+        candidates = [row for row in rows if isinstance(row, dict) and row.get('check') == check]
+        if len(candidates) != 1:
+            continue
+        row = candidates[0]
+        observations = row.get('evidence')
+        if (type(row.get('passed')) is not bool or not isinstance(observations, list)
+                or not all(captured_observation(item, by_view) for item in observations)
+                or not set(views) <= {item['view'] for item in observations}):
+            continue
+        original = by_check[check]
+        original['evidence'] = [item for item in original.get('evidence', [])
+                                if captured_observation(item, by_view) and item['view'] not in views] + observations
+        if row['passed'] is False:
+            original['passed'] = False
+            original['issue'] = row.get('issue') or 'Captured-view evidence failed: ' + check
 
 
 # 检查采集报告、真实证据与场景质量，保存验收回执或修复反馈并响应取消。
@@ -83,15 +204,28 @@ def review_scene(store,task,stop,*,capture_only=False,model_config=None):
                 if (directory/name).is_file():
                     write_json(archive/name, json.loads((directory/name).read_text(encoding='utf-8')))
             write_json(archived_receipt, old_acceptance)
+    transport_versions = unit.get('review_transport_capture_versions')
+    if transport_versions:
+        verify_capture_versions(directory, transport_versions)
     record_progress(directory,'scene_review')
     report=json.loads((capture/'report.json').read_text())
     program=json.loads((directory/'program.json').read_text())
     evidence=json.loads((capture/'evidence.json').read_text()) if (capture/'evidence.json').is_file() else {}
     strict_policy = _strict_policy(store.root, execution_mode)
-    physical_precheck=capture_acceptance(store.root,program,report,evidence,{},capture,execution_mode) if strict_policy else {}
-    source_receipt = (capture_source_evidence(store, task, directory, program, report, evidence,
-                                              physical_precheck.get('scene_brief'))
+    amendment = unit.get('review_amendment')
+    physical_precheck = (capture_acceptance(store.root, program, report, evidence, {}, capture, execution_mode,
+                                            review_amendment=amendment) if strict_policy else {})
+    source_brief = (json.loads((directory / 'scene_admission.json').read_bytes())['scene_brief']
+                    if amendment else physical_precheck.get('scene_brief'))
+    source_receipt = (capture_source_evidence(store, task, directory, program, report, evidence, source_brief)
                       if strict_policy else None)
+    if amendment:
+        from pipelines.scene_production.review_amendment import require_amended_support
+
+        require_amended_support(amendment, physical_precheck)
+        if source_receipt['status'] == 'verified':
+            source_receipt = {**source_receipt, 'capture_plan_family': source_receipt['plan_family'],
+                              'plan_family': amendment['plan_family']}
     physical_issues=physical_precheck.get('physical_issues',[])
     repair_base=load_baseline(store,task,physical_precheck) if not review_only else None
     mesh_usage = None
@@ -109,18 +243,33 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
         prompt+='\n本次已知物理/准入问题：'+json.dumps(physical_issues,ensure_ascii=False)
         prompt+=('\n一次汇总全部机位中可确认的独立问题，并标明对象、视图和证据；'
                  '已有物理失败不应阻止检查其它物体的可见外观、朝向和布局。'
-                 '每项单独判断，不能因一个物体失败而把其它物体也判失败。'
+                 '每项独立判断。核对室内围护、可见开口、室外地平线、轨迹覆盖和场景边界。'
+                 '对任务物体检查曲线、圆边、关键部件和开孔是否真实，对材质检查重复条纹、错绑和光照响应。'
+                 '显著失真或影响任务的缺陷结合机位和对象列出，正常观察难见的装饰差异列为可选。'
                  '物理回执、静态包围盒疑点和视觉意见分开报告；建议将有关联的问题成组修复后统一采集。')
         if strict_policy:
             prompt += '\n待用实拍或动作证据核查的物理提示：' + json.dumps(physical_precheck.get('physical_advisories', []), ensure_ascii=False)
-            prompt+='''\n生产验收目标是场景可用于原始任务。直接建模的几何按实际形状、比例、身份和功能验收；简化实验按保存计划声明的范围评审。保留用户要求、S2明确硬要求、关键物体身份与功能、可信支撑与动态稳定、可通行可操作及必要的观测和真值证据。任何仍无法验证的关键要求都必须失败。不要把计划中自行加的具体摆位、装饰风格或措辞提升为新硬要求。把不影响任务、物体辨识、物理稳定或使用的普通噪点、轻微材质光泽或阴影差异、静态布景小缝隙和装饰细节放在 optional_suggestions:[string]，可留空。它们不进入 issues、repair_suggestions、visual_realism 的 issues/prioritized_repairs 或 unresolved。用户明确要求的材质、光照、参考图成分或测量精度仍要逐项验收。包围盒交叠及部分支撑测量对任何物体均只用于定位，不能单独判穿插、失稳或净空不足。对明确的支撑、接触与净空要求，需要实际视图、真实动作或原生测量的正面证据；动作可通过的最低净空不能代替任务指定的距离测量。明显悬空、严重穿插、阻塞通路或影响真值仍须失败。不得仅凭名字、设计图或全静态 stable=true 宣称物理合理。额外返回 life_review:{checks:[{check:object_identity|realistic_scale|support_and_attachment|functional_layout|access_and_clearance,passed:boolean,evidence:[{view:"view_0.png",observation:"该实际视图中的具体可见现象"}]}]}。五项各一条，均引用实际视图的具体观察；可用场景返回 acceptable=true，普通真实场景的 visual_realism.status 为 visually_plausible。模型意见不是物理测量或GT。'''
+            prompt+='''\n生产验收目标是场景可用于原始任务。直接建模的几何按实际形状、比例、身份和功能验收；简化实验按保存计划声明的范围评审。保留用户要求、S2明确硬要求、关键物体身份与功能、可信支撑与动态稳定、可通行可操作及必要的观测和真值证据。任何仍无法验证的关键要求都必须失败。不要把计划中自行加的具体摆位、装饰风格或措辞提升为新硬要求。把不影响任务、物体辨识、物理稳定或使用的普通噪点、轻微材质光泽或阴影差异、静态布景小缝隙和装饰细节放在 optional_suggestions:[string]，可留空。它们不进入 issues、repair_suggestions、visual_realism 的 issues/prioritized_repairs 或 unresolved。用户明确要求的材质、光照、参考图成分或测量精度仍要逐项验收。包围盒交叠及部分支撑测量对任何物体均只用于定位，不能单独判穿插、失稳或净空不足。对明确的支撑、接触与净空要求，需要实际视图、真实动作或原生测量的正面证据；动作可通过的最低净空不能代替任务指定的距离测量。明显悬空、严重穿插、阻塞通路或影响真值仍须失败。不得仅凭名字、设计图或全静态 stable=true 宣称物理合理。额外返回 life_review:{checks:[{check:object_identity|realistic_scale|support_and_attachment|functional_layout|access_and_clearance|scene_completeness,passed:boolean,evidence:[{view:"view_0.png",observation:"该实际视图中的具体可见现象"}]}]}。六项各一条，均引用实际视图的具体观察。scene_completeness 独立于可答性和作者自报的场景范围，结合场景资产清单、空间结构和全部规划机位实拍。按真实场景类型核验布置、资产种类和有效密度、材质变化、使用痕迹、视觉细节。空壳、无意义留白、重复资产堆砌、缺少环境关键组成、用贴图替代真实立体部件或仅具测量目标均不通过。支撑/背景资产也必须具备可信真实形态。每个规划机位给具体观察，失败写明缺失区域和应有内容；可用场景返回 acceptable=true，普通真实场景的 visual_realism.status 为 visually_plausible。模型意见不是物理测量或GT。'''
+        fidelity_required = strict_policy and visual_fidelity.active(program, directory)
+        if fidelity_required:
+            prompt += visual_fidelity.FIDELITY_GUIDANCE
+            prompt += '\n原生视野完整性：' + json.dumps(
+                physical_precheck.get('environment_coverage', []), ensure_ascii=False)
+            asset_fidelity = [{
+                'id': obj['id'], 'label': obj.get('label'),
+                'reference_description': obj['metadata'].get('reference_description'),
+                'asset_design': obj['metadata']['asset_design'],
+            } for obj in program['objects'] if (obj.get('metadata') or {}).get('asset_design')]
+            if asset_fidelity:
+                prompt += '\n按对象核查参考形态、曲面和材质特征：' + json.dumps(
+                    asset_fidelity, ensure_ascii=False)
         if strict_policy:
             admission = physical_precheck
             if admission.get('scene_brief'):
                 brief=admission['scene_brief']
                 context={k:brief[k] for k in ('name','summary','object_roles','physical_assumptions')}
                 context['scene_requirements']=scene_requirements(brief)
-                context['evaluation_task']=scene_review_task(brief)
+                context['evaluation_task'] = amendment['evaluation_task'] if amendment else scene_review_task(brief)
                 if source_receipt and source_receipt['status'] != 'not_applicable':
                     context['scene_source_receipt'] = source_receipt
                 if brief.get('spatial_reference'):context['spatial_reference']=brief['spatial_reference']
@@ -157,7 +306,7 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                 prompt += '\n保存计划声明的简化几何实验：' + json.dumps(declaration, ensure_ascii=False)
                 prompt += ('\n按该声明检查几何身份、测量尺度、支撑与安装、实验布局、通行/操作空间和材质照明；'
                            '生活合理性采用声明的实验设定，不要求实验方块长得像日常家具。'
-                           '五项现有检查仍须通过，例外不替代物理证据。实拍符合声明时 visual_realism.status=matches_declared_geometry；'
+                           '六项现有检查仍须通过，例外不替代物理证据。实拍符合声明时 visual_realism.status=matches_declared_geometry；'
                            '不符合时 needs_improvement 且 acceptable=false。不得将此实验标为真实生活场景。')
         prompt+='\n渲染执行记录：'+json.dumps(report.get('render_settings',{}),ensure_ascii=False)
         entity_fields={'shadow_settings','render_representation','appearance_scope','id','kind','label','prim_path','size','requested_size','initial_center','settled_center','final_center','current_center','declared_yaw_deg','world_transform','world_transform_convention','spatial_evidence_step','orientation_wxyz','world_aabb','support','dynamic','parameter_origin','physics','collision','appearance','geometry_parts'}
@@ -190,8 +339,18 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             prompt+='\n仿真前的程序几何建议：'+json.dumps(compact_preview(
                 json.loads(geometry_path.read_text()), full_report=str(geometry_path)),ensure_ascii=False)
         camera_receipts=[]
-        for frame in _review_frames(evidence.get('frames',[])):
+        for frame in visual_fidelity.review_frames(evidence.get('frames', [])):
             row = {key: frame.get(key) for key in ('frame_id', 'image', 'camera', 'step_id', 'depth_unit')}
+            row['render_settings'] = frame.get('render_settings', {})
+            if frame.get('visual_alignment_fallback'):
+                row['visual_alignment_fallback'] = frame['visual_alignment_fallback']
+            if frame.get('visual_lighting'):
+                row['visual_lighting'] = frame['visual_lighting']
+            if frame.get('native_environment_coverage'):
+                row['native_environment_coverage'] = frame['native_environment_coverage']
+            exposure = captured_exposure(frame, capture)
+            if exposure:
+                row['measured_rgb_exposure'] = exposure
             frame_id = row['frame_id']
             if isinstance(frame_id, str) and Path(frame_id).name == frame_id:
                 row['saved_arrays'] = [kind for kind in ('depth', 'instance', 'semantic')
@@ -199,21 +358,31 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             row['visible_ids'] = [obj['object_id'] for obj in frame.get('objects', [])
                                   if obj.get('valid_for_question_generation') and 'object_id' in obj]
             camera_receipts.append(row)
+        prompt+='\n曝光方向以同帧像素统计为准。overexposed 表示高光剪白，underexposed 表示暗部剪黑；按实际帧号给出修正方向。'
         prompt+='\n相机执行记录：'+json.dumps(camera_receipts,ensure_ascii=False)
+        prompt+='\n不同 RGB 渲染路径须按当前机位的实际光源和显示设置检查。若用户要求或任务依赖亮度、阴影或材质响应，核查共同对象在混合机位间的可比较性。'
         prompt+='\n实际外力动作证据：'+json.dumps(evidence.get('interaction',{}),ensure_ascii=False)
         if evidence.get('environment_dependencies'):
             prompt+='\n环境贴图执行记录：'+json.dumps(evidence['environment_dependencies'],ensure_ascii=False)
         if evidence.get('light_receipts'):
             prompt+='\n光源凭据（authored 为 USD 中的设置，renderer_radiance 为渲染器回报值）：'+json.dumps(evidence['light_receipts'],ensure_ascii=False)
-        review_images=sorted(capture.glob('view_*.png'))
-        if review_only:
-            review_images = [capture/f'view_{index}.png' for index in range(len(program['cameras']))]
+        review_images = [image for index in range(len(program['cameras']))
+                         if (image := capture/f'view_{index}.png').is_file()]
+        if fidelity_required:
+            for frame in visual_fidelity.review_frames(evidence.get('frames', [])):
+                name = frame.get('frame_id', '') + '.png'
+                image = capture / name
+                if Path(name).name == name and image.is_file() and image not in review_images:
+                    review_images.append(image)
         for action_result in evidence.get('interaction',{}).get('action_results',[]):
             for key in ('before_image','after_image'):
                 name=action_result.get(key)
-                if name and Path(name).name == name and (capture/name).is_file() and (
-                        not review_only or f'capture/{name}' in old_acceptance['evidence_versions']):
-                    review_images.append(capture/name)
+                if (name and Path(name).name == name and (image := capture/name).is_file()
+                        and image not in review_images):
+                    review_images.append(image)
+        fidelity_images = list(review_images) if fidelity_required else []
+        if fidelity_images:
+            prompt += '\\nvisual_fidelity 必须覆盖这些实拍文件：' + json.dumps([image.name for image in fidelity_images])
         prompt+='\n实际图片顺序：'+json.dumps([image.name for image in review_images],ensure_ascii=False)
         prompt+='\n实拍相机位置、朝向与图片对应：'+json.dumps([{'view':f'view_{i}.png',**c} for i,c in enumerate(program['cameras'])],ensure_ascii=False)
         prompt+='\n关系判断须区分画面坐标、世界坐标及使用者视角；左右前后按摘要明确参照判断，不得随相机换位而改变场景关系。未定义参照时指出文字歧义，不臆造世界方向。相机高度以执行位置为准，不能仅凭俯视构图判断拍摄高度。外观名称须由实际形态和材质支持，禁止把未观察到的颜色或品牌当事实。'
@@ -231,8 +400,9 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                 '按 evaluation_task 的真实题型、公开输入、明确的用户要求及本阶段硬要求判断。'
                 'answerability 核对所需对象及关系能否在计划允许的观测中辨认，'
                 'ground_truth 同时核对原生身份、标定、几何或动作依据。仅检查本阶段应具备的条件。'
-                '对明确要求的照明、颜色等必须给正面证据；提交者自行选择的摆位、照明方式及每次修订的预期外观，'
-                '除非违反明确要求或具体妨碍作答、真值、必要的功能与物理可信度，只列 optional_suggestions。'
+                '对明确要求的照明、颜色等必须给正面证据。独立保真检查按实际画面判定，'
+                '露边、严重形状失真、关键部件缺失和明显材质缺陷直接阻断正式验收。'
+                '正常机位下不影响保真、功能或任务的摆位和外观偏好列入 optional_suggestions。'
                 '失败的检查行（包括 life_review、requirement_checks、relation_checks）附 issue，写出具体受影响的要求、对象或测量；'
                 '同一缺陷在多项检查中引用同一句 issue。总体布尔值和分数只总结这些证据，不新增否决项。')
         layout_reference=directory/'layout_reference.png'
@@ -258,23 +428,15 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                         prompt += '\n参考图的同机位实拍为 ' + matches[0] + '，优先用这两张图对照主要物体。'
                     else:
                         prompt += '\n本次没有与 DA3 原始相机参数一致的实拍。请注明该限制，只评价可验证的相对布局。'
-                mesh_usage = reference_mesh_usage(estimate, program)
+                mesh_usage = reference_mesh_usage(estimate, program, _trellis_baseline_program(repair_base))
                 if mesh_usage:
-                    prompt += ('\nReference crop meshes and final object representations: ' + json.dumps(mesh_usage) +
-                               '\nCompare the principal objects and functional zones with the reference. '
-                               'Use the mesh records for source claims and the views for layout and realism. '
-                               'A different mesh ID may be a valid reuse from an earlier reconstruction. '
-                               'Report material substitutions of principal objects in design_alignment. '
-                               'Allow structural geometry, repeated meshes and physical adjustments. '
-                               'Do not score by raw mesh ID overlap. For realistic scenes explicitly report '
-                               'trellis_substitutions as an array; use [] when there is no unjustified replacement. '
-                               'Report only principal recognizable props replaced with primitives despite a suitable '
-                               'registered mesh. Each row is {object_id,view,issue}; cite the actual view and why '
-                               'the substitution lacks a serious reason. Exclude structural surfaces, justified '
-                               'wrong identity, broken geometry or necessary physics/articulation fixes. '
-                               'Color, minor cosmetic differences and ease of construction do not justify replacement. '
-                               'Inspect the submitted repair evidence and assumptions: ' +
-                               json.dumps(program.get('assumptions', []), ensure_ascii=False))
+                    prompt += ('\nReference crop meshes and placed-instance provenance: '
+                               + json.dumps(mesh_usage, ensure_ascii=False) + '\n' + TRELLIS_REVIEW_GUIDANCE
+                               + ' Return trellis_substitutions as an array of {object_id,view,issue} '
+                               'with a current captured view and a concrete reason for each unjustified '
+                               'principal prop substitution. Use [] after assessing the replacements if '
+                               'there are no such substitutions. Consider the submitted repair evidence: '
+                               + json.dumps(program.get('assumptions', []), ensure_ascii=False))
         trace_dir = directory/'model_calls'/'scene_review'
         if strict_policy:
             trace_dir /= 'policy_' + str(SCENE_ACCEPTANCE_POLICY_VERSION)
@@ -293,11 +455,14 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             """沿用当前评审的模型预算、取消信号及恢复记录。"""
             return completion(prompt_text,trace_dir,images,
                               10000 if strict_policy.get('require_scene_brief') else 5000,
-                              bounded_review=bool(strict_policy),stop=stop,context=context,model=model)
+                              bounded_review=bool(strict_policy),stop=stop,context=context,model=model,
+                              transport_timeout=240 if transport_versions else None)
 
         if repair_base and repair_base.get('images'):
+            baseline_images, reused_views = comparison_images(repair_base, review_images)
             try:
-                review=assess(prompt+comparison_prompt(repair_base,physical_precheck),review_images+repair_base['images'])
+                review=assess(prompt+comparison_prompt(repair_base,physical_precheck, reused_views=reused_views),
+                              review_images+baseline_images)
             except HTTPError as error:
                 if error.code not in (400,413,422):
                     raise
@@ -305,6 +470,78 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
                 review=assess(prompt,review_images)
         else:
             review=assess(prompt,review_images)
+        if strict_policy and not physical_issues:
+            complete_life_observations(
+                review, [image for image in review_images if image.parent == capture and image.name.startswith('view_')],
+                trace_dir, context=context, model=model, stop=stop)
+        if fidelity_images and not physical_issues:
+            names = {image.name for image in fidelity_images}
+            objects = {obj['id'] for obj in program['objects']}
+            current = review.get('visual_fidelity')
+            findings, incomplete = visual_fidelity.view_findings(current, names, objects, names)
+            legacy = isinstance(current, dict) and any(name in current for name in visual_fidelity.CRITERIA)
+            if incomplete and not findings and not legacy:
+                # Recover missing review evidence from the same images, at most once.
+                render_context = {row['frame_id'] + '.png': {
+                    key: row[key] for key in ('render_settings', 'visual_alignment_fallback') if key in row
+                } for row in camera_receipts if isinstance(row['frame_id'], str)}
+                repair_prompt = ('仅返回 visual_fidelity。' + visual_fidelity.FIDELITY_GUIDANCE
+                                 + '\\n本次实拍文件顺序和对应渲染记录：'
+                                 + json.dumps([{'view': image.name, **render_context.get(image.name, {})}
+                                               for image in fidelity_images], ensure_ascii=False)
+                                 + '\\n程序对象 ID：' + json.dumps(sorted(objects), ensure_ascii=False))
+                try:
+                    repair = completion(repair_prompt, trace_dir/'visual_fidelity_recovery', fidelity_images,
+                                        5000, bounded_review=True, stop=stop, context=context, model=model,
+                                        transport_timeout=120)
+                except (URLError, TimeoutError, ModelOutputLimitError):
+                    # Keep the original incomplete verdict and allow review-only recovery.
+                    repair = {}
+                recovered = repair.get('visual_fidelity')
+                recovered_findings, unresolved = visual_fidelity.view_findings(recovered, names, objects, names)
+                if recovered_findings or not unresolved:
+                    review['visual_fidelity'] = recovered
+        if (strict_policy and mesh_usage and mesh_usage['other_geometry']
+                and physical_precheck.get('scene_style') != 'simplified_geometry'
+                and not isinstance(review.get('trellis_substitutions'), list)):
+            # Complete only the missing assessment; retain every finding from the original review.
+            candidates = mesh_usage['other_geometry']
+            checks = []
+            captures = sorted(capture.glob('view_*.png'))
+            names = {image.name for image in captures}
+            for start in range(0, len(candidates), 12):
+                roster = list(candidates)[start:start + 12]
+                contexts = []
+                for oid in roster:
+                    instance = mesh_usage['instance_context'][oid]
+                    support = mesh_usage['instance_context'].get(instance['support_object_id'])
+                    supported = [mesh_usage['instance_context'][key] for key in instance.get('supported_object_ids', [])]
+                    contexts.append({'object_id': oid, 'placed_instance': instance,
+                                     'supporting_instance': support, 'supported_instances': supported})
+                record = completion(
+                    'Assess every placed instance below using the actual numbered rendered images. '
+                    'The final image is the design reference. ' + TRELLIS_REVIEW_GUIDANCE
+                    + ' Return checks, one row per listed object, with keys object_id, view, observation, '
+                    'unjustified_substitution. Use true only for a material principal-prop proxy failure. '
+                    'If evidence is insufficient mark that object unassessable. '
+                    + json.dumps({'instances': contexts, 'reference_roles': mesh_usage['reference_roles'],
+                                  'requirements': (physical_precheck.get('scene_brief') or {}).get('summary'),
+                                  'assumptions': program.get('assumptions', []), 'views': sorted(names)}, ensure_ascii=False),
+                    trace_dir/'substitution_instances'/f'batch_{start}', captures+[layout_reference],
+                    3500 if len(roster) <= 6 else 5500, bounded_review=True, stop=stop, context=context, model=model)
+                by_id = {}
+                for row in record.get('checks', []) if isinstance(record, dict) else []:
+                    if (isinstance(row, dict) and row.get('object_id') in roster and row['object_id'] not in by_id
+                            and row.get('view') in names and isinstance(row.get('observation'), str)
+                            and row['observation'].strip() and type(row.get('unjustified_substitution')) is bool):
+                        by_id[row['object_id']] = row
+                if len(by_id) == len(roster):
+                    checks.extend(by_id[oid] for oid in roster)
+            if len(checks) == len(candidates):
+                review['trellis_substitution_checks'] = checks
+                review['trellis_substitutions'] = [
+                    {'object_id':row['object_id'], 'view':row['view'], 'issue':row['observation']}
+                    for row in checks if row['unjustified_substitution']]
     else: review={'acceptable':False,'issues':physical_issues or report.get('errors',[]),
                  'repair_suggestions':['Repair the actual support, attachment or layout issue in a new complete program and capture again.'],
                  'visual_review_skipped':True,
@@ -317,8 +554,12 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
     quality_capture={**report,'views':views,'depth':[],'segmentation':{},'semantic_labels':{},'interaction':evidence.get('interaction',{})}
     for frame in views:
         name=frame['frame_id']
-        if (capture/(name+'_depth.npy')).is_file():quality_capture['depth'].append(name+'_depth.npy')
-    segmented=[frame for frame in views if (capture/(frame['frame_id']+'_semantic.npy')).is_file() and (capture/(frame['frame_id']+'_instance.npy')).is_file()]
+        depth = capture_array_path(capture / (name + '_depth.npy'))
+        if depth.is_file():
+            quality_capture['depth'].append(depth.name)
+    segmented = [frame for frame in views if all(
+        capture_array_path(capture / (frame['frame_id'] + suffix)).is_file()
+        for suffix in ('_semantic.npy', '_instance.npy'))]
     if native and segmented:
         labels={'authority':'simulator','frames':[{'frame_id':frame['frame_id'],'objects':frame.get('objects',[]),'semantic_info':frame.get('semantic_info',{}),'instance_info':frame.get('instance_info',{})} for frame in segmented]}
         quality_capture['segmentation']=labels;quality_capture['semantic_labels']=labels
@@ -342,7 +583,14 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
     if mesh_usage is not None:
         review['reference_mesh_usage'] = mesh_usage
     acceptance=capture_acceptance(store.root,program,report,evidence,review,capture,execution_mode,
-                                  source_receipt=source_receipt)
+                                  source_receipt=source_receipt, prior_physical=physical_precheck if strict_policy else None,
+                                  review_amendment=amendment)
+    if amendment:
+        require_amended_support(amendment, acceptance)
+    if transport_versions:
+        verify_capture_versions(directory, transport_versions)
+        if not acceptance.get('enforced') or not native_capture(report, evidence, capture):
+            raise ValueError('Review-only recovery requires the original native capture and production policy')
     if review_only:
         verify_capture_versions(directory, old_acceptance['evidence_versions'])
         if not acceptance.get('enforced'):
@@ -380,6 +628,7 @@ physics 是动作前沉降；interaction 是实际施力轨迹，view_N 是动�
             record_progress(directory,'scene_acceptance_failed',issues=review.get('issues',[]))
             next_action = ('inspect_frozen_selection_and_capture_lineage'
                            if source_receipt and source_receipt['status'] in {'conflict', 'unverified'}
+                           else 'retry_review_with_retained_capture' if visual_fidelity.incomplete_only(acceptance['issues'])
                            else 'repair_complete_program_and_resubmit')
             store.update(task['id'],state='FAILED_FINAL',failure={'scene_review':review,'artifacts_preserved':str(directory),
                 'next_action':next_action,'data_exported':False},result={'directory':str(directory)})

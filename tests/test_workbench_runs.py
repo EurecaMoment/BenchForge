@@ -1,8 +1,10 @@
 """Workbench run snapshots share the runner's PostgreSQL authority and scope."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock
 import unittest
 
 from database.engine import engine_for
@@ -11,6 +13,21 @@ from service_access.access_scope import TrustedAccess, access_context
 from storage.access_identity import register_session_workspace, revoke_scope
 from storage.pipeline_queries import query_pipeline_runs, latest_production_execution
 from tests.database_fixtures import use_postgres
+
+
+class WorkbenchSessionRunTests(unittest.TestCase):
+    def test_delegated_session_uses_its_registered_bare_uuid(self):
+        from storage.scene_jobs.workbench_queries import recent_session_runs
+
+        child = '729d217a-c0af-4ca8-8c6e-89deb541eb11'
+        connection = MagicMock()
+        recent_session_runs(connection, {'session_id': 'session-parent', 'related_session_ids': [child, child]})
+        statement, parameters = connection.execute.call_args.args
+        self.assertEqual(parameters, {'ids': ['session-parent', child]})
+        self.assertIn('r.session_id IN', str(statement))
+        self.assertIn('r.session_id IS NULL', str(statement))
+        with self.assertRaisesRegex(ValueError, 'Invalid DSH session ID'):
+            recent_session_runs(connection, {'session_id': 'session-parent', 'related_session_ids': [child + ':']})
 
 
 class WorkbenchRunQueryTests(unittest.TestCase):
@@ -68,7 +85,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         return directory
 
     def test_scene_progress_uses_current_plan_acceptance_without_catalog_registration(self):
-        """Current-plan receipts update individual designs and cannot carry over to edited plans."""
+        """Equivalent bindings retain accepted designs, and substantive changes invalidate only their scene."""
         from pipelines.benchmark.progress.production_observer import current_production_progress
         from storage.plan_versions import activate
 
@@ -110,7 +127,124 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertTrue(progress()['complete'])
         revised = dict(plan, inputs={'scene_sources': []})
         path.write_text(json.dumps(revised))
-        self.assertEqual(progress()['accepted'], 0)
+        activate(root, session, path)
+        self.assertEqual(progress()['accepted'], 2)
+        revised['assessment'] = deepcopy(plan['assessment'])
+        revised['assessment']['scenes']['designs'][0]['scene_id'] = 'different-room'
+        path.write_text(json.dumps(revised))
+        activate(root, session, path)
+        self.assertEqual(progress()['accepted'], 1)
+        self.assertFalse(progress()['complete'])
+
+
+    def test_scene_progress_compares_frozen_designs_across_chunked_plan_revisions(self):
+        """Large and legacy plans preserve the same semantic evidence as formal S2 validation."""
+        from sqlalchemy import update
+        from database.schema import pipeline_documents
+        from storage.plan_versions import activate
+        from pipelines.benchmark.progress.production_observer import current_production_progress
+
+        access = self.scopes['a']
+        root, session = Path(access.root_path), access.scope.session_id
+        path, run = root / 'plan.json', root / 'operations/review/pipeline_run'
+        designs = [
+            {'id': 'desk', 'scene_id': 'desk-room', 'object_roles': [
+                {'object_id': 'desk', 'role': 'workstation'}, {'object_id': 'chair', 'role': 'seat'}]},
+            {'id': 'hall', 'scene_id': 'hall-room'},
+        ]
+        plan = {'schema': 'benchforge.pipeline/v1', 'version': 1,
+                'production_contract': 'benchforge.production-stages/v1', 'stage_review_key': str(path),
+                'assessment': {'scenes': {'target_scene_count': 2, 'designs': designs}},
+                'inputs': {'large': 'x' * (9 * 1024 * 1024)},
+                'steps': [{'id': 'accepted', 'uses': 'scene.acceptance'}]}
+        captured = [{'state': 'accepted', 'authority': 'production-service-task-record',
+                     'scene_design': design, 'scene_id': design['scene_id'], 'revision': 0,
+                     'task_id': 'sf_' + design['id'] + '.scene0', 'run_id': 'sf_' + design['id']}
+                    for design in designs]
+        # The current plan is deliberately small; the authoritative archived plan is chunked.
+        current = {key: deepcopy(value) for key, value in plan.items() if key != 'inputs'}
+
+        def revise(value):
+            path.write_text(json.dumps(value))
+            activate(root, session, path)
+
+        def progress():
+            return current_production_progress({'artifacts': str(root / 'runtime')}, root, session)['current_collection']
+
+        revise(current)
+        with access_context(access):
+            documents = RunDocuments(run)
+            documents.save('plan.json', plan)
+            documents.save('state.json', {'state': 'completed', 'run_path': str(run), 'steps': {
+                'accepted': {'state': 'completed', 'result': {
+                    'schema': 'benchforge.scene-stage/v1', 'state': 'completed', 'stage': 'S2',
+                    'scenes': captured}}}})
+        self.assertEqual(progress()['accepted'], 2)
+        equivalent = deepcopy(current)
+        equivalent['assessment']['scenes']['designs'][0].update(summary='Improved description', artifact='draft-v2.js')
+        equivalent['assessment']['scenes']['designs'][0]['object_roles'].reverse()
+        revise(equivalent)
+        self.assertEqual(progress()['accepted'], 2)
+
+        # Simulate the pre-upgrade compact plan, which omitted design snapshots.
+        with self.engine.begin() as connection:
+            connection.execute(update(pipeline_documents).where(
+                pipeline_documents.c.workspace_id == access.scope.workspace_id,
+                pipeline_documents.c.session_id == session,
+                pipeline_documents.c.name == 'plan.json',
+            ).values(document=pipeline_documents.c.document.op('-')('scene_designs')))
+        self.assertEqual(progress()['accepted'], 2)
+        for change in ('scene', 'required_object'):
+            with self.subTest(change=change):
+                revised = deepcopy(equivalent)
+                design = revised['assessment']['scenes']['designs'][0]
+                if change == 'scene':
+                    design['scene_id'] = 'another-factory'
+                else:
+                    design['object_roles'].append({'object_id': 'new-target', 'role': 'required'})
+                revise(revised)
+                self.assertEqual(progress()['accepted'], 1)
+                self.assertFalse(progress()['complete'])
+
+        # A large design array must not evict the queryable production identity.
+        revise(equivalent)
+        oversized_designs = deepcopy(plan)
+        oversized_designs['inputs'] = {}
+        oversized_designs['assessment']['scenes']['designs'][0]['summary'] = 'x' * (9 * 1024 * 1024)
+        with access_context(access):
+            documents.save('plan.json', oversized_designs)
+            self.assertEqual(documents.load('plan.json'), oversized_designs)
+        archived = latest_production_execution(root, session, plan_key=str(path))
+        self.assertEqual(archived['plan_key'], str(path))
+        self.assertEqual(len(archived['scene_designs']), 2)
+        self.assertEqual(progress()['accepted'], 2)
+
+    def test_selected_revision_remains_accepted_without_a_design_snapshot(self):
+        """Explicitly selected immutable scene revisions use their task/version identity."""
+        from storage.plan_versions import activate
+        from pipelines.benchmark.progress.production_observer import current_production_progress
+
+        access = self.scopes['a']
+        root, session = Path(access.root_path), access.scope.session_id
+        path, run = root / 'plan.json', root / 'operations/review/pipeline_run'
+        plan = {'schema': 'benchforge.pipeline/v1', 'version': 1,
+                'production_contract': 'benchforge.production-stages/v1', 'stage_review_key': str(path),
+                'assessment': {'scenes': {'target_scene_count': 1, 'designs': [],
+                    'selected_scenes': [{'task_id': 'sf_shared.scene0', 'revision': 2}]}},
+                'steps': [{'id': 'accepted', 'uses': 'scene.acceptance'}]}
+        path.write_text(json.dumps(plan))
+        activate(root, session, path)
+        with access_context(access):
+            documents = RunDocuments(run)
+            documents.save('plan.json', plan)
+            documents.save('state.json', {'state': 'completed', 'run_path': str(run), 'steps': {
+                'accepted': {'state': 'completed', 'result': {
+                    'schema': 'benchforge.scene-stage/v1', 'state': 'completed', 'stage': 'S2',
+                    'scenes': [{'state': 'accepted', 'authority': 'production-service-task-record',
+                                'task_id': 'sf_shared.scene0', 'run_id': 'sf_shared', 'revision': 2}]}}}})
+        result = current_production_progress({'artifacts': str(root / 'runtime')}, root, session)['current_collection']
+        self.assertEqual(result['accepted'], 1)
+        self.assertTrue(result['complete'])
 
     def test_database_state_survives_modified_and_missing_file_projections(self):
         """篡改完成状态并删除计划副本后，右栏查询仍返回执行器保存的计划和进度。"""

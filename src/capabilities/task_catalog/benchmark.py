@@ -1,25 +1,17 @@
 """Read and query the benchmark measurement catalog."""
 import json
 import re
-from functools import lru_cache
-from pathlib import Path
 from capabilities.task_catalog.spatial import graph
 from service_access.tool_names import NAMES
 
-ROOT = Path(__file__).with_name('resources')
+from capabilities.task_catalog.catalog_source import ROOT, builtin_templates, document
 
 
-# 读取基准模板目录文档。
-@lru_cache(maxsize=1)
-def document():
-    return json.loads((ROOT / 'benchmark_templates.json').read_text(encoding='utf-8'))
-
-
-# 展开所有任务模板，并补上任务名、操作、能力链接及协议元数据。
 def all_templates():
-    return [{**template, 'task_name': task['name'], 'operation': task['operation'],
-             'catalog_capability_links': task['catalog_capability_links'],
-             'protocol': task['new_protocol']} for task in document()['tasks'] for template in task['templates']]
+    from capabilities.task_catalog.template_admission import approved_templates, planned_templates
+    bases = builtin_templates()
+    approved = {row['id']: row for row in approved_templates(bases)}
+    return bases + list((planned_templates() | approved).values())
 
 
 # 读取基准能力概览目录。
@@ -64,7 +56,13 @@ def selected_templates(args):
 # 用中英文词片与标识的文字匹配计算目录相关度。
 def relevance(row, query):
     text = (row.get('task_name', row.get('name', '')) + ' ' + row.get('title', '') + ' ' + row.get('description', '')).casefold()
+    identity = row.get('id', '').casefold()
     query = query.casefold()
+    if query == identity and identity:
+        return 100
+    native = (row.get('execution') or {}).get('native_derivation')
+    if native:
+        text += ' native_derivation ' + native['oracle'].casefold()
     words = re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]+', query)
     tokens = [piece for word in words for piece in ([word] if len(word) < 3 or word.isascii() else [word, *[word[i:i+2] for i in range(len(word)-1)]])]
     return sum(3 if token == row.get('id', '').casefold() else 1 for token in set(tokens) if token in text or token in row.get('id', '').casefold())
@@ -79,6 +77,10 @@ def page(rows, args):
         matches = sorted(matches, key=lambda match: match[0], reverse=True)
         rows = [row for score, row in matches if score]
     offset, limit = args.get('offset', 0), args.get('limit', 12)
+    if type(offset) is not int or offset < 0:
+        raise ValueError('offset must be a nonnegative integer')
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
     end = offset + limit
     return {
         'items': rows[offset:end],
@@ -102,9 +104,19 @@ def catalog(args):
             for node in graph()['nodes']
         ]
     elif section == 'tasks':
+        from capabilities.task_catalog.execution_support import fixed_program
+
+        templates = {}
+        executable = {}
+        for template in all_templates():
+            task_id, template_id = template['task_id'], template['id']
+            templates.setdefault(task_id, []).append(template_id)
+            if fixed_program(template_id):
+                executable.setdefault(task_id, []).append(template_id)
         rows = [
             {key: value for key, value in task.items() if key != 'templates'}
-            | {'template_ids': [row['id'] for row in task['templates']]}
+            | {'template_ids': templates[task['id']],
+               'executable_template_ids': executable.get(task['id'], [])}
             for task in document()['tasks']
         ]
     elif section == 'templates':

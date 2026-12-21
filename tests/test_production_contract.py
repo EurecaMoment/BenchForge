@@ -1,3 +1,4 @@
+from copy import deepcopy
 import copy
 import json
 from pathlib import Path
@@ -124,6 +125,22 @@ class ProductionContractTests(unittest.TestCase):
                                  'key': saved['stage_review_key'], 'artifact': result['plan']}, directory)
         self.assertEqual(reopened['review_id'], result['stage_review']['review_id'])
 
+    def test_mixed_plan_does_not_turn_every_question_into_an_episode(self):
+        args = {'objective': '生产题目，包含静态距离测量和导航轨迹分析',
+                '_dsh_context': {'session_id': 'test-mixed-plan'},
+                'selections': [{'template_ids': ['C02-T01', 'C15-T01'], 'count': 2,
+                                'reason': 'Measure static and trajectory relations.'}],
+                'assessment': {'annotations': {}}}
+        with (
+            patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value),
+            patch('pipelines.benchmark.design.planner.assessment_with_current_schema', side_effect=lambda value: value),
+        ):
+            result = plan(args, self.root / 'operations' / 'mixed-plan')
+        saved = json.loads(Path(result['plan']).read_text(encoding='utf-8'))
+        self.assertFalse(saved['assessment']['annotations'].get('require_native_episode', False))
+        self.assertFalse(saved['evidence_supply']['C02-T01']['registered_trajectory'])
+        self.assertTrue(saved['evidence_supply']['C15-T01']['registered_trajectory'])
+
     # 验证公开采集文件变化后，原服务验收回执失效。
     def test_public_capture_file_changes_invalidate_service_acceptance(self):
         store, folder, task = self.service()
@@ -132,7 +149,7 @@ class ProductionContractTests(unittest.TestCase):
         task['result']['scene_review']['production_acceptance']['evidence_versions']['capture/view_0.png'] = [file.stat().st_size, file.stat().st_mtime_ns]
         accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
         file.write_bytes(b'replaced-image-with-different-length')
-        with self.assertRaisesRegex(ValueError, 'artifact changed'):
+        with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
     # 构造与实际文件版本绑定的服务验收夹具，并允许模拟验收失败。
@@ -169,7 +186,7 @@ class ProductionContractTests(unittest.TestCase):
         fake = copy.deepcopy(task['result']['scene_review']['production_acceptance'])
         fake['evidence_versions']['capture/evidence.json'] = [changed.stat().st_size, changed.stat().st_mtime_ns]
         (folder / 'scene_acceptance.json').write_text(json.dumps(fake))
-        with self.assertRaisesRegex(ValueError, 'evidence changed'):
+        with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
     # 验证已验收场景组身份由服务回执提供。
@@ -196,7 +213,7 @@ class ProductionContractTests(unittest.TestCase):
 
     # 验证选择题答案使用的选项编号必须出现在公开题面中。
     def test_choice_ids_must_be_visible_to_answerer(self):
-        with self.assertRaisesRegex(ValueError, 'public option IDs'):
+        with self.assertRaisesRegex(ValueError, 'absent from the public options'):
             validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['左转', '右转']})
         validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['A: 左转', 'B: 右转']})
 
@@ -224,9 +241,40 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'saved scene design'):
             validate_planned_scenes([source], assessment)
 
+    def test_equivalent_scene_metadata_is_shared_by_formal_acceptance_and_progress(self):
+        from pipelines.benchmark.design.plan_review import equivalent_scene_design
+
+        original = {'id': 'room', 'scene_id': 'workshop',
+                    'object_roles': [{'object_id': 'table', 'role': 'workbench'},
+                                     {'object_id': 'chair', 'role': 'seat'}],
+                    'relations': [{'source': 'chair', 'target': 'table', 'kind': 'near'}]}
+        repaired = deepcopy(original)
+        repaired.update(summary='Rewritten overview', artifact='workshop-v2.js')
+        repaired['object_roles'].reverse()
+        source = {'task_id': 'sf_workshop.scene0', 'revision': 0, 'scene_design': original,
+                  'capture_plan_family': 'current', 'plan_family': 'prior'}
+        assessment = {'scenes': {'allow_new_scenes': True, 'designs': [repaired]}}
+        self.assertTrue(equivalent_scene_design(original, repaired))
+        validate_planned_scenes([source], assessment, plan_family='current')
+        for field, value in [('scene_id', 'other-room'), ('hard_requirements', ['Keep a second exit']),
+                             ('object_roles', original['object_roles'] + [{'object_id': 'scale', 'role': 'required'}])]:
+            with self.subTest(field=field):
+                changed = {**repaired, field: value}
+                self.assertFalse(equivalent_scene_design(original, changed))
+                from pipelines.benchmark.execution.run_identity import validate_rebinding
+                old_plan = {'stage_review_key': '/saved/plan.json',
+                            'assessment': {'scenes': {'designs': [original]}}}
+                new_plan = {'stage_review_key': '/saved/plan.json',
+                            'assessment': {'scenes': {'designs': [changed]}}}
+                with self.assertRaises(ValueError):
+                    validate_rebinding(old_plan, new_plan, {'steps': {'scene': {'state': 'completed'}}})
+                with self.assertRaisesRegex(ValueError, 'another plan'):
+                    validate_planned_scenes([source], {'scenes': {'allow_new_scenes': True,
+                                                                   'designs': [changed]}}, plan_family='current')
+
     # 验证静态场景或相机运动不能冒充机器人控制回合。
     def test_episode_claim_cannot_use_static_scene_or_camera_motion_as_robot_control(self):
-        with self.assertRaisesRegex(ValueError, 'intermediate states'):
+        with self.assertRaisesRegex(ValueError, 'Native episode is unavailable'):
             validate_native_episode({'provenance': {'native_episode_id': 'walk'}}, {}, required=True)
         receipt = {'native_episodes': [{'id': 'camera', 'action': 'record_trajectory', 'succeeded': True, 'samples': 10}]}
         with self.assertRaisesRegex(ValueError, 'Camera recording'):
@@ -270,6 +318,20 @@ class ProductionContractTests(unittest.TestCase):
         receipt['evidence_versions']['capture/trajectory.json'] = [trajectory.stat().st_size, trajectory.stat().st_mtime_ns]
         with self.assertRaisesRegex(ValueError, 'intermediate samples'):
             native_episodes(folder, receipt)
+
+
+class WorkbenchSceneLineageTests(unittest.TestCase):
+    def test_workbench_new_scene_is_bound_to_its_s1_plan(self):
+        design = {'id': 'room'}
+        scene = {'task_id': 'sf_example.scene0', 'revision': 0, 'scene_design': design}
+        assessment = {'scenes': {'designs': [design], 'allow_new_scenes': True}}
+        for record in ({**scene, 'plan_family': 'old'}, {**scene, 'plan_path': 'old'}, scene):
+            with self.assertRaisesRegex(ValueError, 'another plan'):
+                validate_planned_scenes([record], assessment, plan_family='new')
+        for record in ({**scene, 'plan_family': 'new', 'plan_path': 'repair'}, {**scene, 'plan_path': 'new'}):
+            validate_planned_scenes([record], assessment, plan_family='new')
+        assessment['scenes']['selected_scenes'] = [{'task_id': scene['task_id'], 'revision': 0}]
+        validate_planned_scenes([{**scene, 'plan_family': 'old'}], assessment, plan_family='new')
 
 
 if __name__ == '__main__':

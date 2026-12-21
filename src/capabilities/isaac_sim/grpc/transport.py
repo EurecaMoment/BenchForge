@@ -15,7 +15,9 @@ import grpc
 from google.protobuf.json_format import ParseDict
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb, simulation_pb2 as rpc
-from capabilities.isaac_sim.grpc.unified_transport import SimulationClient, TRANSIENT, document, download_manifest_files
+from capabilities.isaac_sim.grpc.unified_transport import (
+    ObservationWindowExpired, SimulationClient, TRANSIENT, document, download_manifest_files,
+)
 from service_access.request_context import RunCancelled
 from storage.files import write_json
 from storage.file_lock import file_lock, LockBusyError
@@ -72,10 +74,14 @@ class RemoteJobFailed(RuntimeError):
 class A100Client(SimulationClient):
     """Retained-session operations share the snapshot client's endpoint and credentials."""
 
-    def submit(self, payload, request_id, *, feature=False):
+    def submit(self, payload, request_id, *, feature=False, placement=None):
         message = rpc.SubmitJobRequest(request_id=request_id)
         ParseDict(payload, message.native_feature if feature else message.native_task)
-        handle = self.call('SubmitJob', message)
+        if placement is None:
+            handle = self.call('SubmitJob', message)
+        else:
+            handle = self.stub.SubmitJob(message, timeout=self.timeout,
+                                        metadata=(*self.metadata, ('x-benchforge-scene-placement', placement)))
         if not handle.id:
             raise ValueError('Isaac Sim returned an empty job handle')
         job = self.get(handle.id)
@@ -130,7 +136,7 @@ class A100Client(SimulationClient):
                 raise RunCancelled(f'Isaac Sim observation detached from {job.job_id}; receipt retained')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f'Isaac Sim job {job.job_id} still exists; resume the retained receipt')
+                raise ObservationWindowExpired(f'Isaac Sim job {job.job_id} still exists; resume the retained receipt')
             stream = self.stub.WatchJob(rpc.GetJobRequest(job_id=job.job_id,
                                         after_revision=job.revision),
                                         timeout=min(3, remaining), metadata=self.metadata)

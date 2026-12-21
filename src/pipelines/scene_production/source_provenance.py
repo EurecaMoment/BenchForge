@@ -6,16 +6,22 @@ import re
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from capabilities.scene_authoring.contracts.scene_design import bind_brief_objects, previous_capture
 from capabilities.scene_authoring.program_submission import handoff_receipt
 from database.schema import events, operations, runs
 from service_access.access_scope import access_context, current_access
 from service_access.resource_files import read_owned_resource
+from service_access.scene_delegation import assignment_owner, check_assignment
 from service_access.task_access import task_access
 from storage.files import safe_path
 
 
 class SourceConflict(ValueError):
     """Two identified source records disagree."""
+
+
+class SelectionAdvanced(ValueError):
+    """The workbench has moved beyond an admitted selection version."""
 
 
 def _require(condition, message):
@@ -37,7 +43,7 @@ def _identities(rows):
 
 
 def _json(path):
-    raw, version = read_owned_resource(path, limit=2 * 1024 * 1024)
+    raw, version = read_owned_resource(path, limit=16 * 1024 * 1024)
     return json.loads(raw.decode('utf-8-sig')), version
 
 
@@ -49,7 +55,9 @@ def _plan_selection(brief, access):
         return None
     _require(version == brief['plan_version'], 'The admitted plan version differs from the retained plan')
     design = next((row for row in scenes['designs'] if row['id'] == brief['id']), None)
-    _require(design and all(brief.get(k) == v for k, v in design.items()), 'The frozen design differs from admission')
+    resolved = bind_brief_objects(design, brief.get('object_bindings')) if design else None
+    _require(resolved and all(brief.get(k) == v for k, v in resolved.items()),
+             'The frozen design differs from admission')
     if not inputs:
         raise ValueError('Missing frozen workbench selection in the admitted plan')
     owner = access.scope.session_id
@@ -78,8 +86,10 @@ def _workbench_selection(contract, *, created=None):
     current, version = _json(contract['selection_path'])
     _require(current.get('schema') == 'benchforge.scene-selection/v1' and
              current.get('session_id') == contract['session_id'], 'Workbench selection belongs to another session')
-    if current.get('version') != contract['selection_version']:
-        raise ValueError('The workbench no longer retains the frozen selection version')
+    current_version = current.get('version')
+    if type(current_version) is int and current_version > contract['selection_version']:
+        raise SelectionAdvanced('The workbench no longer retains the frozen selection version')
+    _require(current_version == contract['selection_version'], 'Invalid workbench selection version')
     _require(type(current['version']) is int and current.get('allow_new_scenes') is contract['allow_new_scenes']
              and _identities(current['selected']) == _identities(contract['selected_scenes']),
              'The authenticated workbench selection differs from the frozen plan')
@@ -97,16 +107,57 @@ def _selection_claims(program, contract):
                      'The selection declared in the submitted program conflicts with the workbench')
 
 
-def freeze_submission_selection(brief, program):
+def _retained_selection(root, directory, program, contract):
+    """Recover an exact selection from a prior native receipt in this conversation."""
+    root, directory = Path(root).resolve(), Path(directory)
+    task_id = directory.parent.name
+    revision = re.fullmatch(r'revision_(\d+)', directory.name)
+    _require(directory.parent.parent == root and revision is not None
+             and re.fullmatch(r'sf_[a-zA-Z0-9_-]+\.scene\d+', task_id),
+             'Invalid prior capture directory for the frozen selection')
+    path = safe_path(root, f'{task_id}/{directory.name}/scene_acceptance.json', must_exist=True)
+    raw, _ = read_owned_resource(path, artifact_root=root, limit=16 * 1024 * 1024)
+    acceptance = json.loads(raw)
+    receipt = acceptance.get('scene_source_receipt') or {}
+    expected = {key: value for key, value in contract.items()
+                if key not in ('selected_scenes', 'planned_scenes')}
+    _require(receipt.get('status') == 'verified'
+             and receipt.get('task_id') == task_id and receipt.get('revision') == int(revision[1])
+             and receipt.get('capture_token') == acceptance.get('capture_token')
+             and bool(receipt.get('capture_token'))
+             and receipt.get('scene_id') == acceptance.get('scene_id') == program['scene_id']
+             and receipt.get('selected_scene_count') == len(contract['selected_scenes'])
+             and all(receipt.get(key) == value for key, value in expected.items()),
+             'The prior capture does not verify this scene and frozen selection')
+    from capabilities.scene_authoring.validation.evidence_versions import verify_capture_versions
+    verify_capture_versions(directory, acceptance.get('evidence_versions'))
+    return contract
+
+
+def freeze_submission_selection(brief, program, *, root=None, prior_scene_directory=None):
     """Freeze the workbench record separately from all caller-authored program provenance."""
     access = current_access()
     if access is None or not brief or not brief.get('plan_path'):
         return None
     try:
-        contract = _plan_selection(brief, access)
+        check_assignment(access, brief['plan_path'], brief['id'])
+        if access.scene_assignment:
+            from database.engine import engine_for
+            owner = assignment_owner(engine_for(), access)
+        else:
+            owner = access
+        with access_context(owner):
+            contract = _plan_selection(brief, owner)
         if contract:
             _selection_claims(program, contract)
-            return {'status': 'verified', **_workbench_selection(contract)}
+            try:
+                with access_context(owner):
+                    _workbench_selection(contract)
+            except SelectionAdvanced:
+                if prior_scene_directory is None:
+                    raise
+                _retained_selection(root, prior_scene_directory, program, contract)
+            return {'status': 'verified', **contract}
         return None
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         return _failure(error)
@@ -135,8 +186,7 @@ def _origins(unit, program, brief, root):
         intent = unit['intent']
         if intent.get(field + '_task_id'):
             origins.add((intent[field + '_task_id'], intent[field + '_revision']))
-    history = brief.get('revision_history') or []
-    previous = brief.get('previous_capture_directory') or (history[-1].get('evidence_directory') if history else None)
+    previous = previous_capture(brief)
     if previous:
         directory = Path(previous)
         _require(directory.parent.parent == root and re.fullmatch(r'revision_(\d+)', directory.name),
@@ -190,12 +240,15 @@ def _check_execution(store, task, directory, program, report, evidence, brief, c
 def _source(store, task, directory, program, report, evidence, brief, access, seen):
     identity = task['id'], task['unit']['revision']
     _require(identity not in seen, 'Capture repair lineage contains a cycle')
-    contract = _plan_selection(brief, access)
+    engine = store.repo.engine
+    check_assignment(access, brief['plan_path'], brief['id'])
+    owner = assignment_owner(engine, access)
+    with access_context(owner):
+        contract = _plan_selection(brief, owner)
     if contract is None:
         return {'status': 'not_applicable'}
-    engine = store.repo.engine
     with engine.connect() as connection:
-        _owned_plan(connection, access, contract)
+        _owned_plan(connection, owner, contract)
         created = connection.execute(select(runs.c.created_at).where(runs.c.id == task['run_id'])).scalar_one()
         commits = connection.execute(select(events.c.payload).where(
             events.c.run_id == task['run_id'], events.c.work_item_id == task['id'],
@@ -203,7 +256,14 @@ def _source(store, task, directory, program, report, evidence, brief, access, se
         _require(any(row.get('report') == report for row in commits), 'No matching service publication for the capture')
     snapshot = task['unit']['submitted_program'].get('workbench_selection')
     if snapshot is None:
-        _workbench_selection(contract, created=float(created))
+        try:
+            with access_context(owner):
+                _workbench_selection(contract, created=float(created))
+        except SelectionAdvanced as error:
+            try:
+                _retained_selection(store.root, directory, program, contract)
+            except FileNotFoundError:
+                raise error from None
     elif snapshot.get('status') != 'verified':
         return snapshot
     else:

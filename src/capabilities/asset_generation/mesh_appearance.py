@@ -18,18 +18,42 @@ def inspect_mesh_appearance(mesh):
         except (TypeError, ValueError):
             state = 'invalid'
     base_count = sum(bool(m.get('textures', {}).get('base_color')) for m in materials)
+    dimensions = {slot: [m['texture_dimensions'][slot] for m in materials
+                         if slot in m.get('texture_dimensions', {})] for slot in slots}
     visuals = (mesh.get('appearance') or {}).get('source_visuals') or []
     known_source = bool(visuals) and all('source_uv_present' in v for v in visuals)
     return {
         'uv_state': state,
         'uv_origin': ('source' if any(v['source_uv_present'] for v in visuals) else 'absent_in_source') if known_source else 'legacy_origin_unrecorded',
         'texture_slots': slots,
+        'texture_dimensions': dimensions,
         'base_color_texture_materials': base_count,
         'desktop_sampling_candidate': ('base_color_uv' if slots == ['base_color'] else 'pbr_texture_uv') if slots and state in {'varying', 'constant'} else ('source_material_factors' if any(m.get('source_material_type') for m in materials) else 'vertex_color_fallback'),
         'transport_only_texture_slots': [],
         'textured_scalar_overrides': ['roughness', 'metallic'] if slots else [],
         'scope': 'transport inspection; actual file availability and material bindings are reported by capture; not PBR calibration',
     }
+
+
+
+def validate_trellis_transport(mesh, *, texture_size=None):
+    """Require real geometry and both native TRELLIS PBR channels for new reconstruction admission."""
+    geometry = mesh.get('geometry_metrics') or {}
+    if (geometry.get('vertices', 0) <= 8 or geometry.get('triangles', 0) <= 0
+            or geometry.get('nondegenerate_fraction', 0) < .90):
+        raise ValueError('TRELLIS reconstruction contains only primitive or severely degenerate geometry')
+    transport = mesh.get('transport') or inspect_mesh_appearance(mesh)
+    required = {'base_color', 'metallic_roughness'}
+    if not required <= set(transport.get('texture_slots', ())) or transport.get('uv_state') != 'varying':
+        raise ValueError('TRELLIS reconstruction must provide varying UVs and both base-color and metallic-roughness PBR maps')
+    if texture_size is not None:
+        dimensions = transport.get('texture_dimensions', {})
+        for slot in sorted(required):
+            maps = dimensions.get(slot, [])
+            if not maps or any(size != [texture_size, texture_size] for size in maps):
+                raise ValueError(f'TRELLIS {slot} texture does not match requested {texture_size}-square PBR')
+    return {'geometry_checked': True, 'pbr_channels': sorted(required), 'texture_size': texture_size,
+            'visual_identity_review': 'pending_scene_capture'}
 
 
 class CrossedTreeCards(ValueError):

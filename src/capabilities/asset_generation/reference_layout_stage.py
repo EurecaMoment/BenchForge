@@ -12,12 +12,13 @@ from PIL import ImageDraw
 
 from capabilities.scene_authoring.geometry.reference_layout import analyze_reference_layout, ground_camera_pose, scene_camera_calibration
 from capabilities.asset_generation.mesh_appearance import CrossedTreeCards
-from capabilities.asset_generation.layout_layers import image_instances, instance_sources, crop_instance, _complete_at_border
+from capabilities.asset_generation.layout_layers import MAX_LAYERS, image_instances, instance_sources, crop_instance, _complete_at_border
 from service_access.openai_client import completion
 from capabilities.asset_generation.layout_draft import draft_program, is_floor
 from capabilities.scene_authoring.validation.asset_policy import layout_representation
 from storage.files import write_json
 from service_access.progress import record_progress
+from service_access.request_context import RunCancelled, check_cancelled
 
 
 _DEFAULT_LAYOUT_CAMERA = {
@@ -30,7 +31,7 @@ _DEFAULT_LAYOUT_CAMERA = {
 def _select_detections(segments, prompt, count, excluded=()):
     candidates = []
     for segment in segments:
-        if segment.get('text_prompt', segment.get('label')) != prompt:
+        if 'instance_id' in segment or segment.get('text_prompt', segment.get('label')) != prompt:
             continue
         box = segment.get('box')
         if not isinstance(box, list) or len(box) != 4:
@@ -117,21 +118,36 @@ def _write_overlay(image_path, proposals, output):
 
 
 # 注册单个可见实例的 TRELLIS 网格，并保留当前任务的资产访问范围。
-def _reconstruct_instance(tools, image, mask_path, item, asset_work, stop, seed):
-    return tools.generate_asset({
+def _reconstruct_instance(tools, image, mask_path, item, asset_work, stop, seed, *, context=None, model=None):
+    spec = {
         'label': item['label'], 'prompt': item['label'],
         'source_image': str(image), 'source_mask': str(mask_path), 'seed': seed,
-    }, asset_work, stop)
+    }
+    requirements = {key: item[key] for key in ('longest_dimension_range_m', 'requires_articulation', 'support')
+                    if key in item}
+    if 'segmentation_prompt' in item:
+        requirements['prompt'] = item['segmentation_prompt']
+    if 'reference_evidence' in item:
+        requirements['reference_evidence'] = item['reference_evidence']
+    if 'trellis_profile' in item:
+        spec['trellis_profile'] = item['trellis_profile']
+    if item.get('explicit_trellis_profile'):
+        spec['explicit_trellis_profile'] = True
+    if getattr(tools, 'access', None) is None:
+        return tools.generate_asset(spec, asset_work, stop)
+    return tools.generate_asset(spec, asset_work, stop, reuse_requirements=requirements,
+                                review_context=context, review_model=model)
 
 
 # 并行调用 SAM3 和 FastDA3，在同一图像上建立对象遮罩及米制深度证据。
-def _run_image_analysis(tools, image, spec, work, stop):
+def _run_image_analysis(tools, image, spec, work, stop, executor):
     from capabilities.asset_generation.generation import generation_defaults
 
     segmentation = work / 'segmentation'
     depth_output = work / 'depth'
+    boxed = [item for item in spec['objects'] if 'box' in item]
     prompts = list(dict.fromkeys(item.get('segmentation_prompt', item['label'])
-                                 for item in spec['objects']))
+                                 for item in spec['objects'] if 'box' not in item))
     sam_defaults = generation_defaults('sam3')
     depth_defaults = generation_defaults('depth')
     requests = {
@@ -142,48 +158,95 @@ def _run_image_analysis(tools, image, spec, work, stop):
                    'input_size': depth_defaults.get('process_res', 1024)},
                   work / 'depth_worker'),
     }
-    if all('box' in item for item in spec['objects']):
+    if boxed:
         with Image.open(image) as reference:
-            requests['sam3'][0]['instances'] = image_instances(spec['objects'], reference.size)
+            requests['sam3'][0]['instances'] = image_instances(boxed, reference.size)
+    companion_views = [row for row in spec.get('reference_images', []) if row['role'] == 'same_layout']
+    if companion_views:
+        depth_request = requests['depth'][0]
+        image_paths = [str(image), *(row['source_image'] for row in companion_views)]
+        depth_request['images'] = image_paths
+        cameras = [spec.get('camera'), *(row.get('camera') for row in companion_views)]
+        if all(cameras):
+            calibration = []
+            for path, camera in zip(image_paths, cameras, strict=True):
+                with Image.open(path) as rgb:
+                    calibration.append(scene_camera_calibration(camera, rgb.size))
+            depth_request['multiview_intrinsics'] = [row['intrinsics_px'] for row in calibration]
+            depth_request['multiview_extrinsics'] = [
+                np.linalg.inv(row['camera_to_world']).tolist() for row in calibration
+            ]
+    if not prompts:
         del requests['sam3'][0]['prompts']
-    outputs = {}
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='layout-analysis') as executor:
-        pending = {executor.submit(tools.execute, name, request, worker_dir, stop): name
-                   for name, (request, worker_dir) in requests.items()}
-        for future in as_completed(pending):
-            name = pending[future]
-            if stop.is_set():
-                for other in pending:
-                    other.cancel()
-                raise RuntimeError('reference layout analysis canceled')
-            try:
-                outputs[name] = future.result()
-            except Exception as exc:
-                for other in pending:
-                    other.cancel()
-                raise RuntimeError(f'{name} failed during reference layout analysis: {exc}') from exc
-    return outputs['sam3'], outputs['depth'], segmentation
+    depth_request, depth_directory = requests['depth']
+    depth_future = executor.submit(tools.execute, 'depth', depth_request, depth_directory, stop)
+    sam_request, sam_directory = requests['sam3']
+    try:
+        sam_result = tools.execute('sam3', sam_request, sam_directory, stop)
+    except Exception:
+        depth_future.cancel()
+        raise
+    return sam_result, depth_future, segmentation
 
 
-def _inspect_crops(group, folder, stop, context, model):
-    ids = [r['object_id'] for r, _, _ in group]
-    labels = [r['label'] for r, _, _ in group]
-    prompt = ('Inspect each isolated object crop in order. Return JSON '
-              '{"objects":[{"object_id":"...","missing_parts":""}]}, one entry for each exact ID. '
+def _inspect_crops(group, folder, stop, context, model, *, partial=False):
+    ids = [row['object_id'] for row, _, _ in group]
+    labels = [row['label'] for row, _, _ in group]
+    single = len(ids) == 1
+    contract = ('{"missing_parts":""} for this one attached crop. '
+                if single else
+                '{"objects":[{"object_id":"...","missing_parts":""}]}, one entry for each exact ID. ')
+    prompt = ('Inspect each isolated object crop in order. Return only JSON ' + contract +
               'Report clearly severed or missing functional parts, a truncated silhouette or disconnected '
               'fragments that prevent single-image 3D reconstruction. An intact object seen from one '
               'side, a thin pole and ordinary texture variation need no repair. '
               'Use an empty string for a usable crop. '
               + json.dumps(list(zip(ids, labels)), ensure_ascii=False))
-    result = completion(prompt, folder, [src for _, src, _ in group], 1500,
-                        stop=stop, context=context, model=model, bounded_review=True)
-    rows = result.get('objects', [])
-    if (len(rows) != len(ids) or any(not isinstance(r, dict) or
-            not isinstance(r.get('missing_parts'), str) for r in rows) or
-            {r.get('object_id') for r in rows} != set(ids)):
+    try:
+        result = completion(prompt, folder, [src for _, src, _ in group], 1500,
+                            stop=stop, context=context, model=model, bounded_review=True)
+    except json.JSONDecodeError:
+        if partial:
+            return {}
+        raise
+    if single and isinstance(result, dict) and isinstance(result.get('missing_parts'), str):
+        return {ids[0]: result['missing_parts'].strip()}
+    rows = result.get('objects') if isinstance(result, dict) else result
+    found, duplicates = {}, set()
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get('object_id'), str):
+                continue
+            identity = row['object_id']
+            if identity not in ids:
+                continue
+            if identity in found:
+                duplicates.add(identity)
+            if isinstance(row.get('missing_parts'), str):
+                found[identity] = row['missing_parts'].strip()
+    for identity in duplicates:
+        found.pop(identity)
+    if not partial and set(found) != set(ids):
         raise ValueError('Crop inspection did not identify every supplied object')
-    return {r['object_id']: r['missing_parts'].strip() for r in rows}
+    return found
 
+
+def interrupted_reconstruction(result):
+    """Recognize older estimates published during stage shutdown."""
+    return any(row.get('detail', '').startswith('BenchForge run canceled during ')
+               for row in result.get('reconstruction_errors', []))
+
+
+def _retained_layout_matches(tools, result):
+    from capabilities.asset_generation.reconstruction_review import retained_visual_match
+
+    for obj in result.get('objects', []):
+        reuse = obj.get('asset_source', {}).get('accepted_visual_reconstruction')
+        if reuse and (getattr(tools, 'access', None) is None or not retained_visual_match(
+                tools.root, tools.access, tools.engine, obj, {
+                    'asset_version_id': reuse['asset_version_id'], 'accepted_visual_reconstruction': reuse})):
+            return False
+    return True
 
 
 # 以可复用的生产回执运行参考布局分析，登记网格并输出逐对象摆放建议。
@@ -196,6 +259,8 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
     contract = {'image': {'path': str(image), 'bytes': image.stat().st_size,
                           'mtime_ns': image.stat().st_mtime_ns},
                 'objects': objects, 'camera': spec.get('camera'), 'seed': spec.get('seed', 42)}
+    if spec.get('reference_images'):
+        contract['reference_images'] = spec['reference_images']
     contract_path = work / 'contract.json'
     if contract_path.is_file() and json.loads(contract_path.read_text(encoding='utf-8')) != contract:
         raise ValueError('reference layout inputs changed; create a new design task')
@@ -203,19 +268,24 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
     result_path = work / 'layout_estimate.json'
     if result_path.is_file():
         cached_result = json.loads(result_path.read_text(encoding='utf-8'))
-        if cached_result.get('status') == 'ready':
+        if (cached_result.get('status') == 'ready' and not interrupted_reconstruction(cached_result)
+                and _retained_layout_matches(tools, cached_result)):
             return cached_result
-    if stop.is_set():
-        raise RuntimeError('reference layout canceled')
+    check_cancelled(stop, 'reference layout')
 
     record_progress(directory, 'reference_layout', phase='segment_and_depth')
-    sam_result, depth_result, segmentation_dir = _run_image_analysis(tools, image, spec, work, stop)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='layout-depth') as executor:
+        sam_result, depth_future, segmentation_dir = _run_image_analysis(
+            tools, image, spec, work, stop, executor)
+        return _complete_layout(tools, image, spec, directory, work, stop, crop_model, context,
+                                result_path, sam_result, depth_future, segmentation_dir)
+
+
+def _complete_layout(tools, image, spec, directory, work, stop, crop_model, context,
+                     result_path, sam_result, depth_future, segmentation_dir):
+    objects = spec['objects']
     with Image.open(image) as reference:
         image_size = reference.size
-    raw_depth = np.load(depth_result['depth'], allow_pickle=False)
-    depth, depth_alignment = _align_depth(raw_depth, image_size)
-    aligned_depth_path = work / 'depth_aligned.npy'
-    np.save(aligned_depth_path, depth, allow_pickle=False)
 
     detections = sam_result.get('segments', [])
     proposals = []
@@ -247,7 +317,7 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
             representation, reason = layout_representation(item)
             proposals.append({**{key: item[key] for key in ('occluded_by', 'support', 'dynamic', 'mass_kg',
                               'static_friction', 'dynamic_friction', 'restitution',
-                              'longest_dimension_range_m') if key in item},
+                              'longest_dimension_range_m', 'reference_evidence', 'trellis_profile') if key in item},
                               'object_id': object_id, 'group_id': item['object_id'],
                               'label': item['label'], 'segmentation_prompt': prompt,
                               'score': detection.get('score'), 'box': detection['box'],
@@ -257,70 +327,141 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
                               'requires_articulation': item['requires_articulation'],
                               'seed': item.get('seed', spec.get('seed', 42))})
 
+    if task_layout := spec.get('task_layout'):
+        from capabilities.asset_generation.task_layout import geometry_guard
+
+        # Only direct SAM3 mask reversals block reconstruction. DA3 depth is
+        # retained for full correspondence and placement once it completes.
+        observed = [
+            {'object_id': row['object_id'],
+             'mask': {'source_path': row['mask_path'], 'bbox_xyxy_px': row['box']}}
+            for row in proposals
+        ]
+        guard = geometry_guard(task_layout, objects, {'image_size': image_size, 'objects': observed,
+                                'reference_image': str(image), 'camera_assumption': {'camera': spec['camera']}})
+        write_json(directory / 'task_layout_correspondence.json', guard)
+        if guard['geometry_guard']['status'] == 'blocked':
+            _write_overlay(image, proposals, work / 'layout_estimate_overlay.png')
+            raise ValueError('Generated reference reverses a required spatial relation; '
+                             'read task_layout_correspondence.json and choose a revised design.')
+
+    from capabilities.asset_generation.trellis_profiles import select_profile
+
+    support_ids = {row.get('support') for row in proposals}
     trellis_rows = [item for item in proposals if item['representation'] == 'trellis']
+    for row in trellis_rows:
+        if 'trellis_profile' in row:
+            row['explicit_trellis_profile'] = True
+        elif row.get('reference_evidence'):
+            row['trellis_profile'] = select_profile(row, supports_objects=row['object_id'] in support_ids)
     record_progress(directory, 'reference_layout', phase='reconstruct_objects',
                     trellis_objects=len(trellis_rows), native_objects=len(proposals) - len(trellis_rows))
     reconstruction_errors = []
-    def reconstruct(batch):
-        defects = {}
+    def build(row, source, mask, inspection):
+        check_cancelled(stop, 'reconstruction')
+        object_id = row['object_id']
+        directory = work / 'assets' / object_id
+        asset_source = row['asset_source']
+        border_dir = work / 'layers' / str(asset_source['layer']) / ('outpaint_' + object_id)
+        if asset_source.get('reference_extent_mask'):
+            directory /= 'completed_view'
+            border_dir = directory / 'border'
+        # Outpainting only changes the appearance input; the pose still uses the original SAM3 mask.
+        completed = None
+        if asset_source['layer'] < MAX_LAYERS:
+            completed = _complete_at_border(tools, asset_source['image'], asset_source['mask'], row,
+                                            border_dir, stop, spec.get('seed', 42))
+        if completed:
+            source, mask = crop_instance(*completed, directory / 'crop_outpaint')
+            asset_source.update(crop=str(source), border_completion=str(completed[0]))
+            directory /= 'outpaint'
+            missing = None if crop_model else ''
+        elif inspection is not None:
+            missing = inspection.result().get(object_id)
+        else:
+            missing = None if crop_model else ''
+        if missing is None:
+            review_folder = work / 'crop_checks_single' / row['object_id']
+            missing = _inspect_crops([(row, source, mask)], review_folder, stop, context, crop_model)[row['object_id']]
+        if not missing:
+            try:
+                return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'],
+                                             context=context, model=crop_model)
+            except CrossedTreeCards:
+                missing = ('Show a single freestanding tree in a three-quarter view with a distinct trunk '
+                           'and a full, rounded crown. Remove all flat backdrop cards and ground patches.')
+        directory = directory / 'silhouette_repair'
+        fixed = _complete_at_border(tools, source, mask, row, directory, stop,
+                                    row['seed'], missing_parts=missing)
+        if not fixed:
+            raise ValueError('FLUX repair has no SAM3 mask matching the observed object: ' + missing)
+        source, mask = crop_instance(*fixed, directory / 'crop')
         if crop_model:
+            remaining = _inspect_crops([(row, source, mask)], directory / 'check', stop, context, crop_model)[row['object_id']]
+            if remaining:
+                raise ValueError('Repaired crop is still incomplete: ' + remaining)
+        row['asset_source'].update(original_crop=row['asset_source']['crop'], crop=str(source),
+                                   repaired_mask=str(mask), missing_parts=missing, diffusion_completed=True)
+        return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'],
+                                             context=context, model=crop_model)
+
+    pending = {}
+    with (ThreadPoolExecutor(max_workers=2, thread_name_prefix='layout-crop-review') as reviewers,
+          ThreadPoolExecutor(max_workers=3, thread_name_prefix='layout-trellis') as executor):
+        inspections = []
+        def submit_layer(batch):
+            if depth_future.done():
+                depth_future.result()
             for offset in range(0, len(batch), 6):
                 group = batch[offset:offset + 6]
-                folder = work / 'crop_checks' / group[0][0]['object_id']
-                defects.update(_inspect_crops(group, folder, stop, context, crop_model))
+                inspection = None
+                if crop_model and len(group) > 1:
+                    folder = work / 'crop_checks' / group[0][0]['object_id']
+                    inspection = reviewers.submit(_inspect_crops, group, folder, stop, context,
+                                                  crop_model, partial=True)
+                    inspections.append(inspection)
+                for row, source, mask in group:
+                    pending[executor.submit(build, row, source, mask, inspection)] = row
 
-        def build(row, source, mask):
-            directory = work / 'assets' / row['object_id']
-            if row['asset_source'].get('reference_extent_mask'):
-                directory /= 'completed_view'
-            if row['asset_source'].get('border_completion'):
-                directory /= 'outpaint'
-            missing = defects.get(row['object_id'])
-            if not missing:
-                try:
-                    return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
-                except CrossedTreeCards:
-                    missing = ('Show a single freestanding tree in a three-quarter view with a distinct trunk '
-                               'and a full, rounded crown. Remove all flat backdrop cards and ground patches.')
-            directory = directory / 'silhouette_repair'
-            fixed = _complete_at_border(tools, source, mask, row, directory, stop,
-                                        row['seed'], missing_parts=missing)
-            if not fixed:
-                raise ValueError('FLUX repair has no SAM3 mask matching the observed object: ' + missing)
-            source, mask = crop_instance(*fixed, directory / 'crop')
-            if crop_model:
-                remaining = _inspect_crops([(row, source, mask)], directory / 'check', stop, context, crop_model)[row['object_id']]
-                if remaining:
-                    raise ValueError('Repaired crop is still incomplete: ' + remaining)
-            row['asset_source'].update(original_crop=row['asset_source']['crop'], crop=str(source),
-                                       repaired_mask=str(mask), missing_parts=missing, diffusion_completed=True)
-            return _reconstruct_instance(tools, source, mask, row, directory, stop, row['seed'])
-
-        with ThreadPoolExecutor(max_workers=min(3, len(batch)),
-                                thread_name_prefix='layout-trellis') as executor:
-            pending = {
-                executor.submit(build, row, source, mask): row
-                for row, source, mask in batch
-            }
+        try:
+            sources, layers = instance_sources(
+                tools, image, proposals, work, stop, spec.get('seed', 42), submit_layer)
             for future in as_completed(pending):
                 row = pending[future]
                 try:
                     registration = future.result()
-                    row['asset_id'] = registration['asset_id']
-                    row['asset_geometry'] = registration.get('geometry', {})
-                    row['reconstruction_status'] = 'registered'
+                except RunCancelled:
+                    raise
                 except Exception as exc:
+                    check_cancelled(stop, 'layout reconstruction')
                     row['reconstruction_status'] = 'failed'
                     row['reconstruction_error'] = str(exc)[:500]
-                    reconstruction_errors.append({'object_id': row['object_id'],
-                                                   'detail': str(exc)[:500]})
-
-    sources, layers = instance_sources(tools, image, proposals, work, stop, spec.get('seed', 42), reconstruct)
+                    reconstruction_errors.append({'object_id': row['object_id'], 'detail': str(exc)[:500]})
+                else:
+                    row['asset_id'] = registration['asset_id']
+                    row['asset_geometry'] = registration.get('geometry', {})
+                    row['asset_source']['decision'] = registration.get('reference_asset_decision', {
+                        'action': 'registered', 'asset_id': registration['asset_id']})
+                    if reused := registration.get('accepted_visual_reconstruction'):
+                        row['asset_source']['accepted_visual_reconstruction'] = reused
+                    row['reconstruction_status'] = 'registered'
+        finally:
+            for future in (*pending, *inspections):
+                future.cancel()
+    check_cancelled(stop, 'layout reconstruction')
     for row in trellis_rows:
         if row['object_id'] not in sources:
             row['reconstruction_status'] = 'unresolved_occlusion'
             reconstruction_errors.append({'object_id': row['object_id'],
                                          'detail': 'No complete instance grounded in the sketch within five layers'})
+
+    depth_result = depth_future.result()
+    depth, depth_alignment = _align_depth(
+        np.load(depth_result['depth'], allow_pickle=False), image_size)
+    if depth_result.get('multiview'):
+        depth_alignment['multiview'] = depth_result['multiview']
+    aligned_depth_path = work / 'depth_aligned.npy'
+    np.save(aligned_depth_path, depth, allow_pickle=False)
 
     camera = dict(spec.get('camera') or _DEFAULT_LAYOUT_CAMERA)
     projection = {'camera': camera}
@@ -411,7 +552,8 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
         'camera_assumption': {'source': camera_source, 'camera': camera},
         'objects': proposals,
         'layers': layers,
-        'scene_program_draft': draft_program(proposals, camera, spec.get('title', 'Reference layout')),
+        'scene_program_draft': draft_program(proposals, camera, spec.get('title', 'Reference layout'),
+                                          image_size=image_size),
         'missing_objects': missing,
         'reconstruction_errors': reconstruction_errors,
         'next_action': 'Use these coordinates and registered asset IDs as the SceneProgram starting point. Preserve the reference camera and relative layout; locally correct collisions, support or severely damaged geometry using evidence.',
@@ -422,5 +564,6 @@ def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=
             'TRELLIS meshes are reconstructed visual assets with unmeasured physical scale; fit sizes are starting estimates.',
         ],
     }
+    check_cancelled(stop, 'layout evidence publication')
     write_json(result_path, result)
     return result

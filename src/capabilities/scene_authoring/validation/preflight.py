@@ -2,23 +2,35 @@
 from __future__ import annotations
 
 from typing import Any
+import math
 import json
 from pathlib import Path
 import re
 
+from capabilities.scene_authoring.cameras.exposure import linear_exposure_scale, uses_scene_meter
+from capabilities.scene_authoring.cameras.framing import inspect_camera_framing
+from capabilities.scene_authoring.task_scene_builder import requires_detailed_surface
+from capabilities.scene_authoring.validation.first_build_assets import CURVED_FEATURES
+from capabilities.scene_authoring.validation.clearance import inspect_clearance_relations
 from capabilities.scene_authoring.catalog.native import ASSETS, normalize_native_asset_references
-from capabilities.scene_authoring.catalog.native_reference import native_size_z_up
+from capabilities.scene_authoring.catalog.native_reference import (
+    native_size_z_up, native_scale_ratios, native_scale_outside_policy,
+)
 from capabilities.scene_authoring.contracts.scene_program import SCENE_V2_MAX_OBJECTS
 from capabilities.scene_authoring.validation.program import program_contract_issues
 from capabilities.scene_authoring.geometry.preview import preview_scene_geometry, initial_bounds_overlaps
 from capabilities.scene_authoring.validation.support_relations import (
     relation_requires_measurement, separated_support_bounds, support_path,
 )
-from capabilities.scene_authoring.contracts.scene_design import geometry_exception, scene_brief, saved_design
+from capabilities.scene_authoring.contracts.scene_design import geometry_exception, previous_capture, scene_brief, saved_design
 from capabilities.scene_authoring.validation.diagnostics import SceneDiagnostics, ScenePreflightError
 from capabilities.scene_authoring.contracts.mounting import attachment
-from capabilities.scene_authoring.validation.policy import check_references, detailed_construction, policy_for, structure
-from capabilities.scene_authoring.validation.asset_policy import PROXY_KINDS, native_asset_requirement, registered_mesh_status
+from capabilities.scene_authoring.validation.policy import (
+    check_references, detailed_construction, physical_scene_objects, policy_for, structure,
+)
+from capabilities.scene_authoring.validation.asset_policy import (
+    PROXY_KINDS, check_reference_asset_substitutions, native_asset_requirement, registered_mesh_status,
+)
 
 
 # 判断三维点是否位于给定中心和尺寸的轴对齐范围内。
@@ -147,19 +159,23 @@ def _design_diagnostics(root, program, policy, diagnostics):
 
 # 检查前景资产、简化声明及静态安装关系，收集对象级准入问题。
 def _object_admission(root, program, objects, indexes, policy, declaration, brief, declared,
-                      diagnostics, allow_generated):
+                      diagnostics, allow_generated, reviewed_authored_meshes):
     by_id = {obj['id']: obj for obj in objects}
     declared_objects = {obj['id']: obj for obj in _records(program, 'objects')
                         if isinstance(obj, dict) and isinstance(obj.get('id'), str)}
     simplified = set(declaration['object_ids']) if declaration else set()
     mounts = {}
+    required_physics = physical_scene_objects({**program, 'objects': objects}, brief) if policy else set()
     registered_mesh_objects = set()
-    if policy and not any(not structure(obj) for obj in objects) and not diagnostics.skipped:
-        diagnostics.add('foreground_missing', '/objects',
-                        'Realistic scenes need recognizable foreground assets', basis='scene_policy')
     for obj in objects:
         key = obj['id']
         path = f'/objects/{indexes[key]}'
+        physics = obj.get('physics')
+        if key in required_physics and isinstance(physics, dict) and physics.get('collision_enabled') is False:
+            diagnostics.add('production_collider_required', path + '/physics/collision_enabled',
+                            'This object has a physical dependency and requires a measured collider. '
+                            'Enable collision on this object before submitting the scene.',
+                            basis='scene_policy', object_ids=[key])
         metadata_valid = isinstance(obj.get('metadata', {}), dict)
         if metadata_valid:
             ok, mount = diagnostics.attempt('static_mount', path + '/metadata/spatial_attachment',
@@ -195,6 +211,19 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
             continue
         specialist_need = native_asset_requirement(obj)
         generated_candidate = kind == 'generated' and allow_generated
+        if key not in simplified and not specialist_need:
+            if (requires_detailed_surface(obj) and not generated_candidate
+                    and kind not in {'mesh', 'native'} and not detailed_construction(obj)):
+                diagnostics.add('complex_asset_requires_surface', path + '/asset_id',
+                    'Provide detailed native, authored or registered geometry matching the visible complex shape.',
+                    basis='scene_asset_policy', object_ids=[key])
+            design = obj.get('metadata', {}).get('asset_design', {}) if metadata_valid else {}
+            features = design.get('features', []) if isinstance(design, dict) else []
+            if (kind in PROXY_KINDS and isinstance(features, list)
+                    and any(isinstance(feature, str) and feature in CURVED_FEATURES for feature in features)):
+                diagnostics.add('curved_asset_requires_surface', path + '/asset_id',
+                    'Register and bind the authored curved GLB so formal capture uses its curves, UVs and PBR material.',
+                    basis='scene_asset_policy', object_ids=[key])
         if key not in simplified and specialist_need and (
                 kind in PROXY_KINDS or generated_candidate or generated_mesh):
             diagnostics.add('specialist_asset_required', path + '/kind',
@@ -207,14 +236,10 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
                     'Default scene design uses recognizable assets; simplified geometry needs an '
                     'explicit scoped declaration in the saved scene plan',
                     basis='scene_policy', object_ids=[key])
-            if isinstance(obj.get('label'), str) and re.search(r'cube|立方体', key + ' ' + obj['label'], re.I):
-                diagnostics.add('geometry_exception_required', path + '/label',
-                    'Default scene design needs an explicit planned geometry exception for cube objects',
-                    basis='scene_policy', object_ids=[key])
         if kind in ASSETS or kind == 'native':
             source_size = native_size_z_up(obj['native_asset']) if kind == 'native' else ASSETS[kind]['size']
-            ratios = [obj['size'][i] / source_size[i] for i in range(3)]
-            if min(ratios) < .5 or max(ratios) > 2 or max(ratios) / min(ratios) > 1.5:
+            ratios = native_scale_ratios(obj['size'], source_size)
+            if native_scale_outside_policy(ratios):
                 diagnostics.add('native_asset_scale', path + '/size',
                     'Scale or proportions depart from the declared native source dimensions',
                     basis='declared_native_dimensions' if kind == 'native' else 'registered_asset_dimensions',
@@ -245,6 +270,8 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
                                else 'Use a catalog asset, an authorized native upload, or kind=mesh with a registered generated or imported asset_id.')
                     diagnostics.add('required_native_asset', f'/objects/{indexes[obj["id"]]}/kind',
                         message, basis='saved_scene_plan', object_ids=[obj['id']])
+        action_objects = {row.get('object_id') for row in program.get('interactions', program.get('affordances', []))
+                          if isinstance(row, dict) and row.get('action') == 'apply_force'}
         for index, relation in enumerate(brief['relations']):
             obj = by_id.get(relation['source'])
             if obj is None:
@@ -278,26 +305,40 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
             else:
                 continue
             if actual != expected:
+                # Legacy static relations can be checked after their first capture.
+                # Explicit measurement and dynamic interactions need the authored
+                # path before simulation. Final acceptance still verifies the
+                # original target unless the relation is explicitly staging.
+                affected = {obj['id'], expected}
+                affected.update(details.get('support_path', []))
+                physical = any(
+                    oid in action_objects or by_id.get(oid, {}).get('dynamic') is True for oid in affected)
+                staging = relation.get('purpose') == 'staging' and not physical
+                native_required = not staging and (relation_requires_measurement(relation) or physical)
+                if staging and actual:
+                    message = (f"{obj['id']}: staging suggests '{expected}', the scene declares '{actual}'. "
+                               "Verify the actual attachment in native evidence.")
                 diagnostics.add('scene_brief_relation_mismatch', path, message,
                     basis='saved_scene_plan', object_ids=[obj['id']] + ([expected] if expected in by_id else []),
-                    severity='warning', relation_index=index, expected_target=expected,
-                    declared_target=actual, review_required='captured_view_and_native_relation_check',
-                    **details)
+                    severity='error' if native_required else 'warning', relation_index=index, expected_target=expected,
+                    declared_target=actual, review_required=('repair_program_before_capture' if native_required
+                        else 'captured_view_and_native_relation_check'), **details)
     return mounts, simplified
 
 
 # 使用只读网格预览检查真实尺寸、支撑和潜在重叠，汇总几何准入问题。
 def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
-                          policy, allow_generated, diagnostics):
+                          policy, allow_generated, diagnostics, *, cached_rows=None, cached_warnings=(),
+                          reviewed_authored_meshes=frozenset()):
     cache = {}
     assets_root = Path(root) / 'generated_assets'
     resolved_assets_root = assets_root.resolve()
-    simplified_assets = {obj.get('asset_id') for obj in objects if obj['id'] in simplified}
 
-    # 受限读取并缓存登记网格，生产策略下拒绝未经声明的原始占位几何。
+    # 受限读取并缓存登记网格供几何和实际渲染审查使用。
     def mesh(asset_id):
         if asset_id not in cache:
-            path = assets_root / asset_id / 'mesh.json'
+            from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
+            path = mesh_path(assets_root / asset_id)
             resolved_path = path.resolve()
             if not resolved_path.is_relative_to(resolved_assets_root):
                 raise ValueError('asset path escapes registry')
@@ -308,15 +349,9 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                     from capabilities.asset_generation.shared_library import preview_geometry
                     value = preview_geometry(root, access, asset_id)
                 else:
-                    if path.stat().st_size < 64 * 1024 * 1024:
-                        value = json.loads(path.read_text(encoding='utf-8'))
-                    else:
-                        from capabilities.scene_authoring.geometry.preview_io import read_vertices
-                        value = read_vertices(path)
+                    value = read_mesh(path, vertices_only=True)
                 if not isinstance(value, dict):
                     raise ValueError('mesh record must be an object')
-                if policy and len(value.get('vertices', [])) <= 8 and asset_id not in simplified_assets:
-                    raise ValueError('Mesh is a primitive proxy, not a recognizable scene asset: ' + asset_id)
                 cache[asset_id] = value
             except (ValueError, OSError, TypeError) as error:
                 cache[asset_id] = error
@@ -336,7 +371,7 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                                 lambda: mesh(asset_id), object_ids=[obj['id']] if isinstance(obj.get('id'), str) else [],
                                 basis='asset_registry')
     preview = preview_scene_geometry({'scene_id': program.get('scene_id'), 'objects': objects},
-                                     mesh_loader=mesh)
+                                     mesh_loader=mesh, cached_rows=cached_rows, cached_warnings=cached_warnings)
     by_id = {obj['id']: obj for obj in objects}
     # Imported USD dimensions are estimates. Only compare fixed geometry authored by this adapter.
     static_bounds = {row['object_id']: (bounds['min'], bounds['max'])
@@ -358,10 +393,28 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
             diagnostics.skip('initial_placement', row['path'], 'support geometry is unavailable')
         faces = row.get('support_face_options', [])
         support = obj['support']
+        mount = mounts.get(key)
         gap = None
-        if policy and key in mounts and not mounts[key] and key in static_bounds and support in static_bounds:
-            gap = separated_support_bounds(static_bounds[key], static_bounds[support])
-        if gap is not None:
+        if policy and key in mounts and key in static_bounds:
+            target = mount['target'] if mount else support
+            if target in static_bounds:
+                gap = separated_support_bounds(static_bounds[key], static_bounds[target])
+        if mount and gap is not None:
+            diagnostics.add('static_mount_gap', row['path'] + '/metadata/spatial_attachment',
+                f"The authored object and mount target are separated by at least {gap:.3f} m. "
+                "Check the placement and the geometry connecting the two objects.",
+                basis='initial_source_geometry', object_ids=[key, target], gap_m=gap)
+        if (policy and obj.get('dynamic') and not mounts.get(key) and support in static_bounds
+                and (child_box := row.get('initial_world_bounds_m'))):
+            # A body may settle vertically. With disjoint XY footprints it cannot land on this support.
+            parent_lo, parent_hi = static_bounds[support]
+            lateral_gap = max(max(child_box['min'][axis], parent_lo[axis])
+                              - min(child_box['max'][axis], parent_hi[axis]) for axis in (0, 1))
+            if lateral_gap > .04 + 1e-9:
+                diagnostics.add('dynamic_support_footprint_gap', row['path'] + '/support',
+                    f'Dynamic body starts {lateral_gap:.3f} m outside its declared support footprint.',
+                    basis='initial_source_geometry', object_ids=[key, support], gap_m=lateral_gap)
+        if not mount and gap is not None:
             diagnostics.add('static_support_gap', row['path'] + '/support',
                 f"The authored static bounds are separated by at least {gap:.3f} m. "
                 "Check the declared support, placement or intended mounting.",
@@ -396,13 +449,14 @@ def _task_geometry_reviews(issues, objects, brief):
     """Link geometry issues to the declared support, clearance or measurement they concern."""
     issues_by_pair = {}
     for issue in issues:
-        if issue['code'] in {'static_support_gap', 'support_contact_unverified', 'initial_bounds_overlap'}:
+        if issue['code'] in {'static_support_gap', 'static_mount_gap', 'support_contact_unverified', 'initial_bounds_overlap',
+                             'clearance_gap_below_requirement', 'dynamic_support_footprint_gap'}:
             issues_by_pair.setdefault(frozenset(issue['object_ids']), []).append(issue['id'])
     by_id = {obj['id']: obj for obj in objects}
     groups = []
     for index, relation in enumerate((brief or {}).get('relations', [])):
         kind, source, target = relation['type'], relation['source'], relation['target']
-        if kind not in {'supported_by', 'clearance'} and not relation_requires_measurement(relation):
+        if kind not in {'supported_by', 'mounted_to', 'clearance'} and not relation_requires_measurement(relation):
             continue
         path = support_path(by_id, source, target) if kind == 'supported_by' else [source, target]
         matches = [issue_id for pair in zip(path, path[1:])
@@ -413,9 +467,43 @@ def _task_geometry_reviews(issues, objects, brief):
     return groups
 
 
+def _asset_reference_context(root, brief, prior_directory, reference_estimate, previous_program):
+    """Read replacement evidence from an authorized, service-owned scene revision."""
+    from capabilities.scene_authoring.validation.acceptance_receipt import require_accepted
+    from service_access.resource_files import resolve_owned_resource
+
+    prior = prior_directory or previous_capture(brief)
+    if not prior:
+        return reference_estimate, previous_program, None
+    prior = resolve_owned_resource(None, root, str(prior), must_exist=True)
+    if prior.parent.parent != Path(root).resolve() or not prior.name.startswith('revision_'):
+        return reference_estimate, previous_program, None
+
+    program_file = prior / 'program.json'
+    if program_file.is_file():
+        previous_program = json.loads(program_file.read_text(encoding='utf-8'))
+    if reference_estimate is None and (prior / 'layout_estimate.json').is_file():
+        reference_estimate = json.loads((prior / 'layout_estimate.json').read_text(encoding='utf-8'))
+    acceptance_file = prior / 'scene_acceptance.json'
+    if not previous_program or not acceptance_file.is_file():
+        return reference_estimate, previous_program, None
+    try:
+        require_accepted(root, prior, 'production')
+        approved = json.loads(acceptance_file.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return reference_estimate, previous_program, None
+    approved_brief = approved.get('scene_brief')
+    approved_objects = ({obj['id']: obj for obj in previous_program['objects']}
+                        if approved.get('passed') is True and approved.get('enforced') is True
+                        and approved_brief else {})
+    return reference_estimate, previous_program, (approved_objects, approved_brief or {})
+
+
 # 批量诊断所有可安全检查的独立组件，不启动采集、生成或修改提交。
 def inspect_program(root, program, *, policy=None, execution_mode=None, allow_generated=True,
-                    additional_issues=()):
+                    additional_issues=(), reference_estimate=None, previous_program=None,
+                    prior_scene_directory=None, enforce_reference_assets=False, reviewed_authored_meshes=frozenset(),
+                    review_brief=None):
     """Inspect every safe independent component without capture, generation or edits."""
     diagnostics = SceneDiagnostics()
     contract_issues = program_contract_issues(program)
@@ -439,14 +527,36 @@ def inspect_program(root, program, *, policy=None, execution_mode=None, allow_ge
                      if isinstance(obj, dict) and isinstance(obj.get('id'), str)]
             declaration, brief, declared = _design_diagnostics(
                 root, {**program, 'objects': named}, policy, diagnostics)
+            if brief and review_brief:
+                diagnostics.attempt('excluded_source', '', lambda: check_references(review_brief, policy),
+                                    basis='operator_policy')
+                brief = review_brief
         else:
             declared = False
             diagnostics.skip('scene_plan', '/provenance', 'provenance contract is invalid')
     objects, indexes = _independent_geometry(program, contract_issues, diagnostics)
     mounts, simplified = _object_admission(root, program, objects, indexes, policy, declaration,
-                                            brief, declared, diagnostics, allow_generated)
+                                            brief, declared, diagnostics, allow_generated, reviewed_authored_meshes)
+    if policy and brief:
+        accepted_asset_source = None
+        if enforce_reference_assets:
+            reference_estimate, previous_program, accepted_asset_source = _asset_reference_context(
+                root, brief, prior_scene_directory, reference_estimate, previous_program)
+        check_reference_asset_substitutions(objects, indexes, brief, reference_estimate, diagnostics,
+                                            simplified=simplified, previous_program=previous_program,
+                                            accepted_source=accepted_asset_source, enforce=enforce_reference_assets)
+    from capabilities.scene_authoring.validation.incremental import prior_geometry
+    valid_program = {**program, 'objects': objects}
+    cached_rows, cached_warnings, checkpoint, prior_admission = prior_geometry(
+        root, valid_program, prior_scene_directory, brief=brief, policy=policy)
+    if contract_issues or simplified:
+        cached_rows, cached_warnings = {}, []
     geometry = _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
-                                      policy, allow_generated, diagnostics)
+                                      policy, allow_generated, diagnostics,
+                                      cached_rows=cached_rows, cached_warnings=cached_warnings,
+                                      reviewed_authored_meshes=reviewed_authored_meshes)
+    clearance_checks = inspect_clearance_relations(
+        objects, geometry, brief, diagnostics, reused_objects=cached_rows, previous=prior_admission)
     rooms = []
     for index, room in enumerate(_records(program, 'rooms')):
         if _invalid_at(contract_issues, f'/rooms/{index}'):
@@ -454,12 +564,25 @@ def inspect_program(root, program, *, policy=None, execution_mode=None, allow_ge
         else:
             rooms.append(room)
     camera_checks = []
+    valid_camera_indexes = []
     for index, camera in enumerate(_records(program, 'cameras')):
         path = f'/cameras/{index}'
         if _invalid_at(contract_issues, path):
             diagnostics.skip('camera_room_bounds', path, 'camera contract is invalid')
             continue
+        valid_camera_indexes.append(index)
         check = preflight_scene({'rooms': rooms, 'cameras': [camera]})
+        environment = program.get('render_environment', {})
+        if isinstance(environment, dict) and not _invalid_at(contract_issues, '/render_environment'):
+            gain = linear_exposure_scale(camera, environment)
+            if policy and (gain <= 0 or not math.isfinite(gain)):
+                diagnostics.add('camera_exposure_unusable', path + '/exposure',
+                                'Camera exposure yields zero or nonfinite radiance gain. '
+                                'Supply finite photographic controls with positive gain before rendering.',
+                                basis='usd_camera_exposure', camera_id=camera.get('id', index))
+            for row in check['cameras']:
+                row['linear_exposure_scale'] = gain if math.isfinite(gain) else None
+                row['exposure_mode'] = ('scene_meter' if uses_scene_meter(camera, environment) else 'authored')
         camera_checks.extend({**row, 'camera_index': index} for row in check['cameras'])
         for warning in check['errors']:
             diagnostics.add(warning['code'], path + '/position',
@@ -467,12 +590,30 @@ def inspect_program(root, program, *, policy=None, execution_mode=None, allow_ge
                 basis='declared_room_bounds', severity='warning',
                 camera_id=camera.get('id', index), position_z_m=warning['position_z_m'],
                 vertical_range_m=warning['vertical_range_m'])
+    if policy and not contract_issues:
+        from capabilities.scene_authoring.task_scene_coverage import boundary_issues
+        for issue in boundary_issues(program):
+            if issue['code'] == 'open_room_without_portal':
+                diagnostics.add(issue['code'], '/rooms',
+                    f"{issue['room_id']} must have a complete enclosure or a real portal to a connected environment",
+                    basis='production_environment', **{k: v for k, v in issue.items() if k != 'code'})
+            elif issue['code'] == 'camera_outside_enclosure':
+                diagnostics.add(issue['code'], '/cameras',
+                    f"{issue['view_id']} is outside all legal indoor regions",
+                    basis='production_environment', view_id=issue['view_id'])
+            elif program.get('rooms'):
+                diagnostics.add(issue['code'], '/lights', issue['message'],
+                                basis='production_environment')
+    framing, framing_issues = inspect_camera_framing(program, geometry, mounts, camera_indexes=valid_camera_indexes, brief=brief)
+    for issue in framing_issues:
+        diagnostics.add(**issue)
     report = diagnostics.finish(program, enforced=bool(policy),
         scene_id=program.get('scene_id'),
         scene_style='simplified_geometry' if declaration else 'realistic_assets' if policy else 'unconstrained',
         scene_style_basis='saved declaration or production policy; not verified appearance',
         geometry_exception=declaration, scene_brief=brief, geometry_preview=geometry,
-        cameras=camera_checks,
+        geometry_checkpoint=checkpoint,
+        cameras=camera_checks, camera_framing=framing, clearance_checks=clearance_checks,
         scope='contracts, declared plans, source assets and initial geometry; capture validation still required')
     report['task_geometry_reviews'] = _task_geometry_reviews(report['issues'], objects, brief)
     return report

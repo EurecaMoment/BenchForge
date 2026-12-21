@@ -12,6 +12,16 @@ def registered_asset_path(artifact_root, asset_id, filename='asset.json', *, acc
         return asset_file(Path(artifact_root).resolve(), access, asset_id, filename, engine=engine)
     root = Path(artifact_root).resolve() / 'generated_assets' / asset_id
     path = (root / filename).resolve()
+    if filename == 'mesh.json' and not path.is_file():
+        import json
+        from capabilities.asset_generation.mesh_storage import compatibility_mesh
+
+        metadata = root / 'asset.json'
+        if metadata.is_file() and not metadata.is_symlink():
+            storage = json.loads(metadata.read_text(encoding='utf-8')).get('mesh_storage', {})
+            if storage.get('format') == 'glb':
+                source = registered_asset_path(artifact_root, asset_id, 'asset.glb')
+                return compatibility_mesh(source, root, storage['source_frame'])
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError('registered asset file is unavailable')
     return path

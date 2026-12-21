@@ -256,17 +256,54 @@ class Inquiry:
     # 返回终局诊断是否正确。
     def success(self):return self.correct
 
-    # 已能确定答案时回答，否则选择单位成本信息增益最高的传感器。
+    # 已能确定答案时回答，否则用公开假设求最坏成本最小的查询策略。
     def expert_action(self):
         if self.goal_field and len({str(self.hypotheses[h][self.goal_field]) for h in self.remaining})==1:
             return {'action':'answer','value':self.hypotheses[self.remaining[0]][self.goal_field]}
         if len(self.remaining)==1:return {'action':'answer','hypothesis':self.remaining[0]}
-        # 计算传感器对剩余假设的二元熵增益，并按查询成本归一化。
-        def gain(sensor):
-            p=sum(h in sensor['positive'] for h in self.remaining)/len(self.remaining)
-            entropy=-(p*math.log2(p)+(1-p)*math.log2(1-p)) if 0<p<1 else 0
-            return entropy/sensor['cost']
-        return {'action':'observe','sensor_id':max(self.observation()['sensors'],key=gain)['id']}
+        if not hasattr(self, '_query_policy'):
+            from functools import lru_cache
+
+            masks = [sum(1 << hypothesis for hypothesis in sensor['positive']) for sensor in self.sensors]
+            answers = [str(h[self.goal_field]) if self.goal_field else h['id'] for h in self.hypotheses]
+
+            @lru_cache(None)
+            def solve(mask, unlock, pending):
+                remaining = [i for i in range(len(answers)) if mask & (1 << i)]
+                if len({answers[i] for i in remaining}) <= 1:
+                    return 0, None
+                best = (math.inf, None)
+                visible = len(self.sensors) if unlock == 0 else min(6, len(self.sensors))
+                for index in range(visible):
+                    sensor = self.sensors[index]
+                    yes, no = mask & masks[index], mask & ~masks[index]
+                    if not yes or not no:
+                        if unlock == 0:
+                            continue
+                    cost = sensor['cost']
+                    unconfirmed = self.noise and not pending & (1 << index)
+                    if unconfirmed and 0 < unlock <= cost:
+                        # Newly revealed sensors may improve the second query.
+                        future, _ = solve(mask, 0, pending | (1 << index))
+                    else:
+                        cost *= 2 if unconfirmed else 1
+                        next_unlock = max(0, unlock - cost)
+                        next_pending = pending & ~(1 << index)
+                        future = max(solve(branch, next_unlock, next_pending)[0]
+                                     for branch in (yes, no) if branch)
+                    total = cost + future
+                    if total < best[0]:
+                        best = total, index
+                return best
+
+            self._query_policy = solve
+        mask = sum(1 << hypothesis for hypothesis in self.remaining)
+        pending = sum(1 << index for index, sensor in enumerate(self.sensors)
+                      if self.repeats.get(sensor['id'], 0) == 1)
+        _, index = self._query_policy(mask, max(0, self.reveal_after - self.spent), pending)
+        if index is None:
+            raise ValueError('The public inquiry state has no identifying observation policy')
+        return {'action':'observe','sensor_id':self.sensors[index]['id']}
 
 
 class Goals:

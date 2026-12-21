@@ -18,10 +18,11 @@ from service_access.scene_service import session_runs
 from service_access.scene_service import production_observation
 from capabilities.scene_library.observations import saved_scene_identity
 from storage.pipeline_queries import latest_production_execution
+from pipelines.benchmark.design.plan_review import equivalent_scene_design
 
 
 # 在指定字节上限内读取并解析进度 JSON，超出上限时报错。
-def bounded_json(path, limit=2 * 1024 * 1024):
+def bounded_json(path, limit=16 * 1024 * 1024):
     with Path(path).open('rb') as handle:
         data = handle.read(limit + 1)
     if len(data) > limit:
@@ -97,7 +98,8 @@ def generation_progress(workspace, session, plan, reference, family=None):
         except (OSError, ValueError, TypeError):
             continue
         if saved is not None:
-            if (saved.get('schema') != 'bench-office100-generation-progress-v1' or
+            if (saved.get('schema') not in {'bench-office100-generation-progress-v1',
+                                       'benchforge.generation-progress/v1'} or
                     saved.get('session_id') != session or saved.get('plan_path') != reference['path'] or
                     saved.get('plan_version') != reference['file_version'] or
                     saved.get('target_items') != expected or
@@ -197,7 +199,7 @@ def current_production_progress(config, workspace, session):
         total = design.get('target_scene_count')
         selected_ids = {}
         selected = design.get('selected_scenes', [])
-        if isinstance(targets, list) and isinstance(selected, list) and len(targets) < (total or 0):
+        if isinstance(targets, list) and isinstance(selected, list):
             targets = list(targets)
             for item in selected:
                 task_id = item.get('task_id') or item.get('id')
@@ -207,9 +209,9 @@ def current_production_progress(config, workspace, session):
                 identity = f'{task_id}@{revision}'
                 selected_ids[(task_id, revision)] = identity
                 targets.append({'id': identity, 'name': item.get('name')})
-        if (type(total) is not int or total < 1 or not isinstance(targets, list) or len(targets) != total or
+        if (type(total) is not int or total < 1 or not isinstance(targets, list) or
                 any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in targets) or
-                len({row['id'] for row in targets}) != total):
+                len({row['id'] for row in targets}) != len(targets)):
             return fallback
         reference = {'path': str(path), 'ledger_version': active['version'], 'pending': False,
                      'file_version': version, 'previous_plan': active.get('previous')}
@@ -221,7 +223,8 @@ def current_production_progress(config, workspace, session):
         family = (catalog.get('production_status') or {}).get('scene_family')
         source_root = Path(config['artifacts']).resolve()
         accepted = {}
-        target_ids = {row['id'] for row in targets}
+        target_designs = {row['id']: row for row in targets}
+        target_ids = set(target_designs)
         for row in catalog.get('items', []):
             if (not isinstance(row, dict) or row.get('scene_design_id') not in target_ids or
                     row.get('origin_session') != session or row.get('applied_plan') != reference or
@@ -240,17 +243,22 @@ def current_production_progress(config, workspace, session):
                 continue
             accepted.setdefault(row['scene_design_id'], row)
         # The production runner records scene.acceptance before any optional library registration.
-        execution = latest_production_execution(root, session, plan=plan) if len(accepted) < total else None
+        execution = latest_production_execution(root, session, plan_key=plan.get('stage_review_key') or str(path))
         if execution:
+            certified = {row['id']: row for row in execution.get('scene_designs', []) or []
+                         if isinstance(row, dict) and row.get('id')}
             steps = execution['state'].get('steps', {})
             for step in plan.get('steps', []):
                 if step.get('uses') != 'scene.acceptance':
                     continue
                 result = steps.get(step['id'], {}).get('result', {})
                 for row in result.get('accepted_scenes', []):
-                    design_id = selected_ids.get((row.get('task_id'), row.get('revision')), row.get('design_id'))
+                    selected_id = selected_ids.get((row.get('task_id'), row.get('revision')))
+                    design_id = selected_id or row.get('design_id')
                     if (design_id in target_ids and row.get('task_id') and row.get('run_id')
-                            and type(row.get('revision')) is int and row['revision'] >= 0):
+                            and type(row.get('revision')) is int and row['revision'] >= 0
+                            and (selected_id or equivalent_scene_design(
+                                certified.get(design_id), target_designs[design_id]))):
                         accepted.setdefault(design_id, row)
         rows = []
         for target in targets:
@@ -272,14 +280,14 @@ def current_production_progress(config, workspace, session):
             return fallback
         return {'current_collection': {'status': 'current', 'session_id': session,
                     'plan_path': str(path), 'plan_version': version, 'ledger_version': active['version'],
-                    'target': total, 'accepted': len(accepted), 'complete': len(accepted) == total, 'rows': rows},
+                    'target': total, 'accepted': len(accepted), 'complete': len(accepted) >= total, 'rows': rows},
                 'generation': generation}
     except Exception:
         # An unverifiable registration is not a pass. Do not expose local paths or secrets in errors.
         return fallback
 
 
-# 合并本地登记与服务运行观测，限制运行数并在部分查询失败时保留可用进度。
+# Merge all explicitly registered and session-owned runs; retain successful observations on partial errors.
 def observe(config, session, run_ids, sessions=(), workspace=None):
     local = current_production_progress(config, workspace, session)
     registered = [row['run_id'] for row in local.get('current_collection', {}).get('rows', []) if row.get('run_id')]
@@ -291,7 +299,7 @@ def observe(config, session, run_ids, sessions=(), workspace=None):
             return {**local, 'status': 'unavailable', 'error': type(error).__name__, 'runs': []}
         rows = []
         warning = type(error).__name__
-    ids = list(dict.fromkeys(registered + [row['id'] for row in rows] + run_ids))[:12]
+    ids = list(dict.fromkeys(registered + [row['id'] for row in rows] + run_ids))
     workflows = {row['id']: row['workflow'] or 'scene' for row in rows}
 
     # 读取单次运行的生产生命周期字段，过滤可能含私有答案的完整结果。
@@ -311,7 +319,7 @@ def observe(config, session, run_ids, sessions=(), workspace=None):
         runs = list(pool.map(read, ids))
     return {**local, **({'error': warning} if warning else {}),
             'status': 'partial' if warning or any('error' in row for row in runs) else 'connected',
-            'scope': 'session_request_keys_and_persisted_pipeline_refs', 'limit': 12, 'runs': runs}
+            'scope': 'session_request_keys_and_persisted_pipeline_refs', 'total': len(ids), 'runs': runs}
 
 
 if __name__ == '__main__':

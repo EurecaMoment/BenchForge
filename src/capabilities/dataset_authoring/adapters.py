@@ -56,6 +56,10 @@ def sphere_world(rng, count):
 # 仅从私有源世界独立重算模板答案，不读取公开题目中的答案文字。
 def oracle(template_id, source):
     """Recompute independently from the private source world, not public answer text."""
+    from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS
+
+    if template_id in PUBLIC_PROGRAMS:
+        return PUBLIC_PROGRAMS[template_id](source)
     task, variant = template_id.split('-T')
     variant = int(variant)
     if task == 'C01':

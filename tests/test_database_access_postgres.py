@@ -63,7 +63,7 @@ class AccessPostgresTests(unittest.TestCase):
         project.mkdir()
         with self.engine.begin() as connection:
             connection.exec_driver_sql("ALTER TABLE workspace_sessions ADD UNIQUE (workspace_id)")
-            connection.execute(versions.delete().where(versions.c.version == 7))
+            connection.execute(versions.delete().where(versions.c.version >= 7))
         dispose_engines()
         self.engine = engine_for(self.url)
 

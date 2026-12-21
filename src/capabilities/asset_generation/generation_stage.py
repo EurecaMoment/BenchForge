@@ -64,6 +64,9 @@ def validate_generation_request(tools, name, parameters):
                     raise ValueError('trellis object_id must be a unique filename component')
                 if 'remesh' in item and type(item['remesh']) is not bool:
                     raise ValueError('TRELLIS remesh must be a boolean')
+                if 'trellis_profile' in item:
+                    from capabilities.asset_generation.trellis_profiles import profile_settings
+                    profile_settings(item['trellis_profile'])
                 identities.add(object_id)
                 objects.append({**item, 'source_mask': str(tools.source_path(item['source_mask']))})
             value['objects'] = objects
@@ -74,16 +77,8 @@ def validate_generation_request(tools, name, parameters):
     return value
 
 
-# 恢复已完成的工作阶段时复用既有登记身份，避免重复发布资产。
-def _published(tools, spec, work, source, frame, provenance, status, image=None, mask=None):
-    """Retain registration identity when a completed worker stage is resumed."""
-    work.mkdir(parents=True, exist_ok=True)
-    receipt = work / 'asset_ref.json'
-    if receipt.is_file():
-        result = json.loads(receipt.read_text(encoding='utf8'))
-        tools.asset_path(result['asset_id'], 'mesh.json')
-        return result
-    return tools._publish(spec, work, source, frame, provenance, status, image, mask)
+# Re-export the shared idempotent publisher for legacy callers.
+from capabilities.asset_generation.publication import _published
 
 
 # 执行排队的资产生成阶段，将模型输出、登记结果和阶段回执写入任务目录。
@@ -123,22 +118,57 @@ def execute_generation_stage(store, task, stop):
                               for segment in worker['segments']]
         masks.update(Path(segment['source_path']) for segment in result['segments'])
     elif name == 'trellis':
+        from capabilities.asset_generation.trellis_profiles import profile_settings
+
         output = work / 'meshes'
-        objects = [{'object_id': item['object_id'], 'image': value['source_image'],
-                    'mask': item['source_mask'], 'seed': item.get('seed', value['seed']),
-                    **({'remesh': item['remesh']} if 'remesh' in item else {})} for item in value['objects']]
+        objects = []
+        for item in value['objects']:
+            profile = item.get('trellis_profile')
+            if profile is None and value.get('first_build_review_id'):
+                # Reviewed defects may involve topology and material together.
+                # Generate both from the original crop using native TRELLIS.
+                profile = 'native1024'
+            request_item = {
+                'object_id': item['object_id'], 'image': value['source_image'],
+                'mask': item['source_mask'], 'seed': item.get('seed', value['seed']),
+            }
+            if profile is not None:
+                request_item.update(profile_settings(profile))
+                request_item['shape_provider'] = 'trellis2_native'
+            if 'remesh' in item:
+                request_item['remesh'] = item['remesh']
+            objects.append(request_item)
         request = {'output_dir': str(output), 'objects': objects}
-        worker = tools.execute(name, request, work / 'worker', stop)
-        result['worker'] = worker
-        result['assets'] = []
-        for asset in worker['assets']:
+        specs = {item['object_id']: item for item in value['objects']}
+        requests_by_object = {item['object_id']: item for item in objects}
+
+        def register(asset):
             source = output / asset['asset']
-            spec = next(item for item in value['objects'] if item['object_id'] == asset['object_id'])
-            registration = _published(tools, {**spec, 'label': spec.get('label', asset['object_id'])},
+            spec = specs[asset['object_id']]
+            expected_texture = requests_by_object[asset['object_id']].get('texture_size')
+            registration = _published(tools, {**spec, 'label': spec.get('label', asset['object_id']),
+                **({'requested_texture_size': expected_texture} if expected_texture is not None else {})},
                 work / 'registered' / asset['object_id'], source, asset['source_frame'],
-                {'tools': [asset.get('model', 'trellis')], 'input': _file_record(source)}, 'generated')
-            result['assets'].append({**asset, 'source_path': str(source), 'metric_reconstruction': False,
-                                     'asset_id': registration['asset_id'], 'registration': registration})
+                {'tools': [asset.get('model', 'trellis')], 'input': _file_record(source),
+                 'reconstruction': asset,
+                 **({'first_build_review_id': value['first_build_review_id'],
+                     'design_task_id': value['design_task_id'], 'object_id': asset['object_id']}
+                    if value.get('first_build_review_id') else {})}, 'generated')
+            return {**asset, 'source_path': str(source), 'metric_reconstruction': False,
+                    'asset_id': registration['asset_id'], 'registration': registration}
+
+        registered = {}
+
+        def publish(asset):
+            registered[asset['object_id']] = register(asset)
+
+        worker = tools.execute(name, request, work / 'worker', stop, on_asset=publish)
+        result['worker'] = worker
+        result['assets'] = [registered[asset['object_id']] for asset in worker['assets']]
+        if value.get('first_build_review_id'):
+            from capabilities.asset_generation.first_build_review import record_reviewed_asset
+            for asset in result['assets']:
+                record_reviewed_asset(store, value, asset, task['id'])
     else:
         if stop.is_set():
             raise RuntimeError('mesh import canceled')

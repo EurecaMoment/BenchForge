@@ -92,7 +92,7 @@ def read_transaction(engine, scope, *, enforce_role=True):
     """
     with engine.connect() as connection:
         with connection.begin():
-            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             connection.exec_driver_sql("SET LOCAL statement_timeout = '5000ms'")
             if enforce_role:
                 assert_reader_role(connection)

@@ -11,6 +11,25 @@ from storage.scene_jobs.store import Store
 
 
 class SceneReviewRetryTests(unittest.TestCase):
+    def test_same_compile_failure_requires_new_inputs_or_compiler(self):
+        from capabilities.isaac_sim.compile_worker import compiler_failure
+        from pipelines.scene_production.lifecycle import SceneLifecycle
+
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            attempt = directory / 'isaac_sim' / 'attempt_2'
+            attempt.mkdir(parents=True)
+            frozen = attempt / 'capture.json'
+            frozen.write_text('{}')
+            compiler_failure(attempt, ValueError('invalid mesh'))
+            task = {'id': 'test', 'unit': {'phase': 'capture', 'revision': 0, 'capture_generation': 2},
+                    'failure': {'issues': [{'code': 'scene_compile_inputs_invalid', 'message': 'invalid mesh'}]}}
+            lifecycle = SceneLifecycle(root)
+            with self.assertRaisesRegex(ValueError, 'invalid mesh'):
+                lifecycle.validate_retry(task, None, lambda *_: directory)
+            frozen.write_text('{"revision":1}')
+            self.assertEqual(lifecycle.validate_retry(task, None, lambda *_: directory), (False, None))
+
     def setUp(self):
         self.task = {'id': 'sf_test.scene0', 'run_id': 'sf_test',
                      'state': 'FAILED_FINAL', 'attempt': 1, 'failure': {'scene_review': {'passed': False}},
@@ -59,7 +78,7 @@ class SceneReviewRetryTests(unittest.TestCase):
     def retry(self):
         return self.store.retry(self.task['id'], capture_mode='review_only')
 
-    def prepared_unit(self, task):
+    def prepared_unit(self, task, *, engine=None):
         self.assertFalse(self.read_connection)
         self.assertFalse(self.write_transaction)
         return {**task['unit'], 'scene_review_policy_version': 2}
@@ -97,6 +116,9 @@ class SceneReviewRetryTests(unittest.TestCase):
             ):
                 check_request(directory, '/retry', arguments)
                 admit.assert_called_once_with(directory, {}, execution_mode='production')
+                admit.reset_mock()
+                check_request(directory, '/retry', {**arguments, 'capture_mode': 'review_only'})
+                admit.assert_not_called()
                 with self.assertRaisesRegex(ValueError, 'Scene design changes'):
                     check_request(directory, '/retry', {**arguments, 'feedback': 'move the wall'})
 
@@ -137,7 +159,7 @@ class SceneReviewRetryTests(unittest.TestCase):
             with self.subTest(name=name):
                 previous = target[key]
 
-                def validate(task):
+                def validate(task, *, engine=None):
                     target[key] = value
                     return self.prepared_unit(task)
 
@@ -156,7 +178,7 @@ class SceneReviewRetryTests(unittest.TestCase):
                 self.task.update(state='FAILED_FINAL')
                 self.task['unit'].pop('scene_review_policy_version', None)
 
-                def validate(task):
+                def validate(task, *, engine=None):
                     unit = self.prepared_unit(task)
                     self.task.update(state='RUNNING', unit=unit)
                     if replaced_receipt:

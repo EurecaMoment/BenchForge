@@ -1,5 +1,6 @@
 """Shared service configuration rules, without model or database initialization."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ PATH_ENVIRONMENT = {
     'models_config': 'BENCHFORGE_MODELS_CONFIG',
     'task_root': 'BENCHFORGE_TASK_ROOT',
     'scene_policy_path': 'BENCHFORGE_SCENE_POLICY',
+    'isaac_cpu_python': 'BENCHFORGE_ISAAC_CPU_PYTHON',
 }
 
 
@@ -31,10 +33,22 @@ def _reject_duplicate_keys(pairs):
     return result
 
 
+def _reject_nonfinite(value):
+    raise ValueError(f'configuration contains a non-finite JSON number: {value}')
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        _reject_nonfinite(value)
+    return number
+
+
 def read_json(path):
-    """读取 UTF-8 配置，并在每层对象校验键的唯一性。"""
+    """读取严格 JSON 配置，校验键的唯一性及数值有限性。"""
     return json.loads(Path(path).expanduser().resolve().read_text(encoding='utf-8'),
-                      object_pairs_hook=_reject_duplicate_keys)
+                      object_pairs_hook=_reject_duplicate_keys,
+                      parse_constant=_reject_nonfinite, parse_float=_finite_float)
 
 
 def expand_environment(value, environ=None):

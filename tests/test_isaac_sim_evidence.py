@@ -125,7 +125,9 @@ class EvidenceContractTests(unittest.TestCase):
             self.assertEqual(result['timestamp_sim'], 3)
             self.assertTrue(result['quality']['passed'])
             self.assertEqual(json.loads((output / 'view_0.json').read_text())['frame_id'], 'view_0')
-            self.assertTrue((output / 'view_0_depth.npy').exists())
+            from storage.capture_arrays import load_capture_array
+
+            np.testing.assert_array_equal(load_capture_array(output / 'view_0_depth.npy'), np.ones((64, 64)))
 
 
 if __name__ == '__main__':

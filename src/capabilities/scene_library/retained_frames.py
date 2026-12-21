@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 
+from capabilities.scene_library.registered_episode_receipts import permits_evidence_owner
 from service_access.access_scope import current_access
 from storage.artifacts import read
 from storage.files import safe_path
@@ -22,18 +23,20 @@ def _artifact(group, native, output, name, reference):
     return {'path': str(path), 'size': size, 'sha256': digest}
 
 
-def certified_frames(scene, requests):
+def certified_frames(scene, requests, *, reader_owner=None):
     access = current_access()
     if access is None:
         raise PermissionError('Retained observations require the original conversation scope')
-    scope = access.scope
-    owner = [scope.host_id, scope.session_id, scope.workspace_id, scope.owner_id,
-             scope.policy_epoch, scope.root_generation]
     directory = Path(scene['source_directory'])
     if directory.resolve().is_relative_to(Path(access.root_path).resolve()):
         raise PermissionError('Retained delivery receipts require service-owned storage outside the conversation')
     report = read(directory / 'capture/report.json')
-    jobs = Path(report.get('native_receipts', ''))
+    recorded = Path(report.get('native_receipts', ''))
+    relative = recorded.parts[-3:]
+    if (not recorded.is_absolute() or len(relative) != 3
+            or recorded.parts[-5:-3] != (scene['task_id'], f"revision_{scene['revision']}")):
+        return []
+    jobs = safe_path(directory, '/'.join(relative))
     if (not scene.get('capture_token') or report.get('token') != scene['capture_token']
             or not report.get('session_id') or jobs.parent.parent != directory / 'isaac_sim'
             or not re.fullmatch(r'attempt_[0-9]+', jobs.parent.name) or jobs.name != 'jobs'
@@ -53,7 +56,7 @@ def certified_frames(scene, requests):
             if group not in groups:
                 groups[group] = read(roster)['identity']
             identity = groups[group]
-            if identity.get('owner') != owner:
+            if not permits_evidence_owner(identity.get('owner'), reader_owner):
                 raise PermissionError('Retained observations belong to another conversation scope')
             lineage = {'source_task_id': scene['task_id'], 'source_revision': scene['revision'],
                        'capture_token': scene['capture_token'], 'session_id': report['session_id'], 'batch_id': batch}

@@ -1,5 +1,7 @@
 """Coordinate queued scene authoring, asset generation, review and delivery."""
 import os
+from contextlib import ExitStack
+from functools import partial
 
 from pipelines.scene_production.planning import plan_scene
 from pipelines.scene_production.review import review_scene
@@ -15,25 +17,39 @@ def _capture_handoff(unit):
     return _scheduler_capture_handoff(unit)
 
 # 按服务配置装配规划、采集、评审与资源工具，启动统一场景调度循环。
-def coordinate(store,stop,config=None):
-    from functools import partial
+def coordinate(store,stop,config=None, *, report_capacity=None):
     from capabilities.isaac_sim.capture_stage import execute_capture
     from service_access.configuration import isaac_config
-    from service_access.runtime_config import read_json
-    settings = read_json(config['models_config']) if config and config.get('models_config') else {}
+    from capabilities.isaac_sim.capacity import capture_worker_health
+    from pipelines.scene_production.capture_admission import CaptureAdmission
+
+    settings = config or {}
     review = partial(review_scene, model_config=settings)
-    return _coordinate(
-        store,
-        stop,
-        plan_scene=plan_scene,
-        review_scene=review,
-        policy_for=policy_for,
-        capture_only_review=review,
-        capture_handoff=_capture_handoff,
-        generation_tools=GenerationTools,
-        generated_asset_reviewer=review_generated_asset,
-        resource_wait=ResourceWait,
-        capture_scene=partial(execute_capture, config=settings),
-        production_concurrency=int(os.environ.get('BENCHFORGE_PRODUCTION_CONCURRENCY', '3')),
-        capture_concurrency=isaac_config(settings).get('max_concurrent_captures', 4),
-    )
+    isaac = isaac_config(settings)
+    maximum = isaac.get('max_concurrent_captures', 4)
+    with ExitStack() as stack:
+        admission = None
+        if isaac.get('capture_workers'):
+            probe = stack.enter_context(capture_worker_health(isaac, isaac['capture_workers']))
+            admission = CaptureAdmission(probe, maximum, artifact_root=store.root,
+                                         artifact_free_reserve=store.artifact_free_reserve)
+        if report_capacity is not None:
+            report_capacity(admission, maximum)
+        return _coordinate(
+            store,
+            stop,
+            plan_scene=plan_scene,
+            review_scene=review,
+            policy_for=policy_for,
+            capture_only_review=review,
+            capture_handoff=_capture_handoff,
+            generation_tools=GenerationTools,
+            generated_asset_reviewer=review_generated_asset,
+            resource_wait=ResourceWait,
+            capture_scene=partial(execute_capture, config=settings),
+            production_concurrency=int(os.environ.get('BENCHFORGE_PRODUCTION_CONCURRENCY', '3')),
+            review_concurrency=int(os.environ.get('BENCHFORGE_SCENE_REVIEW_CONCURRENCY',
+                                                  os.environ.get('BENCHFORGE_PRODUCTION_CONCURRENCY', '3'))),
+            capture_concurrency=maximum,
+            capture_admission=admission,
+        )

@@ -17,6 +17,46 @@ from storage import stage_reviews as ledger
 from storage.artifacts import write
 
 
+class ContinuationPolicyTests(unittest.TestCase):
+    def row(self, mode):
+        return {'policy_version': 1, 'state': 'waiting_user', 'deadline': 0,
+                'progress': {'continuation_mode': mode, 'pending_check': True, 'rounds': []}}
+
+    def apply(self, row, receipt, *, now=100, retry=False):
+        from storage.review_progress import check_reason, checked
+
+        state, deadline, progress = checked(row, check_reason(row, now, retry=retry), receipt, now)
+        return {**row, 'state': state, 'deadline': deadline, 'progress': progress}
+
+    def test_manual_checks_then_waits_until_explicit_continue(self):
+        from storage.review_progress import check_reason, public_progress
+
+        waiting = self.apply(self.row('manual'), {'passed': True})
+        self.assertEqual(waiting['state'], 'waiting_user')
+        self.assertIsNone(public_progress(waiting, 50000)['remaining_seconds'])
+        self.assertIsNone(check_reason(waiting, 50000))
+        waiting['progress']['continue_requested'] = True
+        failed = self.apply(waiting, {'passed': False}, now=50001)
+        self.assertEqual(failed['state'], 'check_failed')
+        self.assertEqual(self.apply(failed, {'passed': True}, retry=True)['state'], 'continued')
+
+    def test_automatic_release_requires_a_passed_artifact_check(self):
+        from storage.review_progress import check_reason, public_progress
+
+        failed = self.apply(self.row('automatic'), {'passed': False})
+        self.assertEqual(failed['state'], 'check_failed')
+        self.assertIsNone(check_reason(failed, 50000))
+        passed = self.apply(failed, {'passed': True}, retry=True)
+        self.assertEqual(passed['state'], 'elapsed')
+        self.assertEqual(public_progress(passed, 100)['waits_completed'], 0)
+
+    def test_paused_and_pending_instructions_block_automatic(self):
+        from storage.review_progress import check_reason
+
+        for state in ('paused', 'needs_input'):
+            self.assertIsNone(check_reason({**self.row('automatic'), 'state': state}, 50000, retry=True))
+
+
 class ReviewRoundTests(unittest.TestCase):
     # 建立可控时间下的真实评审计划及首次检查回执，隔离轮次状态测试。
     def setUp(self):
@@ -28,6 +68,7 @@ class ReviewRoundTests(unittest.TestCase):
         self.plan = self.root / 'plan.json'
         write(self.plan, {'schema': 'benchforge.pipeline/v1', 'steps': []})
         activate(self.root, self.session, str(self.plan))
+        review_service.set_continuation(self.root, self.session, 'manual', now=1000)
         self.first = self.call('open', now=1000, stage='S1', key=str(self.plan.resolve()), artifact=str(self.plan))
 
     # 以固定会话调用统一评审服务，允许指定动作及测试时钟。
@@ -35,35 +76,29 @@ class ReviewRoundTests(unittest.TestCase):
         return review_service.review(self.root, self.session, action, **options)
 
     # 验证必须完成三轮真实检查及等待，且最终只放行一次。
-    def test_three_real_checks_and_waits_release_once(self):
-        self.assertTrue(self.first['last_check']['passed'])
-        self.assertEqual(self.first['checks_completed'], 1)
-        for number, clock in enumerate((1060, 1120, 1180), 1):
-            before = self.call(now=clock - .1)
-            self.assertFalse(before['can_continue'])
-            value = self.call(now=clock)
-            self.assertEqual(value['waits_completed'], number)
-            self.assertEqual(value['checks_completed'], min(3, number + 1))
-        self.assertEqual(value['state'], 'elapsed')
-        self.assertTrue(value['can_continue'])
-        self.assertEqual(self.call(now=5000)['rounds'], value['rounds'])
-        self.assertEqual([row['check']['checked_at'] for row in value['rounds']], [1000, 1060, 1120])
+    def test_automatic_runs_one_deterministic_check_and_releases(self):
+        original = self.first['last_check']
+        with patch.object(review_service, 'check_artifact', side_effect=AssertionError('Duplicate check')):
+            value = review_service.set_continuation(self.root, self.session, 'automatic', now=1001)
+            self.assertEqual(value['state'], 'elapsed')
+            self.assertTrue(value['can_continue'])
+            self.assertEqual(self.call(now=5000)['last_check'], original)
 
     # 验证重复或并发读取不会加速等待，也不会重复记入检查轮次。
     def test_repeated_concurrent_reads_do_not_accelerate_or_duplicate_rounds(self):
-        for clock, waits in ((1001, 0), (1060, 1), (1061, 1)):
+        for clock in (1001, 1060, 1061):
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda _: self.call(now=clock), range(24)))
             result = self.call(now=clock)
-            self.assertEqual(result['waits_completed'], waits)
-            self.assertEqual(result['checks_completed'], waits + 1)
+            self.assertEqual(result['waits_completed'], 0)
+            self.assertEqual(result['checks_completed'], 1)
 
     # 验证服务停机时间不虚构检查，也不把新等待起点回溯到过去。
     def test_downtime_does_not_fabricate_missing_checks_or_backdate_waits(self):
         value = self.call(now=2000)
-        self.assertEqual(value['checks_completed'], 2)
-        self.assertEqual(value['waits_completed'], 1)
-        self.assertEqual(value['deadline'], 2060)
+        self.assertEqual(value['checks_completed'], 1)
+        self.assertEqual(value['waits_completed'], 0)
+        self.assertEqual(value['deadline'], 1000)
         self.assertFalse(value['can_continue'])
 
     # 验证真实产物检查失败后，即使超时或用户继续仍不能跳过失败。
@@ -91,8 +126,8 @@ class ReviewRoundTests(unittest.TestCase):
         changed = self.call('open', now=1070, stage='S1', key=self.first['key'], artifact=str(repaired))
         self.assertEqual(changed['review_id'], self.first['review_id'])
         self.assertEqual(changed['deadline'], value['deadline'])
-        self.assertEqual(changed['waits_completed'], 1)
-        self.assertEqual(changed['checks_completed'], 2)
+        self.assertEqual(changed['waits_completed'], 0)
+        self.assertEqual(changed['checks_completed'], 1)
         self.assertNotEqual(changed['last_check']['digest'], value['last_check']['digest'])
 
     # 验证检查进行中用户提交暂停或指令时，迟到回执不能覆盖用户状态。
@@ -104,6 +139,7 @@ class ReviewRoundTests(unittest.TestCase):
                     # A distinct active revision for the second race.
                     write(self.plan, {'schema': 'benchforge.pipeline/v1', 'steps': [], 'stage_review_key': 'second'})
                     self.first = self.call('open', now=1002, stage='S1', key='second', artifact=str(self.plan))
+                write(self.plan, {'schema': 'benchforge.pipeline/v1', 'steps': [], 'test_version': action})
                 entered, finish = threading.Event(), threading.Event()
                 # 阻塞模拟产物检查直到并发用户操作完成，再返回通过回执以检验版本保护。
                 def check(*_):
@@ -127,7 +163,7 @@ class ReviewRoundTests(unittest.TestCase):
         value = self.call('acknowledge', now=1061)
         self.assertFalse(value['can_continue'])
         self.assertEqual(value['checks_completed'], 1)
-        self.assertEqual(value['deadline'], 1060)
+        self.assertEqual(value['deadline'], 1000)
 
     # 验证确认指令已应用不会撤销用户明确暂停。
     def test_acknowledging_an_instruction_does_not_undo_an_explicit_user_pause(self):
@@ -166,7 +202,7 @@ class ReviewRoundTests(unittest.TestCase):
                 dict(workspace_id=workspace_id(legacy), session='another-session', key='another-plan',
                      stage='S1', artifact='elsewhere.json', started=100, deadline=400, state='paused', instruction='Keep paused')])
         value = review_service.review(legacy, self.session, now=1000)
-        self.assertEqual((value['checks_completed'], value['waits_completed'], value['deadline']), (1, 0, 1060))
+        self.assertEqual((value['checks_completed'], value['waits_completed'], value['deadline']), (1, 0, 1000))
         with engine_for(self.database_url).connect() as db:
             self.assertEqual(tuple(db.execute(select(reviews.c.state,reviews.c.instruction).where(
                 reviews.c.session=='another-session')).one()), ('paused', 'Keep paused'))
@@ -189,7 +225,7 @@ class ReviewRoundTests(unittest.TestCase):
         self.assertEqual(value['state'], 'waiting_user')
         self.assertEqual(value['waits_completed'], 0)
         self.assertEqual(value['checks_completed'], 1)
-        self.assertEqual(value['deadline'], 2060)
+        self.assertEqual(value['deadline'], 2000)
         with engine_for(self.database_url).begin() as db:
             db.execute(text("UPDATE reviews SET policy_version=0,progress='{}',state='elapsed'"))
         self.assertTrue(self.call(now=2001)['can_continue'])

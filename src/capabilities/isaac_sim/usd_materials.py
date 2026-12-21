@@ -60,3 +60,19 @@ def material_usd(name, settings, *, vertex_color=False):
         }}
         {reader}
     }}'''
+
+
+# 根据相机位置、目标和向上方向构建USD行向量约定的世界变换矩阵。
+def camera_matrix(camera):
+    import numpy as np
+    position = np.asarray(camera['position'], dtype=float)
+    forward = np.asarray(camera['target'], dtype=float) - position
+    forward /= np.linalg.norm(forward)
+    up = np.asarray(camera.get('up', [0, 1, 0] if abs(forward[2]) > .999 else [0, 0, 1]), dtype=float)
+    right = np.cross(forward, up)
+    right /= np.linalg.norm(right)
+    up = np.cross(right, forward)
+    matrix = np.eye(4)
+    matrix[:3, :3] = np.asarray([right, up, -forward])
+    matrix[3, :3] = position
+    return matrix.tolist()

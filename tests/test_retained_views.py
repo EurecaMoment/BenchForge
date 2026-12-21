@@ -44,7 +44,8 @@ class NativeCapture:
         assert extension['operation'] == 'scene.capture'
         args = extension['arguments']
         frames = []
-        job = native.Job(job_id='capture-' + str(len(self.payloads)), request_id=request_id, state=native.SUCCEEDED)
+        job = native.Job(job_id='capture-' + str(len(self.payloads)), request_id=request_id,
+                         operation='extension.scene.capture', state=native.SUCCEEDED)
         for view in args['camera_views']:
             output = {}
             value = int(view['position'][0])
@@ -68,6 +69,9 @@ class NativeCapture:
                 'annotations': {'arrays': output['arrays'], 'labels': output['labels']},
                 'camera_world': world.tolist(), 'resolution': [size, size], 'spp': args['spp'],
                 'fov_degrees': np.degrees(2 * np.arctan(view['horizontal_aperture_mm'] / (2 * view['focal_length_mm'])))})
+        if args.get('render_mode') == 'hybrid':
+            for frame in frames:
+                frame.update(render_mode='hybrid', requested_spp=args['spp'], spp=1, path_bounces=0)
         job.artifacts.add(artifact_id='unrelated', name='other')
         job.result.update({'frames': frames, 'physics_tick': 180, 'session_id': args['session_id']})
         self.jobs[job.job_id] = job
@@ -100,6 +104,27 @@ class NativeCapture:
         pass
 
 
+class MemoryGraph:
+    def __init__(self):
+        self.requests, self.subscribers = [], {}
+
+    def subscribe_capture(self, group_id, spec, *, scene_version_id=None, resume_cancelled=True):
+        row = next((row for row in self.requests if row['spec'] == spec), None)
+        if row is None:
+            row = {'request_id': f"request-{len(self.requests)}", 'spec': spec,
+                   'version': 1, 'state': 'pending', 'result': {}}
+            self.requests.append(row)
+        if group_id is not None:
+            self.subscribers.setdefault(row['request_id'], set()).add(group_id)
+        return row
+
+    def record_capture(self, request_id, state, *, job_id=None, result=None,
+                       expected_version=None, expected_batch_id=None):
+        row = next(row for row in self.requests if row['request_id'] == request_id)
+        row.update(state=state, job_id=job_id, result=result)
+        return row
+
+
 class RetainedViewTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -113,9 +138,18 @@ class RetainedViewTests(unittest.TestCase):
         config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': 25052}}}}
         self.service = RetainedViewService(self.store, config, client_factory=lambda _: self.backend)
         self.addCleanup(self.drain)
+        self.graph = MemoryGraph()
+        graph = patch('capabilities.isaac_sim.retained_requests.production_graph',
+                      return_value=(self.graph, 'scene:sf_example.scene0:r0'))
+        graph.start()
+        self.addCleanup(graph.stop)
         scoped = patch('capabilities.isaac_sim.retained_views.task_access', side_effect=self.check_scope)
         scoped.start()
         self.addCleanup(scoped.stop)
+        shared_source = patch('capabilities.scene_library.acceptance.accepted_scene_source',
+                              side_effect=PermissionError('Scene version is not shared'))
+        shared_source.start()
+        self.addCleanup(shared_source.stop)
         self.directory = self.root / 'sf_example.scene0/revision_0'
         self.attempt = self.directory / 'isaac_sim/attempt_0'
         jobs = self.attempt / 'jobs'
@@ -238,6 +272,21 @@ class RetainedViewTests(unittest.TestCase):
             self.assertEqual(isaac_sim(args, output, config), result)
             self.assertEqual(isaac_sim({**args, 'action': 'invoke', 'feature_id': 'benchforge.capture_views'},
                                        output, config), result)
+            channel_dir = self.root / 'channel-subset'
+            channel_dir.mkdir()
+            channel_args = {**args, 'request_id': 'channel-subset', 'request': {
+                **args['request'], 'cameras': [cameras[1]], 'channels': ['depth_m', 'rgb'],
+            }}
+            subset = isaac_sim(channel_args, channel_dir, config)
+            self.assertEqual(subset['job_ids'], result['job_ids'])
+            self.assertEqual(subset['views'][0]['evidence_request_id'], result['views'][1]['evidence_request_id'])
+            with zipfile.ZipFile(subset['views'][0]['zip_path']) as alias:
+                with zipfile.ZipFile(result['views'][1]['zip_path']) as original:
+                    for name in ('frame.json', 'rgb.png', 'annotations.npz', 'labels.json'):
+                        self.assertEqual(alias.read(name), original.read(name))
+            channel_args['request']['channels'] = ['thermal']
+            with self.assertRaisesRegex(ValueError, 'channels must be a nonempty list'):
+                isaac_sim(channel_args, channel_dir, config)
             cameras[0]['position'][0] += 1
             with self.assertRaisesRegex(ValueError, 'cannot change its camera'):
                 isaac_sim(args, output, config)
@@ -245,6 +294,179 @@ class RetainedViewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'must be distinct'):
                 isaac_sim(args, output, config)
         self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_pending_hybrid_batch_resumes_the_same_job_after_default_changes(self):
+        self.service.default_mode = 'hybrid'
+        submit = self.backend.submit
+
+        def start_running(*args, **kwargs):
+            job = submit(*args, **kwargs)
+            job.state = native.RUNNING
+            return job
+
+        cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
+        request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}
+        out = self.root / 'pending-operation'
+        out.mkdir()
+        with access_context(self.owner), patch.object(self.backend, 'submit', side_effect=start_running):
+            first = self.service.publish_views(request, 'resume-original', out, defer=True)
+            self.assertEqual(first['state'], 'pending')
+            self.assertEqual(first['job_id'], 'capture-1')
+            self.assertEqual(first['resume']['request_id'], 'resume-original')
+            self.assertEqual(list(out.iterdir()), [])
+            self.assertEqual(self.backend.payloads[0]['extension']['arguments']['render_mode'], 'hybrid')
+
+            self.service.default_mode = 'path_trace'
+            second = self.service.publish_views(request, 'resume-original', out, defer=True)
+            self.assertEqual(second, first)
+            self.backend.jobs['capture-1'].state = native.SUCCEEDED
+            result = self.service.publish_views(request, 'resume-original', out, defer=True)
+        self.assertEqual(result['state'], 'completed')
+        self.assertEqual(result['job_ids'], ['capture-1'])
+        self.assertEqual(len(result['views']), 2)
+        with zipfile.ZipFile(result['views'][0]['zip_path']) as archive:
+            render = json.loads(archive.read('frame.json'))['native_render']
+        self.assertEqual((render['render_mode'], render['spp'], render['requested_spp'], render['path_bounces']),
+                         ('hybrid', 1, 4, 0))
+        self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_shared_views_reuse_native_jobs_across_aliases_and_question_groups(self):
+        cameras = [dict(self.body(i)['camera'], id=f'initial-{i}') for i in (2, 7)]
+        request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras,
+                   'question_group_ids': ['group-a']}
+        first_dir, second_dir = self.root / 'first-batch', self.root / 'second-batch'
+        first_dir.mkdir()
+        second_dir.mkdir()
+        with access_context(self.owner):
+            first = self.service.publish_views(request, 'first', first_dir)
+            changed = [{**cameras[1], 'id': 'renamed'},
+                       dict(self.body(9)['camera'], id='new-camera')]
+            second = self.service.publish_views({**request, 'cameras': changed,
+                                                'question_group_ids': ['group-b']}, 'second', second_dir)
+        self.assertEqual([len(row['extension']['arguments']['camera_views'])
+                          for row in self.backend.payloads], [2, 1])
+        self.assertEqual(second['capture_requests'][0]['request_id'], first['capture_requests'][1]['request_id'])
+        self.assertEqual([row['reused'] for row in second['capture_requests']], [True, False])
+        self.assertEqual([row['id'] for row in second['views']], ['renamed', 'new-camera'])
+        shared_id = second['capture_requests'][0]['request_id']
+        self.assertEqual(self.graph.subscribers[shared_id], {'group-a', 'group-b'})
+        with zipfile.ZipFile(first['views'][1]['zip_path']) as original, zipfile.ZipFile(second['views'][0]['zip_path']) as reused:
+            self.assertEqual(original.read('rgb.png'), reused.read('rgb.png'))
+            self.assertEqual(original.read('frame.json'), reused.read('frame.json'))
+        self.assertEqual(len(second['job_ids']), 2)
+
+    def test_reuse_verified_frame_and_replace_only_its_failed_peer(self):
+        cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
+        request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}
+        original, reused, recovered = (self.root / key for key in ('original', 'reused', 'recovered'))
+        for directory in (original, reused, recovered):
+            directory.mkdir()
+        checksums = self.backend.artifact_checksums
+
+        def corrupt_peer(job, *, required):
+            digests = checksums(job, required=required)
+            if 'view_1-image' in digests:
+                digests['view_1-image'] = 'incorrect'
+            return digests
+
+        with access_context(self.owner):
+            with patch.object(self.backend, 'artifact_checksums', side_effect=corrupt_peer):
+                with self.assertRaisesRegex(RetainedViewFailure, 'transport checksum'):
+                    self.service.publish_views(request, 'original', original)
+                self.drain()
+            with patch.object(self.service.delivery, 'job_status', side_effect=AssertionError('frame is local')):
+                result = self.service.publish_views({**request, 'cameras': [cameras[0]]},
+                                                    'reused', reused, defer=True)
+            self.assertEqual(result['job_ids'], ['capture-1'])
+            self.assertTrue(result['capture_requests'][0]['reused'])
+            with zipfile.ZipFile(original / 'camera-00.zip') as first, zipfile.ZipFile(reused / 'camera-00.zip') as alias:
+                self.assertEqual(first.read('frame.json'), alias.read('frame.json'))
+                self.assertEqual(first.read('rgb.png'), alias.read('rgb.png'))
+            self.backend.jobs['capture-1'].state = native.FAILED
+            submit = self.backend.submit
+
+            def start_running(*args, **kwargs):
+                job = submit(*args, **kwargs)
+                job.state = native.RUNNING
+                return job
+
+            with patch.object(self.backend, 'submit', side_effect=start_running):
+                pending = self.service.publish_views(request, 'recovered', recovered, defer=True)
+            self.assertEqual((pending['state'], pending['job_ids']), ('pending', ['capture-2']))
+            from capabilities.isaac_sim.capture_receipts import observe_retained_batch
+
+            operation_id = '0' * 16
+            workspace = Path(self.owner.root_path)
+            write_json(workspace / 'operations' / operation_id / 'result.json',
+                       {'action': 'capture_views', **pending})
+            with (patch('capabilities.isaac_sim.capture_receipts.read_transaction'),
+                  patch('capabilities.isaac_sim.retained_views.RetainedViewService', return_value=self.service),
+                  patch.object(self.backend, 'get', wraps=self.backend.get) as native_status):
+                observed = observe_retained_batch(lambda: self.store, workspace, operation_id, self.service.config)
+            self.assertEqual([job['job_id'] for job in observed['jobs']], ['capture-2'])
+            native_status.assert_called_once_with('capture-2')
+            self.backend.jobs['capture-2'].state = native.SUCCEEDED
+            result = self.service.publish_views(request, 'recovered', recovered, defer=True)
+            self.assertEqual(result['job_ids'], ['capture-1', 'capture-2'])
+            self.assertEqual([row['reused'] for row in result['capture_requests']], [True, False])
+            with self.assertRaisesRegex(RetainedViewFailure, 'transport checksum'):
+                self.service.publish_views(request, 'original', original)
+        self.assertEqual([len(payload['extension']['arguments']['camera_views'])
+                          for payload in self.backend.payloads], [2, 1])
+
+    def test_deferred_terminal_failure_keeps_original_attempt_and_retries_under_new_batch(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(2)['camera'], id='camera')]}
+        original, retry = self.root / 'failed', self.root / 'replacement'
+        original.mkdir()
+        retry.mkdir()
+        submit = self.backend.submit
+
+        def start_running(*args, **kwargs):
+            job = submit(*args, **kwargs)
+            job.state = native.RUNNING
+            return job
+
+        with access_context(self.owner):
+            with patch.object(self.backend, 'submit', side_effect=start_running):
+                result = self.service.publish_views(request, 'failed', original, defer=True)
+            self.assertEqual(result['state'], 'pending')
+            job = self.backend.jobs[result['job_id']]
+            job.state = native.FAILED
+            job.result.Clear()
+            failed = self.service.publish_views(request, 'failed', original, defer=True)
+            self.assertEqual((failed['state'], failed['job_id']), ('failed', 'capture-1'))
+            replacement = self.service.publish_views(request, 'replacement', retry, defer=True)
+            self.assertEqual((replacement['state'], replacement['job_id']), ('completed', 'capture-2'))
+            self.assertEqual(self.service.publish_views(request, 'failed', original, defer=True), failed)
+        self.assertEqual(len(self.backend.payloads), 2)
+        self.assertEqual(len(self.graph.requests), 1)
+
+    def test_concurrent_identical_camera_requests_submit_one_native_job(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(3)['camera'], id='desk')]}
+        def capture_batch(index):
+            directory = self.root / f'parallel-{index}'
+            directory.mkdir()
+            with access_context(self.owner):
+                return self.service.publish_views(request, f'parallel-{index}', directory)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(capture_batch, range(4)))
+        self.assertEqual(len(self.backend.payloads), 1)
+        self.assertEqual(len({row['views'][0]['evidence_request_id'] for row in results}), 1)
+        self.assertEqual(len({row['job_id'] for row in results}), 1)
+
+    def test_render_resolution_change_invalidates_only_that_camera_request(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(3)['camera'], id='desk')]}
+        for index, size in enumerate((8, 16, 8)):
+            directory = self.root / f'resolution-{index}'
+            directory.mkdir()
+            with access_context(self.owner):
+                result = self.service.publish_views({**request, 'size': size}, f'resolution-{index}', directory)
+            self.assertEqual(result['capture_requests'][0]['reused'], index == 2)
+        self.assertEqual(len(self.backend.payloads), 2)
+        self.assertEqual([row['extension']['arguments']['size'] for row in self.backend.payloads], [8, 16])
 
     def test_remote_error_reaches_every_member_without_partial_publication(self):
         error = RuntimeError('renderer unavailable')

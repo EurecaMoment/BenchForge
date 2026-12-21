@@ -98,32 +98,89 @@ def validate_mesh_axis(template, record, receipt, entity_id, answer):
 
 
 
+def _longest_span(entity, geometry):
+    if geometry is not None:
+        stat = geometry.stat()
+        return max(_mesh_lengths(geometry, (stat.st_size, stat.st_mtime_ns), entity['prim_path'],
+                                 tuple(np.asarray(entity['world_transform'], dtype=float).ravel())))
+    # The inspector measured these world bounds after settling. For an axis-aligned
+    # object the three world spans are exactly a permutation of the local spans.
+    matrix = np.asarray(entity.get('world_transform'), dtype=float)
+    parts = entity.get('geometry_parts') or {}
+    if (parts.get('source') != 'executed_primitive_construction' or not parts.get('parts')
+            or parts.get('coordinate_frame') != 'entity_local_meters'
+            or entity.get('world_transform_convention') != 'USD row-vector matrix; translation in last row; local to world meters'
+            or matrix.shape != (4, 4) or not np.isfinite(matrix).all()):
+        raise ValueError('Local span requires accepted mesh geometry or inspected settled bounds')
+    basis = matrix[:3, :3]
+    scales = np.linalg.norm(basis, axis=1)
+    if (scales <= 0).any():
+        raise ValueError('Object has degenerate local axes')
+    directions = np.abs(basis / scales[:, None])
+    permutation = np.eye(3)[np.argmax(directions, axis=1)]
+    if len(set(np.argmax(directions, axis=1))) != 3 or not np.allclose(directions, permutation, rtol=0, atol=1e-12):
+        raise ValueError('Rotated objects require accepted mesh geometry for local extent')
+    bounds = entity.get('world_aabb') or {}
+    low, high = (np.asarray(bounds.get(key), dtype=float) for key in ('min', 'max'))
+    if low.shape != (3,) or high.shape != (3,) or not np.isfinite([low, high]).all() or (high <= low).any():
+        raise ValueError('Inspected object bounds must have three finite positive spans')
+    return float(max(high - low))
+
+
+def _extent_sources(receipt):
+    capture = Path(receipt['source_directory']).resolve() / 'capture'
+    evidence = capture / 'evidence.json'
+    approved = set(receipt.get('artifacts', []))
+    if str(evidence) not in approved:
+        raise ValueError('Local extent requires accepted entity evidence')
+    geometry = next((p for p in (capture / 'native_geometry.usdc', capture / 'scene.usdc')
+                     if str(p) in approved), None)
+    return read(evidence)['entities'], geometry, {geometry, evidence} if geometry else {evidence}
+
+
+def validate_longest_span(record, receipt, entity_id, answer):
+    entities, geometry, dependencies = _extent_sources(receipt)
+    entity = entities.get(entity_id) if isinstance(entity_id, str) else None
+    if not entity or entity.get('id') != entity_id or record['parameters'].get('object') not in (entity_id, entity.get('label')):
+        raise ValueError('Bind the public object to its exact accepted ID or label')
+    expected = 100 * _longest_span(entity, geometry)
+    if (not isinstance(answer, dict) or answer.get('unit') != 'cm' or type(answer.get('value')) not in (float, int)
+            or not math.isclose(answer['value'], expected, rel_tol=1e-12, abs_tol=1e-12)):
+        raise ValueError('Longest local extent must match the accepted geometry in centimetres')
+    return dependencies
+
+
 def validate_mesh_size_order(template, record, receipt, answer):
+    NativeInputError = __import__(
+        'capabilities.dataset_authoring.source_binding', fromlist=['NativeInputError']
+    ).NativeInputError
     if template['id'] != 'C09-T01':
         raise ValueError('Native mesh size comparison requires C09-T01')
-    capture = Path(receipt['source_directory']).resolve()/'capture'
-    evidence = capture/'evidence.json'
-    approved = set(receipt.get('artifacts', []))
-    geometry = next((p for p in (capture/'native_geometry.usdc', capture/'scene.usdc') if str(p) in approved), None)
-    if str(evidence) not in approved or geometry is None:
-        raise ValueError('Size comparison requires accepted entity evidence and a flattened scene')
+    entities, geometry, dependencies = _extent_sources(receipt)
     parameters = record['parameters']
-    first, second = (parameters[key] for key in ('A','B'))
-    if first == second or parameters.get('dimension') != 'longest_local_span':
-        raise ValueError('Size comparison requires distinct objects measured by the same local geometric extent')
-    entities = read(evidence)['entities']
-    stat = geometry.stat()
+    missing = [key for key in ('A', 'B', 'dimension', 'epsilon') if key not in parameters]
+    if missing:
+        raise NativeInputError("Size comparison requires record.parameters." + ", record.parameters.".join(missing))
+    first, second = parameters['A'], parameters['B']
+    if first == second:
+        raise NativeInputError('record.parameters.A and B must identify distinct objects')
+    if parameters['dimension'] != 'longest_local_span':
+        raise NativeInputError("record.parameters.dimension must be 'longest_local_span'")
     lengths = []
     for entity_id in (first,second):
         entity = entities.get(entity_id)
         if not entity or entity['id'] != entity_id:
             raise ValueError('Size comparison object does not match accepted evidence')
-        lengths.append(max(_mesh_lengths(geometry, (stat.st_size,stat.st_mtime_ns),entity['prim_path'],
-                                         tuple(np.asarray(entity['world_transform'],dtype=float).ravel()))))
+        try:
+            lengths.append(_longest_span(entity, geometry))
+        except ValueError as error:
+            raise NativeInputError(f"Cannot measure local extent of {entity_id}: {error}") from error
     epsilon = parameters['epsilon']
-    if not math.isfinite(epsilon) or epsilon < 0 or abs(lengths[0]-lengths[1]) <= epsilon:
-        raise ValueError('Size comparison does not have a distinct answer at the public tolerance')
+    if type(epsilon) not in (int, float) or not math.isfinite(epsilon) or epsilon < 0:
+        raise NativeInputError('record.parameters.epsilon must be a finite nonnegative length in metres')
+    if abs(lengths[0]-lengths[1]) <= epsilon:
+        raise NativeInputError('Size comparison does not have a distinct answer at the public tolerance')
     expected = {'choice_id': first if lengths[0] > lengths[1] else second}
     if answer != expected:
         raise ValueError('Size comparison mismatches the accepted geometry')
-    return {evidence,geometry}
+    return dependencies

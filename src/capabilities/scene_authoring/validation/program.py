@@ -172,7 +172,8 @@ def _validate_scene_extensions(p, checks):
         with checks.at(f'/rooms/{index}'):
             require(isinstance(room, dict), 'invalid room')
             require({'id', 'name', 'bounds'} <= set(room), 'room needs id, name and bounds')
-            require(set(room) <= {'id', 'name', 'bounds', 'floor_z', 'representation', 'geometry', 'semantic_role'}, 'invalid room fields')
+            require(set(room) <= {'id', 'name', 'bounds', 'floor_z', 'representation', 'geometry', 'semantic_role', 'enclosure'}, 'invalid room fields')
+            require(room.get('enclosure', 'closed') in {'closed', 'open'}, 'room enclosure must be closed or open')
             ident(room['id']); require(room['id'] not in room_ids, 'duplicate room ID')
             _optional_string(room['name'], 'invalid room name')
             _validate_bounds(room['bounds'])
@@ -695,15 +696,33 @@ def _validate_object_fields(obj, index, checks):
 
 
 # 独立校验相机字段、位姿、光学参数和位置目标不重合条件。
-def _validate_camera_fields(camera, index, checks):
+def _validate_camera_fields(camera, index, checks, object_ids):
     path = f'/cameras/{index}'
     if not checks.require(path, isinstance(camera, dict), f'camera {index}: must be an object'):
         return
     fields = {'position', 'target', 'id', 'up', 'focal_length_mm', 'horizontal_aperture_mm',
-              'role', 'allow_external'}
+              'role', 'allow_external', 'exposure', 'required_object_ids', 'label'}
     checks.require(path, {'position', 'target'} <= set(camera) <= fields,
                    f'camera {index}: fields are position,target and optional '
-                   'id,up,focal_length_mm,horizontal_aperture_mm,role,allow_external')
+                   'id,up,focal_length_mm,horizontal_aperture_mm,role,allow_external,exposure,'
+                   'required_object_ids,label')
+    if 'label' in camera:
+        checks.require(path + '/label', isinstance(camera['label'], str) and bool(camera['label'].strip()),
+                       'camera label must be a nonempty string')
+    if 'required_object_ids' in camera:
+        targets = camera['required_object_ids']
+        target_path = path + '/required_object_ids'
+        if checks.require(target_path, isinstance(targets, list) and
+                          0 < len(targets) <= SCENE_V2_MAX_OBJECTS,
+                          'required_object_ids must be a nonempty list of scene object IDs'):
+            seen = set()
+            for target_index, target in enumerate(targets):
+                if checks.require(f'{target_path}/{target_index}',
+                                  isinstance(target, str) and target in object_ids,
+                                  'camera target must name a declared scene object'):
+                    checks.require(f'{target_path}/{target_index}', target not in seen,
+                                   'duplicate required camera target')
+                    seen.add(target)
     if 'id' in camera:
         checks.check(path + '/id', ident, camera['id'])
     position_ok = checks.check(path + '/position', numbers, camera.get('position'), 3,
@@ -720,6 +739,9 @@ def _validate_camera_fields(camera, index, checks):
             checks.require(path + '/' + field, type(value) in (int, float) and
                            math.isfinite(value) and value > 0,
                            f'camera {index}.{field}: expected a positive finite number')
+    if 'exposure' in camera:
+        from capabilities.scene_authoring.cameras.exposure import validate_exposure
+        checks.check(path + '/exposure', validate_exposure, camera['exposure'])
     if 'up' in camera:
         up_ok = checks.check(path + '/up', numbers, camera['up'], 3, -math.inf, math.inf,
                               f'camera {index}.up')
@@ -740,6 +762,16 @@ def _validate_camera_fields(camera, index, checks):
 
 
 # 汇总场景中各独立字段和记录的合同错误，不自动修补非法提案。
+def is_auxiliary_scene_object(obj):
+    if not isinstance(obj, dict):
+        return False
+    metadata = obj.get('metadata')
+    return (isinstance(metadata, dict) and metadata.get('auxiliary') is True
+            or bool(re.match(
+                r'^(?:marker_p_\d+(?:_|$)|(?:measurement|calibration|annotation|debug)_(?:marker|pin|helper)(?:_|$))',
+                str(obj.get('id', '')), re.IGNORECASE)))
+
+
 def program_contract_issues(program):
     """Batch all independent fields/records; never patch a malformed proposal."""
     from capabilities.scene_authoring.validation.contract_diagnostics import ContractDiagnostics
@@ -763,6 +795,10 @@ def program_contract_issues(program):
     for index, obj in checks.records(objects, '/objects', SCENE_V2_MAX_OBJECTS,
                                      'entity count exceeds execution budget', minimum=1):
         _validate_object_fields(obj, index, checks)
+        if is_auxiliary_scene_object(obj):
+            checks.require(f'/objects/{index}', False,
+                           'Remove auxiliary geometry and use coordinates or landmarks on real objects',
+                           object_id=obj.get('id'))
         if isinstance(obj, dict) and isinstance(obj.get('id'), str):
             checks.require(f'/objects/{index}/id', obj['id'] not in ids, 'duplicate ID',
                            object_id=obj['id'])
@@ -773,7 +809,7 @@ def program_contract_issues(program):
     camera_ids = set()
     for index, camera in checks.records(program.get('cameras'), '/cameras', 64,
                                         'camera count exceeds execution budget', minimum=1):
-        _validate_camera_fields(camera, index, checks)
+        _validate_camera_fields(camera, index, checks, ids)
         if isinstance(camera, dict) and isinstance(camera.get('id'), str):
             checks.require(f'/cameras/{index}/id', camera['id'] not in camera_ids,
                            f'camera {index}: duplicate id')

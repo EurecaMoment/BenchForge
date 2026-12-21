@@ -41,6 +41,37 @@ class SceneDiagnosticsTests(unittest.TestCase):
         return inspect_program(self.root, self.program if program is None else program,
                                policy=options.pop('policy', {}), **options)
 
+    def test_new_production_preflight_accepts_optional_design_reference(self):
+        from pipelines.scene_production.preflight import inspect_capture_program
+
+        brief = {'id': 'new-design'}
+        report = {'issues': [], 'skipped_checks': [], 'checked': [], 'scene_brief': brief,
+                  'enforced': True, 'passed': True}
+        with patch('pipelines.scene_production.preflight.inspect_program',
+                   side_effect=lambda *args, **kwargs: copy.deepcopy(report)):
+            missing = inspect_capture_program(self.root, self.program, execution_mode='production',
+                                              check_design_binding=True)
+            estimate = self.root / 'layout_estimate.json'
+            estimate.write_text('{"objects": []}')
+            bound = inspect_capture_program(self.root, self.program, execution_mode='production',
+                                            reference_directory=self.root, check_design_binding=True)
+
+        self.assertTrue(missing['passed'])
+        self.assertEqual(missing['issues'], [])
+        self.assertTrue(bound['passed'])
+
+    def test_disabled_collider_blocks_dynamic_objects_before_formal_capture(self):
+        self.program['objects'][0]['dynamic'] = True
+        self.program['objects'][0]['physics'] = {'collision_enabled': False}
+        def collider_issues(report):
+            return [row for row in report['issues'] if row['code'] == 'production_collider_required']
+        formal = collider_issues(self.inspect(policy={'enforce_realism': True}))
+        self.assertEqual([row['path'] for row in formal], ['/objects/0/physics/collision_enabled'])
+        self.assertTrue(formal[0]['blocking'])
+        self.assertEqual(collider_issues(self.inspect()), [])
+        self.program['objects'][0]['physics']['collision_enabled'] = True
+        self.assertEqual(collider_issues(self.inspect(policy={'enforce_realism': True})), [])
+
     # 写入完整有效的生产计划，使关系测试实际经过保存的简报。
     def write_wall_art_brief(self):
         design = {'id': 'design', 'name': 'Gallery', 'summary': 'A framed print on the gallery wall',
@@ -97,6 +128,30 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(report['status'], 'needs_verification')
 
+    def test_measured_mount_requires_its_declared_path_before_capture(self):
+        self.write_wall_art_brief()
+        plan = self.root / 'plan.json'
+        design = json.loads(plan.read_text())
+        relation = design['scenes']['designs'][0]['relations'][0]
+        relation['purpose'] = 'measurement'
+        plan.write_text(json.dumps(design))
+        self.program['objects'] = [
+            object_record('building_shell', size=[4, .2, 3]),
+            object_record('wall_art', kind='mug', size=[.0924, .1272, .091])]
+        issue = next(row for row in self.inspect(policy={'require_scene_brief': True})['issues']
+                     if row['code'] == 'scene_brief_relation_mismatch')
+        self.assertTrue(issue['blocking'])
+        self.assertEqual(issue['evidence']['review_required'], 'repair_program_before_capture')
+
+    def test_dynamic_mount_requires_its_declared_path_before_capture(self):
+        self.write_wall_art_brief()
+        self.program['objects'] = [
+            object_record('building_shell', size=[4, .2, 3]),
+            object_record('wall_art', size=[.1, .1, .1], dynamic=True)]
+        issue = next(row for row in self.inspect(policy={'require_scene_brief': True})['issues']
+                     if row['code'] == 'scene_brief_relation_mismatch')
+        self.assertTrue(issue['blocking'])
+
     def test_mounting_contract_is_discoverable(self):
         response = catalog_response(None, {'section': 'contracts', 'item_id': 'mounting'})
         contract = response['items'][0]['value']
@@ -140,7 +195,9 @@ class SceneDiagnosticsTests(unittest.TestCase):
         (self.root / 'scene_policy.json').write_text('{"enabled":true,"enforce_realism":true}', encoding='utf-8')
         capture = self.root / 'capture'
         capture.mkdir()
-        (capture / 'view_0.png').write_bytes(b'fixture-view')
+        from PIL import Image
+        frame = Image.linear_gradient('L').point(lambda pixel: 32 + pixel * .75).convert('RGB')
+        frame.save(capture / 'view_0.png')
         observation = {'view': 'view_0.png', 'observation': 'Window and cabinet are visible.'}
         review = {
             'acceptable': True,
@@ -160,7 +217,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
             'floor_plinth': ([2.55, -.5, 0], [3.45, .5, .2]),
             'cabinet_east': ([2.75, -.25, .2], [3.25, .25, .7]),
         }
-        for mismatch in (None, 'window_frame', 'cabinet_east'):
+        for mismatch in (None, 'window_frame', 'cabinet_east', 'missing_window_mount'):
             with self.subTest(mismatch=mismatch), patch(
                     'capabilities.scene_authoring.validation.policy.environment_value', return_value=None):
                 program = copy.deepcopy(self.program)
@@ -172,6 +229,8 @@ class SceneDiagnosticsTests(unittest.TestCase):
                 elif mismatch == 'cabinet_east':
                     program['objects'][4].update(xy=[4, 0], support='ground')
                     measured[mismatch] = ([3.75, -.25, 0], [4.25, .25, .5])
+                elif mismatch == 'missing_window_mount':
+                    program['objects'][2]['metadata'] = {}
                 evidence = {'origin': 'isaac_native', 'token': report['token'],
                             'physics': {'stable': True, 'steps': 60, 'dt': 1 / 60},
                             'frames': [{'frame_id': 'view_0'}],
@@ -185,9 +244,11 @@ class SceneDiagnosticsTests(unittest.TestCase):
                 receipt = capture_acceptance(self.root, program, report, evidence, review, capture,
                                              execution_mode='production')
                 self.assertEqual(receipt['passed'], mismatch is None, receipt['issues'])
+                failed_source = 'window_frame' if mismatch == 'missing_window_mount' else mismatch
                 self.assertEqual([row['source'] for row in receipt['native_relation_checks'] if not row['passed']],
-                                 [mismatch] if mismatch else [])
-                self.assertEqual(bool(receipt['physical_issues']), mismatch == 'window_frame')
+                                 [failed_source] if failed_source else [])
+                self.assertEqual(bool(receipt['physical_issues']),
+                                 mismatch in ('window_frame', 'missing_window_mount'))
                 if mismatch == 'cabinet_east':
                     check = next(row for row in receipt['native_relation_checks'] if row['source'] == mismatch)
                     self.assertIsNone(check['passed'])
@@ -309,9 +370,10 @@ class SceneDiagnosticsTests(unittest.TestCase):
                                                 'scene_design_id':'design'}]}
         report = self.inspect(policy={'enforce_realism':True})
         brief = next(row for row in report['issues'] if row['code'] == 'scene_brief')
-        for field in ('/name', '/summary', '/hard_requirements', '/physical_assumptions',
-                      '/object_roles/0', '/relations/0'):
+        for field in ('/name', '/summary', '/object_roles/0', '/relations/0'):
             self.assertIn(field, brief['message'])
+        self.assertNotIn('/hard_requirements', brief['message'])
+        self.assertNotIn('/physical_assumptions', brief['message'])
         self.assertFalse(any(row['code'] == 'trellis_asset_required' for row in report['issues']))
 
     def test_authored_geometry_needs_only_declared_representation_and_physics(self):
@@ -465,6 +527,17 @@ class SceneDiagnosticsTests(unittest.TestCase):
         fit.assert_called_once()
         self.assertTrue(report['passed'])
         self.assertEqual(report['geometry_preview']['mesh_assets_read'], 1)
+
+    def test_dynamic_body_must_overlap_declared_static_support_horizontally(self):
+        table = object_record('table', size=[1, 1, .7])
+        body = object_record('body', size=[.1, .1, .1], xy=[.7, 0], support='table', dynamic=True)
+        self.program['objects'] = [table, body]
+        def gaps():
+            return [issue for issue in self.inspect(policy={'enabled': True})['issues']
+                    if issue['code'] == 'dynamic_support_footprint_gap']
+        self.assertTrue(gaps()[0]['blocking'])
+        body.update(xy=[.52, 0], base_z=.1)
+        self.assertEqual(gaps(), [])
 
     def test_production_rejects_separated_static_support_before_capture(self):
         floor = object_record('floor', label='Floor slab', size=[6, 5, .1])

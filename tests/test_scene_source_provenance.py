@@ -102,6 +102,33 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         self.submission.pop('workbench_selection')
         self.assertEqual(self.verify()['status'], 'unverified')
 
+    def test_same_scene_refinement_retains_verified_selection_after_workbench_edit(self):
+        prior = self.verify()
+        retained = ('program.json',)
+        write(self.directory / 'program.json', self.program)
+        write(self.directory / 'capture/report.json', self.report)
+        write(self.directory / 'capture/evidence.json', self.evidence)
+        versions = {name: [path.stat().st_size, path.stat().st_mtime_ns]
+                    for name in (*retained, 'capture/report.json', 'capture/evidence.json')
+                    for path in [self.directory / name]}
+        write(self.directory / 'scene_acceptance.json', {
+            'scene_source_receipt': prior, 'scene_id': self.program['scene_id'],
+            'capture_token': self.report['token'], 'evidence_versions': versions,
+        })
+        write(self.selection, {**self.saved, 'version': 2, 'allow_new_scenes': False})
+        with access_context(self.access), patch.object(
+                source, 'read_owned_resource', side_effect=lambda path, **kwargs: (
+                    Path(path).read_bytes(), [Path(path).stat().st_size, Path(path).stat().st_mtime_ns])):
+            verified = source.freeze_submission_selection(
+                self.brief, self.program, root=self.root, prior_scene_directory=self.directory)
+            self.assertEqual((verified['status'], verified['selection_version']), ('verified', 1))
+            unverified = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual(unverified['status'], 'unverified')
+            unrelated = source.freeze_submission_selection(
+                self.brief, {**self.program, 'scene_id': 'other'},
+                root=self.root, prior_scene_directory=self.directory)
+            self.assertEqual(unrelated['status'], 'conflict')
+
     def test_conflicting_capture_and_foreign_plan_operation_fail_closed(self):
         self.evidence['token'] = 'another-capture'
         self.assertEqual(self.verify()['status'], 'conflict')

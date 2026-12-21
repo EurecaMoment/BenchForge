@@ -42,4 +42,5 @@ def task_access(engine, task_id):
     active = current_access()
     if active is not None and active.scope != scope:
         raise PermissionError('Task belongs to another conversation')
-    return TrustedAccess(scope, identity['root_path'])
+    return TrustedAccess(scope, identity['root_path'],
+                         scene_assignment=(row.get('task_unit') or {}).get('scene_assignment'))

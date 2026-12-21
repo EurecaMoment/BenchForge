@@ -8,8 +8,8 @@ import time
 
 import grpc
 
-from capabilities.isaac_sim.grpc.receipts import receipt_lock, request_id
-from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL, document, TRANSIENT
+from capabilities.isaac_sim.grpc.receipts import receipt_lock, request_id, retained_observation_timeout
+from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL, document, TRANSIENT, ObservationWindowExpired
 from service_access.request_context import RunCancelled
 from storage.files import write_json
 
@@ -21,13 +21,17 @@ class DurableTasks:
         self.stop, self.on_status = stop, on_status
 
     # 冻结请求身份与内容，在回执锁内复用或提交远程任务。
-    def submit(self, key, payload, *, feature=False):
+    def submit(self, key, payload, *, feature=False, placement=None):
         if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}', key):
             raise ValueError('Invalid Isaac Sim receipt key')
         directory = self.directory / key
         identity = request_id(self.namespace, key)
         frozen = {'protocol': PROTOCOL, 'endpoint': self.client.endpoint,
                   'request_id': identity, 'feature': feature, 'payload': payload}
+        submit_options = {'feature': feature}
+        if placement is not None:
+            frozen['placement'] = placement
+            submit_options['placement'] = placement
         with receipt_lock(directory):
             file = directory / 'request.json'
             if file.exists():
@@ -43,6 +47,10 @@ class DurableTasks:
             if receipt.exists():
                 previous = json.loads(receipt.read_text())
                 job = self.client.get(previous['job_id'])
+                if retained_observation_timeout(document(job)):
+                    # The gateway resumes observation of its existing worker
+                    # receipt using this exact frozen request identity.
+                    job = self.client.submit(payload, identity, **submit_options)
             else:
                 # A lost reply is safe to retry only with these exact persisted bytes/ID.
                 deadline = time.monotonic() + self.client.timeout
@@ -50,7 +58,7 @@ class DurableTasks:
                     if self.stop is not None and self.stop.is_set():
                         raise RunCancelled('Isaac Sim request retained before submission')
                     try:
-                        job = self.client.submit(payload, identity, feature=feature)
+                        job = self.client.submit(payload, identity, **submit_options)
                         break
                     except grpc.RpcError as error:
                         if error.code() not in TRANSIENT or time.monotonic() >= deadline:
@@ -72,16 +80,28 @@ class DurableTasks:
                 write_json(self.directory / key / 'receipt.json', document(current))
                 self.on_status(current)
                 previous = stamp
-        return self.client.wait(job, stop=self.stop, on_status=changed, timeout=timeout)
+        while True:
+            try:
+                return self.client.wait(job, stop=self.stop, on_status=changed, timeout=timeout)
+            except ObservationWindowExpired:
+                if timeout is not None:
+                    raise
+                # A retained render can outlive an observation window. Continue
+                # observing its original job, preserving the request and budget.
+                current = self.client.get(job.job_id)
+                if current.request_id != job.request_id:
+                    raise ValueError('Isaac Sim returned another request identity while resuming')
+                job = current
 
     # 提交并等待一个持久任务，返回原生任务与JSON结果。
-    def run(self, key, payload, *, feature=False):
-        job = self.wait(key, self.submit(key, payload, feature=feature))
+    def run(self, key, payload, *, feature=False, placement=None):
+        job = self.wait(key, self.submit(key, payload, feature=feature, placement=placement))
         return job, document(job)['result']
 
     # 把扩展操作及参数封装成持久任务执行。
-    def extension(self, key, operation, arguments):
-        return self.run(key, {'extension': {'operation': operation, 'arguments': arguments}})
+    def extension(self, key, operation, arguments, *, placement=None):
+        return self.run(key, {'extension': {'operation': operation, 'arguments': arguments}},
+                        placement=placement)
 
     # 将已完成任务的产物下载到对应回执的独立目录。
     def download(self, key, job):

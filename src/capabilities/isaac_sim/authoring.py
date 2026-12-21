@@ -8,8 +8,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from capabilities.isaac_sim.usd_materials import usd, mesh_array, material_usd
-from capabilities.isaac_sim.mesh_materials import author_mesh_materials, prepare_mesh_textures
+from capabilities.isaac_sim.usd_materials import usd, mesh_array, material_usd, camera_matrix
+from capabilities.isaac_sim.mesh_materials import author_mesh_materials, mesh_material_definition, prepare_mesh_textures
 from capabilities.isaac_sim.scene_requirements import (
     UnsupportedScene, UNSUPPORTED_MATERIAL_FIELDS, validate_capture_requirements,
 )
@@ -19,25 +19,11 @@ from capabilities.scene_authoring.geometry.mesh import transform_mesh_geometry, 
 from capabilities.scene_authoring.geometry.preview import preview_scene_geometry
 from capabilities.scene_authoring.validation.program import validate_program
 
+# Keep static triangle meshes below PhysX BV4 cooking's child offset limit.
+_MAX_STATIC_COLLIDER_TRIANGLES = 100_000
 
 
 
-
-
-# 根据相机位置、目标和向上方向构建USD行向量约定的世界变换矩阵。
-def camera_matrix(camera):
-    import numpy as np
-    position = np.asarray(camera['position'], dtype=float)
-    forward = np.asarray(camera['target'], dtype=float) - position
-    forward /= np.linalg.norm(forward)
-    up = np.asarray(camera.get('up', [0, 1, 0] if abs(forward[2]) > .999 else [0, 0, 1]), dtype=float)
-    right = np.cross(forward, up)
-    right /= np.linalg.norm(right)
-    up = np.cross(right, forward)
-    matrix = np.eye(4)
-    matrix[:3, :3] = np.asarray([right, up, -forward])
-    matrix[3, :3] = position
-    return matrix.tolist()
 
 
 # 合并命名材质、父材质和对象外观，拒绝不能忠实映射的材质字段。
@@ -78,8 +64,49 @@ def physics_lines(obj):
     return result
 
 
+def _partition_collision_faces(vertices, faces):
+    """Partition whole triangles spatially and compact each part's vertex indices."""
+    import numpy as np
+
+    centroids = (vertices[faces[:, 0]] + vertices[faces[:, 1]] + vertices[faces[:, 2]]) / 3
+    pending = [np.arange(len(faces))]
+    while pending:
+        selection = pending.pop()
+        if len(selection) > _MAX_STATIC_COLLIDER_TRIANGLES:
+            centers = centroids[selection]
+            axis = np.argmax(np.ptp(centers, axis=0))
+            order = selection[np.argsort(centers[:, axis], kind='stable')]
+            middle = len(order) // 2
+            pending.extend((order[middle:], order[:middle]))
+            continue
+        used, remap = np.unique(faces[selection], return_inverse=True)
+        yield vertices[used], remap.reshape(-1, 3)
+
+
+def _compact_corner_normals(normals, faces, vertex_count):
+    """Use one normal per vertex when every referenced corner has the same value."""
+    import numpy as np
+
+    indices = faces.reshape(-1)
+    if vertex_count >= len(indices):
+        return normals, 'faceVarying'
+
+    vertex_normals = np.zeros((vertex_count, 3), dtype=normals.dtype)
+    vertex_normals[:, 2] = 1
+    vertex_normals[indices] = normals
+    # Each repeated index picked one authored corner. Verify the reconstructed
+    # corner stream bit for bit, including the signs of zero, in bounded chunks.
+    for start in range(0, len(indices), 512 * 1024):
+        section = slice(start, start + 512 * 1024)
+        reconstructed = vertex_normals[indices[section]]
+        if not np.array_equal(reconstructed.view(np.uint64), normals[section].view(np.uint64)):
+            return normals, 'faceVarying'
+    return vertex_normals, 'vertex'
+
+
 # 每个可见分片只保留其面实际引用的顶点，并以同一索引同步 UV、法线和颜色。
-def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, materials, packed_meshes):
+def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, packed_meshes,
+                *, partition_static_collider):
     import numpy as np
 
     faces = np.asarray(mesh.get('triangles', mesh.get('faces')))
@@ -87,20 +114,26 @@ def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, ma
             or faces.dtype.kind not in 'iu' or faces.min() < 0 or faces.max() >= len(vertices)):
         raise ValueError('Registered mesh needs triangles with valid vertex indices')
     records = mesh.get('materials') or [None]
-    assignments = mesh.get('material_index', [0] * len(faces))
-    if len(assignments) != len(faces) or any(type(i) is not int or not 0 <= i < len(records) for i in assignments):
-        raise ValueError('Mesh face material indices must match its triangles')
+    assignments = None
+    if 'material_index' in mesh:
+        assignments = np.asarray(mesh['material_index'])
+        if (assignments.shape != (len(faces),) or assignments.dtype.kind not in 'iu'
+                or assignments.min() < 0 or assignments.max() >= len(records)):
+            raise ValueError('Mesh face material indices must match its triangles')
 
     normals = None
     interpolation = mesh.get('normals_interpolation', 'vertex')
-    if mesh.get('normals'):
+    if len(mesh.get('normals', [])):
         normals = np.asarray(mesh['normals'], dtype=np.float64)
         expected = len(vertices) if interpolation == 'vertex' else len(faces) * 3
         if interpolation not in ('vertex', 'faceVarying') or normals.shape != (expected, 3):
             raise ValueError('Mesh normals do not match their declared interpolation')
         valid = np.isfinite(normals).all(axis=1) & (normals != 0).any(axis=1)
-        normals[valid] = transform_mesh_normals(normals[valid], transform['T_local_from_source'])
-        if not valid.all():
+        if valid.all():
+            normals = transform_mesh_normals(normals, transform['T_local_from_source'])
+        else:
+            normals = normals.copy()
+            normals[valid] = transform_mesh_normals(normals[valid], transform['T_local_from_source'])
             # 缺失法线用变换后的三角面法线补齐。零面积的面没有可见表面。
             triangles = vertices[faces]
             geometric = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
@@ -114,27 +147,39 @@ def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, ma
             normals = np.where(valid_corners[keep, :, None], corners[keep], fallback[:, None, :]).reshape(-1, 3)
             interpolation = 'faceVarying'
             faces = faces[keep]
-            assignments = [i for i, include in zip(assignments, keep) if include]
+            if assignments is not None:
+                assignments = assignments[keep]
 
-    groups = {}
-    for face, index in enumerate(assignments):
-        groups.setdefault(index, []).append(face)
+    first = int(assignments[0]) if assignments is not None else 0
+    if assignments is None or (assignments == first).all():
+        groups = [(first, slice(None))]
+    else:
+        order = np.argsort(assignments, kind='stable')
+        sorted_indices = assignments[order]
+        boundaries = np.flatnonzero(sorted_indices[1:] != sorted_indices[:-1]) + 1
+        groups = [(int(assignments[group[0]]), group) for group in np.split(order, boundaries)]
     vertex_attributes = {}
     for key in ('texcoords', 'colors', 'vertex_colors'):
-        if mesh.get(key):
+        if len(mesh.get(key, [])):
             if len(mesh[key]) != len(vertices):
                 raise ValueError(f'Mesh {key} must match its vertices')
             vertex_attributes[key] = np.asarray(mesh[key])
 
-    separate_collider = len(groups) > 1
-    if separate_collider:
-        # 整网碰撞保持原拓扑。代理仅供物理使用，不参与渲染与实例标注。
-        yield name, vertices, faces, ['uniform token purpose = "proxy"', 'token visibility = "invisible"'], True, None
+    split_materials = len(groups) > 1
+    split_collider = partition_static_collider and len(faces) > _MAX_STATIC_COLLIDER_TRIANGLES
+    proxy_attrs = ['uniform token purpose = "proxy"', 'token visibility = "invisible"']
+    if split_collider:
+        for index, (points, triangles) in enumerate(_partition_collision_faces(vertices, faces)):
+            yield f'{name}_Collision{index}', points, triangles, proxy_attrs.copy(), True, None, None
+    elif split_materials:
+        yield name, vertices, faces, proxy_attrs, True, None, None
+
+    separate_collider = split_collider or split_materials
     visuals = mesh.get('appearance', {}).get('source_visuals', [])
-    for index, selected in sorted(groups.items()):
-        part_name = f'{name}_Material{index}' if separate_collider else name
+    for index, selected in groups:
+        part_name = f'{name}_Material{index}' if split_materials else name
         mat_name = f'{identity}_{part_name}'
-        if separate_collider:
+        if split_materials:
             used, remap = np.unique(faces[selected], return_inverse=True)
             part_faces = remap.reshape(-1, 3)
             points = vertices[used]
@@ -143,25 +188,64 @@ def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, ma
             part_faces, points = faces, vertices
         subset = {'vertices': points, 'faces': part_faces, 'materials': [records[index]] if records[index] else [],
                   'appearance': {'source_visuals': visuals[index:index + 1]}}
-        subset.update({key: values[used].tolist() for key, values in vertex_attributes.items()})
+        subset.update({key: values[used] for key, values in vertex_attributes.items()})
         packed = None if packed_meshes is None else packed_meshes.setdefault(f'/World/Objects/{identity}/{part_name}', {})
-        attrs, definitions = author_mesh_materials(subset, mat_name, material_settings, packed)
-        materials.extend(definitions)
-        attrs.append('rel material:binding = </World/Materials/' + mat_name + '>')
+        attrs, _ = author_mesh_materials(subset, mat_name, material_settings, packed)
+        shading = {'record': records[index] or None, 'has_colors': bool({'colors', 'vertex_colors'} & subset.keys())}
         if normals is not None:
-            sliced = (normals[used] if interpolation == 'vertex'
-                      else normals.reshape(-1, 3, 3)[selected].reshape(-1, 3))
+            if interpolation == 'vertex':
+                sliced = normals[used]
+                output_interpolation = interpolation
+            else:
+                corners = normals.reshape(-1, 3, 3)[selected].reshape(-1, 3)
+                sliced, output_interpolation = _compact_corner_normals(corners, part_faces, len(points))
             attrs.append('normal3f[] normals = ' + mesh_array('normals', sliced, packed)
-                         + ' (interpolation = "' + interpolation + '")')
+                         + ' (interpolation = "' + output_interpolation + '")')
         binding = {'material_index': index, 'material_prim': '/World/Scene/Materials/' + mat_name,
                    'textures': (records[index] or {}).get('textures', {})}
-        yield part_name, points, part_faces, attrs, not separate_collider, binding
+        yield part_name, points, part_faces, attrs, not separate_collider, binding, shading
+
+
+def mesh_partition(obj):
+    physics = obj.get('physics', {})
+    approximation = physics.get('collider') or ('convexDecomposition' if obj['dynamic'] else 'none')
+    return not obj['dynamic'] and approximation == 'none' and physics.get('collision_enabled', True)
+
+
+def local_mesh(mesh, obj, *, surface):
+    import numpy as np
+
+    if surface:
+        if mesh['coordinate_frame'] != 'z_up':
+            raise ValueError('Registered procedural surfaces must use SceneProgram local axes')
+        return np.asarray(mesh['vertices'], dtype=np.float64), {
+            'T_local_from_source': np.eye(4).tolist(), 'scale_mode': 'metric'}
+    return transform_mesh_geometry(mesh['vertices'], obj['size'], mesh.get('coordinate_frame'), obj.get('mesh_transform'))
+
+
+def mesh_geometry_parts(mesh, vertices, transform, name, obj, material_settings, packed_meshes):
+    import numpy as np
+
+    for part_name, points, faces, attrs, collision, binding, shading in _mesh_parts(
+        mesh, vertices, transform, name, obj['id'], material_settings, packed_meshes,
+        partition_static_collider=mesh_partition(obj),
+    ):
+        path = f"/World/Objects/{obj['id']}/{part_name}"
+        packed = None if packed_meshes is None else packed_meshes.setdefault(path, {})
+        attrs.extend([
+            'point3f[] points = ' + mesh_array('points', points, packed),
+            'int[] faceVertexCounts = ' + mesh_array('faceVertexCounts', np.full(len(faces), 3, dtype=np.int32), packed),
+            'int[] faceVertexIndices = ' + mesh_array('faceVertexIndices', faces.ravel(), packed),
+            'uniform token subdivisionScheme = "none"',
+        ])
+        yield {'name': part_name, 'attrs': attrs, 'collision': collision, 'binding': binding,
+               'shading': shading, 'vertices': points}
 
 
 # 将场景程序编译为USD与显式输入清单，真实执行证据仍由后续原生回执提供。
-def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_vertices=False):
+def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_vertices=False, layers=None):
     """Return USD bytes plus declared inputs; only later native receipts are evidence."""
-    import numpy as np
+    from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
 
     validate_program(program)
     validate_capture_requirements(program, assets_root, settings)
@@ -171,14 +255,26 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
     # 按资产标识缓存已登记网格记录，避免编译时重复读取。
     def load(identity):
         if identity not in meshes:
-            meshes[identity] = json.loads((Path(assets_root) / identity / 'mesh.json').read_text())
+            directory = Path(assets_root) / identity
+            meshes[identity] = read_mesh(mesh_path(directory), include_topology_metadata=False)
         return meshes[identity]
-    preview = preview_scene_geometry(program, mesh_loader=load)
+    def prepare(asset_id):
+        if asset_id not in prepared_meshes:
+            prepared_meshes[asset_id] = prepare_mesh_textures(
+                load(asset_id), Path(assets_root) / asset_id, asset_id,
+                pbr_channels=bool(settings.get('mesh_pbr_channels')))
+        return prepared_meshes[asset_id]
+
+    prepared_meshes = {}
+    preview = preview_scene_geometry(
+        program, mesh_loader=load,
+        mesh_fit_loader=None if layers is None else lambda obj: layers.mesh(obj, 'Part0', None, prepare)['fit'],
+    )
     placements = {row['object_id']: row for row in preview['objects']}
     sources = settings.get('asset_sources', {})
     imports, entities, materials, nodes = [], {}, [], []
     texture_dependencies = {}
-    mesh_assets, light_inputs = {}, []
+    mesh_assets, light_inputs, node_names = {}, [], []
     for obj in program['objects']:
         identity, kind = obj['id'], obj['kind']
         placement = placements[identity]
@@ -216,9 +312,15 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
         if obj['dynamic'] and {'gravity_enabled', 'linear_damping', 'angular_damping'} & physics.keys():
             parent_apis.append('PhysxRigidBodyAPI')
         header = ' (prepend apiSchemas = ' + json.dumps(parent_apis) + ')' if parent_apis else ''
-        children = []
+        children, child_names = [], []
         geometries = parts or [{'shape': kind, 'size': size, 'offset': [0, 0, 0], 'color': settings_material['base_color']}]
         entity['geometry_parts'] = []
+        surface_asset = obj.get('metadata', {}).get('procedural_surface_asset')
+        if surface_asset is not None:
+            import re
+            if kind not in ('box', 'composite') or not isinstance(surface_asset, str) or not re.fullmatch(r'asset_[0-9a-f]{16}', surface_asset):
+                raise ValueError('Invalid procedural surface binding')
+            geometries = [*geometries, {'shape': 'mesh', 'size': size, 'surface_asset': surface_asset}]
         for index, part in enumerate(geometries):
             shape, dims = part['shape'], part['size']
             name = f'Part{index}'
@@ -229,49 +331,69 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
             if primitive is None:
                 raise UnsupportedScene(f'No A100 SceneProgram geometry mapping for {shape}')
             if shape == 'mesh':
-                mesh, dependencies = prepare_mesh_textures(
-                    load(obj['asset_id']), Path(assets_root) / obj['asset_id'], obj['asset_id'])
+                asset_id = part.get('surface_asset') or obj['asset_id']
+                surface = part.get('surface_asset')
+                if layers is None:
+                    mesh, dependencies = prepare(asset_id)
+                    vertices, transform = local_mesh(mesh, obj, surface=surface)
+                    parts_geometry = mesh_geometry_parts(mesh, vertices, transform, name, obj, mat, packed_meshes)
+                    vertex_count = len(vertices)
+                else:
+                    cached = layers.mesh(obj, name, surface, prepare)
+                    parts_geometry = cached['parts']
+                    vertex_count, transform = cached['vertex_count'], cached['transform']
+                    dependencies = cached['dependencies']
                 for dependency in dependencies:
                     path = dependency['relative_path']
                     if path in texture_dependencies and texture_dependencies[path] != dependency:
                         raise ValueError('A100 texture bundle paths must have unique file content')
                     texture_dependencies[path] = dependency
-                vertices, transform = transform_mesh_geometry(mesh['vertices'], obj['size'], mesh.get('coordinate_frame'), obj.get('mesh_transform'))
-                mesh_assets[identity] = {'entity_id': identity, 'asset_id': obj['asset_id'],
-                    'vertices': len(vertices), 'bindings': [], 'transform': transform}
-                for part_name, points, faces, part_attrs, collision, binding in _mesh_parts(
-                    mesh, vertices, transform, name, identity, mat, materials, packed_meshes
-                ):
-                    if binding:
+                mesh_assets[identity] = {'entity_id': identity, 'asset_id': asset_id,
+                    'vertices': vertex_count, 'bindings': [], 'transform': transform}
+                approximation = collider or ('convexDecomposition' if obj['dynamic'] else 'none')
+                for geometry in parts_geometry:
+                    part_name = geometry['name']
+                    child_names.append(part_name)
+                    part_attrs = list(geometry.get('attrs', []))
+                    if binding := geometry['binding']:
                         mesh_assets[identity]['bindings'].append({'prim_path': root + '/' + part_name, **binding})
-                    packed = None if packed_meshes is None else packed_meshes.setdefault(f'/World/Objects/{identity}/{part_name}', {})
-                    part_attrs += [
-                        'point3f[] points = ' + mesh_array('points', points, packed),
-                        'int[] faceVertexCounts = ' + mesh_array('faceVertexCounts', np.full(len(faces), 3, dtype=np.int32), packed),
-                        'int[] faceVertexIndices = ' + mesh_array('faceVertexIndices', faces.ravel(), packed),
-                        'uniform token subdivisionScheme = "none"',
+                        name_material = f'{identity}_{part_name}'
+                        shading = geometry['shading']
+                        materials.append(mesh_material_definition(name_material, shading['record'], mat,
+                                                                  shading['has_colors'])[2])
+                        part_attrs.append('rel material:binding = </World/Materials/' + name_material + '>')
+                    part_attrs.extend([
                         'double3 xformOp:translate = ' + usd(part.get('offset', [0, 0, 0])),
                         'float3 xformOp:rotateXYZ = ' + usd(part.get('rotation_deg_xyz', [0, 0, 0])),
                         'double3 xformOp:scale = (1, 1, 1)',
                         'uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]',
-                    ]
+                    ])
                     apis = ['MaterialBindingAPI']
-                    if collision:
+                    if geometry['collision'] and not surface:
                         apis += ['PhysicsCollisionAPI', 'PhysicsMeshCollisionAPI']
                         part_attrs += [
                             collision_attr,
                             'rel material:binding:physics = </World/Physics/' + identity + '>',
-                            'uniform token physics:approximation = ' + usd(collider or ('convexDecomposition' if obj['dynamic'] else 'none')),
+                            'uniform token physics:approximation = ' + usd(approximation),
                         ]
-                        entity['geometry_parts'].append({'prim_path': root + '/' + part_name, 'shape': shape,
-                            'size': part['size'], 'offset': part.get('offset', [0, 0, 0]),
-                            'rotation_deg_xyz': part.get('rotation_deg_xyz', [0, 0, 0]),
-                            'vertices': points if array_vertices else points.tolist()})
+                        truth = {'prim_path': root + '/' + part_name, 'shape': shape,
+                                 'size': part['size'], 'offset': part.get('offset', [0, 0, 0]),
+                                 'rotation_deg_xyz': part.get('rotation_deg_xyz', [0, 0, 0])}
+                        if layers is None:
+                            points = geometry['vertices']
+                            truth['vertices'] = points if array_vertices else points.tolist()
+                        else:
+                            truth['vertices_file'] = cached['vertices_file']
+                            truth['vertices_array'] = part_name
+                        entity['geometry_parts'].append(truth)
                     children.append(f'def Mesh "{part_name}" (prepend apiSchemas = {json.dumps(apis)}) {{\n' +
                                     '\n'.join(part_attrs) + '\n}')
                 entity['mesh_transform'] = transform
                 continue
             else:
+                if surface_asset:
+                    # Original solids remain available to physics and spatial queries.
+                    attrs.append('uniform token purpose = "guide"')
                 materials.append(material_usd(mat_name, mat))
                 if shape == 'box':
                     attrs.append('double size = 1')
@@ -288,6 +410,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
                 'double3 xformOp:scale = ' + usd(dims),
                 'uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]']
             apis = ['PhysicsCollisionAPI', 'MaterialBindingAPI']
+            child_names.append(name)
             children.append(f'def {primitive} "{name}" (prepend apiSchemas = {json.dumps(apis)}) {{\n' + '\n'.join(attrs) + '\n}')
             entity['geometry_parts'].append({'prim_path': visual_path, 'shape': shape,
                 'size': part['size'], 'offset': part.get('offset', [0, 0, 0]),
@@ -296,10 +419,19 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
             'double3 xformOp:translate = ' + usd(center),
             'float xformOp:rotateZ = ' + usd(obj.get('yaw_deg', 0)),
             'uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]']
+        if layers is not None:
+            attrs.append('reorder nameChildren = ' + json.dumps(child_names))
+        node_names.append(identity)
         nodes.append(f'def Xform "{identity}"{header} {{\n' + '\n'.join(attrs + children) + '\n}')
     cameras = []
+    from capabilities.scene_authoring.cameras.exposure import exposure_attributes, uses_scene_meter
     for index, camera in enumerate(program['cameras']):
+        exposure_usd = '\n'.join('float ' + name + ' = ' + usd(value)
+                                 for name, value in exposure_attributes(camera, environment).items())
+        if uses_scene_meter(camera, environment):
+            exposure_usd += '\ncustom token benchforge:exposureMode = "sceneMeter"'
         cameras.append(f'''def Camera "View{index}" {{
+            {exposure_usd}
             matrix4d xformOp:transform = {usd(camera_matrix(camera))}
             uniform token[] xformOpOrder = ["xformOp:transform"]
             float focalLength = {usd(camera.get('focal_length_mm', 24))}
@@ -307,23 +439,10 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
             float verticalAperture = {usd(camera.get('horizontal_aperture_mm', 36))}
             float2 clippingRange = (0.01, 1000000)
         }}''')
-    lights = []
-    for index, light in enumerate(program.get('lights') or [{'kind': 'environment', 'intensity': 1}]):
-        if not light.get('enabled', True):
-            continue
-        kind = 'DomeLight' if light['kind'] == 'environment' else 'RectLight'
-        light_inputs.append({'prim_path': '/World/Scene/Lights/Light' + str(index), 'kind': kind,
-            'authored': {key: light[key] for key in ('id', 'color', 'intensity', 'size') if key in light}})
-        attrs = ['custom string benchforge:intensityUnit = "linear_radiance"',
-                 'color3f inputs:color = ' + usd(light.get('color', [1, 1, 1])),
-                 'float inputs:intensity = ' + usd(light.get('intensity', 1))]
-        if kind == 'RectLight':
-            position, direction = light['position'], light.get('direction', [0, 0, -1])
-            attrs += ['float inputs:width = ' + usd(light.get('size', [1, 1])[0]),
-                'float inputs:height = ' + usd(light.get('size', [1, 1])[1]),
-                'matrix4d xformOp:transform = ' + usd(camera_matrix({'position': position, 'target': [p+d for p, d in zip(position, direction)]})),
-                'uniform token[] xformOpOrder = ["xformOp:transform"]']
-        lights.append(f'def {kind} "Light{index}" {{\n' + '\n'.join(attrs) + '\n}')
+    from capabilities.isaac_sim.scene_lights import compile_lights
+    lights, light_inputs, light_dependencies = compile_lights(program, settings)
+    for dependency in light_dependencies:
+        texture_dependencies[dependency['relative_path']] = dependency
     physical_materials = []
     for obj in program['objects']:
         physical = obj.get('physics', {})
@@ -333,9 +452,20 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
             float physics:restitution = {usd(physical.get('restitution', 0))}
         }}''')
     text = '#usda 1.0\n(defaultPrim = "World"\n metersPerUnit = 1\n upAxis = "Z")\ndef Xform "World" {\n'
-    for name, content in [('Objects', nodes), ('Cameras', cameras), ('Lights', lights),
-                          ('Materials', materials), ('Physics', physical_materials)]:
-        text += f'def Scope "{name}" {{\n' + '\n'.join(content) + '\n}\n'
+    text += 'custom float benchforge:exposure = ' + usd(environment.get('exposure', 0)) + '\n'
+    scopes = [('Objects', nodes), ('Cameras', cameras), ('Lights', lights),
+              ('Materials', materials), ('Physics', physical_materials)]
+    if layers is not None:
+        text += 'reorder nameChildren = ' + json.dumps([name for name, _ in scopes]) + '\n'
+        nodes.insert(0, 'reorder nameChildren = ' + json.dumps(node_names))
+    for name, content in scopes:
+        scope = f'def Scope "{name}" {{\n' + '\n'.join(content) + '\n}\n'
+        if layers is not None and name in {'Cameras', 'Materials'}:
+            layers.scope(name, scope)
+            # Keep the root prim order stable with and without sublayers.
+            text += f'def Scope "{name}" {{}}\n'
+        else:
+            text += scope
     text += '}\n'
     return {'usd': text, 'entities': entities, 'imports': imports,
             'mesh_assets': mesh_assets, 'light_inputs': light_inputs,

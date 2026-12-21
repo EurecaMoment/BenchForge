@@ -12,6 +12,7 @@ from storage.scene_jobs.metadata import runs
 from storage.scene_jobs.metadata import tasks
 from storage.scene_jobs.active_capture import capture_identity, find_active_capture
 from storage.files import safe_path
+from storage.scene_jobs.storage_capacity import require_artifact_space
 from service_access.request_context import RunCancelled, RunContext
 from service_access.access_scope import current_access
 from service_access.runtime_config import resolve_database_url
@@ -26,8 +27,13 @@ def uid(prefix): return prefix+'_'+uuid.uuid4().hex[:16]
 
 class Store:
     # 绑定任务生命周期、工作目录和数据库仓库，准备幂等请求索引。
-    def __init__(self, root, harness=None, database_url=None, *, lifecycle):
+    def __init__(self, root, harness=None, database_url=None, *, lifecycle, default_view_render_mode=None,
+                 artifact_free_reserve=0):
+        if default_view_render_mode not in (None, 'hybrid', 'path_trace'):
+            raise ValueError('default_view_render_mode must be hybrid or path_trace when configured')
         self.lifecycle = lifecycle
+        self.artifact_free_reserve = artifact_free_reserve
+        self.default_view_render_mode = default_view_render_mode
         self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True)
         self.repo=Repository(resolve_database_url(harness,database_url))
         self.keys=request_keys
@@ -94,9 +100,11 @@ class Store:
                 candidate = scene_key(submitted_programs[0]['program'], design)
                 if candidate:
                     _, budget = capture_budget(c, self.root, external_context.workspace_id,
-                                               external_context.session_id, candidate)
+                                               external_context.session_id, candidate,
+                                               benchmark_budget=intents[0].get('benchmark_budget'))
                     if budget['remaining'] == 0:
                         raise CaptureBudgetExhausted(budget)
+            require_artifact_space(self.root, self.artifact_free_reserve)
             rid=uid('sf')
             run_context = external_context.for_run(rid)
             plan={'schema':'benchforge.pipeline/v1','intents':intents,'workflow':workflow,'created':time.time(),'code_version':'0.3.0'}
@@ -112,6 +120,10 @@ class Store:
                 tid=f'{rid}.scene{i}'
                 unit={'intent':intent,'index':i,'workflow':workflow,'phase':workflow if workflow in {'asset','layout','generation'} else 'plan','revision':0}
                 unit['run_context'] = run_context.to_dict()
+                if access and access.scene_assignment:
+                    unit['scene_assignment'] = access.scene_assignment
+                if workflow == 'scene' and self.default_view_render_mode:
+                    unit['default_view_render_mode'] = self.default_view_render_mode
                 if submitted_programs and submitted_programs[i] is not None:unit['submitted_program']=submitted_programs[i]
                 c.execute(tasks.insert().values(id=tid,run_id=rid,task_id=f'scene{i}',unit=unit,state='PENDING',attempt=0,ready_at=0))
             c.execute(self.keys.insert().values(id=key,run_id=rid))
@@ -159,6 +171,17 @@ class Store:
             if updated.rowcount != 1:
                 raise ValueError(f'task {tid} changed before update')
             self.repo.event(c,old['run_id'],tid,'benchforge.transition',{'state':fields.get('state',old['state']),'phase':fields.get('unit',old['unit']).get('phase')})
+            if fields.get('state') == 'SUCCEEDED':
+                unit = fields.get('unit', old['unit'])
+                review = (fields.get('result', old['result']) or {}).get('scene_review') or {}
+                acceptance = review.get('production_acceptance') or {}
+                if review.get('passed') is True and acceptance.get('passed') is True and acceptance.get('enforced') is True:
+                    self.repo.event(c, old['run_id'], tid, 'benchforge.scene_accepted', {
+                        'revision': unit['revision'],
+                        'unit': {key: unit[key] for key in ('revision', 'intent', 'run_context', 'scene_assignment') if key in unit},
+                        'acceptance': acceptance,
+                    })
+
 
     # 原子领取待执行阶段或恢复租约已过期阶段，确保同一时刻仅有一个有效所有者。
     def claim_stage(self, tid, owner, lease_seconds=60):
@@ -253,6 +276,7 @@ class Store:
     def _same_review_retry(self, current, original):
         unit, expected = current['unit'], original['unit']
         return (current['run_id'] == original['run_id'] and self.lifecycle.review_only_requested(unit)
+                and (current['state'] != 'FAILED_FINAL' or unit != expected)
                 and all(unit.get(key) == expected.get(key) for key in ('revision', 'capture_token')))
 
     # 保留历史尝试并重试失败阶段，按指定模式恢复或重启采集，保留成功产物。
@@ -266,22 +290,29 @@ class Store:
         if feedback is not None and (not isinstance(feedback,str) or not 1<=len(feedback)<=12000):
             raise ValueError('retry feedback must be 1..12000 characters')
         original, original_run = self._retry_snapshot(tid)
+        if original['unit']['phase'] in {'asset', 'generation', 'layout'} and capture_mode != 'auto':
+            raise ValueError('Retry this model stage with capture_mode=auto to retain completed outputs')
+        recover_layout = (capture_mode == 'auto' and feedback is None and original_run['state'] == 'SUCCEEDED'
+                          and original['unit'].get('workflow') == 'layout'
+                          and self.lifecycle.interrupted_layout(original))
         if capture_mode == 'review_only':
             if feedback is not None:
                 raise ValueError('Review-only retry uses frozen evidence and accepts no repair feedback')
-            if self.lifecycle.review_only_requested(original['unit']):
+            if (self.lifecycle.review_only_requested(original['unit'])
+                    and (original['state'] != 'FAILED_FINAL'
+                         or not original['unit'].get('review_transport_capture_versions'))):
                 return self._review_retry_response(original)
             self._require_retryable(original, original_run)
             # Filesystem validation and plan admission can be slow. The worker
             # also binds this capture's evidence before reviewing and publishing.
             try:
-                unit = self.lifecycle.review_only(original)
+                unit = self.lifecycle.review_only(original, engine=self.repo.engine)
             except (ValueError, OSError):
                 current, _ = self._retry_snapshot(tid)
                 if self._same_review_retry(current, original):
                     return self._review_retry_response(current)
                 raise
-        else:
+        elif not recover_layout:
             self._require_retryable(original, original_run)
             validation = self.lifecycle.validate_retry(original, feedback, self.directory)
         with self.repo.transaction() as c:
@@ -289,11 +320,14 @@ class Store:
             run=c.execute(select(runs).where(runs.c.id==task['run_id']).with_for_update()).mappings().one()
             if capture_mode == 'review_only' and self._same_review_retry(task, original):
                 return self._review_retry_response(task)
-            self._require_retryable(task, run)
-            if (run['code_revision'] != original_run['code_revision'] or any(
-                    task[key] != original[key] for key in ('run_id', 'unit', 'attempt', 'failure'))):
+            if not recover_layout:
+                self._require_retryable(task, run)
+            if (run['code_revision'] != original_run['code_revision'] or run['state'] != original_run['state']
+                    or any(task[key] != original[key] for key in ('run_id', 'unit', 'attempt', 'failure', 'state'))):
                 raise ValueError('Scene task changed during retry validation; retry the current task')
-            if capture_mode != 'review_only':
+            if recover_layout:
+                unit = {**task['unit'], 'phase': 'layout', 'revision': task['unit']['revision'] + 1}
+            elif capture_mode != 'review_only':
                 unit = self.lifecycle.retry(task, feedback, capture_mode, self.directory, validation=validation)
             if context and context.review_provider:
                 base = RunContext.from_record(unit.get('run_context') or run['plan'].get('context')) or RunContext()
@@ -319,6 +353,44 @@ class Store:
         directory=safe_path(self.root,f'{tid}/revision_{revision}')
         directory.mkdir(parents=True,exist_ok=True)
         return directory
+
+    def _approved_auxiliary_cleanup(self, connection, intent, program, scene):
+        parent_id = intent.get('refine_task_id')
+        revision = intent.get('refine_revision')
+        if not parent_id or type(revision) is not int:
+            return False
+        parent = connection.execute(select(tasks).where(tasks.c.id == parent_id)).mappings().one_or_none()
+        if parent is None or parent['state'] != 'SUCCEEDED':
+            return False
+        accepted = ((parent['result'] or {}).get('scene_review') or {}).get('production_acceptance') or {}
+        if (accepted.get('passed') is not True or accepted.get('enforced') is not True
+                or accepted.get('scene_id') != scene or revision != parent['unit']['revision']):
+            return False
+        source = self.directory(parent_id, revision) / 'program.json'
+        stat = source.stat()
+        if accepted.get('evidence_versions', {}).get('program.json') != [stat.st_size, stat.st_mtime_ns]:
+            return False
+        return self.lifecycle.auxiliary_cleanup_only(json.loads(source.read_text(encoding='utf-8')), program)
+
+    def _evidenced_quality_repair(self, tid, unit, program, attempts):
+        source = unit.get('quality_source_revision')
+        if not unit.get('quality_repairs') or type(source) is not int or not 0 <= source < unit['revision']:
+            return False
+        directory = self.directory(tid, source)
+        review_file = directory / 'scene_acceptance.json'
+        program_file = directory / 'program.json'
+        if not review_file.is_file() or not program_file.is_file():
+            return False
+        acceptance = json.loads(review_file.read_bytes())
+        token = acceptance.get('capture_token')
+        if (acceptance.get('enforced') is not True or acceptance.get('passed') is not False
+                or not acceptance.get('issues') or not attempts.get(token, {}).get('captured')):
+            return False
+        previous = json.loads(program_file.read_bytes())
+        changed = {key for key in ('objects', 'materials', 'rooms', 'portals', 'cameras',
+                                   'render_environment', 'interactions')
+                   if previous.get(key) != program.get(key)}
+        return bool(changed)
 
     def reserve_capture(self, tid, token, program, *, expected_owner, retained=False, approved_extra_attempt=False):
         """Claim one native capture for this token before issuing its first view request."""
@@ -351,12 +423,25 @@ class Store:
             session = run['session_id'] or context.get('session_id')
             attempts, budget = capture_budget(connection, self.root, workspace, session, key,
                                               reservation=reservation, retained=retained,
-                                              limit=LIMIT + int(approved_extra_attempt is True))
+                                              limit=LIMIT + int(approved_extra_attempt is True),
+                                              benchmark_budget=unit['intent'].get('benchmark_budget'))
+            repair_allowance = None
+            if token not in attempts and budget['used'] == LIMIT:
+                if self._evidenced_quality_repair(tid, unit, program, attempts):
+                    repair_allowance = 'changed_program_after_native_quality_review'
+                elif self._approved_auxiliary_cleanup(connection, unit['intent'], program, key[0]):
+                    repair_allowance = 'verified_auxiliary_cleanup'
+            if repair_allowance:
+                # One bounded slot remains available for demonstrated quality work.
+                attempts, budget = capture_budget(connection, self.root, workspace, session, key,
+                                                  reservation=reservation, limit=LIMIT + 1,
+                                                  benchmark_budget=unit['intent'].get('benchmark_budget'))
             if token not in attempts:
                 raise CaptureBudgetExhausted(budget)
             if attempts[token]['event_id'] is None and not attempts[token]['captured']:
                 self.repo.event(connection, run['id'], tid, RESERVATION_EVENT,
-                                {'token': token, 'revision': revision, 'scene_key': list(key)})
+                                {'token': token, 'revision': revision, 'scene_key': list(key),
+                                 **({'allowance': repair_allowance} if repair_allowance else {})})
             if (task['lease_expires_at'] or 0) <= time.time():
                 raise RunCancelled('Capture lease expired before native submission')
             connection.execute(tasks.update().where(tasks.c.id == tid).values(unit={**unit, 'capture_budget': budget}))
@@ -383,7 +468,7 @@ class Store:
             connection.execute(tasks.update().where(tasks.c.id == tid).values(
                 state='READY', unit=unit, lease_owner=None, lease_expires_at=None))
             self.repo.event(connection, task['run_id'], tid, 'benchforge.capture_committed',
-                            {'report': report, 'protocol': report.get('protocol')})
+                            {'report': report, 'protocol': report.get('protocol'), 'revision': unit['revision']})
 
     # 逐个锁定并汇总运行内工作项状态，更新终态且避免丢失并发重试。
     def settle_runs(self):

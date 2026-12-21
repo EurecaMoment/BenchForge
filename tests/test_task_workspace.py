@@ -3,11 +3,14 @@ import os
 from pathlib import Path
 import json
 import shutil
+import subprocess
+from threading import Event
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from server.task_workspace import run_task_code
+from server.task_workspace import run_task_code, submit_task_code, task_code_status
 from service_access.access_scope import TrustedAccess, access_context
 from database.access import AccessScope
 
@@ -210,3 +213,92 @@ class TaskWorkspaceTests(unittest.TestCase):
                     run_task_code(root, "sandbox-check", "print('ok')")
             popen.assert_not_called()
             self.assertEqual(list(root.iterdir()), [])
+
+
+class BackgroundTaskWorkspaceTests(unittest.TestCase):
+    def _finished(self, job_id):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            reply = task_code_status(job_id)
+            if reply['state'] != 'running':
+                return reply
+            time.sleep(.01)
+        self.fail('Background task did not reach a terminal state')
+
+    @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
+    def test_background_contract_stays_scoped_and_freezes_script(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            draft = root / 'draft.py'
+            draft.write_bytes(b'print(42)')
+            access = TrustedAccess(AccessScope('host', 'background-scope', 'workspace', 'owner', 1, 1),
+                                   str(root), scene_assignment={'design_id': 'room'})
+            foreign = TrustedAccess(AccessScope('host', 'other-conversation', 'workspace', 'owner', 1, 1), str(root))
+            stale = TrustedAccess(AccessScope('host', 'background-scope', 'workspace', 'owner', 2, 1),
+                                  str(root), scene_assignment=access.scene_assignment)
+            proceed = Event()
+
+            def execute(command, **options):
+                if not proceed.wait(3):
+                    raise RuntimeError('Fixture did not release the sandbox process')
+                self.assertEqual(os.pread(options['pass_fds'][1], 20, 0), b'print(42)')
+                self.assertEqual(options['env'], {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+                self.assertIn('--unshare-all', command)
+                self.assertEqual(command[command.index('--chdir') + 1], str(root / 'tasks/scene-preview/work'))
+                options['stdout'].write(b'42\n')
+                return Mock(returncode=0)
+
+            with (access_context(access), patch('shutil.which', return_value='/usr/bin/bwrap'),
+                  patch('server.task_workspace.subprocess.Popen', side_effect=execute)):
+                try:
+                    started = submit_task_code(root, None, timeout_seconds=900, script_path='draft.py')
+                    self.assertEqual(started['state'], 'running')
+                    self.assertEqual(started['timeout_seconds'], 900)
+                    with self.assertRaisesRegex(ValueError, 'capacity'):
+                        submit_task_code(root, None, 'print(9)')
+                    for identity in (foreign, stale):
+                        with access_context(identity), self.assertRaisesRegex(ValueError, 'unavailable'):
+                            task_code_status(started['job_id'])
+                    draft.write_bytes(b'print(99)')
+                finally:
+                    proceed.set()
+                reply = self._finished(started['job_id'])
+            self.assertEqual(reply['state'], 'succeeded')
+            self.assertEqual(reply['result']['stdout'], '42\n')
+            self.assertEqual(reply['result']['workspace_id'], 'scene-preview')
+
+    @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
+    def test_background_timeout_is_terminal_and_keeps_output_receipt(self):
+        with TemporaryDirectory() as root:
+            access = TrustedAccess(AccessScope('host', 'background-timeout', 'workspace', 'owner', 1, 1), root)
+            process = Mock(returncode=-15)
+            process.wait.side_effect = [subprocess.TimeoutExpired('bwrap', 1), -15]
+            with (access_context(access), patch('shutil.which', return_value='/usr/bin/bwrap'),
+                  patch('server.task_workspace.subprocess.Popen', return_value=process),
+                  patch('server.task_workspace.terminate_process_tree') as terminate):
+                with self.assertRaisesRegex(ValueError, '1..3600'):
+                    submit_task_code(root, None, 'pass', timeout_seconds=3601)
+                started = submit_task_code(root, None, 'pass', timeout_seconds=1)
+                reply = self._finished(started['job_id'])
+            self.assertEqual(reply['state'], 'timed_out')
+            self.assertTrue(reply['result']['timed_out'])
+            result = reply['result']
+            self.assertTrue((Path(result['workspace_path']) / (result['call_id'] + '.receipt.json')).is_file())
+            terminate.assert_called_once_with(process)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
+    def test_real_background_job_returns_draft_and_stdout(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            access = TrustedAccess(AccessScope('host', 'background-real', 'workspace', 'owner', 1, 1),
+                                   str(workspace))
+            code = "from pathlib import Path\nPath('draft.txt').write_text('draft')\nprint(21 * 2)"
+            with access_context(access):
+                started = submit_task_code(root, 'model-output', code, timeout_seconds=301)
+                reply = self._finished(started['job_id'])
+            self.assertEqual(reply['state'], 'succeeded', reply.get('result', {}).get('stderr'))
+            self.assertEqual(reply['result']['stdout'].strip(), '42')
+            artifact, = reply['result']['artifacts']
+            self.assertEqual(Path(artifact['source_path']).read_text(), 'draft')

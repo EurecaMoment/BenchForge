@@ -17,7 +17,7 @@ def requirement_stages(design):
 # 提取分配给场景阶段的硬性要求及其原始索引。
 def scene_requirements(design):
     return [{'index': index, 'requirement': text}
-            for index, (text, stage) in enumerate(zip(design['hard_requirements'], requirement_stages(design)))
+            for index, (text, stage) in enumerate(zip(design.get('hard_requirements', []), requirement_stages(design)))
             if stage == 'S2']
 
 

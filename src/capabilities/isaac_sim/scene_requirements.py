@@ -11,15 +11,7 @@ UNSUPPORTED_MATERIAL_FIELDS = (
 )
 
 
-class UnsupportedScene(ValueError):
-    """An explicit requirement has no faithful SceneProgram adapter mapping."""
-    code = 'unsupported_scene'
-
-    # 保存结构化的不支持问题，并构建场景能力异常。
-    def __init__(self, message, *, issues=()):
-        self.issues = list(issues)
-        super().__init__(message)
-
+from capabilities.isaac_sim.scene_errors import UnsupportedScene
 
 # 检查场景对适配器的要求，遇到不支持项即阻止执行。
 def validate_scene_requirements(program, settings=None):
@@ -83,6 +75,32 @@ def scene_requirement_issues(program, *, settings=None):
             if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
 
 
+def registered_mesh_emissive_issues(assets_root, asset_id, *, mapped=False):
+    """Check the same material requirement using only registered GLB metadata."""
+    from capabilities.asset_generation.asset_access import registered_asset_path
+    from capabilities.isaac_sim.mesh_materials import check_emissive_factor
+    from service_access.access_scope import current_access
+    from storage.gltf import gltf_document
+
+    try:
+        asset = registered_asset_path(Path(assets_root).parent, asset_id, 'asset.glb', access=current_access())
+    except (ValueError, FileNotFoundError, PermissionError):
+        return []  # Legacy assets and registration errors have their own validation.
+    try:
+        materials = gltf_document(asset).get('materials', [])
+    except (ValueError, OSError):
+        return []  # Mesh integrity is reported by the asset validator.
+    problems = []
+    for index, row in enumerate(materials):
+        if not isinstance(row, dict):
+            continue
+        try:
+            check_emissive_factor(row.get('emissiveFactor', [0, 0, 0]), mapped=mapped)
+        except ValueError as error:
+            problems.append((index, str(error)))
+    return problems
+
+
 # 无需编译或连接GPU即可收集采集适配器的独立限制，契约格式错误另行处理。
 def capture_requirement_issues(program, assets_root=None, settings=None):
     """Collect independent adapter limitations without compiling or contacting a GPU.
@@ -97,6 +115,7 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
     named = {row['id']: (index, row) for index, row in enumerate(_records(program.get('materials')))
              if isinstance(row, dict) and isinstance(row.get('id'), str)}
     checked_materials = set()
+    checked_assets = {}
 
     # 检查对象或部件材质中的不支持字段，并避免重复报告同一路径。
     def material_fields(row, path, object_id):
@@ -146,27 +165,31 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 issues.append(_issue(path + '/kind', f'Native asset {kind} needs an explicit '
                     'providers.IsaacSim4A100.asset_sources binding; no proxy substitution', identity))
             continue
+        if assets_root is not None:
+            metadata = obj.get('metadata')
+            surface = metadata.get('procedural_surface_asset') if isinstance(metadata, dict) else None
+            registered = asset_id if kind == 'mesh' else surface
+            if isinstance(registered, str) and re.fullmatch(r'asset_[a-f0-9]{16}', registered):
+                if registered not in checked_assets:
+                    checked_assets[registered] = registered_mesh_emissive_issues(
+                        assets_root, registered, mapped=bool(settings and settings.get("mesh_pbr_channels")))
+                for material_index, reason in checked_assets[registered]:
+                    field = '/asset_id' if kind == 'mesh' else '/metadata/procedural_surface_asset'
+                    issues.append(_issue(path + field, f'{registered}, material {material_index}: {reason}', identity))
         used_material(obj, path, identity)
         if kind == 'composite':
             for part_index, part in enumerate(_records(obj.get('parts'))):
                 if isinstance(part, dict):
                     used_material(part, f'{path}/parts/{part_index}', identity)
-    environment = program.get('render_environment')
-    if isinstance(environment, dict):
-        if isinstance(environment.get('exposure'), (int, float)) and environment['exposure'] != 0:
-            issues.append(_issue('/render_environment/exposure',
-                'A100 scene.capture has no exposure control; do not silently discard exposure'))
     for index, light in enumerate(_records(program.get('lights'))):
         if not isinstance(light, dict) or light.get('enabled') is False:
             continue
-        path = f'/lights/{index}'
-        if light.get('kind') not in ('environment', 'area'):
-            issues.append(_issue(path + '/kind', 'A100 scene.capture supports constant environment and rectangular '
-                                 'area lights; inspect native catalog for other workflows'))
-        for key in ('environment_id', 'temperature', 'cast_shadows'):
-            if key in light:
-                issues.append(_issue(path + '/' + key,
-                                     f'A100 scene.capture has no light {key} mapping; inspect the live catalog'))
+        identity = light.get('environment_id')
+        if identity and settings is not None:
+            source = settings.get('environment_sources', {}).get(identity)
+            if not isinstance(source, str) or not Path(source).is_file():
+                issues.append(_issue(f'/lights/{index}/environment_id',
+                    'Registered environment needs a readable providers.IsaacSim4A100.environment_sources binding: ' + identity))
     return issues
 
 

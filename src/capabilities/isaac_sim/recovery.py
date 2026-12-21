@@ -2,6 +2,7 @@
 import json
 
 from storage.files import safe_path, write_json
+from capabilities.isaac_sim.grpc.receipts import retained_observation_timeout
 
 
 RECOVERED_EXPORT_KEY = 'export-recovery'
@@ -72,7 +73,8 @@ def prepare_retry(directory, unit, mode, *, retired_protocol=False, recover_expo
         require_recovered_export(directory, job_directory)
     failed = any(state in ('FAILED', 'INTERRUPTED', 'CANCELLED')
                  for receipt, (_, state) in zip(receipts, jobs)
-                 if not (reuse_export and receipt.parent.name == 'export'))
+                 if not (reuse_export and receipt.parent.name == 'export')
+                 and not retained_observation_timeout(json.loads(receipt.read_text())))
     chosen = ('restart' if failed else 'resume') if mode == 'auto' else mode
     if chosen == 'resume' and failed:
         raise ValueError('The native job is terminal; an explicit new attempt is required')

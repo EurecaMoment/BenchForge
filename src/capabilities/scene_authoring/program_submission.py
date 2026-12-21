@@ -93,9 +93,9 @@ def save_preflight_report(artifact_root, submission, report):
 
 
 # 读取场景提交并执行批量预检，将完整诊断保存为可审查产物。
-def inspect_program_submission(artifact_root, source_path, *, execution_mode=None, inspector=None):
+def inspect_program_submission(artifact_root, source_path, *, execution_mode=None, inspector=None, document_reader=read_program_document):
     from capabilities.scene_authoring.validation.preflight import inspect_program
-    submission = read_program_document(artifact_root, source_path)
+    submission = document_reader(artifact_root, source_path)
     report = (inspector or inspect_program)(
         artifact_root, submission['program'], execution_mode=execution_mode)
     return save_preflight_report(artifact_root, submission, report)
@@ -103,9 +103,9 @@ def inspect_program_submission(artifact_root, source_path, *, execution_mode=Non
 
 # 读取并预检场景提交，失败时保留报告并抛出准入异常。
 def read_program_submission(artifact_root, source_path, *, execution_mode=None, policy=None,
-                            inspector=None, include_preflight=False):
+                            inspector=None, include_preflight=False, document_reader=read_program_document):
     from capabilities.scene_authoring.validation.preflight import inspect_program, ScenePreflightError
-    submission = read_program_document(artifact_root, source_path)
+    submission = document_reader(artifact_root, source_path)
     report = (inspector or inspect_program)(
         artifact_root, submission['program'], execution_mode=execution_mode, policy=policy)
     if not report['passed']:

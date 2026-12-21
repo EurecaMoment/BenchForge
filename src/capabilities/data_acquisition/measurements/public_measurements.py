@@ -105,6 +105,30 @@ def triangulate_public_marker(frames, observations):
     return np.linalg.solve(matrix,sum(rhs))
 
 
+def backproject_rgbd(depth, valid, frame, *, depth_kind='axial_depth', reference=True):
+    """Return meter points and their row-major image indices from source calibration."""
+    depth, valid = np.asarray(depth), np.asarray(valid, dtype=bool)
+    if depth.ndim != 2 or valid.shape != depth.shape:
+        raise PublicMeasurementError("Public mask and depth dimensions differ")
+    valid = valid & np.isfinite(depth) & (depth > 0)
+    y, x = np.nonzero(valid)
+    offset = frame.get("pixel_center_offset_px")
+    if offset is None:
+        raise PublicMeasurementError("Pixel-center sampling is not declared")
+    uv = np.stack([x + float(offset[0]), y + float(offset[1]), np.ones(len(x))], axis=1)
+    k = np.asarray(frame["K"], dtype=np.float64)
+    rays = uv @ np.linalg.inv(k).T
+    if depth_kind == 'euclidean_range':
+        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    elif depth_kind != 'axial_depth':
+        raise PublicMeasurementError("Unsupported public depth convention")
+    points = rays * depth[valid][:, None]
+    if reference:
+        transform = np.asarray(frame["T_reference_camera_optical"], dtype=np.float64)
+        points = points @ transform[:3, :3].T + transform[:3, 3]
+    return points, (y, x)
+
+
 class PublicReconstruction:
     # 读取公开米制标定及局部轴，并建立本次重建的文件与几何缓存。
     def __init__(self, calibration_file):
@@ -148,16 +172,9 @@ class PublicReconstruction:
             valid = source_valid.copy()
             if mask.shape != depth.shape or valid.shape != depth.shape:
                 raise PublicMeasurementError("Public mask and depth dimensions differ")
-            valid &= mask & np.isfinite(depth) & (depth > 0)
-            y,x = np.nonzero(valid)
-            if len(x) == 0: continue
-            offset = frame.get("pixel_center_offset_px")
-            if offset is None: raise PublicMeasurementError("Pixel-center sampling is not declared")
-            uv = np.stack([x+float(offset[0]),y+float(offset[1]),np.ones(len(x))],axis=1)
-            k = np.asarray(frame["K"],dtype=np.float64)
-            transform = np.asarray(frame["T_reference_camera_optical"],dtype=np.float64)
-            camera_points = (uv@np.linalg.inv(k).T)*depth[valid][:,None]
-            arrays.append(camera_points@transform[:3,:3].T+transform[:3,3])
+            points, _ = backproject_rgbd(depth, valid & mask, frame)
+            if len(points):
+                arrays.append(points)
         if not arrays: raise PublicMeasurementError("No published metric pixels for object "+label)
         points = np.concatenate(arrays,axis=0)
         self.point_cache[label] = points

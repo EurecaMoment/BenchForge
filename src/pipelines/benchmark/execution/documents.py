@@ -3,7 +3,7 @@
 from pathlib import Path
 from database.engine import engine_for
 from service_access.access_scope import current_access
-from storage.access_documents import read_document, run_document_key, write_document
+from storage.access_documents import DOCUMENT_LIMIT, _serialize, read_document, run_document_key, write_document
 from storage.artifacts import read, write
 from storage.operation_outputs import logical_value, physical_value
 
@@ -31,7 +31,9 @@ class RunDocuments:
         if self.access is not None:
             if name not in self.revisions:
                 self.load(name)
-            row = write_document(self.engine, self.access.scope, self.key, name, logical_value(document),
-                                 expected_revision=self.revisions[name])
+            value = logical_value(document)
+            options = {'split_large': True} if len(_serialize(value).encode('utf-8')) > DOCUMENT_LIMIT else {}
+            row = write_document(self.engine, self.access.scope, self.key, name, value,
+                                 expected_revision=self.revisions[name], **options)
             self.revisions[name] = row['revision']
         write(self.root / name, document)

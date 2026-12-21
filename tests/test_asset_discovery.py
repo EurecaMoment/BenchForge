@@ -14,12 +14,16 @@ from pipelines.scene_production.planning import SCENE_ASSET_ROUTE_GUIDANCE
 
 class AssetDiscoveryTests(unittest.TestCase):
     # 确保场景规划把 TRELLIS 作为合适独立物件的软默认路线，并保留其他表示方式。
-    def test_scene_planner_prefers_trellis_without_forcing_every_object(self):
-        self.assertIn('existing registered asset when it semantically matches', SCENE_ASSET_ROUTE_GUIDANCE)
-        self.assertIn('suitable independent recognizable object', SCENE_ASSET_ROUTE_GUIDANCE)
-        self.assertIn('diffusion→SAM3→TRELLIS', SCENE_ASSET_ROUTE_GUIDANCE)
-        self.assertIn('without quotas', SCENE_ASSET_ROUTE_GUIDANCE)
-        self.assertIn('articulated or simulator-specific objects', SCENE_ASSET_ROUTE_GUIDANCE)
+    def test_scene_planner_describes_instances_before_asset_search(self):
+        describe = SCENE_ASSET_ROUTE_GUIDANCE.index('first describe')
+        search = SCENE_ASSET_ROUTE_GUIDANCE.index('Search the registered asset library')
+        self.assertLess(describe, search)
+        self.assertIn('component count and arrangement', SCENE_ASSET_ROUTE_GUIDANCE)
+        self.assertIn('native TRELLIS.2 before first build', SCENE_ASSET_ROUTE_GUIDANCE)
+        self.assertIn('native1024', SCENE_ASSET_ROUTE_GUIDANCE)
+        self.assertIn('dual 2K PBR maps', SCENE_ASSET_ROUTE_GUIDANCE)
+        self.assertIn('parametric geometry and PBR surfaces', SCENE_ASSET_ROUTE_GUIDANCE)
+        self.assertIn('articulated or simulator-specific assets', SCENE_ASSET_ROUTE_GUIDANCE)
 
     # 确认目录描述与实现一致，TRELLIS 资产会自动登记并直接返回 SceneProgram 可用身份。
     def test_trellis_catalog_reports_registered_mesh_output(self):

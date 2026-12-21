@@ -1,6 +1,9 @@
 """Asset representation guidance and deterministic scene-structure checks."""
 import json
+import math
 import re
+
+from capabilities.scene_authoring.geometry.parts import part_bounds
 
 
 PROXY_KINDS = {'box', 'sphere', 'cylinder', 'container', 'bin', 'composite'}
@@ -108,3 +111,141 @@ def registered_mesh_status(root, asset_id):
     if isinstance(asset, dict) and asset.get('asset_id') == asset_id:
         return asset.get('status')
     return None
+
+
+_VESSEL_LABEL = re.compile(r'\b(?:basin|bird bath|bowl|cup|trough)\b|盆|碗|水槽|杯', re.I)
+_VESSEL_FUNCTION = re.compile(
+    r'\b(?:hold|holds|holding|contain|contains|containing|retain|retains)\s+'
+    r'(?:shallow\s+)?(?:water|liquid)\b|'
+    r'\b(?:water|liquid)\s+(?:visible\s+)?(?:inside|within|in the basin)\b|'
+    r'(?:盆|碗|槽|盘)(?:里|中|内)(?:有|可见)?(?:浅)?水|(?:能|可)盛水', re.I)
+
+
+# 只有部件完整落在同一个水平实心盘面内时，才能证明该构造缺少凹盆开口。
+def _solid_basin_top(parts):
+    profiles = []
+    for part in parts:
+        lo, hi = part_bounds(part)
+        horizontal = not any(part.get('rotation_deg_xyz', [0, 0, 0])[:2])
+        if horizontal and part['shape'] in {'cylinder', 'sphere'}:
+            radius = max(part['size'][:2]) / 2
+        else:
+            radius = math.hypot((hi[0] - lo[0]) / 2, (hi[1] - lo[1]) / 2)
+        profiles.append((part['offset'][:2], hi[2], radius, horizontal))
+    tolerance = 1e-8
+    for index, (center, top, radius, horizontal) in enumerate(profiles):
+        part = parts[index]
+        if (horizontal and part['shape'] == 'cylinder'
+                and abs(part['size'][0] - part['size'][1]) <= tolerance
+                and all(other_top <= top + tolerance
+                        and math.dist(center, other_center) + other_radius <= radius + tolerance
+                        for other_center, other_top, other_radius, _ in profiles)):
+            return index, top, 2 * radius
+    return None
+
+
+# 从冻结设计、参考裁剪和上次实拍程序定位主体资产的几何替代。
+def check_reference_asset_substitutions(objects, indexes, brief, reference_estimate, diagnostics,
+                                        *, simplified=(), previous_program=None, accepted_source=None, enforce=False):
+    """Require a mesh or retained evidence for a documented prop reconstruction."""
+    if not brief:
+        return
+    roles = {row['object_id']: row for row in brief['object_roles']}
+    reference_estimate = reference_estimate or {}
+    reference_rows = {row['object_id']: row for row in reference_estimate.get('objects', [])
+                      if row.get('representation') == 'trellis' and row.get('object_id')}
+    rows_by_asset = {}
+    for row in reference_rows.values():
+        if asset_id := row.get('mesh_asset_id'):
+            rows_by_asset.setdefault(asset_id, []).append(row)
+    draft = (reference_estimate.get('scene_program_draft') or {}).get('objects', [])
+    draft_by_id = {obj['id']: obj for obj in draft if obj.get('kind') == 'mesh'}
+    previous_objects = {obj['id']: obj for obj in (previous_program or {}).get('objects', [])}
+    accepted_objects, accepted_brief = accepted_source or ({}, {})
+    same_requirements = all(brief.get(key) == accepted_brief.get(key) for key in
+                            ('hard_requirements', 'requirement_stages', 'relations', 'object_roles'))
+    simplified = set(simplified)
+    attachments = {obj.get('support') for obj in objects}
+    for obj in objects:
+        metadata = obj.get('metadata')
+        mount = metadata.get('spatial_attachment') if isinstance(metadata, dict) else None
+        if isinstance(mount, dict) and isinstance(mount.get('target'), str):
+            attachments.add(mount['target'])
+    vessel_relations = {}
+    for index, row in enumerate(brief.get('relations', [])):
+        if _VESSEL_FUNCTION.search(row.get('description') or ''):
+            vessel_relations.setdefault(row['source'], []).append(index)
+    if reference_rows:
+        diagnostics.checked.append({'check': 'trellis_reference_assets', 'path': '/objects'})
+    for obj in objects:
+        key = obj['id']
+        if (obj['kind'] not in PROXY_KINDS or key in simplified or is_structural_geometry(obj)
+                or native_asset_requirement(obj)):
+            continue
+        metadata = obj.get('metadata')
+        reference_id = metadata.get('reference_object_id', key) if isinstance(metadata, dict) else key
+        if not isinstance(reference_id, str):
+            continue
+        role = roles.get(key) or roles.get(reference_id)
+        if not role or role.get('representation') in {'native_asset', 'articulated_robot'}:
+            continue
+        row = reference_rows.get(reference_id)
+        basis = 'reference_layout'
+        previous = previous_objects.get(key, {})
+        prior_asset = previous.get('asset_id') if previous.get('kind') == 'mesh' else None
+        prior_rows = rows_by_asset.get(prior_asset, [])
+        if len(prior_rows) == 1 and (not row or not row.get('mesh_asset_id')):
+            row = prior_rows[0]
+            basis = 'previous_program_and_reference_layout'
+        vessel_label = obj.get('label') or key.replace('_', ' ')
+        function_declared = vessel_relations.get(key) or _VESSEL_FUNCTION.search(role.get('role') or '')
+        solid_top = None
+        if (obj['kind'] == 'composite' and function_declared and _VESSEL_LABEL.search(vessel_label)
+                and key not in attachments):
+            diagnostics.checked.append({'check': 'functional_basin_opening', 'path': f'/objects/{indexes[key]}/parts'})
+            solid_top = _solid_basin_top(obj['parts'])
+        if solid_top is not None:
+            part_index, top_z_m, diameter_m = solid_top
+            diagnostics.add('functional_basin_blocked_by_solid_geometry',
+                f'/objects/{indexes[key]}/parts/{part_index}',
+                'A solid disk forms the entire top of this prop. Its parts leave no basin opening '
+                'for the water required by the saved scene brief. Provide an open basin with a real rim '
+                'and interior, or a suitable registered mesh, before capture.',
+                basis='saved_scene_brief_and_authored_parts', object_ids=[key],
+                source_asset_id=(row or {}).get('mesh_asset_id'), relation_indices=vessel_relations.get(key, []),
+                top_z_local_m=top_z_m, solid_top_diameter_m=diameter_m)
+            continue
+        if (not row and not prior_asset) or (row and layout_native_reason(row.get('label'))):
+            continue
+        if same_requirements and accepted_objects.get(key) == obj:
+            diagnostics.checked.append({'check': 'accepted_geometry_replacement',
+                                        'path': f'/objects/{indexes[key]}/kind', 'object_ids': [key]})
+            continue
+        if not row:
+            row = {'object_id': reference_id}
+            basis = 'previous_program'
+        evidence = {'reference_object_id': row['object_id'], 'placed_kind': obj['kind']}
+        if asset_id := row.get('mesh_asset_id') or prior_asset:
+            evidence['registered_asset_id'] = asset_id
+            fit = row.get('trellis_fit') or {}
+            if size := fit.get('normalized_mesh_size_m'):
+                evidence['reference_mesh_size_m'] = size
+            draft_obj = draft_by_id.get(row['object_id'], {})
+            if draft_obj.get('asset_id') == asset_id and 'size' in draft_obj:
+                evidence['reference_draft_size_m'] = draft_obj['size']
+            code = 'trellis_proxy_substitution'
+            message = (f'This planned prop uses {obj["kind"]} instead of registered mesh {asset_id}. '
+                       'Keep the registered mesh if suitable. If it has a concrete defect, use a suitable '
+                       'replacement mesh or submit this prop as kind=generated for reconstruction. '
+                       'A geometry replacement needs previously accepted evidence for this object and the same requirements.')
+        else:
+            code = 'trellis_reconstruction_unresolved'
+            evidence['reconstruction_status'] = row.get('reconstruction_status') or 'unregistered'
+            if detail := row.get('reconstruction_error'):
+                evidence['reconstruction_error'] = detail
+            message = (f'This planned prop uses {obj["kind"]} and its reference crop has no registered '
+                       'TRELLIS mesh. Reuse a suitable registered mesh or submit this prop as kind=generated '
+                       'for reconstruction. A geometry replacement needs previously accepted evidence '
+                       'for this object and the same requirements.')
+        diagnostics.add(code, f'/objects/{indexes[key]}/kind', message, basis=basis,
+                        severity='error' if enforce else 'warning', object_ids=[key], **evidence)

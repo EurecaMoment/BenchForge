@@ -357,6 +357,22 @@ def snapshot_settings(program, settings, *, default_size=1024, default_spp=256):
 
 def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, preview=False):
     """Return a faithful snapshot plan or select the advertised persistent scene service."""
+    if scope.get('resolution_policy') == 'adaptive':
+        from capabilities.capture.capture_scope import ADAPTIVE_RENDER_SIZES, adaptive_view_samples
+
+        selected = scope['view_indices']
+        overrides = scope.get('view_resolutions', {})
+        possible_sizes = [max(overrides.get(str(index), ADAPTIVE_RENDER_SIZES[0]),
+                              ADAPTIVE_RENDER_SIZES[-1] if program['cameras'][index].get('required_object_ids')
+                              else ADAPTIVE_RENDER_SIZES[0]) for index in selected]
+        for field, limit, requested in (
+                ('image_size', health.max_image_size, max(possible_sizes, default=0)),
+                ('samples_per_pixel', health.max_samples_per_pixel, max(adaptive_view_samples(scope).values(), default=0))):
+            if limit and requested > limit:
+                raise unified_service_error(
+                    f'{health.engine} {field} limit is {limit}, adaptive capture requires up to {requested}',
+                    path='/capture_options/resolution_policy')
+        return None
     if health.render_backend == 'tianshu' and not preview:
         config = snapshot_settings(program, settings, default_size=health.max_image_size,
                                    default_spp=health.max_samples_per_pixel)
@@ -378,6 +394,12 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
         if actual != renderer:
             raise unified_service_error(f'{health.engine} provides {actual}; scene requires {renderer}',
                                         path='/render_environment/renderer')
+    if (scope.get('view_render_modes') or health.render_backend == 'tianshu'
+            and 'hybrid_render_ready' in capabilities and views and not scope.get('capture_frames') and not renderer):
+        return None
+    if ('frozen_authored_views' in capabilities and 'native_operations' in capabilities
+            and len(views) > 1 and not scope.get('capture_frames')):
+        return None
     issues = capture_requirement_issues(program, settings=config)
     source_materials = {}
     for index, obj in enumerate(program['objects']):
@@ -386,6 +408,9 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
             directory = assets_root / asset
             # Registered NPZ can carry vertex channels, but cannot transport GLB/UV materials.
             rich = (directory / 'asset.glb').is_file()
+            if not rich and (directory / 'asset.json').is_file():
+                record = json.loads((directory / 'asset.json').read_text(encoding='utf-8'))
+                rich = bool(record.get('appearance', {}).get('transport', {}).get('texture_slots'))
             if not rich and asset in config.get('mesh_assets', {}) and (directory / 'mesh.json').is_file():
                 source = json.loads((directory / 'mesh.json').read_text(encoding='utf-8'))
                 rich = any(source.get(key) for key in ('materials', 'material_textures', 'texcoords',

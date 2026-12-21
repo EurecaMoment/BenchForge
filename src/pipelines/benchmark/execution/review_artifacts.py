@@ -31,8 +31,13 @@ def require_stage_artifact(workspace, session, stage, artifact):
             or not (run_root / 'plan.json').is_file()):
         raise ValueError('Use the pipeline runner to establish an actual ' + stage + ' receipt; a handwritten summary cannot complete a stage')
     plan = read(plan_path)
-    if read(run_root / 'plan.json') != plan:
-        raise ValueError('Stage receipt belongs to a superseded plan')
+    from pipelines.benchmark.execution.documents import RunDocuments
+    frozen = RunDocuments(run_root).load('plan.json')
+    if frozen != plan:
+        from pipelines.benchmark.execution.run_identity import validate_rebinding
+        if frozen is None:
+            raise ValueError('Stage receipt lacks a saved run plan')
+        validate_rebinding(frozen, plan, {})
     outputs = completed_stage(review_scope(plan, run_root, str(plan_path)), stage)
     if not outputs or outputs != value.get('outputs'):
         raise ValueError('Stage review does not match the completed pipeline outputs')

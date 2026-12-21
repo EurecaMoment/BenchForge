@@ -20,7 +20,7 @@ def run_root(args, directory):
             if not root.is_relative_to(Path(args['_workspace']).resolve()):
                 raise ValueError('The reviewed plan must belong to this conversation workspace')
             if current_access() is not None:
-                existing = latest_production_execution(args['_workspace'], args['_dsh_context']['session_id'])
+                existing = latest_production_execution(args['_workspace'], args['_dsh_context']['session_id'], plan_key=key)
                 if existing and existing.get('plan_key') == key and existing.get('run'):
                     return Path(existing['run'])
             return root / 'pipeline_run'
@@ -37,10 +37,7 @@ def validate_rebinding(previous, plan, state):
     _, change = revision_review(after, key or 'plan.json', before, key or 'plan.json')
     if not same_review or not change['review_reused']:
         raise ValueError('Plan requirements changed; create a new pipeline run to retain prior evidence')
-    fields = ('pipeline_id', 'objective', 'inputs', 'steps', 'selections', 'template_contracts',
-              'assessment', 'production_contract')
-    execution_changed = any(before.get(field) != after.get(field) for field in fields)
-    completed = any(row.get('state') == 'completed' for row in state.get('steps', {}).values())
-    if execution_changed and completed:
-        raise ValueError('The repair changes inputs used by completed steps; use an explicit new run '
-                         'to retain prior evidence and revalidate the revised scene')
+    # The runner validates each completed node against its resolved request.
+    # Equivalent planning metadata may change while those exact inputs remain valid.
+    if state.get('state') == 'completed' and before.get('steps') != after.get('steps'):
+        raise ValueError('Completed run execution steps are immutable')

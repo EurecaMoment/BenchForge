@@ -1,5 +1,6 @@
 """Submit the same completed jobs through the DSH tool and the scoped production service."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -50,6 +51,272 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, 'original conversation scope'):
                 isaac_sim({'action': 'register_trajectory', 'request': self.body}, self.root, self.config)
             register.assert_not_called()
+
+    def test_completed_checkpoint_returns_certified_frames_without_reopening_world(self):
+        from capabilities.scene_library import trajectory_collection as collection
+
+        episode_id = 'trajectory-' + '1' * 32
+        track = {'camera_path': '/World/Scene/Cameras/View4'}
+        plan = {'task_id': self.body['task_id'], 'revision': 0, 'tracks': [track], 'samples': [[], [], []]}
+        checkpoint = self.root / 'checkpoint.json'
+        checkpoint.write_text(json.dumps({'plan': {'plan': plan, 'endpoint': 'isaac'},
+                                          'episodes': [{**track, 'id': episode_id, 'samples': 3}],
+                                          'samples': [{}, {}, {}]}))
+        frame = {'batch_id': episode_id, 'job_id': 'job', 'view_id': 'view_0',
+                 'physics_tick': 8, 'rgb_path': '/service/rgb.png'}
+        episode = {'id': episode_id, 'samples': 3, 'path': '/service/episode.json', 'frames': [{**frame, 'frame': {'native_camera': track['camera_path']}}]}
+        with (
+            access_context(self.owner),
+            patch.object(collection, 'persistent_outputs', return_value=nullcontext(self.root)),
+            patch.object(collection, 'A100Client') as client,
+            patch.object(collection, 'NativeResources', side_effect=AssertionError('opened native world')),
+            patch.object(collection, 'accepted_scenes', return_value={'scenes': [{'capture_token': 'accepted'}]}),
+            patch.object(collection, 'registered_native_episodes', return_value=[episode]) as resolve,
+        ):
+            client.return_value.endpoint = 'isaac'
+            for request in ({}, None):
+                result = collection.collect_trajectories(self.store, self.config, request, 'same-batch')
+                self.assertEqual(result['state'], 'SUCCEEDED')
+                self.assertEqual(result['episodes'], [{**track, 'id': episode_id, 'samples': 3,
+                                                      'receipt_path': episode['path'], 'frames': [{**frame,
+                                                          'native_camera': track['camera_path'],
+                                                          'scene_view_id': 'view_4'}]}])
+            resolve.assert_called_once()
+            client.return_value.submit.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'plan or endpoint changed'):
+                collection.collect_trajectories(self.store, self.config, {'tracks': []}, 'same-batch')
+
+    def test_concurrent_collection_reads_owned_checkpoint_without_advancing_it(self):
+        from capabilities.scene_library import trajectory_collection as collection
+        from storage.execution_lock import RunBusyError
+
+        plan = {'tracks': [{}], 'samples': [[], [], []]}
+        checkpoint = self.root / 'checkpoint.json'
+        with (
+            access_context(self.owner),
+            patch.object(collection, 'persistent_outputs', side_effect=RunBusyError(self.root)),
+            patch.object(collection, 'A100Client') as client,
+        ):
+            client.return_value.endpoint = 'isaac'
+            accepted = collection.collect_trajectories(self.store, self.config, {}, 'same-batch')
+            self.assertTrue(accepted['checkpoint_busy'])
+            self.assertEqual(accepted['samples_completed'], 0)
+            checkpoint.write_text(json.dumps({'plan': {'plan': plan, 'endpoint': 'isaac'},
+                                              'episodes': [], 'samples': [{}]}))
+            progress = collection.collect_trajectories(self.store, self.config, {}, 'same-batch')
+            self.assertEqual((progress['state'], progress['samples_completed']), ('RUNNING', 1))
+            self.assertEqual(progress['resume']['request_id'], 'same-batch')
+            with self.assertRaisesRegex(ValueError, 'plan or endpoint changed'):
+                collection.collect_trajectories(self.store, self.config, {'tracks': []}, 'same-batch')
+            client.return_value.submit.assert_not_called()
+
+    def test_compatible_trajectory_reuses_the_same_owned_checkpoint(self):
+        from capabilities.scene_library.trajectory_collection import _checkpoint_directory, _compatible_request
+
+        root = self.root / 'retained'
+        imported = '8' * 32
+        endpoint = 'daemon'
+        plan = {'import_job_id': imported, 'tracks': [{'camera_path': '/World/Cam'}],
+                'physics': {'steps': 5, 'dt': 0.01}, 'capture': {'size': 640}}
+        checkpoint = _checkpoint_directory(root, 'workspace-owner', 'original') / 'checkpoint.json'
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_text(json.dumps({'plan': {'endpoint': endpoint, 'plan': plan}}))
+        (root / 'worlds').mkdir()
+        (root / 'worlds' / (imported + '.json')).write_text(json.dumps({'key': 'original'}))
+        args = (root, self.root, plan, 'another-group', 'workspace-owner', endpoint)
+        self.assertEqual(_compatible_request(*args), ('original', plan))
+        changed = {**plan, 'physics': {'steps': 6, 'dt': 0.01}}
+        self.assertEqual(_compatible_request(*args[:2], changed, *args[3:]), ('another-group', changed))
+        self.assertEqual(_compatible_request(*args[:4], 'another-owner', endpoint), ('another-group', plan))
+
+    def test_trajectory_preflight_requires_no_native_import_and_reports_all_nearby_conflicts(self):
+        from capabilities.scene_library import trajectory_collection as collection
+
+        camera = '/World/Scene/Camera'
+        plan = {'task_id': 'sf_source.scene0', 'revision': 0,
+                'tracks': [{'camera_path': camera}], 'physics': {'steps': 8, 'dt': .02},
+                'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 0., 1.)],
+                'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                              'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
+                              'static_obstacles': []}}
+        file = self.root / 'route.json'
+        file.write_text(json.dumps(plan))
+        request = {'plan_path': file.name, 'validate_only': True}
+        with access_context(self.owner), patch.object(collection, 'A100Client') as client:
+            result = collection.collect_trajectories(self.store, self.config, request, None)
+            self.assertTrue(result['preflight_only'])
+            self.assertEqual((result['state'], result['samples_total']), ('NATIVE_CLEARANCE_PENDING', 3))
+            plan['clearance']['static_obstacles'] = [
+                {'id': 'start', 'center': [-1., 0.], 'half_extents': [.1, .1]},
+                {'id': 'finish', 'center': [1., 0.], 'half_extents': [.1, .1]},
+            ]
+            file.write_text(json.dumps(plan))
+            with self.assertRaisesRegex(ValueError, 'finish.*start'):
+                collection.collect_trajectories(self.store, self.config, request, None)
+            client.assert_not_called()
+
+    def test_body_only_collection_runs_formal_world_clearance_before_native_steps(self):
+        from capabilities.scene_library import trajectory_collection as collection
+        from storage.files import write_json
+
+        body = '/World/Scene/Objects/cup'
+        identity = {'task_id': self.body['task_id'], 'revision': 0, 'capture_token': 'accepted'}
+        plan = {'task_id': identity['task_id'], 'revision': 0, 'import_job_id': '1' * 32,
+                'tracks': [{'body_path': body}], 'samples': [[], []], 'physics': {'steps': 1, 'dt': .01},
+                'capture': {'size': 64, 'spp': 1, 'render_mode': 'hybrid', 'indices': []},
+                'clearance': {'bounds': {'x': [-4., 4.], 'y': [-3., 3.]}, 'margin_m': .01,
+                              'camera_radius_m': 0., 'body_radius_m': .3, 'parked_paths': [],
+                              'static_obstacles': []}}
+        source = self.root / 'scene'
+        write_json(source / 'program.json', {'objects': [{'id': 'cup', 'dynamic': True}, {'id': 'wall'}]})
+        write_json(source / 'capture/evidence.json', {'entities': {
+            'cup': {'world_aabb': {'min': [-.1, -.1, .9], 'max': [.1, .1, 1.1]},
+                    'world_transform': [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 1], [0, 0, 0, 1]]},
+            'wall': {'world_aabb': {'min': [1.8, -.1, 0], 'max': [2., .1, 3.]}}}})
+        save = self.root / 'checkpoint' / 'checkpoint.json'
+        scene = {**identity, 'source_directory': str(source)}
+        with (
+            access_context(self.owner),
+            patch.object(collection, 'A100Client') as client,
+            patch.object(collection, 'persistent_outputs', return_value=nullcontext(save.parent)),
+            patch.object(collection, 'NativeJobs'),
+            patch.object(collection, 'NativeResources'),
+            patch.object(collection, '_source', return_value=(None, None, identity)),
+            patch.object(collection, '_requests'),
+            patch.object(collection, '_owned_job', return_value=(Mock(), {})),
+            patch.object(collection, 'document', return_value={'result': {'session_id': 'native', 'path': '/World/Scene'}}),
+            patch.object(collection, 'verify_import'),
+            patch.object(collection, 'accepted_scenes', return_value={'scenes': [scene]}),
+            patch.object(collection, '_advance', return_value={'state': 'RUNNING'}) as advance,
+        ):
+            client.return_value.endpoint = 'fixture'
+            self.assertEqual(collection.collect_trajectories(self.store, self.config, plan, 'body-only')['state'], 'RUNNING')
+            ledger = json.loads(save.read_bytes())
+            self.assertEqual(ledger['validated_tracks'], {'cameras': [], 'bodies': [body]})
+            self.assertEqual(ledger['native_clearance']['authority'], 'accepted-native-world-bounds')
+            advance.assert_called_once()
+            save.unlink()
+            plan['samples'][1].append({'path': body, 'translation': [3., 0., 1.]})
+            with self.assertRaisesRegex(ValueError, 'body swept corridor hits static obstacle wall'):
+                collection.collect_trajectories(self.store, self.config, plan, 'unsafe-body')
+            advance.assert_called_once()
+
+    def test_continuous_native_clearance_uses_oriented_wall(self):
+        from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
+
+        camera = '/World/Scene/Cameras/view_0'
+        plan = {'tracks': [{'camera_path': camera}],
+                'samples': [[{'path': camera, 'translation': [-.9, .4, 1.]}],
+                            [{'path': camera, 'translation': [-.4, .9, 1.]}]],
+                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                              'body_radius_m': 0., 'camera_radius_m': .05,
+                              'parked_paths': [], 'static_obstacles': []}}
+        axis = 2 ** -.5
+        wall = {'id': 'wall', 'center': [0., 0., 1.], 'half_extents': [2., .1, 1.],
+                'axes': [[axis, axis, 0.], [-axis, axis, 0.], [0., 0., 1.]]}
+        axis_aligned = {'id': 'wall', 'center': wall['center'], 'half_extents': [2.1 * axis, 2.1 * axis, 1.]}
+        with self.assertRaisesRegex(ValueError, 'hits static obstacle wall'):
+            audit_trajectory_clearance(plan, native_obstacles=[axis_aligned])
+        report = audit_trajectory_clearance(plan, native_obstacles=[wall])
+        self.assertGreater(report['minimum_static_clearance_m'], .7)
+
+        plan['samples'][1][0]['translation'] = [.9, -.4, 1.]
+        with self.assertRaisesRegex(ValueError, 'between samples'):
+            audit_trajectory_clearance(plan, native_obstacles=[wall])
+
+    def test_continuous_native_clearance_uses_height_and_inherits_fixed_poses(self):
+        from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
+
+        camera = '/World/Scene/Camera'
+        plan = {'tracks': [{'camera_path': camera}],
+                'samples': [[], [{'path': camera, 'translation': [2., 0., 5.]}]],
+                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                              'camera_radius_m': .05, 'body_radius_m': 0.,
+                              'parked_paths': [], 'static_obstacles': []}}
+        car = {'id': 'parked_car', 'center': [0., 0., .6], 'half_extents': [.1, .4, .6]}
+        safe = audit_trajectory_clearance(plan, native_obstacles=[car],
+                                          initial_poses={camera: [-2., 0., 5.]})
+        self.assertGreater(safe['minimum_static_clearance_m'], 3.)
+        plan['samples'][1][0]['translation'][2] = .5
+        with self.assertRaisesRegex(ValueError, 'swept corridor.*parked_car'):
+            audit_trajectory_clearance(plan, native_obstacles=[car], initial_poses={camera: [-2., 0., .5]})
+
+    def test_event_collection_stream_orders_capture_before_next_native_tick(self):
+        from capabilities.scene_library import trajectory_collection as collection
+        from google.protobuf.json_format import ParseDict
+        from capabilities.isaac_sim.grpc.native_pb2 import Job
+
+        subject = '/World/Scene/Objects/cup'
+        camera = '/World/Scene/Cameras/View1'
+        observations = [{'role': role, 'channels': ['rgb']} for role in ('before', 'event', 'after')]
+        event = {'kind': 'body_displacement', 'subject_path': subject, 'threshold_m': .1,
+                 'minimum_duration_ticks': 1, 'window': {'before_ticks': 1, 'after_ticks': 2},
+                 'observations': observations}
+        plan = {'import_job_id': '1' * 32, 'task_id': self.body['task_id'], 'revision': 0,
+                'tracks': [{'body_path': subject, 'camera_path': camera}], 'samples': [[], [], [], [], []],
+                'event': event, 'physics': {'steps': 1, 'dt': .01},
+                'capture': {'size': 64, 'spp': 1, 'render_mode': 'hybrid'}}
+        world = 'native-session'
+        tick, calls, jobs = 0, [], {}
+        positions = [0., .01, .21, .22, .23]
+
+        def submit(identity, payload):
+            nonlocal tick
+            operation = payload['extension']['operation']
+            if operation == 'physics.step':
+                tick += 1
+            calls.append((operation, tick))
+            job_id = f'{len(calls):032x}'
+            result = {'session_id': world, 'physics_tick': tick, 'dt': .01, 'steps': 1,
+                      'bodies': [{'prim_path': subject, 'position_world_m': [positions[tick - 1], 0, 0]}]}
+            jobs[job_id] = ParseDict({'job_id': job_id, 'request_id': identity,
+                                     'operation': 'extension.' + operation, 'state': 'SUCCEEDED',
+                                     'result': result}, Job())
+            return jobs[job_id]
+
+        destination = self.root / 'batch'
+        client = SimpleNamespace(endpoint='fixture', get=jobs.__getitem__)
+        episode = {'id': 'fixture', 'path': '/private/episode.json', 'samples': 5, 'frames': []}
+        ledger = {'samples': [], 'episodes': []}
+        with (
+            access_context(self.owner),
+            patch.object(collection, 'persistent_outputs', return_value=nullcontext(destination)),
+            patch.object(collection, 'DurableTasks', return_value=SimpleNamespace(submit=submit)),
+            patch.object(collection, '_registration', return_value=nullcontext(())),
+            patch.object(collection, '_register_episode', return_value=episode) as register,
+        ):
+            result = collection._advance(self.store, self.config, plan, 'event', self.root, Mock(),
+                                         Mock(), client, world, [camera], [subject],
+                                         destination / 'checkpoint.json', ledger)
+        self.assertEqual(result['state'], 'SUCCEEDED')
+        self.assertEqual([number for operation, number in calls if operation == 'scene.capture'], [1, 2, 3, 5])
+        for index, (operation, number) in enumerate(calls):
+            if operation == 'scene.capture':
+                self.assertEqual(calls[index - 1], ('physics.step', number))
+        self.assertEqual(register.call_args.args[-1]['event'], event)
+        self.assertEqual([row['tick'] for row in ledger['event_timeline']], [1, 2, 3, 4, 5])
+
+    def test_background_acceptance_binds_import_before_returning(self):
+        from capabilities.scene_library import trajectory_collection as collection
+
+        plan = {'import_job_id': '1' * 32, 'task_id': self.body['task_id'], 'revision': 0,
+                'tracks': [{}], 'samples': [[], [], []]}
+        checkpoint = self.root / 'batch' / 'checkpoint.json'
+        ledger = {'samples': [], 'episodes': []}
+
+        def submit(key):
+            return collection._advance(self.store, self.config, plan, key, self.root,
+                                       None, None, None, 'world', [], [], checkpoint, ledger,
+                                       submit_only=True)
+
+        with access_context(self.owner):
+            result = submit('initial')
+            self.assertEqual((result['state'], result['samples_completed']), ('RUNNING', 0))
+            self.assertEqual(result['resume']['request_id'], 'initial')
+            self.assertEqual(submit('initial'), result)
+            with self.assertRaisesRegex(ValueError, "belongs to request_id='initial'"):
+                submit('other')
 
     def test_historical_asset_roots_are_operator_configured_absolute_locations(self):
         def validate(roots):
@@ -100,3 +367,28 @@ class RegistrationEntryTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 future.result(timeout=5)
+
+
+class TrajectoryRenderBoundaryTests(unittest.TestCase):
+    def test_render_values_match_the_uint32_native_wire_fields(self):
+        from capabilities.scene_library.trajectory_collection import _plan
+
+        camera = '/World/Scene/Cameras/Main'
+        plan = {
+            'task_id': 'sf_fixture.scene0', 'revision': 0,
+            'tracks': [{'camera_path': camera}],
+            'samples': [[{'path': camera, 'translation': [0., 0., 2.]}] for _ in range(2)],
+            'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+            'physics': {'steps': 8, 'dt': .02},
+            'clearance': {'bounds': {'x': [-4., 4.], 'y': [-4., 4.]}, 'margin_m': .05,
+                          'camera_radius_m': .05, 'body_radius_m': 0.,
+                          'parked_paths': [], 'static_obstacles': []}}
+        for field in ('size', 'spp'):
+            for value in (1, 2**32 - 1):
+                with self.subTest(field=field, value=value):
+                    _plan({**plan, 'capture': {**plan['capture'], field: value}},
+                          validate_only=True)
+            for value in (0, -1, 2**32, True, 1.0):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'uint32'):
+                    _plan({**plan, 'capture': {**plan['capture'], field: value}},
+                          validate_only=True)

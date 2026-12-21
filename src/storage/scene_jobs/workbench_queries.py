@@ -4,10 +4,13 @@ from contextlib import contextmanager
 import json
 import re
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 
-SESSION_ID = re.compile(r'session-[A-Za-z0-9-]+')
+# DSH may register delegated sessions under their bare UUID.
+SESSION_ID = re.compile(
+    r'session-[A-Za-z0-9-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}'
+)
 SCENE_PAGE_SIZE = 200
 
 
@@ -20,25 +23,26 @@ def read_connection(engine):
         yield connection
 
 
-# 校验主会话及至多八个关联会话后，读取最近的运行摘要。
+# Validate the host-verified conversation cohort and return every matching run identity.
 def recent_session_runs(connection, request):
     """Find recent runs for the supplied DSH session IDs."""
     if not isinstance(request, dict) or set(request) - {'session_id', 'related_session_ids'}:
         raise ValueError('Expected session_id and optional related_session_ids')
     related = request.get('related_session_ids', [])
-    if not isinstance(related, list) or len(related) > 8:
-        raise ValueError('Expected at most eight related session IDs')
+    if not isinstance(related, list) or len(related) > 200:
+        raise ValueError('Expected a batch of up to 200 related session IDs')
     ids = [request.get('session_id'), *related]
     if any(not isinstance(value, str) or not SESSION_ID.fullmatch(value) for value in ids):
         raise ValueError('Invalid DSH session ID')
-    prefixes = {f'prefix{i}': f'dsh:{value}:' for i, value in enumerate(dict.fromkeys(ids))}
-    conditions = ' OR '.join(f'substr(k.id,1,length(:{key}))=:{key}' for key in prefixes)
     rows = connection.execute(text(
-        "SELECT DISTINCT r.id,r.created_at,r.plan->>'workflow' AS workflow,"
+        "SELECT r.id,r.created_at,r.plan->>'workflow' AS workflow,"
         "CASE WHEN r.state IN ('SUCCEEDED','FAILED_FINAL','CANCELED') THEN 1 ELSE 0 END AS priority "
-        'FROM benchforge_request_keys k JOIN runs r ON r.id=k.run_id '
-        f'WHERE ({conditions}) ORDER BY priority,r.created_at DESC,r.id LIMIT 12'),
-        prefixes).mappings()
+        'FROM runs r '
+        "WHERE r.session_id IN :ids OR (r.session_id IS NULL AND EXISTS ("
+        "SELECT 1 FROM benchforge_request_keys k WHERE k.run_id=r.id AND "
+        "split_part(k.id, ':', 1)='dsh' AND split_part(k.id, ':', 2) IN :ids)) "
+        'ORDER BY priority,r.created_at DESC,r.id').bindparams(bindparam('ids', expanding=True)),
+        {'ids': list(dict.fromkeys(ids))}).mappings()
     return {'runs': [dict(row) for row in rows]}
 
 

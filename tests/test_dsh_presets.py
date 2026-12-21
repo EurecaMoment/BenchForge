@@ -89,6 +89,18 @@ class DshPresetTests(unittest.TestCase):
             self.assertEqual(entries[base.SESSION_OPERATIONS_PLUGIN_ID]['config']['productionConfig'],
                              entries[base.WORKBENCH_PLUGIN_ID]['config']['productionConfig'])
 
+    def test_checkout_scene_tool_hot_reload_preserves_existing_watch_roots(self):
+        bundles = [str(base.DSH_ROOT / 'dist' / name) for name in ('scene-tools.mjs', 'workbench.mjs')]
+        generated = self.generated()
+        self.assertEqual(next(row for row in generated if row.get('id') == 'hmr')['config'],
+                         {'root': bundles})
+        self.assertFalse(any(row.get('id') == 'hmr' for row in self.generated(portable=True)))
+        prior = [{'id': 'hmr', 'config': {'root': ['/custom/file.mjs'], 'debounce': 500}}]
+        for _ in range(2):
+            prior = migrate_profile(prior, generated)
+        rows = [row for row in prior if row.get('id') == 'hmr']
+        self.assertEqual(rows, [{'id': 'hmr', 'config': {'root': ['/custom/file.mjs', *bundles], 'debounce': 500}}])
+
     # 以临时且无模型凭据的配置构建本机或便携预设夹具。
     def generated(self, portable=False):
         with tempfile.TemporaryDirectory() as directory:
@@ -199,10 +211,11 @@ class DshPresetTests(unittest.TestCase):
     def test_trellis_guidance_prefers_suitable_objects_and_uses_registered_asset_id(self):
         profile = self.generated(True)
         prefix = persona(profile)['prefix']
-        self.assertIn('优先使用 TRELLIS', prefix)
+        self.assertIn('标准模式的 Three.js 创作方式', prefix)
         self.assertIn('直接使用其已登记 asset_id', prefix)
-        self.assertIn('不合适的对象硬塞进 TRELLIS', prefix)
-        self.assertIn('do not send that same output through benchforge_mesh_import again', prefix)
+        self.assertIn('按设计需要才查询 SAM3、DA3、登记资产或调用 TRELLIS', prefix)
+        self.assertNotIn('SceneProgramBuilder', prefix)
+        self.assertIn('避免重复导入', prefix)
 
         skill = Path(__file__).parents[1] / 'src/dsh/skills/fast-trellis/SKILL.md'
         text = skill.read_text(encoding='utf-8')

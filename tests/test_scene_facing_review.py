@@ -33,7 +33,8 @@ class FacingReviewTests(unittest.TestCase):
              patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=admission):
             capture = Path(temporary) / 'capture'
             capture.mkdir()
-            (capture / 'view_0.png').write_bytes(b'fixture')
+            from PIL import Image
+            Image.linear_gradient('L').convert('RGB').save(capture / 'view_0.png')
             for kind, fields, visible, passes in [
                     ('facing', {}, True, False),
                     ('facing', {**cue, 'front_to_target': 'away'}, True, False),

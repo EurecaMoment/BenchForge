@@ -6,6 +6,7 @@ import re
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
+from capabilities.isaac_sim.grpc.receipts import job_summary
 from capabilities.isaac_sim.grpc.transport import A100Client, RemoteJobFailed, document
 from capabilities.isaac_sim.guide import usage
 from storage.files import safe_path, write_json
@@ -44,6 +45,7 @@ def execute(args, directory, config, *, capture_store=None):
     directory = Path(directory)
     workspace = operation_workspace(directory)
     action = args.get('action', 'capabilities')
+    compact = args.get('compact') is True
     client = A100Client(config)
     resources = NativeResources(client.endpoint)
     session = (args.get('_dsh_context') or {}).get('session_id') or 'local-cli'
@@ -60,6 +62,11 @@ def execute(args, directory, config, *, capture_store=None):
                 result['assets'] = [asset for asset in result.get('assets', []) if resources.owns('asset', asset['asset_id'])]
             write_json(directory / f'{action}.json', result)
             if action == 'catalog' and args.get('feature_id'):
+                workspace_feature = usage({}, {})['workspace_operations'].get(args['feature_id'])
+                if workspace_feature:
+                    return {'action': action, 'result': {'api_version': result['api_version'],
+                            'features': [{'id': args['feature_id'], **workspace_feature}]},
+                            'receipt_path': str(directory / 'catalog.json')}
                 rows = [feature for domain in result['domains'] for feature in domain['features']
                         if feature['id'] == args['feature_id']]
                 if not rows:
@@ -100,7 +107,14 @@ def execute(args, directory, config, *, capture_store=None):
                 remember_upload(resources, asset)
             return {'action': action, 'asset': asset,
                     **({'warnings': warnings} if warnings else {})}
-        if action in ('submit', 'invoke'):
+        opens_scene = action == 'open_scene' or (
+            action == 'invoke' and args.get('feature_id') == 'benchforge.open_scene'
+        )
+        if opens_scene or action in ('submit', 'invoke'):
+            if opens_scene:
+                if resources.access is None:
+                    raise PermissionError('Opening an accepted scene requires the original conversation scope')
+                action = 'open_scene'
             owners = NativeJobs(workspace)
             key = args.get('request_id')
             context = args.get('_dsh_context') or {}
@@ -109,12 +123,20 @@ def execute(args, directory, config, *, capture_store=None):
                     raise ValueError('Supply a stable request_id for calls outside DSH')
                 key = context['session_id'] + ':' + context['call_id']
             payload = args.get('request', {})
+            placement = None
+            if opens_scene and 'placement' in payload:
+                placement = payload['placement']
+                if placement not in ('sensor_history', 'retained_interaction', 'retained_control'):
+                    raise ValueError('Unsupported open-scene capability placement')
+                payload = {key: value for key, value in payload.items() if key != 'placement'}
             if action == 'invoke':
                 payload = {'feature_id': args['feature_id'], 'arguments': payload}
             if 'request_id' in payload:
                 raise ValueError('request_id belongs at the tool request root')
-            resources.check(payload, feature=action == 'invoke')
-            previous = _legacy_submission(workspace, key, payload, action == 'invoke', client, owners, session)
+            if not opens_scene:
+                resources.check(payload, feature=action == 'invoke')
+            previous = (None if opens_scene else
+                        _legacy_submission(workspace, key, payload, action == 'invoke', client, owners, session))
             if previous:
                 job, receipt = previous
                 return {'action': action, 'job': document(job), 'receipt_path': str(receipt),
@@ -122,14 +144,39 @@ def execute(args, directory, config, *, capture_store=None):
             identity = hashlib.sha256((session + '\0' + key).encode()).hexdigest()
             receipt_root = workspace / '.benchforge' / 'isaac_sim' / identity
             with persistent_outputs(receipt_root, config, kind='native-requests') as private:
+                if opens_scene:
+                    from capabilities.isaac_sim.capture_receipts import accepted_package
+                    from capabilities.scene_library.trajectory_lineage import remember_upload
+
+                    package, digest = accepted_package(payload, capture_store, client.endpoint)
+                    upload_receipt = private / 'accepted_scene_upload.json'
+                    source = {**payload, 'sha256': digest,
+                              **({'placement': placement} if placement is not None else {})}
+                    if upload_receipt.is_file():
+                        saved = json.loads(upload_receipt.read_bytes())
+                        if saved['source'] != source:
+                            raise ValueError('Accepted scene changed; use a new request_id')
+                        asset = saved['asset']
+                    else:
+                        from capabilities.isaac_sim.accepted_scene_upload import upload_scene_package
+                        asset = upload_scene_package(client, resources, package, digest)
+                        write_json(upload_receipt, {'source': source, 'asset': asset})
+                    resources.remember('asset', asset['asset_id'], origin='accepted_scene')
+                    remember_upload(resources, asset)
+                    payload = {'extension': {'operation': 'asset.import', 'arguments': {
+                        'source': {key: asset[key] for key in ('asset_id', 'relative_path')},
+                        'path': '/World/Scene',
+                    }}}
+                    resources.check(payload)
                 # The directory may change across deployments; native identity
                 # remains derived from the stable workspace/session/key.
                 requests = DurableTasks(client, private.parent,
                                         str(workspace.resolve()) + '\0' + session)
-                job = requests.submit(identity, payload, feature=action == 'invoke')
+                job = requests.submit(identity, payload, feature=action == 'invoke',
+                                      **({'placement': placement} if placement is not None else {}))
                 owners.remember(client.endpoint, job, session)
                 resources.observe(document(job))
-                return {'action': action, 'job': document(job),
+                return {'action': action, 'job': job_summary(document(job)) if compact else document(job),
                         'receipt_path': str(logical_path(requests.directory / identity / 'receipt.json')),
                         'next_action': 'wait', 'accepted_is_complete': False}
         if action in ('status', 'wait', 'cancel', 'download'):
@@ -191,6 +238,8 @@ def execute(args, directory, config, *, capture_store=None):
                                        for item in result['files']]
             write_json(directory / 'job.json', result['job'])
             result['receipt_path'] = str(directory / 'job.json')
+            if compact:
+                result['job'] = job_summary(result['job'])
             return result
         raise ValueError('Unknown Isaac Sim action')
     finally:

@@ -27,3 +27,13 @@ class DocumentValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             write_document(engine, scope, "run", "state.json", {}, expected_revision=True)
         engine.begin.assert_not_called()
+
+    def test_both_document_paths_reject_non_objects_before_transaction(self):
+        scope = AccessScope("h", "s", "w", "o", 1, 1)
+        engine = MagicMock()
+        for split in (False, True):
+            for value in ([], ["x"], None, 1, True, "invalid"):
+                with self.subTest(split=split, value=value), self.assertRaisesRegex(ValueError, "must be an object"):
+                    write_document(engine, scope, "run", "state.json", value,
+                                   expected_revision=0, split_large=split)
+        engine.begin.assert_not_called()

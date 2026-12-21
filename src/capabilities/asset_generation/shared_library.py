@@ -15,7 +15,7 @@ from database.engine import engine_for
 from database.access import validate_scope
 from service_access.task_access import task_access as task_access
 from storage.gltf import gltf_document
-from storage.shared_assets import (publish_version, grant_version, list_versions,
+from storage.shared_assets import (publish_version, grant_version, list_versions, reconstruction_versions, reconstruction_candidate_versions,
                                    resolve_asset_version, resolve_storage_version)
 
 
@@ -142,8 +142,9 @@ def snapshot_input(artifact_root, access, source):
     except OSError:
         if not destination.is_dir() or any(_digest(_file(destination, name)) != value for name, value in copied.items()):
             raise
-        # The unpublished duplicate stays private for explicit later cleanup.
-        # Avoid deleting any path that may still be held by a concurrent reader.
+        # This unique pending directory was never published or returned to a
+        # reader. Retain the verified content-addressed destination only.
+        shutil.rmtree(staging)
     for name in copied:
         (destination / name).chmod(0o400)
     return destination / source.name
@@ -155,8 +156,8 @@ _GEOMETRY_FILE = "benchforge-preview-geometry-v1.npz"
 # 验证发布包的几何、纹理和文件依赖，并生成可核验的文件摘要清单。
 def verify_bundle(root, *, write_geometry=False):
     root = Path(root).resolve(strict=True)
-    mesh_path = _file(root, "mesh.json")
-    if mesh_path.stat().st_size >= 64 * 1024 * 1024:
+    mesh_path = root / "mesh.json"
+    if mesh_path.is_file() and mesh_path.stat().st_size >= 64 * 1024 * 1024:
         args = [sys.executable, "-m", __name__, str(root), str(int(write_geometry))]
         result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
         return json.loads(result.stdout)
@@ -164,7 +165,10 @@ def verify_bundle(root, *, write_geometry=False):
 
 
 def _verify_bundle_files(root, write_geometry):
-    mesh = json.loads(_file(root, "mesh.json").read_bytes())
+    metadata = (json.loads(_file(root, "asset.json").read_bytes())
+                if (root / "asset.json").is_file() else {})
+    mesh = ({} if metadata.get("mesh_storage", {}).get("format") == "glb"
+            else json.loads(_file(root, "mesh.json").read_bytes()))
     verify_reference_closure(_file(root, "asset.glb"))
     for material in mesh.get("materials", []):
         for reference in material.get("textures", {}).values():
@@ -208,11 +212,18 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
     for file in initial:
         target = destination / file["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(_file(source, file["path"]), target)
+        original = _file(source, file["path"])
+        if file["path"] == "asset.json":
+            continue
+        if record.get("mesh_storage"):
+            from storage.immutable_files import link_or_copy
+            link_or_copy(original, target)
+        else:
+            shutil.copyfile(original, target)
         if target.stat().st_size != file["bytes"] or _digest(target) != file["sha256"]:
             raise ValueError("Asset changed while publishing; no version was registered")
     # Shared metadata never transfers source paths, prompts, or raw session records.
-    public = {key: record[key] for key in ("asset_id", "label", "status", "size_bounds", "geometry", "physics", "appearance", "gaussian") if key in record}
+    public = {key: record[key] for key in ("asset_id", "label", "status", "size_bounds", "geometry", "physics", "appearance", "gaussian", "mesh_storage") if key in record}
     (destination / "asset.json").write_text(json.dumps(public, ensure_ascii=False), encoding="utf-8")
     manifest = verify_bundle(destination, write_geometry=True)
     provenance = {"source_asset_id": record["asset_id"], "tool": "asset_generation"}
@@ -220,6 +231,9 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
         provenance["run_id"] = run_id
     if operation_id:
         provenance["operation_id"] = operation_id
+    for key in ("registration_signature", "reconstruction_scope"):
+        if value := record.get("provenance", {}).get(key):
+            provenance[key] = value
     result = publish_version(engine, access.scope, name=record["label"], kind="mesh", manifest=manifest,
         storage_ref=storage_ref, asset_id=record["asset_id"], provenance=provenance,
         metadata={"units": "meters", "coordinate_system": record.get("geometry", {}).get("coordinate_frame", "unspecified")})
@@ -230,9 +244,142 @@ def publish_generated(artifact_root, access, source, record, *, engine=None, run
     return result
 
 
+def _acceptance_rows(engine, generated, *, scope=None):
+    from sqlalchemy import select
+    from database.schema import runs, work_items
+
+    stat = generated.stat()
+    acceptance = work_items.c.result['scene_review']['production_acceptance']
+    version = acceptance['mesh_versions'][str(generated)]
+    query = select(work_items.c.id, work_items.c.result['directory'].as_string(), acceptance).where(
+        work_items.c.state == 'SUCCEEDED',
+        work_items.c.result['scene_review']['passed'].as_boolean().is_(True),
+        acceptance['enforced'].as_boolean().is_(True),
+        acceptance['passed'].as_boolean().is_(True),
+        version[0].as_string() == str(stat.st_size),
+        version[1].as_string() == str(stat.st_mtime_ns),
+    )
+    if scope is not None:
+        query = query.join(runs, work_items.c.run_id == runs.c.id).where(
+            runs.c.workspace_id.in_(scope.ledger_namespaces), runs.c.session_id == scope.session_id)
+    with engine.connect() as connection:
+        return connection.execute(query).all()
+
+
+def _accepted_mesh(engine, artifact_root, generated):
+    from capabilities.scene_authoring.validation.evidence_versions import verify_capture_versions
+    from storage.files import safe_path
+
+    for _, directory, receipt in _acceptance_rows(engine, generated):
+        try:
+            relative = Path(directory).relative_to(artifact_root).as_posix()
+            verify_capture_versions(safe_path(artifact_root, relative), receipt['evidence_versions'])
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return False
+
+
+def current_reconstruction(engine, artifact_root, access, row):
+    """Resolve the current derivable version and verify the sealed GLB inode."""
+    asset_id = row['asset_id']
+    visible = resolve_asset_version(engine, access.scope, asset_id, require_derive=True)
+    if visible['asset_version_id'] != row['asset_version_id']:
+        raise ValueError('Reconstruction version is no longer current')
+    library = artifact_root / '.shared-assets'
+    bundle = library / row['storage_ref']
+    if not bundle.resolve(strict=True).is_relative_to(library.resolve(strict=True)):
+        raise ValueError('Reconstruction bundle is outside the shared library')
+    glb = _file(bundle, 'asset.glb')
+    generated = _file(artifact_root, f'generated_assets/{asset_id}/asset.glb')
+    expected = next(item['bytes'] for item in row['manifest'] if item['path'] == 'asset.glb')
+    info = glb.stat()
+    if not glb.samefile(generated) or info.st_size != expected or info.st_mode & 0o222:
+        raise ValueError('Registered reconstruction geometry changed')
+    return generated
+
+
+def _reconstruction_record(artifact_root, row, generated=None):
+    metadata = (_verified_file(artifact_root, row, 'asset.json') if generated is None
+                else _file(generated.parent, 'asset.json'))
+    record = json.loads(metadata.read_bytes())
+    if record.get('mesh_storage', {}).get('format') != 'glb':
+        raise ValueError('Reconstruction is missing native GLB storage metadata')
+    if generated is None:
+        record['files'] = {item['path']: item['bytes'] for item in row['manifest']}
+    return {**record, **{key: row[key] for key in ('asset_id', 'asset_version_id', 'version', 'content_hash')}}
+
+
+def registered_reconstruction(artifact_root, access, signature, *, engine=None,
+                              producer_scope=None, source=None):
+    """Reuse a sealed registration, requiring native acceptance for a different scope."""
+    engine = engine or engine_for()
+    artifact_root = Path(artifact_root).resolve()
+    for row in reconstruction_versions(engine, access.scope, signature, producer_scope=producer_scope):
+        try:
+            generated = current_reconstruction(engine, artifact_root, access, row)
+            if producer_scope is not None:
+                if source is None or not generated.samefile(source):
+                    continue
+                result = _reconstruction_record(artifact_root, row, generated)
+            else:
+                if not _accepted_mesh(engine, artifact_root, generated):
+                    continue
+                result = _reconstruction_record(artifact_root, row)
+            current_reconstruction(engine, artifact_root, access, row)
+            return result
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            continue
+    return None
+
+
+def accepted_reconstruction_candidates(artifact_root, access, label, *, engine, asset_version_id=None):
+    """Resolve native evidence only from work items readable in this conversation."""
+    from capabilities.scene_authoring.validation.evidence_versions import verify_capture_versions
+    from storage.files import safe_path
+
+    root = Path(artifact_root).resolve()
+    for row in reconstruction_candidate_versions(engine, access.scope, label, asset_version_id=asset_version_id):
+        try:
+            generated = current_reconstruction(engine, root, access, row)
+            record = _reconstruction_record(root, row)
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            continue
+        for work_item_id, directory, receipt in _acceptance_rows(engine, generated, scope=access.scope):
+            try:
+                folder = safe_path(root, Path(directory).relative_to(root).as_posix())
+                evidence = receipt['evidence_versions']
+                verify_capture_versions(folder, evidence)
+                if json.loads(safe_path(folder, 'scene_acceptance.json', must_exist=True).read_bytes()) != receipt:
+                    continue
+                program = json.loads(safe_path(folder, 'program.json', must_exist=True).read_bytes())
+                capture = json.loads(safe_path(folder, 'capture/evidence.json', must_exist=True).read_bytes())
+                report = json.loads(safe_path(folder, 'capture/report.json', must_exist=True).read_bytes())
+                token = receipt.get('capture_token')
+                if not token or token != capture.get('token') or token != report.get('token'):
+                    continue
+                bound_checks = {entry['object_id']: entry for entry in receipt['mesh_bound_checks']}
+                for obj in program['objects']:
+                    if obj.get('kind') == 'mesh' and obj.get('asset_id') == row['asset_id'] and obj['id'] in bound_checks:
+                        yield row, record, folder, work_item_id, receipt, capture, obj, bound_checks[obj['id']]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+
+
 # 按访问身份解析资产版本中的指定文件，并验证包内路径。
 def asset_file(artifact_root, access, asset_id, filename="asset.json", *, engine=None):
     row = resolve_asset_version(engine or engine_for(), access.scope, asset_id)
+    if filename == "mesh.json" and all(item["path"] != filename for item in row["manifest"]):
+        metadata = json.loads(_verified_file(artifact_root, row, "asset.json").read_bytes())
+        storage = metadata.get("mesh_storage", {})
+        if storage.get("format") == "glb":
+            from capabilities.asset_generation.mesh_storage import compatibility_mesh
+
+            source = _verified_file(artifact_root, row, "asset.glb")
+            relative = source.parent.relative_to(Path(artifact_root).resolve() / ".shared-assets")
+            cache = Path(artifact_root).resolve() / ".shared-assets" / "compatibility" / relative
+            return compatibility_mesh(source, cache, storage["source_frame"])
     return _verified_file(artifact_root, row, filename)
 
 
@@ -241,6 +388,13 @@ def preview_geometry(artifact_root, access, asset_id):
     if not isinstance(asset_id, str) or not re.fullmatch(r'asset_[a-f0-9]{16}', asset_id):
         raise ValueError('invalid registered asset ID')
     row = resolve_asset_version(engine_for(), access.scope, asset_id)
+    legacy = any(item["path"] == "mesh.json" for item in row["manifest"])
+    if not legacy:
+        metadata = json.loads(_verified_file(artifact_root, row, "asset.json").read_bytes())
+        if metadata.get("mesh_storage"):
+            from capabilities.asset_generation.mesh_storage import read_mesh
+            return read_mesh(_verified_file(artifact_root, row, "asset.glb"),
+                             source_frame=metadata["mesh_storage"]["source_frame"], vertices_only=True)
     source = _verified_file(artifact_root, row, "mesh.json")
     if row["storage_ref"].startswith("bundles/geometry-v1-") and any(
             item["path"] == _GEOMETRY_FILE for item in row["manifest"]):

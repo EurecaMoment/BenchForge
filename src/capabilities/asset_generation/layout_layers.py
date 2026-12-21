@@ -2,6 +2,7 @@
 import json
 import math
 from pathlib import Path
+import re
 
 from PIL import Image, ImageChops
 
@@ -12,6 +13,26 @@ from storage.files import write_json
 
 
 MAX_LAYERS = 5
+REFERENCE_FIELDS = ('referring_description', 'shape_and_parts', 'appearance',
+                    'task_requirements', 'uncertain_features')
+
+
+def reference_evidence(row):
+    """Validate the observed instance attributes before a candidate can be chosen."""
+    evidence = row.get('reference_evidence')
+    if not isinstance(evidence, dict):
+        raise ValueError('Missing instance evidence for ' + row['object_id'])
+    result = {}
+    for field in REFERENCE_FIELDS:
+        value = evidence.get(field)
+        if not isinstance(value, str) or not value.strip() or len(value) > 900:
+            raise ValueError(f"Incomplete {field} for reference instance {row['object_id']}")
+        result[field] = value.strip()
+    def words(value):
+        return re.sub(r'[^\w]+', ' ', value.casefold()).strip()
+    if words(result['referring_description']) in {words(row['label']), '', 'unknown', 'unclear', 'none'}:
+        raise ValueError('Reference instance needs a visual or spatial identifier: ' + row['object_id'])
+    return result
 
 
 def normalized_inventory_boxes(rows):
@@ -27,7 +48,7 @@ def normalized_inventory_boxes(rows):
     return [{**row, 'box': [v / 1000 for v in row['box']]} for row in rows]
 
 
-def sketch_inventory(image, hints, description, directory, stop, context, model):
+def sketch_inventory(image, hints, description, directory, stop, context, model, *, references=()):
     """Inspect the actual image once. Repeated instances receive distinct IDs and boxes."""
     prompt = (
         'Inspect the attached scene reference. Inventory every identifiable visible instance, including partly '
@@ -35,7 +56,16 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         '{"objects":[{"object_id":"unique_ascii_id","label":"short English noun","box":[left,top,right,bottom],'
         '"occluded_by":["another_visible_id"],"support":"ground or visible support ID","dynamic":true,'
         '"mass_kg":2.0,"static_friction":0.5,"dynamic_friction":0.4,"restitution":0.05,'
-        '"longest_dimension_range_m":null}]}. '
+        '"longest_dimension_range_m":null,"reference_evidence":{'
+        '"referring_description":"specific visible instance and nearby visible anchor",'
+        '"shape_and_parts":"visible silhouette, proportions and distinguishable parts or openings",'
+        '"appearance":"location of colors, texture, gloss, transparency and visible markings",'
+        '"task_requirements":"features that must be preserved for the brief",'
+        '"uncertain_features":"which parts are occluded or uncertain, or none"}}]}. '
+        'Write independent observations before any asset matching. A noun alone is insufficient. '
+        'Use box, relative location and a visible anchor to distinguish similar instances. '
+        'Report observable detail and state why an attribute is unreadable when needed. '
+        'For task requirements, record the specific feature expected from the brief, or none. '
         'Set box_scale to 1 when coordinates are normalized fractions or 1000 when using integer coordinates on a 0..1000 grid, as a top-level field. Boxes cover visible evidence in normalized 0..1 image coordinates. Give each instance a separate row, '
         'including identical chairs. Use separate IDs for independent props; merge integral parts such as handles '
         'or attached upholstery into their parent unless separately needed by the task. Use plain class labels '
@@ -46,10 +76,22 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         'are approximate physical priors. For a recognizable object with a familiar real-world scale, give '
         'a broad [minimum,maximum] in meters for the longest dimension of the WHOLE object, including '
         'parts outside the frame. Leave it null for unknown scale, architecture or ambiguous miniatures. '
-        'Prefer any size specified by the brief. Reuse matching IDs from the optional hints. Mark requires_articulation '
+        'Prefer any size specified by the brief. Reuse matching IDs from the optional hints. A planned_box in a hint '
+        'identifies an expected instance, particularly among identical props. Match it against the observed image '
+        'and report the actual visible box. Leave missing planned instances out. Mark requires_articulation '
         'only if the task calls for active joints. Scene brief: ' + description[:5000] +
         '\nOptional hints: ' + json.dumps(hints, ensure_ascii=False))
-    response = completion(prompt, directory / 'inventory_model', [image], 8000, stop=stop,
+    images = [image]
+    if references:
+        images.extend(Path(reference['source_image']) for reference in references)
+        image_roles = [{key: row[key] for key in ('role', 'object_id') if key in row} for row in references]
+        prompt += ('\nImage 1 is the source for instance identities, boxes and observed placement. '
+                   'Later images may confirm known parts or appearance; identify their image number when '
+                   'describing a detail. An object_detail image belongs solely to its declared instance. '
+                   'A floor plan constrains structure and an appearance image guides materials. '
+                   'Keep any uncertain cross-image match marked as uncertain. '
+                   'Roles of images 2 onward in order: ' + json.dumps(image_roles, ensure_ascii=False))
+    response = completion(prompt, directory / 'inventory_model', images, 16000, stop=stop,
                           context=context, model=model, bounded_review=True)
     rows = response.get('objects') if isinstance(response, dict) else None
     if not isinstance(rows, list) or not rows:
@@ -78,9 +120,11 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
             raise ValueError(f'Duplicate sketch instance {identity}')
         seen.add(identity)
         hint = hint_by_id.get(identity, {})
-        objects.append({**row, 'count': 1, 'segmentation_prompt': row.get('segmentation_prompt') or row['label'],
+        objects.append({**row, 'reference_evidence': reference_evidence(row), 'count': 1,
+                        'segmentation_prompt': row.get('segmentation_prompt') or row['label'],
                         'requires_articulation': hint.get('requires_articulation', row.get('requires_articulation', False)),
-                        'seed': hint['seed'] if 'seed' in hint else None})
+                        'seed': hint['seed'] if 'seed' in hint else None,
+                        **({'trellis_profile': hint['trellis_profile']} if 'trellis_profile' in hint else {})})
     for row in objects:
         edges = row.get('occluded_by', [])
         if not isinstance(edges, list) or any(not isinstance(edge, str) for edge in edges):
@@ -88,6 +132,12 @@ def sketch_inventory(image, hints, description, directory, stop, context, model)
         row['occluded_by'] = [edge for edge in dict.fromkeys(edges) if edge in seen and edge != row['object_id']]
         if row['seed'] is None:
             row.pop('seed')
+    write_json(directory / 'reference_instances.json', {
+        'schema': 'benchforge.reference-instances/v1',
+        'source_image': str(image),
+        'reference_images': list(references),
+        'objects': objects,
+    })
     return objects
 
 
@@ -235,6 +285,29 @@ def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
     sources = {}
     history = []
     ancestors = {key: _upstream(key, rows) for key in rows}
+
+    def submit_ready(targets, recovered, level):
+        batch = []
+        for row in targets:
+            key = row['object_id']
+            if key in recovered:
+                source, mask = recovered[key]
+                sources[key] = (source, mask, level)
+                asset_dir = work / 'assets' / key
+                extent = row.pop('reference_extent_mask', None)
+                if extent:
+                    asset_dir /= 'completed_view'
+                crop = crop_instance(source, mask, asset_dir / 'crop')
+                row['asset_source'] = {'layer': level, 'image': str(source),
+                                       'mask': str(mask), 'crop': str(crop[0]),
+                                       **({'reference_extent_mask': extent} if extent else {}),
+                                       'diffusion_completed': source != image,
+                                       'border_completion': None}
+                batch.append((row, *crop))
+                extracted.add(key)
+        if batch:
+            reconstruct(batch)
+
     for level in range(1, MAX_LAYERS + 1):
         if not remaining:
             break
@@ -253,6 +326,7 @@ def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
                 expected = extracted | cyclic
                 if all(k in expected or rows[k]['representation'] != 'trellis' for k in blockers):
                     pending.append(row)
+        submit_ready([row for row in ready if row['object_id'] in recovered], recovered, level)
         ordinary = [r for r in pending if r['object_id'] not in cyclic]
         groups = ([ordinary] if ordinary else []) + [[r] for r in pending if r['object_id'] in cyclic]
         for group in groups:
@@ -263,33 +337,9 @@ def instance_sources(tools, image, proposals, work, stop, seed, reconstruct):
                 destination /= group[0]['object_id']
             recovered.update(_reveal(tools, image, [rows[k] for k in blocker_ids], group,
                                      destination, stop, seed))
-        batch = []
+            submit_ready(group, recovered, level)
         for row in ready:
-            key = row['object_id']
-            remaining.pop(key)
-            if key in recovered:
-                sources[key] = (*recovered[key], level)
-                source, mask = recovered[key]
-                asset_dir = work / 'assets' / key
-                border_dir = work / 'layers' / str(level) / ('outpaint_' + key)
-                extent = row.pop('reference_extent_mask', None)
-                if extent:
-                    asset_dir /= 'completed_view'
-                    border_dir = asset_dir / 'border'
-                # Extrapolated pixels are only used for appearance; camera geometry stays on the original image.
-                completed = (None if level == MAX_LAYERS else _complete_at_border(
-                    tools, source, mask, row, border_dir, stop, seed))
-                crop_dir = asset_dir / ('crop_outpaint' if completed else 'crop')
-                crop = crop_instance(*(completed or (source, mask)), crop_dir)
-                row['asset_source'] = {'layer': level, 'image': str(recovered[key][0]),
-                                       'mask': str(recovered[key][1]), 'crop': str(crop[0]),
-                                       **({'reference_extent_mask': extent} if extent else {}),
-                                       'diffusion_completed': recovered[key][0] != image,
-                                       'border_completion': str(completed[0]) if completed else None}
-                batch.append((row, *crop))
-                extracted.add(key)
-        if batch:
-            reconstruct(batch)
+            remaining.pop(row['object_id'])
         history.append({'layer': level, 'instances': [r['object_id'] for r in ready],
                         'usable': list(recovered), 'mutual_occlusion': bool(cyclic)})
         record_progress(work, 'reference_layout', phase='occlusion_layer', layer=level, usable=len(recovered))

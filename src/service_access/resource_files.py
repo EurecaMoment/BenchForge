@@ -27,6 +27,12 @@ def _resource(engine, artifact_root, file, *, must_exist):
     resolved = candidate.resolve()
     if resolved.is_relative_to(workspace):
         return workspace_path(candidate, must_exist=must_exist), workspace
+    grant = access.scene_assignment
+    if grant and resolved == candidate and str(candidate) in (
+            grant['plan_path'], *grant.get('prior_plan_paths', [])):
+        from service_access.scene_delegation import assignment_owner
+        owner = assignment_owner(engine or engine_for(), access)
+        return candidate.resolve(strict=must_exist), Path(owner.root_path)
     configured = artifact_root or environment_value('BENCHFORGE_ARTIFACTS')
     if not configured:
         raise PermissionError('Production evidence requires its configured artifact root')

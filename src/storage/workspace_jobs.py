@@ -22,6 +22,11 @@ class WorkspaceJobs:
         self.config = config or {}
         self.dsh_context = {'session_id': os.environ['BENCHFORGE_DSH_SESSION_ID'],
                             'call_id': os.environ.get('BENCHFORGE_DSH_CALL_ID', '')} if os.environ.get('BENCHFORGE_DSH_SESSION_ID') else {}
+        if self.dsh_context and 'BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ' in os.environ:
+            self.dsh_context['production_request_seq'] = int(os.environ['BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ'])
+            action = os.environ.get('BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION')
+            if action in {'new', 'append'}:
+                self.dsh_context['production_request_action'] = action
         self.database_url = resolve_workspace_url(
             self.root, configured_database_url(self.config))
         self.engine = engine_for(self.database_url)
@@ -55,7 +60,9 @@ class WorkspaceJobs:
         operation = uuid.uuid4().hex[:16]
         from service_access.access_scope import current_access
         try:
-            with operation_outputs(self.root, operation, scoped=current_access() is not None) as directory:
+            artifacts = self.config.get('artifacts') or os.environ.get('BENCHFORGE_ARTIFACTS')
+            with operation_outputs(self.root, operation, scoped=current_access() is not None,
+                                   artifacts=artifacts) as directory:
                 return self._execute_operation(tool, args, operation, directory)
         except Exception as exc:
             with self.engine.begin() as connection:
@@ -76,7 +83,7 @@ class WorkspaceJobs:
             value = self.execute(tool, {**args, '_dsh_context': self.dsh_context} if self.dsh_context else args, directory)
             write(directory / "result.json", value)
             from storage.operation_outputs import publish_current
-            publish_current()
+            publish_current((directory / 'request.json', directory / 'result.json'))
             with self.engine.begin() as connection:
                 connection.execute(update(operations).where(
                     operations.c.workspace_id == self.workspace_id, operations.c.id == operation

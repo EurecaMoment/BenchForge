@@ -48,7 +48,12 @@ def normalize(args,directory,config):
         except ImportError:raise ValueError('Install benchforge[datasets] for Parquet / ERQA export support')
         with open_source(source) as stream:data=pq.read_table(stream).to_pylist()
     else:raise ValueError('Supported formats: jsonl, json, csv, parquet, images')
-    if args.get('limit'):data=data[:args['limit']]
+    limit = args.get('limit')
+    if limit is not None:
+        if type(limit) is not int or limit < 0:
+            raise ValueError('limit must be a nonnegative integer')
+        if limit:
+            data = data[:limit]  # Preserve zero as the existing unlimited option.
     provenance=args.get('provenance','official' if kind!='images' else 'unlabeled')
     if provenance not in ('official','human','simulation','program','unlabeled','prediction'):raise ValueError('Unknown source kind')
     root=source if source.is_dir() else source.parent
@@ -56,7 +61,11 @@ def normalize(args,directory,config):
     media_dir=directory/'media';media_dir.mkdir()
     normalized=[];rejected=[]
     for index,raw in enumerate(data):
-        iid=str(field(raw,mapping.get('id','id'),field(raw,'question_id',f'item_{index:06d}')))
+        raw_id = field(raw, mapping.get('id', 'id'), field(raw, 'question_id', f'item_{index:06d}'))
+        if raw_id is None or not str(raw_id).strip():
+            rejected.append({'id': raw_id, 'error': 'Missing source record ID'})
+            continue
+        iid = str(raw_id)
         values=field(raw,mapping.get('media','media'),field(raw,'images',field(raw,'image',[])))
         if not isinstance(values,list):values=[values] if values else []
         paths=[]

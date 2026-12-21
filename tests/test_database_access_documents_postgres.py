@@ -33,3 +33,35 @@ class PipelineDocumentsTests(unittest.TestCase):
         other.mkdir()
         scope = register_session_workspace(self.engine, host_id="host", session_id="another", owner_id="owner", root_path=other)
         self.assertIsNone(read_document(self.engine, scope, "pipeline-1", "state.json"))
+
+
+    def test_large_document_resumes_with_the_full_private_state(self):
+        # Three-byte characters exercise the byte limit independently of size in characters.
+        data = '材' * (3 * 1024 * 1024)
+        payload = {'state': 'running', 'catalog_data': data}
+        saved = write_document(self.engine, self.scope, "large-run", "state.json", payload,
+                               expected_revision=0, split_large=True)
+        self.assertEqual(read_document(self.engine, self.scope, "large-run", "state.json"), saved)
+        with self.assertRaises(DocumentConflict):
+            write_document(self.engine, self.scope, "large-run", "state.json", payload,
+                           expected_revision=0, split_large=True)
+        updated = write_document(self.engine, self.scope, "large-run", "state.json", {'state': 'completed'},
+                                 expected_revision=1, split_large=True)
+        self.assertEqual(read_document(self.engine, self.scope, "large-run", "state.json"), updated)
+
+    def test_malformed_document_is_never_created_and_legacy_record_can_be_repaired(self):
+        from database.schema import pipeline_documents
+        for value in ([], ["x"], None, 1):
+            with self.assertRaises(ValueError):
+                write_document(self.engine, self.scope, "pipeline-1", "bad.json", value,
+                               expected_revision=0, split_large=True)
+        self.assertIsNone(read_document(self.engine, self.scope, "pipeline-1", "bad.json"))
+        with self.engine.begin() as connection:
+            connection.execute(pipeline_documents.insert().values(
+                workspace_id=self.scope.workspace_id, session_id=self.scope.session_id,
+                run_id="pipeline-1", name="bad.json", document=[], revision=1, sha256="legacy"))
+        with self.assertRaisesRegex(DocumentConflict, "non-object"):
+            read_document(self.engine, self.scope, "pipeline-1", "bad.json")
+        repaired = write_document(self.engine, self.scope, "pipeline-1", "bad.json",
+                                  {"state": "ready"}, expected_revision=1, split_large=True)
+        self.assertEqual(read_document(self.engine, self.scope, "pipeline-1", "bad.json"), repaired)

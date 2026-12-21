@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import shutil
 import stat
 import uuid
 
@@ -125,8 +124,18 @@ def copy_input(root, source, destination, *, limit=512 * 1024 * 1024):
         size = os.fstat(stream.fileno()).st_size
         if size > limit:
             raise ValueError('Input file exceeds the supported size')
-        with destination.open('xb') as output:
-            shutil.copyfileobj(stream, output, 1024 * 1024)
+        output = destination.open('xb')
+        try:
+            with output:
+                remaining = limit
+                while block := stream.read(min(1024 * 1024, remaining + 1)):
+                    remaining -= len(block)
+                    if remaining < 0:
+                        raise ValueError('Input file exceeds the supported size')
+                    output.write(block)
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
     return destination
 
 

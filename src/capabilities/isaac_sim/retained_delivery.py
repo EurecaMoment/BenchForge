@@ -71,6 +71,8 @@ class RetainedDelivery:
         if request_id is not None:
             number = next(i for i, member in enumerate(members) if member['request_id'] == request_id)
             selected = group / 'delivered' / f'view_{number}.json'
+            if selected.is_file() and not (group / 'ack-pending.json').exists():
+                return _read(selected)['output']
         # The coordinator outlives the first HTTP request, even when that request's
         # camera finishes first. Separate service processes share the durable file lock.
         with self.condition:
@@ -126,15 +128,44 @@ class RetainedDelivery:
                 self.active.pop(group, None)
                 self.condition.notify_all()
 
+    @staticmethod
+    def _submit(tasks, identity, members):
+        arguments = {'session_id': identity['session_id'],
+                     'camera_views': [dict(member['camera'], id=f'view_{i}') for i, member in enumerate(members)],
+                     'size': identity['size'], 'spp': identity['spp'], 'annotations': True}
+        for key in ('gpu_strategy', 'render_mode'):
+            if key in identity:
+                arguments[key] = identity[key]
+        return tasks.submit('capture', {'extension': {'operation': 'scene.capture', 'arguments': arguments}})
+
+    def job_status(self, group, identity, members, *, existing_only=False):
+        from capabilities.isaac_sim.grpc.receipts import job_summary, refresh_receipt, retained_observation_timeout
+
+        receipt = group / 'jobs' / 'capture' / 'receipt.json'
+        if (group / 'frames.json').exists():
+            return job_summary(_read(receipt))
+        client = self.client_factory(self.config)
+        try:
+            if receipt.is_file():
+                saved = _read(receipt)
+                job = document(client.get(saved['job_id']))
+                if job['request_id'] != saved['request_id'] or job['operation'] != 'extension.scene.capture':
+                    raise ValueError('Retained camera job differs from its frozen receipt')
+                if job['state'] in {'FAILED', 'CANCELLED', 'INTERRUPTED'} and not retained_observation_timeout(job):
+                    job = refresh_receipt(receipt, job)
+            elif existing_only:
+                raise ValueError('Existing retained job has no native receipt')
+            else:
+                tasks = DurableTasks(client, group / 'jobs', str(group))
+                job = document(self._submit(tasks, identity, members))
+            return job_summary(job)
+        finally:
+            client.close()
+
     def _capture(self, client, group, identity, members):
         tasks = DurableTasks(client, group / 'jobs', str(group))
-        views = [dict(member['camera'], id=f'view_{i}') for i, member in enumerate(members)]
-        by_view = {view['id']: member for view, member in zip(views, members)}
-        arguments = {'session_id': identity['session_id'], 'camera_views': views,
-                     'size': identity['size'], 'spp': identity['spp'], 'annotations': True}
-        if 'gpu_strategy' in identity:
-            arguments['gpu_strategy'] = identity['gpu_strategy']
-        job = tasks.submit('capture', {'extension': {'operation': 'scene.capture', 'arguments': arguments}})
+        by_view = {f'view_{i}': member for i, member in enumerate(members)}
+        job = self._submit(tasks, identity, members)
         pending, signatures = {}, {}
         with ThreadPoolExecutor(max_workers=len(members), thread_name_prefix='retained-view') as pool:
             def observe(snapshot):

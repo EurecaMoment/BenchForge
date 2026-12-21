@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -69,8 +70,9 @@ def run(script, argv, directory, *, config=None, env=None, timeout=600, name=Non
 def unique(values, key='id'):
     result={}
     for row in values:
-        identity=str(row[key])
-        if not identity or identity in result:
+        raw_identity = row.get(key)
+        identity = str(raw_identity) if raw_identity is not None else ""
+        if not identity.strip() or identity in result:
             raise ValueError(f'Missing or duplicate {key}: {identity}')
         result[identity]=row
     return result
@@ -78,10 +80,17 @@ def unique(values, key='id'):
 
 # 按照 RFC 6901 JSON 指针遍历对象或数组，处理转义后的键名。
 def select(raw, pointer):
-    if pointer and not pointer.startswith('/'):
+    if not isinstance(pointer, str) or (pointer and not pointer.startswith('/')):
         raise ValueError('Selectors use RFC 6901 JSON pointers')
     value = raw
     for part in pointer.split('/')[1:]:
+        if re.search(r'~(?![01])', part):
+            raise ValueError('Invalid RFC 6901 escape in selector')
         part = part.replace('~1', '/').replace('~0', '~')
-        value = value[int(part)] if isinstance(value, list) else value[part]
+        if isinstance(value, list):
+            if not re.fullmatch(r'0|[1-9][0-9]*', part):
+                raise ValueError('Invalid RFC 6901 array index')
+            value = value[int(part)]
+        else:
+            value = value[part]
     return value

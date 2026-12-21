@@ -16,7 +16,7 @@ versions = Table(
 )
 _initialized = WeakSet()
 _initialization_lock = RLock()
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 10
 
 
 # 在锁保护下初始化或升级数据库结构，并阻止较旧程序连接更新的结构版本。
@@ -57,6 +57,15 @@ def initialize_schema(engine=None):
                 # 一个项目目录可有多个会话；保留工作区和会话的联合外键。
                 connection.exec_driver_sql("ALTER TABLE workspace_sessions "
                                            "DROP CONSTRAINT IF EXISTS workspace_sessions_workspace_id_key")
+            if current < 9:
+                from database.access_policies import install_policies
+                install_policies(connection)
+            if current < 10:
+                connection.exec_driver_sql(
+                    "ALTER TABLE stage_review_continuations ADD COLUMN IF NOT EXISTS "
+                    "workspace_mode VARCHAR NOT NULL DEFAULT 'manual' "
+                    "CONSTRAINT ck_stage_review_workspace_mode CHECK (workspace_mode IN ('manual','automatic'))"
+                )
             from time import time
             for version in range(current + 1, SCHEMA_VERSION + 1):
                 connection.execute(versions.insert().values(version=version, applied_at=int(time())))

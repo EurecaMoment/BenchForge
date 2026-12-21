@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from capabilities.scene_authoring.contracts.scene_design import (
-    saved_design, validate_brief_revision, plan_declaration_current, require_prior_brief,
+    saved_design, previous_capture, validate_brief_revision, plan_declaration_current, require_prior_brief,
     validate_scene_brief,
 )
 from database.access import AccessScope
@@ -77,6 +77,18 @@ class SceneDesignAccessTests(unittest.TestCase):
         validate_scene_brief(brief, objects)
 
     # 验证不能从其他会话的采集目录读取设计简报。
+    def test_initial_workspace_images_cannot_establish_a_capture_origin(self):
+        draft = {'revision': 1, 'evidence_directory': 'work/design',
+                 'evidence_refs': [{'path': 'work/design/preview/rgb.png'}]}
+        brief = {'revision_history': [draft]}
+        validate_brief_revision(brief, self.workspace / 'plan.json', self.artifacts)
+        self.assertIsNone(previous_capture(brief))
+        for update in ({'revision': 2}, {'previous_attempt': 'task'},
+                       {'evidence_refs': [{'path': 'work/design/capture/view_0.png'}]},
+                       {'evidence_refs': [{'path': 'work/design/../evidence.png'}]}):
+            with self.assertRaises(ValueError):
+                validate_brief_revision({'revision_history': [{**draft, **update}]}, self.workspace / 'plan.json')
+
     def test_foreign_brief_directory_is_denied(self):
         foreign = self.root / 'workspace-b/capture'
         foreign.mkdir(parents=True)

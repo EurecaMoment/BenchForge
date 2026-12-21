@@ -12,9 +12,9 @@ from capabilities.dataset_authoring.adapters import generate
 from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.task_catalog.benchmark import all_templates
 from pipelines.benchmark.design.production_steps import complete_production_steps
-from pipelines.benchmark.execution.runner import run
+from pipelines.benchmark.execution.runner import run, status
 from storage.artifacts import write, jsonl
-from pipelines.reviews.service import review
+from pipelines.reviews.service import review, set_continuation
 from pipelines.benchmark.design.plan_versions import activate
 
 
@@ -59,15 +59,19 @@ class PipelineStageTests(unittest.TestCase):
                                                   'selected_scenes': [{'task_id': 'sf_test.scene0', 'revision': 0}]}},
                           'steps': complete_production_steps(recipe['steps'])})
         activate(self.root, self.session, str(self.plan))
+        set_continuation(self.root, self.session, 'manual')
         # This runner fixture supplies controlled stage receipts, not a full
         # model-authored assessment. Review validation has its own real tests.
-        assessment = patch('capabilities.benchmark_design.assessment.validate_assessment', side_effect=lambda value, *args: value)
+        assessment = patch('capabilities.benchmark_design.assessment.validate_assessment', side_effect=lambda value, *args, **kwargs: value)
         assessment.start(); self.addCleanup(assessment.stop)
         self.calls = []
         self.policy = patch('pipelines.benchmark.execution.runner.load_policy', side_effect=self.load_policy)
         self.policy.start(); self.addCleanup(self.policy.stop)
         dataset_policy = patch('capabilities.dataset_authoring.production.load_policy', return_value={'execution_mode': 'production', 'enabled': True, 'enforce_realism': True})
         dataset_policy.start(); self.addCleanup(dataset_policy.stop)
+        source_policy = patch('capabilities.scene_library.source_policy.load_policy',
+                              return_value={'execution_mode': 'production', 'enabled': True, 'enforce_realism': True})
+        source_policy.start(); self.addCleanup(source_policy.stop)
         # 为回执客户端注入本测试的固定原生证据来源。
         def initialize_receipts(instance, config_path, call=None):
             self.receipts(instance, config_path, self.native_source)
@@ -84,6 +88,7 @@ class PipelineStageTests(unittest.TestCase):
     def receipts(instance, config_path, native_source):
         instance.config_path = config_path
         instance.receipts = {}
+        instance._claims = {}
         # 按请求场景身份构造已验收且带真实来源文件的服务回执。
         def accept(_route, args, _config):
             scenes = []
@@ -105,19 +110,36 @@ class PipelineStageTests(unittest.TestCase):
     def continue_review(self):
         return review(self.root, self.session, 'continue')
 
+    def packaging_after_quality_sample(self):
+        # This fixture supplies only one native item. Verify the independent
+        # review requirement, then isolate the runner's final packaging path.
+        result = self.advance()
+        self.assertEqual(result['state'], 'needs_input')
+        issues = result['steps']['package']['result']['issues_by_check']
+        self.assertEqual(issues, {'independent_review': 1})
+        from capabilities.evaluation.benchmark.delivery_quality import quality_work
+
+        def preaudited_sample(*args, **kwargs):
+            work = quality_work(*args, **kwargs)
+            return {item: {**value, 'review': False, 'control': False}
+                    for item, value in work.items()}
+
+        with patch('capabilities.evaluation.benchmark.delivery_quality.quality_work',
+                   side_effect=preaudited_sample):
+            return self.advance()
+
     # 验证完整五阶段运行保留恢复绑定，逐阶段评审并打包真实文件。
     def test_full_five_stage_review_retains_bindings_and_packages_real_files(self):
         result = self.advance({'service_config': 'test-client.json'})
         stages = [result['stage_review']['stage']]
         self.continue_review()
-        self.assertEqual(self.advance()['state'], 'needs_evidence')
-        result = self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]})
+        result = self.advance()  # S2 uses the accepted source frozen in the plan.
         stages.append(result['stage_review']['stage']); self.continue_review()
         result = self.advance({'evidence': str(self.evidence)})
         stages.append(result['stage_review']['stage']); self.continue_review()
         result = self.advance()
         stages.append(result['stage_review']['stage']); self.continue_review()
-        result = self.advance()
+        result = self.packaging_after_quality_sample()
         stages.append(result['stage_review']['stage']); self.continue_review()
         result = self.advance()
         self.assertEqual(stages, ['S1', 'S2', 'S3', 'S4', 'S5'])
@@ -130,6 +152,16 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(collection['collection']['records'], 1)
         self.assertEqual(collection['annotations']['items'], 1)
         self.assertTrue(Path(collection['collection_path']).is_file())
+        state_file = self.root / 'run/state.json'
+        version = state_file.stat().st_mtime_ns
+        with patch('pipelines.benchmark.execution.runner.execute_step', side_effect=AssertionError('Repeated production')), \
+             patch('pipelines.benchmark.execution.runner.gate', side_effect=AssertionError('Reopened review')):
+            repeated = self.advance()
+            self.assertEqual(repeated['outputs'], result['outputs'])
+            with self.assertRaisesRegex(ValueError, 'Changed bindings require a new run'):
+                self.advance({'evidence': str(self.root/'other.jsonl')})
+        self.assertEqual(state_file.stat().st_mtime_ns, version)
+        self.assertEqual(status({'run': str(self.root/'run')})['source_plan'], str(self.plan))
 
     # 验证旧保存计划中的注释验证操作保持原身份及产物路径。
     def test_saved_annotation_operation_keeps_its_identity_and_output_path(self):
@@ -145,10 +177,12 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(receipt['schema'], 'benchforge.annotation-stage/v1')
         self.assertTrue(Path(receipt['annotations_path']).is_file())
         self.assertNotIn('collection', result['steps'])
-        for _ in range(3):
-            self.continue_review()
-            result = self.advance()
-        self.assertEqual(result['state'], 'completed')
+        self.continue_review()
+        self.assertEqual(self.advance()['stage_review']['stage'], 'S4')
+        self.continue_review()
+        self.assertEqual(self.packaging_after_quality_sample()['stage_review']['stage'], 'S5')
+        self.continue_review()
+        self.assertEqual(self.advance()['state'], 'completed')
 
     # 验证即使所有输入已齐，S1 与 S2 未放行仍阻止后续执行。
     def test_s1_and_s2_reviews_block_downstream_steps_even_with_all_bindings(self):
@@ -166,15 +200,27 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(third['stage_review']['stage'], 'S3')
         self.assertNotIn('questions', third['steps'])
 
-    # 验证标注来源在 S3 后变化会在问题生成前被拦截。
-    def test_changed_annotation_source_is_blocked_before_s4(self):
+    def test_s4_uses_accepted_answer_copy_after_writer_changes_candidate(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
-        self.advance({'evidence': str(self.evidence)}); self.continue_review()
+        accepted = self.advance({'evidence': str(self.evidence)}); self.continue_review()
+        ledger = Path(accepted['steps']['collection']['result']['evidence'])
+        frozen_answer = Path(json.loads(ledger.read_text().splitlines()[0])['provenance']['path'])
+        original = Path(self.record['provenance']['path'])
+        self.assertNotEqual(frozen_answer, original)
+        self.assertEqual(json.loads(original.read_text()), json.loads(frozen_answer.read_text()))
         Path(self.record['provenance']['path']).write_text('{"changed":true}')
         result = self.advance()
-        self.assertEqual(result['state'], 'check_failed')
-        self.assertIn('annotation source changed', result['stage_review']['check_failure']['error'])
+        self.assertEqual(result['stage_review']['stage'], 'S4')
+        self.assertEqual(result['steps']['questions']['result']['accepted'], 1)
+
+    def assert_annotation_rejected(self, result, check, message):
+        self.assertEqual(result['state'], 'needs_evidence')
+        collection = result['steps']['collection']['result']
+        self.assertEqual(collection['items'], 0)
+        self.assertEqual(collection['shortfall'], {'C43-T01': 1})
+        self.assertEqual(collection['issues'][0]['check'], check)
+        self.assertIn(message, collection['issues'][0]['issue'])
         self.assertNotIn('questions', result['steps'])
 
     # 验证 S3 拒绝跨分区重命名来源及不满足模板配额的采集。
@@ -183,8 +229,7 @@ class PipelineStageTests(unittest.TestCase):
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
         record = copy.deepcopy(self.record); record.update(scene_group_id='another-name', split='test')
         jsonl(self.evidence, [record])
-        with self.assertRaisesRegex(ValueError, 'partition'):
-            self.advance({'evidence': str(self.evidence)})
+        self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'partition', 'partition')
         jsonl(self.evidence, [])
         result = self.advance({'evidence': str(self.evidence)})
         self.assertEqual(result['state'], 'needs_evidence')
@@ -200,8 +245,7 @@ class PipelineStageTests(unittest.TestCase):
         record['provenance']['path'] = str(forged)
         record['provenance'].pop('derivation')
         jsonl(self.evidence, [record])
-        with self.assertRaisesRegex(ValueError, 'covered by the service acceptance'):
-            self.advance({'evidence': str(self.evidence)})
+        self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'covered by the service acceptance')
 
     # 验证派生答案必须能由原生字段重放计算得到。
     def test_derived_answer_must_replay_from_native_fields(self):
@@ -211,8 +255,7 @@ class PipelineStageTests(unittest.TestCase):
         value = json.loads(file.read_text(encoding='utf-8'))
         value['answer']['value'] += 1
         write(file, value)
-        with self.assertRaisesRegex(ValueError, 'does not match replay'):
-            self.advance({'evidence': str(self.evidence)})
+        self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'does not match replay')
 
     # 验证 S3 后派生证据的依赖文件也保持版本冻结。
     def test_derived_source_dependencies_remain_frozen_after_s3(self):
@@ -221,9 +264,7 @@ class PipelineStageTests(unittest.TestCase):
         self.advance({'evidence': str(self.evidence)}); self.continue_review()
         write(self.native_source, {'distance': 1, 'speed': 1})
         result = self.advance()
-        self.assertEqual(result['state'], 'check_failed')
-        self.assertIn('annotation source changed', result['stage_review']['check_failure']['error'])
-        self.assertNotIn('questions', result['steps'])
+        self.assert_annotation_rejected(result, 'oracle_replay', 'match the public quantities')
 
     # 验证要求机器人运动的任务缺少真实原生回合时停在采集阶段。
     def test_robot_task_stops_at_s3_without_a_native_robot_episode(self):

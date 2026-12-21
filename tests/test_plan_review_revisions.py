@@ -17,7 +17,7 @@ from pipelines.benchmark.design.planner import plan
 from pipelines.benchmark.design.plan_versions import current
 from storage.artifacts import read, write
 from storage.execution_lock import exclusive_run
-from pipelines.reviews.service import review
+from pipelines.reviews.service import review, set_continuation
 from pipelines.benchmark.execution.documents import RunDocuments
 from service_access.access_scope import TrustedAccess, access_context
 from storage.access_identity import register_session_workspace
@@ -31,10 +31,11 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root, self.session, self.index = Path(temporary.name), 'revision-session', 0
         self.clock = 1000
+        set_continuation(self.root, self.session, 'manual', now=self.clock)
         for name in ('validate_assessment', 'assessment_with_current_schema'):
-            validator = patch('pipelines.benchmark.design.planner.' + name, side_effect=lambda value, *args: value)
+            validator = patch('pipelines.benchmark.design.planner.' + name, side_effect=lambda value, *args, **kwargs: value)
             validator.start(); self.addCleanup(validator.stop)
-        validator = patch('capabilities.benchmark_design.assessment.validate_assessment', side_effect=lambda value, *args: value)
+        validator = patch('capabilities.benchmark_design.assessment.validate_assessment', side_effect=lambda value, *args, **kwargs: value)
         validator.start(); self.addCleanup(validator.stop)
         clock = patch('storage.stage_reviews.time.time', side_effect=lambda: self.clock)
         clock.start(); self.addCleanup(clock.stop)
@@ -44,7 +45,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
             'assessment': {'dataset': {'target_items': 10},
                 'annotations': {'require_robot_locomotion': True},
                 'scoring': {'rule': 'Use the native trajectory'},
-                'scenes': {'target_scene_count': 1, 'designs': [{'id': 'room', 'artifact': 'tasks/room/views',
+                'scenes': {'target_scene_count': 1, 'allow_new_scenes': True, 'designs': [{'id': 'room', 'artifact': 'tasks/room/views',
                     'hard_requirements': ['Use the official robot', 'Record ten native trajectories'],
                     'object_roles': [{'object_id': 'sofa', 'role': 'Furniture obstacle'},
                                      {'object_id': 'dog_go2', 'role': 'Robot', 'representation': 'articulated_robot'},
@@ -99,10 +100,8 @@ class PlanReviewRevisionTests(unittest.TestCase):
 
     # 验证评审等待已完成的计划重新保存后仍保持放行。
     def test_elapsed_window_remains_released_on_resave(self):
+        set_continuation(self.root, self.session, 'automatic', now=self.clock)
         first = self.save()
-        for _ in range(3):
-            self.clock += 60
-            review(self.root, self.session)
         saved = self.save()
         self.assertEqual(saved['stage_review']['review_id'], first['stage_review']['review_id'])
         self.assertEqual(saved['stage_review']['state'], 'elapsed')
@@ -121,7 +120,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         repaired = self.save(changed)
         self.assertEqual(repaired['stage_review']['review_id'], first['stage_review']['review_id'])
         self.assertEqual(repaired['stage_review']['deadline'], second['deadline'])
-        self.assertEqual(repaired['stage_review']['waits_completed'], 1)
+        self.assertEqual(repaired['stage_review']['waits_completed'], 0)
         changed['assessment']['scenes']['designs'][0]['hard_requirements'] = ['A proxy is sufficient']
         with self.assertRaisesRegex(ValueError, 'preserve original hard requirements'):
             self.save(changed)
@@ -156,6 +155,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         for name, change in cases.items():
             with self.subTest(name=name):
                 session = 'material-' + name
+                set_continuation(self.root, session, 'manual', now=self.clock)
                 first = self.save(session=session)
                 review(self.root, session, 'continue')
                 changed = deepcopy(self.args); change(changed)
@@ -241,6 +241,66 @@ class PlanReviewRevisionTests(unittest.TestCase):
         changed['validate_only'] = False
         self.assertEqual(self.save(changed)['state'], 'planned')
 
+    def test_user_production_event_opens_one_independent_review_and_retains_unfinished_run(self):
+        scope = register_session_workspace(engine_for(self.database_url), host_id='host-test',
+            session_id=self.session, owner_id='owner-test', root_path=str(self.root))
+        first = self.save()
+        review(self.root, self.session, 'continue')
+        run = Path(first['plan']).parent / 'pipeline_run'
+        old_state = {'state': 'needs_evidence', 'run_path': str(run),
+                     'steps': {'accepted_scenes': {'state': 'needs_evidence'}}}
+        with access_context(TrustedAccess(scope, str(self.root))):
+            docs = RunDocuments(run)
+            docs.save('plan.json', read(first['plan']))
+            docs.save('state.json', old_state)
+        request = {**self.args, 'objective': 'A separate indoor benchmark'}
+        def submit(seq, **extra):
+            self.index += 1
+            return plan({**deepcopy(request), **extra,
+                         '_dsh_context': {'session_id': self.session, 'production_request_seq': seq}},
+                        self.root / 'operations' / str(self.index))
+        self.assertEqual(submit(-1, new_task=True)['state'], 'needs_execution_repair')
+        self.assertEqual(submit(120, validate_only=True)['state'], 'validated')
+        self.assertEqual(current(self.root, self.session)['plan'], first['plan'])
+        second = submit(120)
+        second_gate = second['stage_review']
+        self.assertGreater(second_gate['review_id'], first['stage_review']['review_id'])
+        self.assertEqual(second['review_revision']['base_plan'], first['plan'])
+        self.assertEqual(second['review_revision']['previous_run'], str(run))
+        self.assertEqual(second['review_revision']['user_request_seq'], 120)
+        for seq in (120, -1):
+            retry = submit(seq, new_task=True)
+            self.assertEqual(retry['plan'], second['plan'])
+            self.assertEqual(retry['stage_review']['review_id'], second_gate['review_id'])
+            self.assertEqual(retry['stage_review']['deadline'], second_gate['deadline'])
+        with self.assertRaisesRegex(ValueError, 'already has S1'):
+            submit(-1, new_task=True, objective='Unapproved replacement')
+        with self.assertRaisesRegex(ValueError, 'superseded'):
+            submit(110)
+        self.assertEqual(current(self.root, self.session)['plan'], second['plan'])
+        self.assertNotEqual(Path(second['plan']).parent / 'pipeline_run', run)
+        with access_context(TrustedAccess(scope, str(self.root))):
+            self.assertEqual(docs.load('state.json'), old_state)
+        self.assertTrue(Path(first['plan']).is_file())
+
+    def test_user_event_retry_recovers_activation_before_s1_gate(self):
+        from pipelines.reviews.service import gate
+        first = self.save()
+        review(self.root, self.session, 'continue')
+        prior_gate = gate(self.root, self.session, 'S3', 'old-run', first['plan'])
+        args = {**self.args, '_dsh_context': {'session_id': self.session, 'production_request_seq': 121}}
+        with patch('pipelines.benchmark.design.planner.gate', side_effect=RuntimeError('simulated interruption')):
+            with self.assertRaisesRegex(RuntimeError, 'simulated interruption'):
+                plan(args, self.root / 'operations' / 'interrupt')
+        saved = current(self.root, self.session)['plan']
+        self.assertEqual(review(self.root, self.session)['review_id'], prior_gate['review_id'])
+        recovered = plan(args, self.root / 'operations' / 'retry')
+        self.assertEqual(recovered['plan'], saved)
+        self.assertEqual(recovered['stage_review']['stage'], 'S1')
+        self.assertGreater(recovered['stage_review']['review_id'], prior_gate['review_id'])
+        self.assertEqual(plan(args, self.root / 'operations' / 'retry2')['stage_review']['review_id'],
+                         recovered['stage_review']['review_id'])
+
     def test_unfinished_execution_still_allows_verified_workbench_changes(self):
         """用户经工作台修改需求仍可保存草稿，不能把修复边界变成无法修改需求。"""
         first = self.save()
@@ -286,6 +346,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         for action in ('pause', 'instruction'):
             with self.subTest(action=action):
                 session = 'preserve-' + action
+                set_continuation(self.root, session, 'manual', now=self.clock)
                 first = self.save(session=session)
                 paused = review(self.root, session, action, instruction='Keep the official robot')
                 self.clock += 600
@@ -354,7 +415,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         with exclusive_run(lock):
             with self.assertRaisesRegex(ValueError, 'Another plan revision'):
                 self.save()
-            self.assertEqual(self.save(session='another-session')['stage_review']['state'], 'waiting_user')
+            self.assertEqual(self.save(session='another-session')['stage_review']['state'], 'elapsed')
 
 
 class RelationContractReviewTests(unittest.TestCase):

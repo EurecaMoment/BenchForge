@@ -252,6 +252,12 @@ class AssetCaptureContractTests(unittest.TestCase):
         self.assertTrue(np.allclose(measured["world_aabb"]["min"], [2, 0, 1]))
         self.assertTrue(np.allclose(measured["world_aabb"]["max"], [4, 4, 3]))
         self.assertEqual(len(measured["geometry_evidence"]["sha256"]), 64)
+        root.AddRotateZOp().Set(45)
+        stage.GetRootLayer().Save()
+        oriented = exported_entities(file, declared)["sofa"]["world_obb"]
+        np.testing.assert_allclose(oriented["center"], [3, 2, 2])
+        np.testing.assert_allclose(oriented["half_extents"], [1, 2, 1])
+        np.testing.assert_allclose(oriented["axes"][0], [2 ** -.5, 2 ** -.5, 0])
         UsdPhysics.CollisionAPI(mesh).GetCollisionEnabledAttr().Set(False)
         stage.GetRootLayer().Save()
         with self.assertRaisesRegex(ValueError, "colliders"):
@@ -262,7 +268,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         store = create_store(self.root, database_url=use_postgres(self))
         self.addCleanup(store.repo.engine.dispose)
         with patch.dict(os.environ, {"BENCHFORGE_EXECUTION_MODE": "exploration"}):
-            with self.assertRaisesRegex(ValueError, "native session"):
+            with self.assertRaisesRegex(ValueError, "explicit native workflow"):
                 store.submit(
                     "unsupported",
                     [{"execution_mode": "exploration"}],

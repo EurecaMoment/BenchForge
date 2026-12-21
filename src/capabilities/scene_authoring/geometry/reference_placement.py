@@ -62,7 +62,7 @@ def retain_reference_placement(program, estimate, *, base=None):
         if 'xy' not in requested:
             obj['xy'] = list(anchor['xy'])
         if (anchor.get('kind') == 'mesh' and obj.get('asset_id') != anchor.get('asset_id') and
-                not exception):
+                not exception and obj['kind'] != 'generated'):
             obj['kind'] = 'mesh'
             obj['asset_id'] = anchor['asset_id']
             for key in ('generation', 'parts', 'source_ref'):

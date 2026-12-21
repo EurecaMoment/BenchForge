@@ -1,5 +1,6 @@
 """Capture artifact packaging, separate from candidate and item selection."""
 import json
+from storage.capture_arrays import capture_array_path
 from pathlib import Path
 import zipfile
 
@@ -89,10 +90,14 @@ def package_capture(directory, release, evidence, *, stop=None):
         stem = Path(relative).with_suffix('')
         for suffix in ('.json', '_depth.npy', '_semantic.npy', '_instance.npy'):
             relative = stem.as_posix() + suffix
+            if suffix.endswith('.npy'):
+                relative = capture_array_path(capture / relative).relative_to(capture).as_posix()
             files[relative] = capture_file(capture, relative)
         for suffix in ('_normal_world.npy', '_range.npy', '_valid.npy'):
             relative = stem.as_posix() + suffix
-            if (capture / relative).is_file():
+            path = capture_array_path(capture / relative)
+            if path.is_file():
+                relative = path.relative_to(capture).as_posix()
                 files[relative] = capture_file(capture, relative)
 
     dependencies = {
@@ -113,7 +118,7 @@ def package_capture(directory, release, evidence, *, stop=None):
     with zipfile.ZipFile(release / 'scene_bundle.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=SCENE_COMPRESSION_LEVEL) as archive:
         for relative, path in files.items():
             check_cancelled(stop, 'capture packaging')
-            archive.write(path, relative)
+            archive.write(path, relative, compress_type=zipfile.ZIP_STORED if path.suffix == '.zst' else None)
         archive.writestr('dependencies.json', json.dumps(dependencies, ensure_ascii=False, indent=2))
         archive.writestr(
             'README.txt',

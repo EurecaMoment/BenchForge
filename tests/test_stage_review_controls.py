@@ -7,7 +7,7 @@ from tests.database_fixtures import use_postgres
 from pipelines.benchmark.execution.stage_review import call
 from pipelines.benchmark.design.plan_versions import activate
 from storage.artifacts import write
-from pipelines.reviews.service import review
+from pipelines.reviews.service import review, set_continuation
 
 
 class StageReviewControlTests(unittest.TestCase):
@@ -23,6 +23,7 @@ class StageReviewControlTests(unittest.TestCase):
         self.plan = self.root / 'plan.json'
         write(self.plan, {'schema': 'benchforge.pipeline/v1', 'steps': []})
         activate(self.root, self.session, str(self.plan))
+        set_continuation(self.root, self.session, 'manual')
 
     # 把测试参数与固定 DSH 会话绑定后调用阶段评审工具。
     def tool(self, **args):

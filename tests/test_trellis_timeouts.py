@@ -1,5 +1,7 @@
 import json
+from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
@@ -26,7 +28,7 @@ class TrellisTimeoutTests(unittest.TestCase):
 
     def test_full_queue_reuses_input_until_provider_accepts(self):
         self.client._json = Mock(side_effect=[CapacityRejected('full'), {'id': 'one-job'}])
-        self.client._collect_mesh = Mock()
+        self.client._collect_mesh = Mock(return_value={})
         with patch('service_access.http_tools.time.sleep'):
             result = self.client.trellis(self.request, self.work, self.stop)
         self.assertEqual(result['assets'][0]['provider_job_id'], 'one-job')
@@ -36,7 +38,7 @@ class TrellisTimeoutTests(unittest.TestCase):
     def test_surface_repair_uses_the_original_image_and_is_recorded(self):
         self.request['objects'][0]['remesh'] = True
         self.client._json = Mock(return_value={'id': 'repair'})
-        self.client._collect_mesh = Mock()
+        self.client._collect_mesh = Mock(return_value={})
         result = self.client.trellis(self.request, self.work, self.stop)
         payload = self.client._json.call_args.args[2]
         self.assertIs(payload['remesh'], True)
@@ -67,7 +69,72 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.client.trellis(self.request, self.work, self.stop)
         self.assertEqual([c.args for c in self.client._json.call_args_list],
                          [('objects/generations/original',)] * 2)
-        self.assertEqual(json.loads(receipt.read_text()), {'id': 'original', 'state': 'completed'})
+        self.assertEqual(json.loads(receipt.read_text()), {'id': 'original', 'state': 'completed',
+                                                             'artifact': {'file_id': 'mesh'}})
+
+    @patch('service_access.http_tools.time.sleep')
+    def test_status_gateway_failure_reads_same_job_and_retains_provider_error(self, sleep):
+        from service_access.http_tools import ProviderJobFailed
+        from pipelines.scene_production.service_failures import stage_failure
+        receipt = self.work / 'cup.job.json'
+        receipt.write_text('{"id":"original"}')
+        lost = HTTPError('http://localhost', 502, 'Bad Gateway', {}, BytesIO(b'{}'))
+        job = {'status': 'failed', 'error': {'code': 'service_restarted'}}
+        with patch('service_access.http_tools.urlopen',
+                   side_effect=[lost, BytesIO(json.dumps(job).encode())]) as send:
+            with self.assertRaises(ProviderJobFailed) as caught:
+                self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual([req.args[0].method for req in send.call_args_list], ['GET', 'GET'])
+        self.assertEqual([req.args[0].full_url.split('/')[-1] for req in send.call_args_list],
+                         ['original', 'original'])
+        self.assertEqual(stage_failure(caught.exception, 'generation')['provider_job'],
+                         json.loads(receipt.read_text()))
+        self.assertEqual(caught.exception.receipt['error']['code'], 'service_restarted')
+
+    def test_deterministic_failure_waits_for_changed_input_or_implementation(self):
+        from service_access.http_tools import ProviderJobFailed
+        item = self.request['objects'][0]
+        saved = {'id': 'original', 'state': 'failed', 'input': self.client._trellis_input_identity(item),
+                 'error': {'code': 'empty_sparse_coordinates', 'deterministic': True, 'inference_revision': 'v1'}}
+        (self.work / 'cup.job.json').write_text(json.dumps(saved))
+        self.client._json = Mock(return_value={'inference_revision': 'v1'})
+        with self.assertRaises(ProviderJobFailed):
+            self.client.trellis(self.request, self.work, self.stop)
+        self.client._json.assert_called_once_with('models/trellis')
+        self.client._json = Mock(side_effect=[{'inference_revision': 'v2'}, {'id': 'new-job'}])
+        self.client._collect_mesh = Mock(return_value={})
+        self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual(self.client._json.call_args.args[:2], ('objects/generations', 'POST'))
+
+    def test_truncated_mesh_download_keeps_previous_file(self):
+        target = self.work / 'cup.glb'
+        target.write_bytes(b'original')
+        response = BytesIO(b'short')
+        response.headers = {'Content-Length': '12'}
+        with patch.object(self.client, '_open', return_value=response):
+            with self.assertRaisesRegex(ConnectionError, '5 of 12'):
+                self.client._download('files/mesh/content', target)
+        self.assertEqual(target.read_bytes(), b'original')
+
+    def test_lost_submission_reply_cannot_submit_again(self):
+        error = HTTPError('http://localhost', 502, 'Bad Gateway', {}, BytesIO(b'{}'))
+        with patch('service_access.http_tools.urlopen', side_effect=error) as send:
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, 'Acceptance is unknown'):
+                    self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual(send.call_count, 1)
+
+    def test_unchanged_stage_releases_observer_without_resubmitting(self):
+        receipt = self.work / 'cup.job.json'
+        receipt.write_text('{"id":"original"}')
+        self.client._json = Mock(return_value={'status': 'in_progress', 'stage': 'postprocess'})
+        with (patch('service_access.http_tools.time.sleep'),
+              patch('service_access.http_tools.time.monotonic', side_effect=[0, 0, 0, 1799, 1800])):
+            with self.assertRaisesRegex(TimeoutError, 'job original: no stage progress'):
+                self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual([call.args for call in self.client._json.call_args_list],
+                         [('objects/generations/original',)] * 2)
+        self.assertEqual(json.loads(receipt.read_text()), {'id': 'original'})
 
     # 连续查询超时受到预算约束，原回执仍可恢复。
     @patch('service_access.http_tools.time.sleep')

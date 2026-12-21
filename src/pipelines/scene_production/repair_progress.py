@@ -1,5 +1,6 @@
 """Compare S2 repair candidates without changing the production acceptance contract."""
 import json
+import filecmp
 import logging
 from pathlib import Path
 
@@ -63,6 +64,23 @@ def load_baseline(store, task, acceptance):
         return {'ref': base, 'round': None}
 
 
+
+def comparison_images(base, current_images):
+    """Send an unchanged saved PNG once and record its baseline correspondence."""
+    current = {image.name: image for image in current_images}
+    additional, reused = [], {}
+    for image in base.get('images', []):
+        candidate = current.get(image.name)
+        try:
+            identical = candidate is not None and filecmp.cmp(image, candidate, shallow=False)
+        except OSError:
+            identical = False
+        if identical:
+            reused[image.name] = candidate.name
+        else:
+            additional.append(image)
+    return additional, reused
+
 def relation_states(receipt):
     """用对象关系的语义身份对齐两次物理检查，保留未知项。"""
     return {(r['type'], r['source'], r['target']): r['passed']
@@ -86,13 +104,14 @@ def native_changes(before, after):
     }
 
 
-def comparison_prompt(base, acceptance):
+def comparison_prompt(base, acceptance, *, reused_views=None):
     """给现有视觉审查附上基线图顺序与待核实差异，不另起模型调用。"""
     changes = native_changes(base['receipt'], acceptance)
     reference = base['ref']
     return ('\n以上全部当前采集图及设计参考图已列完；随后附上的图全部来自修复基线，仅用于前后比较。'
             '当前场景的验收和 life_review 仍只依据当前回执与当前实拍。基线图顺序：'
-            + json.dumps([p.name for p in base['images']]) +
+            + json.dumps([p.name for p in base['images'] if p.name not in (reused_views or {})]) +
+            '\n与当前 PNG 字节完全相同的基线机位直接共用当前图：' + json.dumps(reused_views or {}) +
             '\n基线原生问题：' + json.dumps(base['receipt'].get('physical_issues', []), ensure_ascii=False) +
             '\n前后原生差异：' + json.dumps(changes, ensure_ascii=False) +
             '\n另外返回 repair_comparison，含 baseline_token=' + json.dumps(reference['token']) +

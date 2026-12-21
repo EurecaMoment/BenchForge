@@ -4,7 +4,7 @@ from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OP
 
 
 # 在模板生产前补齐场景验收和采集验证步骤，并保留受保留步骤编号约束。
-def complete_production_steps(steps):
+def complete_production_steps(steps, selections=None, *, groups=(), coupled_templates=()):
     steps = deepcopy(steps)
     index = next((i for i, step in enumerate(steps) if step['uses'] == 'templates.produce'), None)
     if index is None:
@@ -20,6 +20,43 @@ def complete_production_steps(steps):
     for step in steps:
         if step['uses'] == 'templates.produce':
             step.setdefault('arguments', {})['evidence'] = '$collection.evidence'
+    if selections:
+        from capabilities.task_catalog.allocation import counts_for, instance_quotas
+
+        producer = steps[index + 2]
+        packager = next(step for step in steps if step['uses'] == 'data.package')
+        if len(steps) != 4 or producer['uses'] != 'templates.produce':
+            raise ValueError('Grouped collection requires the standard capability recipe')
+        collection = steps[index + 1]
+        grouped, packages = [], []
+        by_template = {tid: selection for selection in selections for tid in selection['template_ids']}
+        coupled = set(coupled_templates) | instance_quotas(selections).keys()
+        for tid, quantity in counts_for(selections).items():
+            recipes = [group for group in groups if group['template_id'] == tid]
+            if recipes and tid not in coupled and (len(recipes) > 1 or len(recipes[0]['members']) < quantity):
+                shards = [(len(group['members']), [group['id']]) for group in recipes]
+                remainder = quantity - sum(count for count, _ in shards)
+                if remainder:
+                    shards.append((remainder, []))
+            else:
+                shards = [(quantity, None)]
+            slot_start = 0
+            for shard_count, group_ids in shards:
+                number = len(packages) + 1
+                collection_id, question_id = f'collection_{number}', f'questions_{number}'
+                selected = {**by_template[tid], 'template_ids': [tid], 'count': shard_count}
+                membership = {'question_group_ids': group_ids, 'question_group_slot_start': slot_start,
+                              'question_group_count': shard_count} if group_ids is not None else {}
+                slot_start += shard_count
+                grouped.extend([
+                    {**collection, 'id': collection_id, **membership,
+                     'arguments': {**collection['arguments'], 'evidence_template': tid}},
+                    {**producer, 'id': question_id, **membership, 'arguments': {**producer['arguments'],
+                     'evidence': '$' + collection_id + '.evidence', 'selections': [selected]}},
+                ])
+                packages.append({**packager, 'id': f'package_{number}', **membership,
+                                 'arguments': {**packager['arguments'], 'dataset': '$' + question_id + '.dataset'}})
+        steps = [steps[index], *grouped, *packages]
     validate_production_steps(steps)
     return steps
 
@@ -69,7 +106,42 @@ def execution_contract():
         'definitions': deepcopy(CONTRACT['stages']),
         'scene_sources': [{'task_id': 'service-issued sf_*.scene0', 'revision': 0}],
         'default_recipe': 'data.capability inserts S2 scene.acceptance and S3 collection.validate for an assessment; saved evidence.validate steps remain supported',
-        'continuation': 'Save S1 and finish its review window first. S2 selects permitted existing scenes or creates and accepts planned scenes; previews validate scene readiness, not dataset quantity. Resume the same run with bindings.scene_sources. After the S2 window, S3 collects real trajectories, sensor observations and states, includes annotations and alignment, then validates bindings.evidence. Reused captures must meet the same collection contract. S4 uses only validated S3 evidence.',
-        'review_policy': 'The backend persists three real artifact self-check rounds, each followed by a 60-second user wait. It automatically continues only after all rounds pass with no pending instruction. Pending, paused, needs_input and check_failed reviews block dependent production, including direct service and shell submissions. Reading, inspecting and editing drafts remain available. Execution and soft-description repairs reuse the review; automatic repairs preserve hard requirements; changes require an explicit user edit or a new task. The user may continue early subject to artifact validation. The model cannot approve itself or count API calls as waits.',
+        'continuation': 'Save S1 and finish its review window first. S2 selects permitted existing scenes or creates and accepts planned scenes; previews validate scene readiness, not dataset quantity. Resume the same run with bindings.scene_sources. For accepted scene revisions, S3 collects real trajectories, sensor observations and states, includes annotations and alignment, then validates bindings.evidence. Reused captures must meet the same collection contract. S4 uses only validated S3 evidence.',
+        'review_policy': 'The backend validates every stage artifact. In manual mode, present the artifact and wait for the user to choose Continue in the workbench. In automatic mode, a passed check immediately releases the stage. Legacy timed reviews resume with a single fresh artifact check. Pending, paused, needs_input and check_failed reviews gate dependent production. Execution and soft-description repairs reuse the review; changes to hard requirements require a user edit or a new task. A workbench Continue still requires a passed artifact check.',
+        'difficulty_allocation': (
+            'For a requested difficulty quota, set selections[].difficulty_band to 基础, 进阶, 高级 or 挑战. '
+            'Choose an admitted version or register a composed candidate with the matching executable reasoning band. Design it from '
+            'the spatial relations available in the scene, then validate its normal, boundary and reduced-evidence '
+            'cases and complete admission before S4. S4 and S5 reconcile the frozen template band and its verified instance evidence.'
+        ),
+        'instance_quota': (
+            'A single-template selection may declare instance_quota with layouts, instances, max_items_per_instance '
+            'and conditions {multi_view, native_motion, interactive}. Existing DSH callers can pass the same '
+            'quota keyed by exact template ID in inputs.instance_quotas. Counts refer to verified independent sources. '
+            'In automatic mode, accepted scene revisions feed complete shards through S3–S5 as their dependencies become ready. The batch keeps full allocation and stage receipts.'
+        ),
+        'capture_reuse': (
+            'Match accepted inventory rows (s3_provenance) by task, revision, batch, job and view. '
+            'Bind existing annotations with their exact template_id. '
+            'For missing annotations, complete the source record against the same frames before scheduling new views. '
+            'Request compatible capture_views together. Optional request.channels selects requirements from '
+            'rgb, depth_m, range_m, normal_world, instance_id, semantic_id, valid. The native bundle includes all seven.'
+        ),
+        'question_groups': (
+            'For cross-state comparisons, set inputs.question_groups to a list of {id, template_id, members}. '
+            'Start members with {member_id, state_key}, then add distinct states with answer_relation changed or '
+            'invariant relative to the first. Use one accepted layout and split. Tag each S3 evidence row with '
+            'question_group {id, member_id}. Reserve all members within the template allocation and source limits. '
+            'S4 and S5 verify the relation with the template scorer.'
+        ),
+        'item_quality': (
+            'S5 runs the answer, scoring and public-evidence checks across the batch using the frozen S4 inputs. '
+            'S4 supplies replayable control pairs from accepted source records when available. Read item_quality.json and resolve its listed work. For remaining template_controls, supply '
+            'changed and invariant native records under the requested item IDs in bindings.question_quality_controls. '
+            'For independent_review, call benchforge_template_review quality_start and quality_submit for the '
+            'listed full-evidence or omission packets. Reuse accepted observations and resume the same run. '
+            'Program-approved challenge templates require executable fact-level shortcut checks, and sampled challenge items '
+            'receive an independent full-packet visibility and answerability review. S3 acceptance is independent.'
+        ),
         'truth': 'Only service-issued accepted revisions establish scene completion; handwritten acceptance files do not.',
     }

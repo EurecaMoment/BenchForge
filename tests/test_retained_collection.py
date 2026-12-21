@@ -111,6 +111,16 @@ class RetainedCollectionTests(unittest.TestCase):
             return validate_collection({'evidence': str(evidence), 'scene_sources': [self.scene_ref]},
                                        self.root / 'run', self.environment, service)
 
+    def test_unknown_source_kind_preserves_valid_records_for_repair(self):
+        invalid = deepcopy(self.record)
+        invalid['provenance']['kind'] = 'source_bound_gt'
+        result = self.collect([invalid, self.record])
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 1))
+        issue, = result['issues']
+        self.assertEqual((issue['record'], issue['template_id']), (1, self.record['template_id']))
+        self.assertIn("Invalid provenance.kind 'source_bound_gt'", issue['issue'])
+        self.assertIn('annotation_source_contract', result['next'])
+
     def test_exact_copy_and_both_provenance_forms_require_one_service_lookup(self):
         second = deepcopy(self.record)
         second['provenance'] = {**self.scene_ref, 'kind': 'simulation', 'path': str(self.source),
@@ -135,10 +145,10 @@ class RetainedCollectionTests(unittest.TestCase):
             original, = accepted_scenes(self.store, [{**self.scene_ref, 'retained_frames': [self.claim]}])['scenes']
         frame = {**original['retained_frames'][0], 'job_id': 'step-capture', 'batch_id': episode_id}
         episode = {'id': episode_id, 'action': 'record_trajectory', 'succeeded': True, 'samples': 5,
-                   'frames': [frame]}
+                   'dt': .02, 'first_step': 10, 'last_step': 50, 'frames': [frame]}
         with patch('capabilities.scene_library.acceptance.registered_native_episodes', return_value=[episode]):
             rejected = self.collect([row])
-            self.assertIn('supplemental views alone', rejected['issues'][0]['issue'])
+            self.assertIn('public certified trajectory frames', rejected['issues'][0]['issue'])
             row['provenance'] = {**self.scene_ref, 'kind': 'simulation', 'path': str(self.source),
                                  'native_episode_id': episode_id, 'retained_frames': [
                                      {'batch_id': episode_id, 'job_id': 'step-capture', 'view_id': 'view_2'}]}
@@ -148,6 +158,69 @@ class RetainedCollectionTests(unittest.TestCase):
             self.assertEqual(result['collection']['native_samples'], 5)
             self.assertEqual(len(self.calls), 1)
             self.assertEqual(self.calls[0]['scene_sources'][0]['native_episode_ids'], [episode_id])
+
+    def test_capture_inventory_has_one_actionable_diagnostic(self):
+        self.environment['_collection_issue_report'] = True
+        result = self.collect([{'s3_provenance': self.scene_ref}] * 3)
+        issue, = result['issues']
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 0))
+        self.assertEqual((issue['check'], issue['row_count']), ('capture_index_in_annotation_input', 3))
+        self.assertIn('Reuse the captured files', result['next'])
+
+    def test_bare_capture_index_materializes_a_verified_native_depth_binding(self):
+        delivery = json.loads(self.delivered.read_text())
+        arrays = self.delivered.parent.parent / delivery['output']['files']['annotations.npz']
+        depth = np.full((4, 4), 2.75)
+        np.savez(arrays, depth_m=depth, valid=np.ones((4, 4), dtype=bool))
+        native = delivery['native']
+        native['artifacts']['channels'] = [
+            arrays.name, arrays.stat().st_size, hashlib.sha256(arrays.read_bytes()).hexdigest()]
+        frame = delivery['output']['frame']
+        frame['K'] = [[10, 0, 2], [0, 10, 2], [0, 0, 1]]
+        write(self.delivered, delivery)
+        self.export(frame, self.copy.read_bytes())
+        self.environment['inputs']['selections'][0]['template_ids'] = ['C02-T01']
+        row = {'media': [self.copy.name], 's3_provenance': {**self.scene_ref, 'kind': 'simulation',
+               'retained_frames': [{**self.claim, 'zip_path': str(self.archive)}]}}
+        result = self.collect([row])
+        self.assertEqual((result['state'], result['items']), ('completed', 1), result.get('issues'))
+        self.assertEqual(result['capture_index'], {'rows': 1, 'bound': 1})
+        evidence = json.loads(Path(result['evidence']).read_text())
+        self.assertEqual(evidence['parameters']['pixel'], {'row': 2, 'column': 2})
+        answer = json.loads(Path(evidence['provenance']['path']).read_text())
+        self.assertEqual(answer['_benchforge_derived_answer'], {'value': 2.75, 'unit': 'm'})
+        self.assertIn(str(arrays), result['source_versions'])
+
+        self.environment['_assessment'] = {'annotations': {'require_native_episode': True}}
+        rejected = self.collect([row])
+        self.assertEqual((rejected['state'], rejected['items']), ('needs_evidence', 0))
+
+    def test_capture_index_joins_declared_template_without_replacing_provenance(self):
+        row = deepcopy(self.record)
+        row['s3_provenance'] = row.pop('provenance')
+        result = self.collect([row, {'s3_provenance': self.scene_ref}])
+        self.assertEqual((result['state'], result['items']), ('completed', 1), result.get('issues'))
+        self.assertEqual(result['capture_index'], {'rows': 2, 'bound': 1})
+
+        del row['template_id']
+        result = self.collect([row])
+        self.assertEqual((result['state'], result['items']), ('completed', 1), result.get('issues'))
+
+        annotation = deepcopy(self.record)
+        del annotation['media']
+        result = self.collect([annotation, {'s3_provenance': row['s3_provenance']}])
+        self.assertEqual((result['state'], result['items']), ('completed', 1), result.get('issues'))
+        self.assertEqual(result['capture_index'], {'rows': 1, 'bound': 1})
+
+    def test_invalid_claim_does_not_poison_the_valid_batch(self):
+        self.environment['_collection_issue_report'] = True
+        invalid = deepcopy(self.record)
+        invalid['provenance']['retained_frames'] = 'invalid'
+        result = self.collect([invalid, self.record])
+        issue, = result['issues']
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 1))
+        self.assertEqual((issue['record'], issue['check']), (1, 'accepted_source_receipt'))
+        self.assertEqual(len(self.calls), 2)
 
     def test_original_probe_counts_only_the_certified_observation(self):
         row = deepcopy(self.record)
@@ -197,8 +270,11 @@ class RetainedCollectionTests(unittest.TestCase):
         fake = self.workspace / 'handwritten.json'
         fake.write_bytes(self.source.read_bytes())
         row['provenance']['path'] = str(fake)
-        with self.assertRaisesRegex(ValueError, 'covered by the service acceptance'):
-            self.collect([row])
+        result = self.collect([row])
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 0))
+        self.assertIn('covered by the service acceptance', result['issues'][0]['issue'])
+        self.assertIn('provenance.derivation', result['issues'][0]['issue'])
+        self.assertNotIn(str(fake), result['source_versions'])
         outside = self.root / 'other-conversation.png'
         outside.write_bytes(self.copy.read_bytes())
         row['media'] = [str(outside)]

@@ -1,5 +1,7 @@
 """Structured, complete authoring feedback shared by preflight and admission."""
 from collections import Counter
+import logging
+import traceback
 
 
 REPAIR_GUIDANCE = (
@@ -119,8 +121,17 @@ class SceneDiagnostics:
             value = function()
         except (ValueError, OSError, KeyError, TypeError, IndexError) as error:
             evidence = getattr(error, 'evidence', None)
-            self.add(check, path, str(error), basis=basis, object_ids=object_ids,
-                     **(evidence if isinstance(evidence, dict) else {}))
+            evidence = dict(evidence) if isinstance(evidence, dict) else {}
+            frames = traceback.extract_tb(error.__traceback__)
+            source = [{'file': frame.filename.replace(chr(92), '/').split('/src/')[-1],
+                       'line': frame.lineno, 'function': frame.name}
+                      for frame in frames if '/src/' in frame.filename.replace(chr(92), '/')]
+            evidence['exception_type'] = type(error).__name__
+            if source:
+                evidence['source_trace'] = source[-4:]
+            if any(text in str(error) for text in ('too many values to unpack', 'could not be broadcast', 'operands could not')):
+                logging.getLogger(__name__).exception('Scene check failed in %s at %s', check, path)
+            self.add(check, path, str(error), basis=basis, object_ids=object_ids, **evidence)
             return False, None
         self.checked.append({'check': check, 'path': path})
         return True, value

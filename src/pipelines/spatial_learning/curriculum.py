@@ -19,11 +19,45 @@ def condition_key(row):
     return '|'.join([row['template_id'],row.get('input_mode','structured'),row.get('condition','natural'),str(row.get('difficulty',1))])
 
 
+def validate_allocation(budget, condition='C', stage=None):
+    if type(budget) is not int or budget < 0:
+        raise ValueError('Curriculum budget must be a nonnegative integer')
+    if condition not in ('A', 'B', 'C'):
+        raise ValueError('Curriculum condition must be A, B or C')
+    if stage is not None and (not isinstance(stage, str) or stage not in STAGE_FRACTIONS):
+        raise ValueError('Curriculum stage must be S1, S2, S3, S4 or S5')
+
+
+def curriculum_settings(settings):
+    if not isinstance(settings, dict):
+        raise ValueError('Curriculum settings must be an object')
+    cfg={**DEFAULTS, **settings}
+    for name in ('promotion_windows', 'min_scenes', 'min_samples'):
+        if type(cfg[name]) is not int or cfg[name] < 1:
+            raise ValueError(f'Curriculum {name} must be a positive integer')
+    for name in ('promotion_success', 'joint_success', 'parse_rate', 'retention_drop',
+                 'coverage_floor', 'retention_fraction', 'alpha', 'beta', 'gamma', 'delta'):
+        value=cfg[name]
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f'Curriculum {name} must be a finite nonnegative number')
+        if name not in ('alpha', 'beta', 'gamma', 'delta') and value > 1:
+            raise ValueError(f'Curriculum {name} must be between 0 and 1')
+    return cfg
+
+
 # 只用开发分区反馈按场景组汇总成功率及不确定度，避免泄漏测试集信号。
 def summarize(rows):
     bins=defaultdict(list)
     for row in rows:
         if row['partition'] not in ['curriculum_dev','selection_dev']:raise ValueError('Curriculum feedback must come from development partitions')
+        success=row['success']
+        if type(success) not in (bool, int, float) or not math.isfinite(success) or not 0 <= success <= 1:
+            raise ValueError('Curriculum feedback success must be finite and between 0 and 1')
+        if type(row.get('parse_ok', True)) is not bool:
+            raise ValueError('Curriculum feedback parse_ok must be boolean')
+        cost=row.get('cost', 1)
+        if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+            raise ValueError('Curriculum feedback cost must be a finite nonnegative number')
         bins[condition_key(row)].append(row)
     result={}
     for key,values in bins.items():
@@ -42,7 +76,7 @@ def summarize(rows):
 # 幂等应用反馈窗口，更新掌握度、近期收益及退步信号并记录检查点。
 def update_state(state,observations,checkpoint,window_id):
     if window_id in state.get('windows',[]):return state
-    current=summarize(observations);cfg={**DEFAULTS,**state.get('config',{})};previous=state.get('mastery',{});reference=state.get('reference',{})
+    current=summarize(observations);cfg=curriculum_settings(state.get('config',{}));previous=state.get('mastery',{});reference=state.get('reference',{})
     for key,row in current.items():
         old=previous.get(key,{})
         row['recent_gain']=max(0,row['success_rate']-old.get('success_rate',row['success_rate']))
@@ -60,9 +94,13 @@ def update_state(state,observations,checkpoint,window_id):
 
 # 结合课程状态、预算、条件和可选模板范围生成训练采样配额。
 def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=None,stage=None):
-    cfg={**DEFAULTS,**state.get('config',{})};mastery=state.get('mastery',{});pool=templates()
+    validate_allocation(budget, condition, stage)
+    cfg=curriculum_settings(state.get('config',{}));mastery=state.get('mastery',{});pool=templates()
     if eligible_ids is not None:pool=[t for t in pool if t['id'] in eligible_ids]
     if not pool:raise ValueError('No eligible training templates')
+    if stage and (not isinstance(categories, dict)
+                  or any(categories.get(t['id']) not in ('single','joint','interactive') for t in pool)):
+        raise ValueError('Stage allocation needs a single, joint or interactive category for every template')
     by_template=defaultdict(list)
     for row in mastery.values():by_template[row['template_id']].append(row)
     deficits=defaultdict(float)
@@ -116,10 +154,14 @@ def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=N
 
 # 加载课程状态、按需吸收新反馈并保存，再输出本轮预算分配建议。
 def curriculum(args,directory,config=None):
+    budget=args.get('budget',1000);condition=args.get('condition','C')
+    validate_allocation(budget, condition)
     state_path=Path(args['state']);state=json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {'config':args.get('settings',{})}
     if args.get('feedback'):
         observations=[json.loads(line) for line in Path(args['feedback']).read_text(encoding='utf8').splitlines() if line]
-        state=update_state(state,observations,args['checkpoint'],args['window_id']);write_json(state_path,state)
-    result=allocate(state,int(args.get('budget',1000)),args.get('condition','C'),args.get('template_ids'))
+        state=update_state(state,observations,args['checkpoint'],args['window_id'])
+    result=allocate(state,budget,condition,args.get('template_ids'))
+    if args.get('feedback'):
+        write_json(state_path,state)
     write_json(Path(directory)/'allocation.json',result)
     return {'state':str(state_path),'allocation':str(Path(directory)/'allocation.json'),**{k:v for k,v in result.items() if k!='allocation'}}

@@ -37,6 +37,21 @@ SCORERS = {
     "numeric": "numeric_tolerance",
     "ordered_groups": "ordered_groups",
     "ordered_ids": "ordered_ids",
+    "angle": "angle_tolerance",
+    "vector3": "vector_tolerance",
+    "path": "shortest_grid_path",
+    "location": "exact_location",
+    "action_and_stop": "exact_action_and_stop",
+    "action_sequence": "exact_action_sequence",
+    "interactive_actions": "executed_actions",
+    "interactive_goals": "executed_actions",
+    "explore_then_answer": "executed_actions",
+    "add_remove": "entity_delta",
+    "boxes3d": "detection_set_3d",
+    "grid_map": "observed_grid",
+    "point2d": "point_tolerance",
+    "boxes_and_text": "position_detection",
+    "text": "controlled_spatial_text",
 }
 
 
@@ -83,6 +98,19 @@ def _validate_field(field, descriptor, value, output_kind):
             return
         raise AnswerContractError(f"{field} cannot be null")
 
+    if output_kind == 'explore_then_answer':
+        if key in {'action_or_stop', 'answer_at_stop'} and isinstance(value, str) and value:
+            return
+        if key == 'evidence' and isinstance(value, list) and all(type(index) is int and index >= 0 for index in value):
+            return
+        raise AnswerContractError(f'Invalid interactive answer field: {field}')
+    if key == 'observe' and output_kind == 'interactive_goals':
+        if value not in ('objects', 'exits'):
+            raise AnswerContractError('An information goal observes objects or exits')
+        return
+    if key in ('add', 'remove') and output_kind == 'add_remove':
+        _identifier_list(value, field, unique=True)
+        return
     if key in {"box", "bbox"}:
         _number_array(value, 4, field)
         if value[0] >= value[2] or value[1] >= value[3]:
@@ -90,6 +118,10 @@ def _validate_field(field, descriptor, value, output_kind):
         return
     if key == "point":
         _number_array(value, 2, field)
+        return
+    if key == "location" and description == 'room/container/position under protocol':
+        if not isinstance(value, str) or not value:
+            raise AnswerContractError('Expected a nonempty room or container ID')
         return
     if key == "vector":
         _number_array(value, 3, field)
@@ -127,15 +159,62 @@ def _validate_field(field, descriptor, value, output_kind):
                     not isinstance(detection.get("class"), str) or
                     not detection["class"].strip()):
                 raise AnswerContractError("Each detection needs a nonempty class")
-            _validate_field("box", "[xmin,ymin,xmax,ymax]", detection.get("box"), output_kind)
+            if output_kind == 'boxes3d':
+                _number_array(detection.get('center'), 3, 'center')
+                _number_array(detection.get('size'), 3, 'size')
+                if any(value <= 0 for value in detection['size']):
+                    raise AnswerContractError('Detection sizes must be positive')
+            else:
+                _validate_field("box", "[xmin,ymin,xmax,ymax]", detection.get("box"), output_kind)
             if "confidence" in detection and not _finite_number(detection["confidence"]):
                 raise AnswerContractError("Detection confidence must be finite")
         return
     if key in {"unit", "frame", "label", "choice_id", "text", "action", "region"}:
         if key == "choice_id" and output_kind == "choice" and isinstance(value, list):
             _identifier_list(value, field, unique=True)
+            if not value:
+                raise AnswerContractError("choice_id must select at least one ID")
         elif not isinstance(value, str) or not value.strip():
             raise AnswerContractError(f"{field} must be nonempty text")
+        return
+    if output_kind == "grid_map" and key == "grid":
+        if (not isinstance(value, list) or len(value) != 10
+                or any(not isinstance(row, list) or len(row) != 10
+                       or any(cell not in ("free", "occupied", "unknown") for cell in row)
+                       for row in value)):
+            raise AnswerContractError("grid must contain exactly 10 by 10 occupied/free/unknown cells")
+        return
+    if output_kind == "grid_map" and key == "objects":
+        if (not isinstance(value, dict)
+                or any(not isinstance(identifier, str) or not identifier.strip()
+                       or not isinstance(cell, list) or len(cell) != 2
+                       or any(type(index) is not int or not 0 <= index < 10 for index in cell)
+                       for identifier, cell in value.items())):
+            raise AnswerContractError("objects must map object IDs to valid grid cells")
+        return
+    if output_kind == "boxes_and_text" and key == "objects":
+        if not isinstance(value, list):
+            raise AnswerContractError("objects must be an array")
+        identifiers = set()
+        for row in value:
+            if (not isinstance(row, dict) or set(row) != {"id", "box3d", "description"}
+                    or not isinstance(row["id"], str) or not row["id"].strip()
+                    or row["id"] in identifiers
+                    or not isinstance(row["description"], str) or not row["description"].strip()
+                    or not isinstance(row["box3d"], dict)
+                    or set(row["box3d"]) != {"center", "size"}):
+                raise AnswerContractError("Each object needs a unique ID, a 3D box and a description")
+            identifiers.add(row["id"])
+            _number_array(row["box3d"]["center"], 3, "center")
+            _number_array(row["box3d"]["size"], 3, "size")
+            if any(length <= 0 for length in row["box3d"]["size"]):
+                raise AnswerContractError("Detection sizes must be positive")
+        return
+    if output_kind == "path" and key == "path":
+        if (not isinstance(value, list) or not value
+                or any(not isinstance(cell, list) or len(cell) != 2
+                       or any(type(index) is not int for index in cell) for cell in value)):
+            raise AnswerContractError("path must contain integer grid cells")
         return
     if key in {"actions", "objects", "path", "grid", "matches", "labels", "map", "answer", "evidence"}:
         if not isinstance(value, (dict, list)):
@@ -190,6 +269,10 @@ def validate_answer(template_or_contract: Mapping[str, Any], answer: Any) -> Non
         for answer_name, (declared_name, descriptor) in fields.items()
         if not declared_name.endswith("_optional") and "optional" not in descriptor.casefold()
     }
+    if output_kind == 'explore_then_answer' and answer.get('action_or_stop') != 'STOP':
+        if set(answer) != {'action_or_stop'}:
+            raise AnswerContractError('Only STOP can include an answer and supporting observations')
+        required = {'action_or_stop'}
     missing = required - answer.keys()
     unexpected = answer.keys() - fields.keys()
     if missing:

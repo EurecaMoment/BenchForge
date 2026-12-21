@@ -118,6 +118,7 @@ def completion(
     stop=None,
     context=None,
     model=None,
+    transport_timeout=None,
 ):
     """Recover from malformed JSON and one exhausted Responses review budget."""
     response_limit = (_REVIEW_RESPONSE_TOKENS
@@ -135,6 +136,7 @@ def completion(
                 context=context,
                 model=model,
                 response_limit=response_limit,
+                transport_timeout=transport_timeout,
             )
         except ModelOutputLimitError:
             if response_limit != _REVIEW_RESPONSE_TOKENS or attempt == 2:
@@ -157,6 +159,7 @@ def _completion_once(
     context=None,
     model=None,
     response_limit=None,
+    transport_timeout=None,
 ):
     check_cancelled(stop, 'model request')
     trace_dir=Path(trace_dir); trace_dir.mkdir(parents=True,exist_ok=True)
@@ -269,22 +272,40 @@ def _completion_once(
     request=urllib.request.Request(url,data=request_body,headers=model_request_headers(model))
     pieces=[];thinking=[];usage={};finish=None;done=False;start=time.time()
     last_progress=0;characters=0;error=None
+    headers_seconds = first_event_seconds = None
+    provider_response_id = None
+    progress_at = time.monotonic()
+    wall_start = progress_at
     wall_seconds = (720 if response_limit == _REVIEW_RESPONSE_RETRY_TOKENS else
                     480 if response_limit else 420 if bounded_review else 900)
     try:
-        with (trace_dir/'stream.jsonl').open('w',encoding='utf8') as trace, urllib.request.urlopen(request,timeout=90 if bounded_review else 600) as response:
+        socket_timeout = transport_timeout or (90 if bounded_review else 600)
+        with (trace_dir/'stream.jsonl').open('w',encoding='utf8') as trace, urllib.request.urlopen(request,timeout=socket_timeout) as response:
+            headers_seconds = time.time() - start
             for raw in response:
                 check_cancelled(stop, 'model response stream')
                 now=time.time()
-                if now-start>wall_seconds: raise TimeoutError('model wall-time budget exceeded')
+                clock = time.monotonic()
+                if clock - wall_start > wall_seconds:
+                    raise TimeoutError('model wall-time budget exceeded')
+                if clock - progress_at > socket_timeout:
+                    raise TimeoutError('model stream stopped delivering output')
                 line=raw.decode().strip()
                 if not line.startswith('data:'): continue
                 data=line[5:].strip()
                 if data=='[DONE]': done=True; break
                 event=json.loads(data)
+                response_id = event.get('response', {}).get('id') if responses else event.get('id')
+                if isinstance(response_id, str) and response_id:
+                    provider_response_id = response_id
+                if first_event_seconds is None:
+                    first_event_seconds = now - start
                 trace.write(json.dumps(event,ensure_ascii=False)+'\n');trace.flush()
                 if responses:
                     kind = event.get('type')
+                    if (kind in {'response.output_text.delta', 'response.reasoning_summary_text.delta',
+                                 'response.reasoning_text.delta'} and event.get('delta')):
+                        progress_at = clock
                     if kind == 'response.output_text.delta':
                         part = event.get('delta') or ''
                         pieces.append(part)
@@ -307,8 +328,13 @@ def _completion_once(
                     if event.get('usage'): usage=event['usage']
                     for choice in event.get('choices',[]):
                         delta=choice.get('delta',{})
-                        part=delta.get('content') or '';pieces.append(part);characters+=len(part)
-                        thinking.append(delta.get('reasoning_content') or delta.get('reasoning') or '')
+                        part = delta.get('content') or ''
+                        thought = delta.get('reasoning_content') or delta.get('reasoning') or ''
+                        if part or thought or delta.get('tool_calls'):
+                            progress_at = clock
+                        pieces.append(part)
+                        characters += len(part)
+                        thinking.append(thought)
                         if choice.get('finish_reason'): finish=choice['finish_reason']
                 if scene_review:
                     if now-last_progress>=2:
@@ -318,7 +344,7 @@ def _completion_once(
     except Exception as exc:
         error=exc
     finally:
-        (trace_dir/'response.json').write_text(json.dumps({'model':body['model'],'content':''.join(pieces),'reasoning':''.join(thinking),'usage':usage,'finish_reason':finish,'done':done,'seconds':time.time()-start,'error':type(error).__name__ if error else None},ensure_ascii=False,indent=2),encoding='utf8')
+        (trace_dir/'response.json').write_text(json.dumps({'model':body['model'],'content':''.join(pieces),'reasoning':''.join(thinking),'usage':usage,'finish_reason':finish,'done':done,'seconds':time.time()-start,'headers_seconds':headers_seconds,'first_event_seconds':first_event_seconds,'provider_response_id':provider_response_id,'error':type(error).__name__ if error else None},ensure_ascii=False,indent=2),encoding='utf8')
     if error:raise error
     text=''.join(pieces)
     if responses and finish == 'max_output_tokens':

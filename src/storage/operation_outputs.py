@@ -102,51 +102,116 @@ def trusted_output_path(path):
 
 class OperationOutputs:
     # 保存工作区、发布目录、暂存目录及已固定的目标目录描述符。
-    def __init__(self, workspace, destination, directory, descriptor):
+    def __init__(self, workspace, destination, directory, descriptor, publication_index=None):
         self.workspace = Path(workspace)
         self.destination = Path(destination)
         self.directory = Path(directory)
         self.descriptor = descriptor
+        self.publication_index = publication_index
         self.published = {}
+        if publication_index and publication_index.is_file():
+            try:
+                self.published = json.loads(publication_index.read_text(encoding='utf-8'))
+            except (ValueError, OSError):
+                self.published = {}
+
+    @staticmethod
+    def version(info):
+        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+    def projected_version(self, relative):
+        try:
+            with open_read(self.descriptor, relative) as stream:
+                return self.version(os.fstat(stream.fileno()))
+        except (OSError, PermissionError):
+            return None
+
+    def save_index(self):
+        if self.publication_index is None:
+            return
+        temporary = self.publication_index.with_suffix('.tmp')
+        temporary.write_text(json.dumps(self.published, separators=(',', ':')), encoding='utf-8')
+        os.replace(temporary, self.publication_index)
 
     # 遍历并原子发布普通产物文件，拒绝链接目录和非普通文件。
-    def publish(self):
+    def publish(self, paths=None, *, trees=()):
         """Publish regular files atomically while holding the destination root."""
-        for current, folders, files in os.walk(self.directory, followlinks=False):
-            for name in folders:
-                if (Path(current) / name).is_symlink():
+        changed = False
+        if paths is None:
+            walks = os.walk(self.directory, followlinks=False)
+        else:
+            candidates = {}
+            for value in paths:
+                path = Path(value)
+                if path.is_relative_to(self.directory):
+                    candidates.setdefault(path.parent, []).append(path.name)
+            from itertools import chain
+            roots = sorted(set(Path(value) for value in trees))
+            selected = []
+            for root in roots:
+                if not root.is_relative_to(self.directory) or root == self.directory:
+                    continue
+                if root.is_symlink() or not root.resolve().is_relative_to(self.directory):
                     raise PermissionError('Operation outputs cannot contain linked directories')
-            for name in files:
-                if name == '.execution.lock':
-                    continue
-                path = Path(current) / name
-                if not stat.S_ISREG(path.lstat().st_mode):
-                    raise PermissionError('Operation outputs must be regular files')
-                relative = path.relative_to(self.directory)
-                info = path.stat()
-                version = (info.st_size, info.st_mtime_ns, info.st_ino)
-                if self.published.get(relative) == version:
-                    continue
-                with open_read(self.directory, relative) as source:
-                    if path.suffix.lower() in _TEXT_SUFFIXES and path.stat().st_size <= 64 * 1024 * 1024:
-                        from io import BytesIO
-                        raw = source.read()
-                        for output in _outputs():
-                            raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
-                            # Preserve exact JSON formatting and number encodings.
-                            raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
-                                              json.dumps(str(output.destination))[1:-1].encode())
-                        copy_output(self.descriptor, BytesIO(raw), relative, limit=len(raw))
-                    else:
-                        copy_output(self.descriptor, source, relative, limit=info.st_size)
-                self.published[relative] = version
+                if root.is_dir() and not any(root.is_relative_to(parent) for parent in selected):
+                    selected.append(root)
+            walks = chain(((current, [], files) for current, files in candidates.items()
+                           if not any(current.is_relative_to(root) for root in selected)),
+                          *(os.walk(root, followlinks=False) for root in selected))
+        try:
+            for current, folders, files in walks:
+                folders[:] = [name for name in folders if not name.startswith('.delivery-staging-')]
+                for name in folders:
+                    if (Path(current) / name).is_symlink():
+                        raise PermissionError('Operation outputs cannot contain linked directories')
+                # Publish the delivery receipt after its bundles. A failed
+                # projection can resume without exposing an incomplete release.
+                if 'delivery-receipt.json' in files:
+                    files.remove('delivery-receipt.json')
+                    files.append('delivery-receipt.json')
+                for name in files:
+                    if name in ('.execution.lock', '.item-quality-resume.json', '.item-quality-resume.jsonl'):
+                        continue
+                    path = Path(current) / name
+                    if not stat.S_ISREG(path.lstat().st_mode):
+                        raise PermissionError('Operation outputs must be regular files')
+                    relative = path.relative_to(self.directory)
+                    info = path.stat()
+                    version = self.version(info)
+                    previous = self.published.get(relative.as_posix())
+                    if (previous and previous[0] == version and previous[1] is not None
+                            and self.projected_version(relative) == previous[1]):
+                        continue
+                    with open_read(self.directory, relative) as source:
+                        if path.suffix.lower() in _TEXT_SUFFIXES and info.st_size <= 64 * 1024 * 1024:
+                            from io import BytesIO
+                            raw = source.read()
+                            for output in _outputs():
+                                raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
+                                raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
+                                                  json.dumps(str(output.destination))[1:-1].encode())
+                            copy_output(self.descriptor, BytesIO(raw), relative, limit=len(raw))
+                        else:
+                            copy_output(self.descriptor, source, relative, limit=info.st_size)
+                    projected = self.projected_version(relative)
+                    if projected is None:
+                        raise ValueError('Published artifact is no longer readable: ' + str(relative))
+                    self.published[relative.as_posix()] = [version, projected]
+                    changed = True
+        finally:
+            if changed:
+                self.save_index()
+
 
 
 # 将所有有效输出上下文的产物发布，使后续数据库记录中的逻辑路径可访问。
-def publish_current():
-    """Make a plan/review artifact available before committing its logical path."""
+def publish_current(paths=None, *, trees=()):
+    """Publish selected artifacts, or reconcile the full workspace projection."""
+    if paths is not None:
+        paths = tuple(physical_path(path) for path in paths)
+    trees = tuple(physical_path(path) for path in trees)
     for output in _outputs():
-        output.publish()
+        output.publish(paths, trees=trees)
 
 
 # 将可恢复运行文件保存在私有目录，重用嵌套运行上下文并维持数据库的状态权威。
@@ -186,7 +251,8 @@ def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
     directory.mkdir(parents=True, exist_ok=True)
     from storage.execution_lock import exclusive_run
     with exclusive_run(directory), open_directory(access.root_path, destination, create=True) as descriptor:
-        output = OperationOutputs(access.root_path, destination, directory, descriptor)
+        index = directory.parent / (directory.name + '.publication.json')
+        output = OperationOutputs(access.root_path, destination, directory, descriptor, index)
         token = _persistent.set((*_persistent.get(), output))
         try:
             yield directory
@@ -199,16 +265,24 @@ def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
 
 # 为有作用域的操作建立私有暂存区和固定发布根，结束时安全发布产物。
 @contextmanager
-def operation_outputs(workspace, operation, *, scoped):
+def operation_outputs(workspace, operation, *, scoped, artifacts=None):
     destination = Path(workspace) / 'operations' / operation
     if not scoped:
         destination.mkdir(parents=True)
         yield destination
         return
+    staging = None
+    if artifacts:
+        workspace_root = Path(workspace).resolve()
+        artifact_root = Path(artifacts).resolve(strict=True)
+        staging = artifact_root / '.benchforge-private' / 'operation-staging'
+        if staging.resolve() != staging or staging.is_relative_to(workspace_root):
+            raise PermissionError('Operation staging must stay under private service artifacts')
+        staging.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The trusted root is held before execution. Replacing operations/<id>
     # cannot redirect publication into a directory outside this conversation.
     with (open_directory(workspace, Path('operations') / operation, create=True) as descriptor,
-          TemporaryDirectory(prefix='benchforge-operation-') as temporary):
+          TemporaryDirectory(prefix='benchforge-operation-', dir=staging) as temporary):
         if Path(temporary).resolve().is_relative_to(Path(workspace).resolve()):
             raise RuntimeError('Operation staging must stay outside the task workspace')
         directory = Path(temporary) / 'operations' / operation

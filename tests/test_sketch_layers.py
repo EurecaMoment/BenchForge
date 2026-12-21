@@ -1,4 +1,5 @@
 """Regression checks for layered extraction and native rigid body authoring."""
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -31,6 +32,74 @@ class SketchLayerTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, wanted)
             self.assertEqual(program['objects'][0]['xy'], [1.,2.])
         self.assertEqual(fit['normalized_mesh_size_m'], [.7,.42,.35])
+
+    def test_reference_support_adjusts_only_the_local_child(self):
+        camera = {"position": [0, 0, 1], "target": [0, 1, 1],
+                  "focal_length_mm": 100, "horizontal_aperture_mm": 100}
+
+        def row(identity, xy, size, support, mask=None):
+            return {
+                "object_id": identity, "label": identity, "representation": "trellis",
+                "mesh_asset_id": "asset_" + identity, "support": support, "mask": mask or {},
+                "position_estimate": {
+                    "base_z_if_supported_by_ground_m": 0,
+                    "trellis_fit": {
+                        "normalized_mesh_size_m": size,
+                        "scene_program_geometry_fields": {
+                            "xy": xy, "size": size,
+                            "mesh_transform": {"orientation_deg_xyz": [0, 0, 0]},
+                        },
+                    },
+                },
+            }
+
+        rows = [
+            row("desk", [0, 2], [1, 1, .9], "ground"),
+            row("cup", [.62, 2], [.2, .2, .2], "desk",
+                {"center_px": [70, 50], "bbox_xyxy_px": [65, 45, 75, 55]}),
+            row("chair", [-1, 1], [.4, .4, .9], "ground"),
+        ]
+        frozen = deepcopy(rows)
+        old = draft_program(rows, camera, "Office")
+        refined = draft_program(rows, camera, "Office", image_size=[100, 100])
+        before, after = old["objects"], refined["objects"]
+        self.assertEqual(refined["cameras"], old["cameras"])
+        self.assertEqual(rows, frozen)
+        self.assertEqual([after[0], after[2]], [before[0], before[2]])
+        self.assertEqual(after[1], {**before[1], "xy": [.395, 2.]})
+        self.assertIn("within support desk bounds", refined["assumptions"][-1])
+
+        rows.append(row("blocker", [.39, 2], [.2, .2, .2], "desk"))
+        blocked = draft_program(rows, camera, "Office", image_size=[100, 100])
+        self.assertEqual(blocked["objects"][1]["xy"], before[1]["xy"])
+        self.assertIn("outside declared support desk", blocked["assumptions"][-1])
+
+    def test_reference_support_keeps_occluded_or_unsupported_objects(self):
+        camera = {"position": [0, 0, 1.4], "target": [0, 1, 1.2]}
+        rows = []
+        for name, xy, size, support in (
+                ("table", [0, 2], [1, 1, .9], "ground"),
+                ("book", [.15, 2], [.2, .2, .08], "table"),
+                ("chair", [0, 1], [.5, .5, .9], "ground")):
+            rows.append({
+                "object_id": name, "label": name, "representation": "trellis",
+                "mesh_asset_id": "asset_" + name, "support": support,
+                "position_estimate": {
+                    "base_z_if_supported_by_ground_m": 0,
+                    "trellis_fit": {
+                        "normalized_mesh_size_m": size,
+                        "scene_program_geometry_fields": {
+                            "xy": xy, "size": size,
+                            "mesh_transform": {"orientation_deg_xyz": [0, 0, 0]},
+                        },
+                    },
+                },
+            })
+        rows[1].update(mask={"center_px": [65, 63], "bbox_xyxy_px": [60, 58, 70, 68]},
+                       occluded_by=["chair"])
+        baseline = draft_program(rows, camera, "Meeting room")
+        result = draft_program(rows, camera, "Meeting room", image_size=[100, 100])
+        self.assertEqual(result, baseline)
 
     def rows(self, folder, edges):
         image = folder / 'sketch.png'

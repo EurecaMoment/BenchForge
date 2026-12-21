@@ -1,6 +1,8 @@
 """Queued ownership cannot silently become an unscoped operator task."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 from database.access import AccessScope
@@ -71,6 +73,11 @@ class TaskAccessTests(unittest.TestCase):
     def store(self):
         from storage.scene_jobs.store import Store
         store = object.__new__(Store)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store.root = Path(directory.name)
+        store.artifact_free_reserve = 0
+        store.default_view_render_mode = None
         store.lifecycle = MagicMock()
         store.repo = MagicMock()
         from database.schema import request_keys

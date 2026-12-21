@@ -36,18 +36,18 @@ def _recent_scenes(store):
         return [dict(task_id=task, revision=revision) for task, revision in connection.execute(query)]
 
 
-def _package_digest(store, source, size, endpoint):
+def _accepted_package(store, source, endpoint):
+    if not isinstance(source, dict) or set(source) != {'task_id', 'revision'}:
+        raise ValueError('Provide exactly the accepted scene task_id and revision')
     task_id, revision = source['task_id'], source['revision']
     if (not isinstance(task_id, str) or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.scene\d+', task_id)
             or type(revision) is not int or revision < 0):
         raise ValueError('An accepted scene task_id and nonnegative revision are required')
     attempt, _, identity = _source(store, task_id, revision, endpoint)
     published = safe_path(store.root, f'{task_id}/revision_{revision}/capture/scene.usdz', must_exist=True)
-    if published.stat().st_size != size:
-        return None
     scene, = accepted_scenes(store, [source])['scenes']
     if scene['capture_token'] != identity['capture_token']:
-        return None
+        raise ValueError('The export does not belong to the accepted capture')
     export = published_export_directory(attempt)
     request, receipt, manifest = [json.loads(safe_path(export, name, must_exist=True).read_bytes())
                                   for name in ('request.json', 'receipt.json', 'artifacts/files.json')]
@@ -58,12 +58,17 @@ def _package_digest(store, source, size, endpoint):
             or receipt['state'] != 'SUCCEEDED' or receipt['operation'] != 'extension.scene.export'
             or receipt['result']['session_id'] != identity['session_id']
             or manifest['job_id'] != receipt['job_id']):
-        return None
+        raise ValueError('The revision has no successful native export receipt')
     for item in manifest['files']:
-        if (item['name'] == 'scene.usdz' and item['size_bytes'] == size
-                and receipt['result']['package'] == 'artifact://' + item['artifact_id']):
-            return item['sha256']
-    return None
+        if (item['name'] == 'scene.usdz' and item['size_bytes'] == published.stat().st_size
+                and receipt['result']['package'] == 'artifact://' + item['artifact_id']
+                and re.fullmatch(r'[0-9a-f]{64}', item['sha256'])):
+            return published, item['sha256']
+    raise ValueError('The accepted revision has no matching native USDZ package')
+
+
+def accepted_package(source, store_factory, endpoint):
+    return _accepted_package(_store(store_factory), source, endpoint)
 
 
 def certified_package_digest(snapshot, source, store_factory, endpoint):
@@ -75,12 +80,12 @@ def certified_package_digest(snapshot, source, store_factory, endpoint):
     size = snapshot.stat().st_size
     for candidate in [source] if source is not None else _recent_scenes(store):
         try:
-            expected = _package_digest(store, candidate, size, endpoint)
+            published, expected = _accepted_package(store, candidate, endpoint)
         except (OSError, KeyError, ValueError, TypeError):
             if source is not None:
                 raise
             continue
-        if not expected:
+        if published.stat().st_size != size:
             continue
         if digest is None:
             with snapshot.open('rb') as stream:
@@ -136,12 +141,75 @@ def retained_status(store_factory, workspace, job_id, endpoint, operation_id=Non
             if len(raw) > 128 * 1024:
                 continue
             result = json.loads(raw)
-            if not isinstance(result, dict) or result.get('action') != 'capture_views' or result.get('job_id') != job_id:
+            if (not isinstance(result, dict) or result.get('action') != 'capture_views'
+                    or job_id not in [result.get('job_id'), *result.get('job_ids', [])]):
                 continue
-            job = _retained_job(store, result, job_id, endpoint)
+            capture = next((row for row in result.get('capture_requests', []) if row.get('job_id') == job_id), None)
+            source = {**result, 'batch_id': capture['batch_id']} if capture else result
+            job = _retained_job(store, source, job_id, endpoint)
             if job:
                 return {'action': 'status', 'job': job, 'capture_operation_id': candidate,
-                        'source': 'retained capture receipt', 'batch_id': result['batch_id']}
+                        'source': 'retained capture receipt', 'batch_id': source['batch_id']}
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return None
+
+def observe_retained_batch(store_factory, workspace, operation_id, config):
+    """Observe the jobs in one owned operation, using source-owned batch assignments."""
+    import grpc
+    from capabilities.isaac_sim.grpc.unified_transport import TRANSIENT
+    from capabilities.isaac_sim.retained_views import RetainedViewService, _identifier
+    from service_access.configuration import isaac_config, isaac_endpoint, isaac_unified_settings
+
+    if not isinstance(operation_id, str) or not re.fullmatch('[a-f0-9]{16}', operation_id):
+        raise ValueError('Expected the original retained capture operation ID')
+    store = _store(store_factory)
+    scope = current_access().scope
+    query = select(operations.c.id).where(operations.c.id == operation_id,
+        operations.c.workspace_id.in_(scope.ledger_namespaces), operations.c.session_id == scope.session_id,
+        operations.c.tool == 'isaac_sim', operations.c.state == 'completed')
+    with read_transaction(store.repo.engine, scope, enforce_role=False) as connection:
+        if connection.execute(query).first() is None:
+            raise PermissionError('Retained capture operation is unavailable in this conversation')
+    with open_read(workspace, Path('operations') / operation_id / 'result.json') as stream:
+        result = json.load(stream)
+    if result.get('action') != 'capture_views' or result.get('state') != 'pending':
+        raise ValueError('Expected an accepted retained capture submission with pending jobs')
+    task = _identifier(result['source_task_id'], 'source task')
+    revision = result['source_revision']
+    batch = _identifier(result['requested_batch_id'], 'batch')
+    endpoint = isaac_endpoint(isaac_unified_settings(isaac_config(config)).get('grpc', {}))
+    attempt, _, source = _source(store, task, revision, endpoint)
+    root = safe_path(attempt, 'retained_views')
+    group = safe_path(root, 'batch-' + batch)
+    roster = json.loads(safe_path(group, 'members.json', must_exist=True).read_bytes())
+    if roster['identity'].get('batch_id') != batch or any(roster['identity'].get(k) != v for k, v in source.items()):
+        raise PermissionError('Retained batch differs from the authorized scene revision')
+    assignments = json.loads(safe_path(group, 'evidence_requests.json', must_exist=True).read_bytes())['assignments']
+    native = {row['request']['batch_id']: row['request'] for row in assignments.values()}
+    delivery = RetainedViewService(store, config).delivery
+    job_ids = set(result['job_ids'])
+    jobs = []
+    for batch_id, request in native.items():
+        folder = safe_path(root, 'batch-' + _identifier(batch_id, 'native batch'))
+        frozen = json.loads(safe_path(folder, 'members.json', must_exist=True).read_bytes())['identity']
+        if frozen != request['native_identity'] or frozen.get('batch_id') != batch_id or any(
+                frozen.get(k) != v for k, v in source.items()):
+            raise PermissionError('Native job differs from the authorized scene revision')
+        saved = json.loads(safe_path(folder, 'jobs/capture/receipt.json', must_exist=True).read_bytes())
+        if saved.get('job_id') not in job_ids:
+            # A verified frame can be reused without monitoring its native cohort.
+            continue
+        try:
+            job = delivery.job_status(folder, frozen, request['native_members'], existing_only=True)
+        except grpc.RpcError as error:
+            if error.code() in TRANSIENT:
+                return {'retry': True}
+            raise
+        if job['job_id'] != saved['job_id']:
+            raise ValueError('Native job identity changed during observation')
+        jobs.append(job)
+    if not jobs or {job['job_id'] for job in jobs} != job_ids:
+        raise ValueError('The retained capture roster changed')
+    return {'source_task_id': task, 'source_revision': revision, 'requested_batch_id': batch,
+            'jobs': jobs, 'resume': result['resume']}

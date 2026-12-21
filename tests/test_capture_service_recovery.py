@@ -15,7 +15,7 @@ from pipelines.scene_production.scheduler import coordinate
 from pipelines.scene_production.service_failures import (
     ANNOTATION_BINDING_DEFECT, SERVICE_OWNER, SERVICE_STAGE, capture_service_defect,
     is_execution_diagnosis, is_remote_job_failure,
-    is_service_failure, stage_failure,
+    is_service_failure, stage_failure, ServiceRecoveryPending,
 )
 from service_access.scene_service import ScenePreflightRejected
 
@@ -244,10 +244,66 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertTrue(is_execution_diagnosis(stage_failure(error, 'capture')))
         self.assertFalse(is_service_failure(RuntimeError("Module 'mitsuba' has no attribute 'ShapePtr'")))
 
-    def test_annotation_recovery_needs_verified_job_even_when_live_schema_is_available(self):
+    def test_annotation_recovery_retains_missing_frozen_input_for_service_restoration(self):
         task, job = self.annotation_recovery_fixture(marker=False)
-        with self.assertRaisesRegex(ValueError, 'service_recovery.json'):
+        original = deepcopy(task)
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'request.json') as pending:
             self.retry_annotation_fixture(task, job)
+        self.assertEqual(pending.exception.code, 'NATIVE_RECOVERY_INPUT_MISSING')
+        self.assertEqual(task, original)
+        self.assertFalse((self.root / 'isaac_sim/service_recovery/verified_receipt.json').exists())
+
+    def test_annotation_recovery_probes_original_request_without_a_manual_marker(self):
+        task, job = self.annotation_recovery_fixture(marker=False)
+        path = self.root / 'isaac_sim/attempt_0/jobs/views-0/request.json'
+        payload = {'extension': {'operation': 'scene.capture', 'arguments': {
+            'session_id': 'studio', 'cameras': ['/World/Camera'], 'size': 128,
+            'spp': 8, 'annotations': True}}}
+        path.write_text(json.dumps({'endpoint': 'fixture:50051',
+                                    'request_id': 'request-failed', 'payload': payload}))
+        with (patch('capabilities.isaac_sim.recovery_probe.DurableTasks') as tasks,
+              patch('capabilities.isaac_sim.recovery_probe.document', side_effect=lambda value: value)):
+            tasks.return_value.submit.return_value = {**job, 'request_id': 'probe-request'}
+            unit = self.retry_annotation_fixture(task, job)
+        self.assertEqual(unit['capture_generation'], 1)
+        tasks.return_value.submit.assert_called_once_with('attempt-0', payload, placement=None)
+        proof = json.loads((self.root / 'isaac_sim/service_recovery/verified_receipt.json').read_text())
+        self.assertEqual(proof['failed_job_id'], 'failed-annotation')
+        self.assertEqual(proof['verified_job']['job_id'], job['job_id'])
+        self.assertFalse((self.root / 'isaac_sim/service_recovery.json').exists())
+
+    def test_missing_export_request_returns_a_service_wait_with_original_identity(self):
+        task, job = self.annotation_recovery_fixture()
+        base = self.root / 'isaac_sim/attempt_0/jobs'
+        (base / 'views-0').rename(base / 'export')
+        failed = task['failure']['remote_job_failure']
+        failed['operation'] = 'extension.scene.export'
+        (base / 'export/receipt.json').write_text(json.dumps(failed))
+        job.update(operation=failed['operation'], result={
+            'scene': 'artifact://usd', 'package': 'artifact://usdz', 'session_id': 'studio'},
+            artifacts=[{'artifact_id': 'usd'}, {'artifact_id': 'usdz'}])
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'original request') as pending:
+            self.retry_annotation_fixture(task, job)
+        self.assertEqual(pending.exception.code, 'NATIVE_RECOVERY_INPUT_MISSING')
+        self.assertEqual(task['failure']['remote_job_failure']['job_id'], 'failed-annotation')
+
+    def test_recovery_probe_rejects_changed_endpoint_or_request_before_submission(self):
+        from capabilities.isaac_sim.recovery_probe import probe_failed_capture
+
+        task, _ = self.annotation_recovery_fixture(marker=False)
+        receipt = self.root / 'isaac_sim/attempt_0/jobs/views-0/receipt.json'
+        file = receipt.parent / 'request.json'
+        frozen = {'endpoint': 'fixture:50051', 'request_id': 'request-failed',
+                  'payload': {'extension': {'operation': 'scene.capture',
+                                           'arguments': {'session_id': 'studio'}}}}
+        with patch('capabilities.isaac_sim.recovery_probe.DurableTasks') as tasks:
+            for changed in ({'endpoint': 'other:50051'}, {'request_id': 'different'},
+                            {'payload': None}, {'payload': {'extension': {'arguments': []}}}):
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'original service-owned'):
+                    file.write_text(json.dumps({**frozen, **changed}))
+                    probe_failed_capture(Mock(endpoint='fixture:50051'), self.root,
+                                         receipt, 'failed-annotation')
+            tasks.assert_not_called()
 
     def test_annotated_recovery_restarts_same_revision_and_retains_old_receipt(self):
         task, job = self.annotation_recovery_fixture()
@@ -269,12 +325,12 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         task, job = self.annotation_recovery_fixture()
         marker = self.root / 'isaac_sim/service_recovery.json'
         original = json.loads(marker.read_text())
-        for changed, message in (({'failed_job_id': 'other'}, 'this failed native job'),
-                                 ({'endpoint': 'other:50051'}, 'another configured Isaac service')):
-            with self.subTest(changed=changed):
-                marker.write_text(json.dumps({**original, **changed}))
-                with self.assertRaisesRegex(ValueError, message):
-                    self.retry_annotation_fixture(task, job)
+        marker.write_text(json.dumps({**original, 'failed_job_id': 'other'}))
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'original frozen job inputs'):
+            self.retry_annotation_fixture(task, job)
+        marker.write_text(json.dumps({**original, 'endpoint': 'other:50051'}))
+        with self.assertRaisesRegex(ValueError, 'another configured Isaac service'):
+            self.retry_annotation_fixture(task, job)
 
     def test_annotation_recovery_rejects_old_failed_or_unannotated_success(self):
         task, job = self.annotation_recovery_fixture()

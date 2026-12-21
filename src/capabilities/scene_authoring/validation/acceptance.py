@@ -7,20 +7,24 @@ import json
 import hashlib
 import math
 import re
+from storage.capture_arrays import capture_array_path
 from pathlib import Path
 
+from capabilities.capture.quality import captured_exposure
 from capabilities.scene_authoring.geometry.relations import native_part_bounds
 from capabilities.scene_authoring.geometry.relations import overlap_unresolved
 from capabilities.scene_authoring.geometry.relations import transported_mesh_bounds
-from capabilities.scene_authoring.validation.policy import policy_for, structure
+from capabilities.scene_authoring.validation.policy import physical_scene_objects, policy_for, structure
 from capabilities.scene_authoring.contracts.mounting import attachment
 from capabilities.scene_authoring.validation.preflight import inspect_program
+from capabilities.scene_authoring.validation.acceptance_receipt import require_accepted, verify_capture_versions
 from capabilities.scene_authoring.validation.diagnostics import ScenePreflightError, format_issue
 from capabilities.scene_authoring.validation.review_reference import facing_observation_issue
 from capabilities.scene_authoring.validation.support_relations import (
     native_support, relation_requires_measurement, support_check, support_path, visual_relation_indices,
 )
 from storage.files import safe_path
+from capabilities.scene_authoring.validation import visual_fidelity
 
 
 def native_capture(report, evidence, capture):
@@ -67,11 +71,11 @@ def native_capture(report, evidence, capture):
         return False
     return True
 
-SCENE_ACCEPTANCE_POLICY_VERSION = 6
+SCENE_ACCEPTANCE_POLICY_VERSION = 10
 MISSING_TRELLIS_REVIEW = 'Visual review must assess principal TRELLIS asset substitutions on the saved views'
 
 VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
-                 'functional_layout', 'access_and_clearance'}
+                 'functional_layout', 'access_and_clearance', 'scene_completeness'}
 
 
 # 按显式执行模式或既有配置读取场景验收策略。
@@ -113,18 +117,29 @@ def task_fitness_issues(fitness, frames, *, has_brief):
 
 
 # 按启用的生产策略预检场景，阻断不满足准入条件的程序。
-def admit_program(root, program, *, allow_generated=False, execution_mode=None):
+def admit_program(root, program, *, allow_generated=False, execution_mode=None,
+                  reference_estimate=None, previous_program=None, prior_scene_directory=None,
+                  enforce_reference_assets=False, review_brief=None, reviewed_mesh_bindings=None):
     policy = _policy_for_mode(root, execution_mode)
     if not policy:
         return {'enforced': False, 'passed': None, 'evaluation_status': 'not_evaluated'}
-    report = inspect_program(root, program, policy=policy, allow_generated=allow_generated)
+    bindings = reviewed_mesh_bindings or {}
+    reviewed_meshes = {
+        obj['id'] for obj in program['objects'] if obj.get('kind') == 'mesh'
+        and obj.get('asset_id') and bindings.get(obj['id']) == obj['asset_id']
+    } if bindings else frozenset()
+    report = inspect_program(root, program, policy=policy, allow_generated=allow_generated,
+                             reviewed_authored_meshes=reviewed_meshes,
+                             reference_estimate=reference_estimate, previous_program=previous_program,
+                             prior_scene_directory=prior_scene_directory,
+                             enforce_reference_assets=enforce_reference_assets, review_brief=review_brief)
     if not report['passed']:
         raise ScenePreflightError(report)
     return report
 
 
 # 综合真实采集、物理、几何和逐视图审查，生成生产场景验收结论。
-def capture_acceptance(root, program, report, evidence, review, capture, execution_mode=None, *, source_receipt=None):
+def capture_acceptance(root, program, report, evidence, review, capture, execution_mode=None, *, source_receipt=None, prior_physical=None, review_amendment=None):
     """Require actual native capture, physics, geometry and per-view life review."""
     policy = _policy_for_mode(root, execution_mode)
     if execution_mode == 'exploration' or not policy:
@@ -136,15 +151,61 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         }
     issues = []
     physical_advisories = []
+    physical_diagnostics = []
     admission={}
-    try:admission=admit_program(root, program, execution_mode=execution_mode)
+    capture = Path(capture)
+    if prior_physical is not None:
+        if {'program.json', 'capture/report.json', 'capture/evidence.json'} <= prior_physical.get('evidence_versions', {}).keys():
+            verify_capture_versions(capture.parent, prior_physical['evidence_versions'])
+        else:
+            prior_physical = None
+    cached_mesh_bounds = {row['object_id']: row for row in (prior_physical or {}).get('mesh_bound_checks', [])}
+    cached_mesh_versions = (prior_physical or {}).get('mesh_versions', {})
+    prior_revision = re.fullmatch(r'revision_(\d+)', capture.parent.name)
+    # The current admission binds source geometry prior to execution; its
+    # exact program and mesh versions still have to agree before its reuse.
+    admission_directory = capture.parent if prior_revision else None
+    try:
+        from capabilities.scene_authoring.validation.evidence_versions import reviewed_capture_meshes
+
+        admission = admit_program(
+            root, program, execution_mode=execution_mode, prior_scene_directory=admission_directory,
+            review_brief=review_amendment['brief'] if review_amendment else None,
+            reviewed_mesh_bindings=reviewed_capture_meshes(root, capture.parent, program),
+        )
     except ScenePreflightError as error:
         admission = error.report
         issues.extend(format_issue(row) for row in admission['issues'] if row['blocking'])
+        physical_diagnostics.extend(row for row in admission['issues'] if row['blocking'])
     except (ValueError, OSError, KeyError, TypeError) as error:issues.append(str(error))
     physics = evidence.get('physics', {})
-    if report.get('status') != 'captured' or report.get('renderable') is not True or not native_capture(report, evidence, capture):
+    if report.get('status') != 'captured' or not native_capture(report, evidence, capture):
         issues.append('Actual native rendered capture is required')
+    if report.get('renderable') is not True:
+        failed = [frame for frame in evidence.get('frames', [])
+                  if isinstance(frame, dict) and frame.get('quality', {}).get('passed') is False]
+        if not failed:
+            issues.append('Captured views did not pass native rendering quality checks')
+        for frame in failed:
+            quality = frame['quality']
+            issues.append(f"{frame.get('frame_id')}: native rendering quality failed: {', '.join(quality.get('reasons', []))}")
+            if quality.get('unverified_required_objects'):
+                issues.append(f"{frame.get('frame_id')}: required objects lack valid native-supported pixels: "
+                              + ', '.join(quality['unverified_required_objects']))
+            for target in (quality.get('target_exposure') or {}).get('clipped_targets', []):
+                issues.append(f"{frame.get('frame_id')}: {target['object_id']} {target['reason']}")
+    for frame in evidence.get('frames', []):
+        if not isinstance(frame, dict):
+            continue
+        try:
+            measured = captured_exposure(frame, capture)
+        except OSError as error:
+            issues.append(f"{frame.get('frame_id')}: saved RGB could not be decoded ({error})")
+            continue
+        if measured and measured['reason']:
+            issues.append(f"{frame['frame_id']}: saved RGB is {measured['reason']} "
+                          f"({measured['pure_white_fraction']:.1%} pure white, {measured['overexposed_fraction']:.1%} near white, "
+                          f"{measured['underexposed_fraction']:.1%} near black, RGB standard deviation {measured['rgb_std']:.2f})")
     if not report.get('token') or evidence.get('token') != report.get('token'):
         issues.append('Native capture evidence must bind this exact capture token')
     if (physics.get('stable') is not True or not isinstance(physics.get('steps'), int) or physics['steps'] < 60
@@ -161,6 +222,8 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                     any(not isinstance(result.get(key),str) or not (Path(capture)/result[key]).is_file()
                         for key in ('trajectory_file','before_image','after_image'))):
                 issues.append(action['id']+': native interaction needs a passing trajectory and before/after evidence')
+    brief = admission.get('scene_brief')
+    required_physics = physical_scene_objects(program, brief)
     entities = evidence.get('entities', {})
     boxes = {}
     executed_parts = {}
@@ -171,28 +234,40 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         box = row.get('world_aabb', {})
         lo, hi = box.get('min', []), box.get('max', [])
         if (len(lo) != 3 or len(hi) != 3 or not all(isinstance(v,(int,float)) and math.isfinite(v) for v in [*lo,*hi])
-                or any(hi[i] <= lo[i] for i in range(3)) or not isinstance(row.get('collision'),dict) or not row['collision'].get('paths')):
-            issues.append(obj['id'] + ': native bounds/collider receipt missing');continue
+                or any(hi[i] <= lo[i] for i in range(3)) or (obj['id'] in required_physics
+                and not (isinstance(row.get('collision'), dict) and row['collision'].get('paths')))):
+            issues.append(obj['id'] + ': native bounds/collider receipt missing')
+            physical_diagnostics.append({'code': 'native_bounds_or_collider_missing', 'object_ids': [obj['id']],
+                                         'blocking': True, 'evidence': {'world_aabb': box, 'collision': row.get('collision')}})
+            continue
         boxes[obj['id']] = (lo,hi)
         executed_parts[obj['id']] = native_part_bounds(row)
         if obj.get('kind')=='mesh' and obj.get('asset_id'):
-            file=Path(root)/'generated_assets'/obj['asset_id']/'mesh.json'
+            from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
+            file=mesh_path(Path(root)/'generated_assets'/obj['asset_id'])
             try:
-                tight=transported_mesh_bounds(row,dependencies.get(obj['id'],{}),json.loads(file.read_text()))
+                stat = file.stat()
+                version = [stat.st_size, stat.st_mtime_ns]
+                cached = cached_mesh_bounds.get(obj['id'])
+                if cached and cached_mesh_versions.get(str(file)) == version:
+                    tight = cached['min'], cached['max']
+                else:
+                    mesh = read_mesh(file, vertices_only=True)
+                    tight=transported_mesh_bounds(row,dependencies.get(obj['id'],{}),mesh)
                 if tight and all(tight[0][i]>=lo[i]-.002 and tight[1][i]<=hi[i]+.002 for i in range(3)):
                     boxes[obj['id']]=tight
-                    mesh_versions[str(file)]=[file.stat().st_size,file.stat().st_mtime_ns]
+                    mesh_versions[str(file)]=version
                     mesh_bound_checks.append({'object_id':obj['id'],'min':tight[0],'max':tight[1],
                         'basis':'all transported source vertices under final native world transform; overlap exclusion only'})
             except (OSError,ValueError,TypeError,KeyError):pass
     by_id = {obj['id']: obj for obj in program['objects']}
-    brief = admission.get('scene_brief')
     brief_relations = (brief or {}).get('relations', [])
     support_hops = {child for relation in brief_relations if relation['type'] == 'supported_by'
                     for child in support_path(by_id, relation['source'], relation['target'])[:-1]}
     mount_sources = {row['source'] for row in brief_relations if row['type'] == 'mounted_to'}
     verified_mounts = set()
     support_states = {}
+    support_evidence = {}
     unresolved_relations = set()
     for obj in program['objects']:
         if obj['id'] not in boxes or (structure(obj) and obj['id'] not in support_hops | mount_sources):
@@ -211,6 +286,14 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                 if touching and inside:
                     verified_mounts.add((obj['id'], mount['target']));continue
             pair = (obj['id'], mount['target'])
+            mount_measurement = {'mount': mount, 'object_bounds_m': boxes[obj['id']],
+                                 'target_bounds_m': target}
+            if target:
+                mount_measurement['separation_m'] = max(max(lo[i], target[0][i]) - min(hi[i], target[1][i])
+                                                       for i in range(3))
+            physical_diagnostics.append({'code': 'native_mount_unverified', 'object_ids': list(pair),
+                                         'blocking': not target or mount_measurement.get('separation_m', 0) > .04,
+                                         'evidence': mount_measurement})
             if not target:
                 issues.append('/'.join(pair) + ': native mount target evidence is missing')
             elif any(max(lo[i], target[0][i]) - min(hi[i], target[1][i]) > .04 for i in range(3)):
@@ -221,12 +304,26 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             continue
         support = obj['support']
         pair = (obj['id'], support)
-        passed, detail = native_support(*pair, boxes, entities, executed_parts)
+        passed, detail = native_support(*pair, boxes, entities, executed_parts,
+                                        declared_parent=by_id.get(support))
         if passed is False or (support != 'ground' and support not in boxes):
             issues.append('/'.join(pair) + ': ' + detail)
         elif passed is None:
             physical_advisories.append('/'.join(pair) + ': ' + detail)
         support_states[pair] = passed
+        measurement = entities[obj['id']].get('support_measurement') or {}
+        details = {key: measurement[key] for key in (
+            'source', 'file', 'sample_count', 'candidate_triangle_count', 'contact_patch_area_m2',
+            'contact_tolerance_m', 'touch_tolerance_m', 'passed') if key in measurement}
+        gaps = [row['vertical_gap_m'] for row in measurement.get('near_contact_samples', [])]
+        if gaps:
+            details.update(min_vertical_gap_m=min(gaps), max_vertical_gap_m=max(gaps))
+        details.update(object_bounds_m=boxes[obj['id']], support_bounds_m=boxes.get(support), finding=detail)
+        support_evidence[pair] = details
+        if passed is not True:
+            physical_diagnostics.append({'code': 'native_support_unverified', 'object_ids': list(pair),
+                                         'blocking': passed is False or (support != 'ground' and support not in boxes),
+                                         'evidence': details})
     for i, left in enumerate(program['objects']):
         for right in program['objects'][i+1:]:
             if left['id'] not in boxes or right['id'] not in boxes:continue
@@ -236,6 +333,11 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             left_parts = executed_parts.get(left['id']) or [boxes[left['id']]]
             right_parts = executed_parts.get(right['id']) or [boxes[right['id']]]
             if overlap_unresolved(left_parts, right_parts):
+                a, b = boxes[pair[0]]
+                c, d = boxes[pair[1]]
+                physical_diagnostics.append({'code': 'native_bounds_overlap', 'object_ids': list(pair),
+                    'blocking': False, 'basis': 'native_world_aabb',
+                    'evidence': {'overlap_extent_m': [min(b[k], d[k]) - max(a[k], c[k]) for k in range(3)]}})
                 label = left['id'] + '/' + right['id']
                 physical_advisories.append(label + ': conservative bounds overlap. Check actual contact, clearance or obstruction where the task depends on it')
     style=admission.get('scene_style','realistic_assets')
@@ -248,6 +350,8 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         source, target = relation['source'], relation['target']
         if kind == 'supported_by':
             passed, hops = support_check(by_id, source, target, support_states)
+            for hop in hops:
+                hop['measurement'] = support_evidence.get((hop['source'], hop['target']), {})
         else:
             pair = (source, target)
             passed = None if pair in unresolved_relations else pair in verified_mounts
@@ -255,15 +359,45 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         affected = {source, target} | {obj for hop in hops for obj in (hop['source'], hop['target'])}
         needs_native = relation_requires_measurement(relation) or any(
             obj in action_objects or by_id.get(obj, {}).get('dynamic') is True for obj in affected)
-        visual_required = passed is None and not needs_native
-        if passed is False or (passed is None and needs_native):
-            issues.append(f'Scene brief {kind} relation lacks required native evidence: {source} -> {target}')
+        staging = relation.get('purpose') == 'staging' and not needs_native
+        if staging and passed is not True:
+            if kind == 'supported_by':
+                actual = by_id.get(source, {}).get('support')
+                passed, hops = support_check(by_id, source, actual, support_states) if actual else (None, [])
+                for hop in hops:
+                    hop['measurement'] = support_evidence.get((hop['source'], hop['target']), {})
+            else:
+                actual = next((parent for child, parent in verified_mounts if child == source), None)
+                passed = True if actual else None
+        else:
+            actual = target
+        visual_required = passed is None and not needs_native and not staging
+        if passed is False or (passed is None and (needs_native or staging)):
+            declared = by_id.get(source, {}).get('support') if kind == 'supported_by' else actual
+            issues.append(f'Scene brief {kind} relation lacks required native evidence: {source} -> {target}. '
+                          f'Declared support or mount: {declared!r}. Measured hops: '
+                          + ', '.join(f"{hop['source']} -> {hop['target']} ({hop['passed']})" for hop in hops))
         native_relation_checks.append({
             'index': index, 'type': kind, 'source': source, 'target': target, 'passed': passed,
+            **({'purpose': 'staging', 'verified_target': actual if passed is True else None}
+               if staging else {}),
             'evidence': 'capture/evidence.json', 'support_hops': hops,
             **({'advisory': True, 'visual_check_required': True} if visual_required else {}),
             'basis': 'native world bounds, support surfaces and directed static mounts',
         })
+    for row in evidence.get('native_mesh_intersections', []):
+        if row.get('status') == 'crossing':
+            pair = row['object_ids']
+            physical_advisories.append('/'.join(pair) + ': measured native collision triangles cross; '
+                                       'inspect whether this intersection is intentional or affects the task')
+            physical_diagnostics.append({'code': 'native_collision_triangle_crossing', 'object_ids': pair,
+                                         'blocking': False, 'basis': row.get('basis'), 'evidence': row})
+    for item in physical_diagnostics:
+        object_ids = set(item.get('object_ids', []))
+        item['affected_relations'] = [
+            index for index, relation in enumerate(brief_relations)
+            if object_ids & set(support_path(by_id, relation['source'], relation['target'])
+                                if relation['type'] == 'supported_by' else [relation['source'], relation['target']])]
     visual_indices = visual_relation_indices(brief, native_relation_checks) if brief else set()
     physical_issues=list(issues)
     source_issue = source_receipt and source_receipt['status'] not in {'verified', 'not_applicable'}
@@ -271,14 +405,41 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         issues.append('Scene source verification failed: ' + source_receipt['reason'])
     frames = {row.get('frame_id') + '.png' for row in evidence.get('frames', []) if isinstance(row.get('frame_id'), str)}
     frames = {name for name in frames if (Path(capture)/name).is_file()}
+    visual_review_views = set()
     for result in evidence.get('interaction',{}).get('action_results',[]):
         if not isinstance(result,dict):continue
         for key in ('before_image','after_image'):
             name=result.get(key)
-            if isinstance(name,str) and Path(name).name==name and (Path(capture)/name).is_file():frames.add(name)
+            if isinstance(name, str) and Path(name).name == name and (capture/name).is_file():
+                frames.add(name)
+                visual_review_views.add(name)
     expected = {'view_' + str(i) + '.png' for i in range(len(program.get('cameras', [])))}
+    visual_review_views.update(expected)
+    visual_review_views.update(
+        row['frame_id'] + '.png' for row in visual_fidelity.review_frames(evidence.get('frames', []))
+        if isinstance(row.get('frame_id'), str) and row['frame_id'] + '.png' in frames)
     if not expected or not expected <= frames:
         issues.append('Every planned camera must have an actual captured view for production acceptance')
+    fidelity_required = visual_fidelity.active(program, capture.parent)
+    boundary_evidence = []
+    if fidelity_required:
+        issues.extend(visual_fidelity.bound_material_issues(root, program, evidence))
+        boundary_evidence = (prior_physical['environment_coverage'] if prior_physical is not None
+                             and 'environment_coverage' in prior_physical else
+                             visual_fidelity.captured_coverage(program, evidence.get('frames', []), capture))
+        for row in boundary_evidence:
+            if row['passed']:
+                continue
+            if row.get('needs_visual_confirmation') is True and row.get('uncovered_measured_pixels') is not None:
+                visual_review_views.add(row['view'])
+            else:
+                detail = row.get('error') or f"{row['uncovered_fraction']:.2%} of view rays expose unbound environment"
+                issues.append(f"{row['view']}: {detail}")
+        checked_views = {row['view'] for row in boundary_evidence}
+        missing_views = expected - checked_views
+        if missing_views:
+            issues.append('Formal environment acceptance requires captured native depth for: '
+                          + ', '.join(sorted(missing_views)))
     visual_pending = bool(physical_issues) and review.get('visual_review_skipped') is True
     task_review = 'task_fitness' in review
     checks = review.get('life_review', {}).get('checks', [])
@@ -289,10 +450,11 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         if len(rows) != 1 or rows[0].get('passed') is not True:
             issues.append(visual_issue(rows[0] if len(rows) == 1 else None, 'Visual/life check failed or missing: ' + name));continue
         observations = rows[0].get('evidence', [])
-        if not observations or any(not captured_observation(item,frames) for item in observations):
+        if (not observations or any(not captured_observation(item, frames) for item in observations)
+                or (name == 'scene_completeness' and not expected <= {item['view'] for item in observations})):
             issues.append('Life check lacks a concrete captured-view observation: ' + name)
     frozen_file = Path(capture).parent / 'scene_admission.json'
-    if brief and frozen_file.is_file():
+    if brief and frozen_file.is_file() and not review_amendment:
         frozen = json.loads(frozen_file.read_text(encoding='utf-8')).get('scene_brief')
         if not frozen or frozen.get('plan_version') != brief.get('plan_version'):
             issues.append('Scene brief changed during production; start a new capture for the revised brief')
@@ -338,6 +500,9 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                             issues.append(issue)
     expected_status='matches_declared_geometry' if style=='simplified_geometry' else 'visually_plausible'
     if not visual_pending:
+        if fidelity_required:
+            issues.extend(visual_fidelity.review_issues(
+                review, frames, set(by_id), required_views=visual_review_views))
         usage = review.get('reference_mesh_usage')
         if style != 'simplified_geometry' and usage and usage.get('other_geometry'):
             substitutions = review.get('trellis_substitutions')
@@ -380,8 +545,9 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         files.append(file)
     for frame in evidence.get('frames', []):
         if isinstance(frame, dict) and isinstance(frame.get('frame_id'), str) and Path(frame['frame_id']).name == frame['frame_id']:
-            files.extend(Path(capture)/(frame['frame_id']+suffix)
-                         for suffix in ('.png', '.json', '_depth.npy', '_semantic.npy', '_instance.npy'))
+            files.extend(Path(capture) / (frame['frame_id'] + suffix) for suffix in ('.png', '.json'))
+            files.extend(capture_array_path(Path(capture) / (frame['frame_id'] + suffix))
+                         for suffix in ('_depth.npy', '_semantic.npy', '_instance.npy', '_normal_world.npy', '_range.npy', '_valid.npy'))
     for action in evidence.get('interaction', {}).get('action_results', []):
         if not isinstance(action, dict):
             continue
@@ -401,56 +567,30 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         unindexed = review['task_fitness'].get('user_requirements') if brief else None
         if isinstance(unindexed, dict) and unindexed.get('passed') is False:
             suggestions.append(visual_issue(unindexed, unindexed.get('observation')))
+    layout_identity = {}
+    artifact_integrity = {}
+    if not issues:
+        from capabilities.scene_authoring.contracts.layout_identity import committed_layout_identity
+        layout_identity = committed_layout_identity(root, capture.parent, program, evidence, brief, source_receipt)
+        from capabilities.scene_authoring.validation.evidence_versions import freeze_artifact_integrity
+        artifact_integrity = freeze_artifact_integrity(capture.parent, versions)
     return {'schema':'benchforge.scene-acceptance/v1','policy_version':SCENE_ACCEPTANCE_POLICY_VERSION,
+            **({'layout_identity': layout_identity} if layout_identity else {}),
             'enforced':True,'passed':not issues,'issues':issues,
+            **({'artifact_integrity': artifact_integrity} if artifact_integrity else {}),
             **({'scene_source_receipt': source_receipt} if source_receipt and source_receipt['status'] != 'not_applicable' else {}),
             'optional_suggestions':list(dict.fromkeys(s for s in suggestions if isinstance(s, str) and s.strip())),
             'physical_issues':physical_issues,'physical_advisories':physical_advisories,'visual_status':'not_assessed' if visual_pending else 'assessed',
             'native_relation_checks':native_relation_checks,
+            **({'environment_coverage': boundary_evidence,
+                'visual_fidelity': review.get('visual_fidelity')} if fidelity_required else {}),
+            'physical_diagnostics':physical_diagnostics,
             'mesh_bound_checks':mesh_bound_checks,'mesh_versions':mesh_versions,
             'scene_id':program.get('scene_id'),'capture_token':report.get('token'),'evidence_versions':versions,
             'scene_style':style,'geometry_exception':admission.get('geometry_exception'),'scene_brief':brief,
+            **({'review_amendment': review_amendment} if review_amendment else {}),
             'physical_scope':'native settling and collider receipts; conservative contact, support and clearance leads are evaluated using capture evidence',
             'life_scope':'per-view model visual judgment, not measured truth or human certification',
             'on_failure': ('inspect the frozen selection and capture lineage before any scene resubmission; keep the captured images'
                            if source_issue else
                            'retain all failed evidence; gather independent physical and visual issues, batch-preflight a complete repair candidate, then recapture within budget; never export or mark complete')}
-
-
-# 校验复评绑定的原有证据版本，在发布复评结果前再次核对。
-def verify_capture_versions(directory, versions):
-    if not isinstance(versions, dict) or not {
-        'program.json', 'capture/report.json', 'capture/evidence.json'
-    } <= versions.keys():
-        raise ValueError('Scene acceptance is missing a required native evidence version')
-    for relative, version in versions.items():
-        try:
-            path = safe_path(directory, relative, must_exist=True)
-            stat = path.stat()
-        except OSError as error:
-            raise ValueError('Frozen scene evidence is missing: ' + relative) from error
-        if version != [stat.st_size, stat.st_mtime_ns]:
-            raise ValueError('Scene changed since acceptance; review the original frozen native evidence')
-
-
-# 要求场景已有通过的生产验收，并检查简报和冻结证据版本仍然有效。
-def require_accepted(root, directory, execution_mode=None):
-    policy = _policy_for_mode(root, execution_mode)
-    if not policy:return
-    directory=Path(directory)
-    file=directory/'scene_acceptance.json'
-    receipt=json.loads(file.read_text(encoding='utf-8')) if file.is_file() else {}
-    if receipt.get('passed') is not True or receipt.get('enforced') is not True:
-        raise ValueError('Scene has no passing physical and life acceptance; do not export, select or mark complete')
-    if policy.get('require_scene_brief') and not receipt.get('scene_brief'):
-        raise ValueError('Scene has no saved brief and capture alignment acceptance')
-    verify_capture_versions(directory, receipt.get('evidence_versions'))
-    for declaration in (receipt.get('geometry_exception'), receipt.get('scene_brief')):
-        if not declaration:continue
-        plan=Path(declaration['plan_path'])
-        if not plan.is_file() or declaration.get('plan_version')!=[plan.stat().st_size,plan.stat().st_mtime_ns]:
-            raise ValueError('Declared scene simplification changed; review the new plan and capture again')
-    for name,version in receipt.get('mesh_versions',{}).items():
-        path=Path(name)
-        if not path.is_file() or [path.stat().st_size,path.stat().st_mtime_ns]!=version:
-            raise ValueError('Transported mesh changed since acceptance; recapture before production')

@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from capabilities.evaluation.spatial.scoring import score
 from storage.json_io import write_json
+from storage.artifacts import unique
 from capabilities.dataset_authoring.spatial.environments import environment
 
 
@@ -16,12 +17,23 @@ def read_rows(path):
 # 按固定数据分区评估静态答案或在交互环境执行动作序列，输出逐题及能力指标。
 def evaluate(args,directory,config=None):
     dataset=Path(args['dataset']);partition=args.get('partition','curriculum_dev')
-    questions=read_rows(dataset/partition/'questions.jsonl');authority={r['id']:r for r in read_rows(dataset/partition/'authority.jsonl')}
-    predictions={r['id']:r['prediction'] for r in read_rows(args['predictions'])}
+    questions=read_rows(dataset/partition/'questions.jsonl')
+    question_ids=set(unique(questions))
+    if not question_ids:
+        raise ValueError('Cannot evaluate an empty spatial dataset')
+    authority=unique(read_rows(dataset/partition/'authority.jsonl'))
+    if set(authority)!=question_ids:
+        raise ValueError('Spatial authority must have one record for every question ID')
+    submitted=unique(read_rows(args['predictions']))
+    unknown=set(submitted)-question_ids
+    if unknown:
+        raise ValueError(f'Unknown prediction IDs: {sorted(unknown)}')
+    predictions={identity:row.get('prediction') for identity,row in submitted.items()}
     results=[]
     for q in questions:
-        truth=authority[q['id']];answer=predictions.get(q['id'])
-        if q['id'] not in predictions:measured={'success':False,'score':0,'parse_ok':False,'error':'missing_prediction'}
+        identity=str(q['id'])
+        truth=authority[identity];answer=predictions.get(identity)
+        if identity not in predictions:measured={'success':False,'score':0,'parse_ok':False,'error':'missing_prediction'}
         elif truth['scorer']=='environment':
             env=environment(truth['scene'],q['capabilities'][0],q['template_id'].split('.')[1])
             try:

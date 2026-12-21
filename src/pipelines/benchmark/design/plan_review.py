@@ -19,7 +19,7 @@ def _contract(plan):
     for design in value.get('assessment', {}).get('scenes', {}).get('designs', []):
         # Descriptive repairs and their audit trail do not alter measurement
         # requirements, object permissions, relations or physical assumptions.
-        for key in ('artifact', 'name', 'summary', 'revision_history', 'previous_capture_directory'):
+        for key in ('artifact', 'name', 'summary', 'revision_history', 'previous_capture_directory', 'authoring_notes'):
             design.pop(key, None)
     return value
 
@@ -54,8 +54,10 @@ def _align_repairs(before, after):
     old = before.get('assessment', {}).get('scenes', {})
     new = after.get('assessment', {}).get('scenes', {})
     renames = {}
-    for left, right in zip(old.get('designs', []), new.get('designs', [])):
-        if not left.get('id') or left['id'] != right.get('id'):
+    current = {row.get('id'): row for row in new.get('designs', [])}
+    for left in old.get('designs', []):
+        right = current.get(left.get('id'))
+        if not left.get('id') or right is None:
             continue
         mapping = _object_renames(left, right)
         renames[left['id']] = mapping
@@ -66,6 +68,14 @@ def _align_repairs(before, after):
             for key in ('source', 'target'):
                 if key in row:
                     row[key] = mapping.get(row[key], row[key])
+    for scenes in (old, new):
+        if 'designs' in scenes:
+            scenes['designs'].sort(key=lambda row: row.get('id', ''))
+        for design in scenes.get('designs', []):
+            if 'object_roles' in design:
+                design['object_roles'].sort(key=lambda row: row.get('object_id', ''))
+            if 'relations' in design:
+                design['relations'].sort(key=lambda row: sorted((key, str(value)) for key, value in row.items()))
     old_exceptions, new_exceptions = old.get('geometry_exceptions', []), new.get('geometry_exceptions', [])
     for left, right in zip(old_exceptions, new_exceptions):
         mapping = renames.get(left.get('scene_design_id'), {})
@@ -77,6 +87,17 @@ def _align_repairs(before, after):
         if details(left) == details(right) and new_ids <= old_ids:
             old_ids = new_ids
         left['object_ids'], right['object_ids'] = sorted(old_ids), sorted(new_ids)
+
+
+def equivalent_scene_design(before, after):
+    """Reuse a certified design only when the existing S1 comparison finds no task change."""
+    if (not isinstance(before, dict) or not isinstance(after, dict) or not before.get('id')
+            or before.get('id') != after.get('id')):
+        return False
+    before, after = (_contract({'assessment': {'scenes': {'designs': [design]}}})
+                     for design in (before, after))
+    _align_repairs(before, after)
+    return before == after
 
 
 # 递归比较结构值，返回有差异的字段路径，供版本与评审变更说明使用。
@@ -99,7 +120,7 @@ def _changes(before, after, prefix=''):
 # 确保执行修复保留已有采集、机器人及对象要求，实质改任务须通过用户计划编辑。
 def _preserve_requirements(before, after):
     old, new = before.get('assessment', {}), after.get('assessment', {})
-    for flag in ('require_native_episode', 'require_robot_locomotion'):
+    for flag in ('require_robot_locomotion', 'require_native_episode'):
         if old.get('annotations', {}).get(flag) is True and new.get('annotations', {}).get(flag) is not True:
             raise ValueError('Execution repairs must preserve ' + flag + '; apply an explicit user plan edit to change the task')
     designs = {row['id']: row for row in new.get('scenes', {}).get('designs', [])}

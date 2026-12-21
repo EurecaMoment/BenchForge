@@ -8,6 +8,8 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from capabilities.scene_authoring.geometry.relations import native_part_bounds
 from capabilities.scene_authoring.validation.acceptance import (
     MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, VISUAL_CHECKS, capture_acceptance, native_capture,
@@ -18,6 +20,78 @@ from pipelines.scene_production.review import review_scene
 
 
 class AcceptancePolicyTests(unittest.TestCase):
+    def test_visual_fidelity_uses_one_finding_record_per_view(self):
+        from capabilities.scene_authoring.validation.visual_fidelity import review_issues, incomplete_only
+
+        def view(name):
+            return {'view': name, 'observation': 'The curb and wall are visible.',
+                    'environment_coverage': [], 'geometry_fidelity': [], 'material_fidelity': []}
+
+        first, second = view('view_0.png'), view('view_1.png')
+        roster = {first['view'], second['view']}
+        review = {'visual_fidelity': {'views': [first, second]}}
+        self.assertEqual(review_issues(review, roster, {'curb'}, required_views=roster), [])
+
+        second['geometry_fidelity'] = [{'object_id': 'curb', 'issue': 'The curb edge is broken.'}]
+        self.assertEqual(review_issues(review, roster, {'curb'}, required_views=roster),
+                         ['view_1.png curb: The curb edge is broken.'])
+
+        del first['material_fidelity']
+        issues = review_issues(review, roster, {'curb'}, required_views=roster)
+        self.assertEqual(len(issues), 2)
+        self.assertFalse(incomplete_only(issues))
+
+        second['geometry_fidelity'] = []
+        self.assertTrue(incomplete_only(review_issues(review, roster, {'curb'}, required_views=roster)))
+
+    def test_captured_material_verification_uses_registered_texture_slots(self):
+        from capabilities.scene_authoring.validation.visual_fidelity import bound_material_issues
+
+        asset_id = 'asset_1234567890abcdef'
+        registration = self.root / 'generated_assets' / asset_id / 'asset.json'
+        registration.parent.mkdir(parents=True)
+        registration.write_text(json.dumps({
+            'appearance': {'transport': {'texture_slots': ['base_color', 'normal']}},
+        }))
+        program = {'objects': [{'id': 'table', 'kind': 'mesh', 'asset_id': asset_id}]}
+        asset = {'entity_id': 'table', 'asset_id': asset_id}
+        evidence = {'asset_dependencies': [asset]}
+        self.assertIn('base_color, normal', bound_material_issues(self.root, program, evidence)[0])
+        material = {**asset, 'mesh_inspected': True, 'material_inspected': True,
+                    'textures': [{'slot': 'base_color'}, {'slot': 'normal'}]}
+        evidence['material_dependencies'] = [material]
+        self.assertEqual(bound_material_issues(self.root, program, evidence), [])
+        evidence['asset_dependencies'] = []
+        self.assertIn('did not identify', bound_material_issues(self.root, program, evidence)[0])
+
+    def test_native_boundary_check_catches_gap_between_sparse_sample_columns(self):
+        import numpy as np
+        from capabilities.scene_authoring.validation.visual_fidelity import native_view_coverage
+
+        program = {'rooms': [{'id': 'room', 'bounds': {'center': [0, 0, 0], 'size': [8, 8, 8]}}]}
+        camera = {'T_world_camera_usd': np.eye(4).tolist(), 'depth_convention': 'camera-forward Z',
+                  'K': [[256, 0, 256], [0, 256, 256], [0, 0, 1]]}
+        depth = np.full((512, 512), 4., dtype=np.float32)
+        self.assertTrue(native_view_coverage(program, camera, depth)['passed'])
+        # The former 192-column grid skipped columns 3 and 4.
+        depth[250:252, 250:252] = np.nan
+        pinhole = native_view_coverage(program, camera, depth)
+        self.assertTrue(pinhole['passed'])
+        self.assertTrue(pinhole['needs_visual_confirmation'])
+        depth[200:212, 3:5] = 0
+        result = native_view_coverage(program, camera, depth)
+        self.assertFalse(result['passed'])
+        self.assertTrue(result['needs_visual_confirmation'])
+        self.assertEqual(result['uncovered_pixels'], 28)
+        self.assertEqual(result['uncovered_measured_pixels'], 0)
+
+        # Beyond-wall geometry is direct evidence and still blocks acceptance.
+        depth[200:212, 3:5] = 6.
+        mismatch = native_view_coverage(program, camera, depth)
+        self.assertFalse(mismatch['passed'])
+        self.assertFalse(mismatch['needs_visual_confirmation'])
+        self.assertEqual(mismatch['uncovered_measured_pixels'], 24)
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -51,12 +125,36 @@ class AcceptancePolicyTests(unittest.TestCase):
                        'brief_alignment': {'passed': True, 'hard_requirements_preserved': True,
                                            'unresolved': [], 'observations': [self.observation],
                                            'requirement_checks': [], 'relation_checks': []}}
-        (self.capture / 'view_0.png').write_bytes(b'native-view-fixture')
+        Image.new('RGB', (16, 16), (100, 120, 160)).save(self.capture / 'view_0.png')
+        self.frozen_rgb = (self.capture / 'view_0.png').read_bytes()
 
     def accept(self, **kwargs):
         with patch('capabilities.scene_authoring.validation.acceptance._policy_for_mode', return_value={'enabled': True}), \
                 patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=self.admission):
             return capture_acceptance(self.root, self.program, self.report, self.evidence, self.review, self.capture, **kwargs)
+
+    def test_depth_only_boundary_disagreement_requires_captured_visual_review(self):
+        self.program['rooms'] = [{'id': 'test', 'bounds': {'center': [0, 0, 1.5], 'size': [6, 5, 3]}}]
+        for obj in self.program['objects']:
+            obj['kind'] = 'box'
+        frame, = self.evidence['frames']
+        frame['native_environment_coverage'] = {
+            'schema': 'benchforge.native-view-coverage/v3', 'passed': False,
+            'needs_visual_confirmation': True, 'uncovered_measured_pixels': 0,
+            'uncovered_fraction': .015,
+        }
+        no_review = self.accept()
+        self.assertFalse(no_review['passed'])
+        self.assertIn('视觉审查证据不完整', ' '.join(no_review['issues']))
+
+        review = {'view': 'view_0.png', 'observation': 'A continuous glass partition fills the region.',
+                  'environment_coverage': [], 'geometry_fidelity': [], 'material_fidelity': []}
+        self.review['visual_fidelity'] = {'views': [review]}
+        verdict = self.accept()
+        self.assertTrue(verdict['passed'], verdict['issues'])
+
+        review['environment_coverage'] = [{'object_id': '', 'issue': 'Empty space beyond the wall edge.'}]
+        self.assertFalse(self.accept()['passed'])
 
     def test_unjustified_trellis_replacement_requires_view_evidence(self):
         self.review['reference_mesh_usage'] = {'other_geometry': {'cabinet': 'composite'}}
@@ -67,6 +165,15 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertIn('Restore a suitable TRELLIS mesh for cabinet', ' '.join(verdict['issues']))
         self.review['trellis_substitutions'] = []
         self.assertTrue(self.accept()['passed'])
+
+    def test_old_passing_native_receipt_is_rechecked_against_published_rgb(self):
+        image = Image.new('RGB', (16, 16), 'white')
+        image.paste('black', (0, 0, 16, 4))
+        image.save(self.capture / 'view_0.png')
+        self.evidence['frames'][0]['quality'] = {'passed': True, 'exposure': {'reason': None}}
+        verdict = self.accept()
+        self.assertFalse(verdict['passed'])
+        self.assertIn('view_0: saved RGB is overexposed (75.0% pure white', ' '.join(verdict['issues']))
 
     def test_source_conflict_blocks_even_when_all_visual_checks_pass(self):
         self.review['scene_source_receipt'] = {'status': 'verified'}
@@ -195,6 +302,7 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertIn('measured gap', self.accept()['physical_issues'][0])
 
     def test_ground_support_follows_and_measures_each_hop(self):
+        self.program['objects'][0]['kind'] = 'box'
         self.program['objects'][1]['support'] = 'cabinet'
         bounds = self.evidence['entities']['decor']['world_aabb']
         bounds.update(min=[.1, .1, 1], max=[.9, .9, 2])
@@ -309,7 +417,7 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertTrue(current['passed'])
         self.assertEqual(current['scene_source_receipt'], source)
         self.assertEqual(store.update.call_args.kwargs['state'], 'SUCCEEDED')
-        self.assertEqual((self.capture / 'view_0.png').read_bytes(), b'native-view-fixture')
+        self.assertEqual((self.capture / 'view_0.png').read_bytes(), self.frozen_rgb)
 
     def test_review_only_retries_only_an_incomplete_current_trellis_review(self):
         self.write_old_review()

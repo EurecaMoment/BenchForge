@@ -10,9 +10,11 @@ from capabilities.isaac_sim.unified_requirements import unified_service_error
 def native_import_arguments(item, identity):
     """统一生成原生资产导入参数，预检与执行共享质量、材质和坐标轴声明。"""
     obj, binding = item['object'], item['source']
-    return {'session_id': identity, 'path': item['path'],
-            'source': {key: binding[key] for key in ('asset_id', 'relative_path')},
-            'fix_base': binding.get('fix_base', not obj['dynamic']),
+    arguments = {'session_id': identity, 'path': item['path'],
+                 'source': {key: binding[key] for key in ('asset_id', 'relative_path')}}
+    if binding.get('preserve_articulation'):
+        return {**arguments, 'preserve_articulation': True}
+    return {**arguments, 'fix_base': binding.get('fix_base', not obj['dynamic']),
             'mass_kg': obj['mass_kg'], 'physics': obj.get('physics', {}),
             'source_up_axis': item['catalog'].get('source_up_axis', 'Z')}
 
@@ -56,7 +58,7 @@ def unsupported_fields(schema, fields, prefix=''):
     return issues
 
 
-def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=()):
+def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=(), default_view_render_mode=None):
     """批量对账整个采集流程的接口和字段，覆盖所有原生本体并保留用户物理要求。"""
     expected = [
         ('asset.import', '', {'source': {'asset_id': {}, 'relative_path': {}}, 'path': {}}),
@@ -79,6 +81,19 @@ def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=()):
                                   center=[0, 0, 0], scale=[1, 1, 1]))))
     published = {row['name']: row for row in capabilities.get('capabilities', [])}
     issues = []
+    capture = published.get('extension.scene.capture', {})
+    from capabilities.isaac_sim.view_execution import requires_hybrid
+    details = capture.get('details', {})
+    allowed_modes = (details.get('parameter_schema', {}).get('properties', {})
+                     .get('render_mode', {}).get('enum', ()))
+    if requires_hybrid(scope, default_view_render_mode) and not (
+            capture.get('availability') == 'AVAILABLE' and details.get('hybrid_render_ready') is True
+            and 'hybrid' in allowed_modes):
+        issues.append({'code': 'service_not_ready', 'path': '/capture_options/view_render_modes',
+                       'operation': 'extension.scene.capture', 'severity': 'error', 'blocking': True,
+                       'message': 'Hybrid capture requires a ready worker and an advertised hybrid render_mode.',
+                       'basis': 'live_isaac_sim_schema', 'repair_owner': 'service_configuration_or_adapter',
+                       'retry_unchanged': 'hybrid_render_ready' in capture.get('details', {})})
     limit = published.get('asset_upload', {}).get('details', {}).get('max_upload_bytes')
     if type(limit) in (int, float) and 0 < limit < float('inf'):
         issues.extend(
@@ -135,13 +150,17 @@ def capture_capabilities(client):
 
 
 def checked_service_issues(client, compiled, scope, *, stop=None, on_wait=None,
-                           delays=(2, 4, 8, 12, 20, 20, 20), upload_sizes=()):
+                           delays=(2, 4, 8, 12, 20, 20, 20), upload_sizes=(), on_ready=None,
+                           default_view_render_mode=None):
     """Recheck transient worker readiness before any mutation. Schema errors return immediately."""
     for delay in (*delays, None):
         check_cancelled(stop, 'Isaac readiness')
         try:
-            issues = capture_service_issues(
-                capture_capabilities(client), compiled, scope, upload_sizes=upload_sizes)
+            capabilities = capture_capabilities(client)
+            issues = capture_service_issues(capabilities, compiled, scope, upload_sizes=upload_sizes,
+                                            default_view_render_mode=default_view_render_mode)
+            if not issues and on_ready:
+                on_ready(capabilities)
         except UnsupportedScene as error:
             issues = error.issues
         if not issues or delay is None or not all(issue.get('retry_unchanged') for issue in issues):
@@ -184,6 +203,7 @@ def inspect_live_capture_service(program, settings, *, scope=None, assets_root=N
     from capabilities.capture.capture_scope import capture_scope
     from capabilities.scene_authoring.catalog.native import ASSETS
     from capabilities.isaac_sim.unified_mapping import select_snapshot_plan
+    from capabilities.isaac_sim.view_execution import default_hybrid_views
     from service_access.configuration import isaac_unified_settings
     settings = isaac_unified_settings(settings)
     compiled = {'imports': []}
@@ -202,9 +222,11 @@ def inspect_live_capture_service(program, settings, *, scope=None, assets_root=N
         # Before output selection, test one authored view. Execution checks the full scope.
         if scope is None:
             scope = capture_scope(program, {'view_indices': list(range(min(1, len(program['cameras']))))})
-        if select_snapshot_plan(program, settings, scope, service_health(client), assets_root=assets_root) is not None:
-            return []
-        return checked_service_issues(client, compiled, scope, delays=(2,))
+        default_mode = settings.get('default_view_render_mode')
+        if not default_hybrid_views(scope, default_mode):
+            if select_snapshot_plan(program, settings, scope, service_health(client), assets_root=assets_root) is not None:
+                return []
+        return checked_service_issues(client, compiled, scope, delays=(2,), default_view_render_mode=default_mode)
     except UnsupportedScene as error:
         return error.issues
     finally:

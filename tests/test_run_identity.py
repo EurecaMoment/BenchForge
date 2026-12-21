@@ -37,7 +37,7 @@ class RunIdentityTests(TestCase):
                           '_dsh_context': {'session_id': 'one'}}, root)
 
     # 验证仅改变来源元数据可以保留已完成结果，真实输入变化不能套用旧验收。
-    def test_rebinding_does_not_reuse_completed_evidence_after_input_repairs(self):
+    def test_equivalent_planning_repairs_reuse_run_but_contract_and_completed_steps_stay_frozen(self):
         original = {'stage_review_key': 'approved-plan.json', 'inputs': {},
                     'assessment': {'scenes': {'designs': [{'id': 'room', 'summary': 'Original'}]}},
                     'authoring_sources': {'request_path': 'request.json'}}
@@ -47,8 +47,11 @@ class RunIdentityTests(TestCase):
         validate_rebinding(original, revised, completed)
         revised['assessment']['scenes']['designs'][0]['summary'] = 'Repaired scene'
         validate_rebinding(original, revised, {'steps': {'scene': {'state': 'needs_evidence'}}})
-        with self.assertRaisesRegex(ValueError, 'completed steps'):
-            validate_rebinding(original, revised, completed)
+        validate_rebinding(original, revised, completed)
+        changed_steps=deepcopy(original)
+        changed_steps['steps']=[{'id':'extra','uses':'templates.produce'}]
+        with self.assertRaises(ValueError):
+            validate_rebinding(original, changed_steps, {'state':'completed'})
         revised['inputs']['quantity_contract'] = 'different'
         with self.assertRaisesRegex(ValueError, 'requirements changed'):
             validate_rebinding(original, revised, {})

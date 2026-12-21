@@ -6,12 +6,12 @@ import hashlib
 import math
 from pathlib import Path, PurePosixPath
 
-from capabilities.isaac_sim.scene_requirements import UnsupportedScene
+from capabilities.isaac_sim.scene_errors import UnsupportedScene
 from capabilities.isaac_sim.usd_materials import mesh_array, material_usd, usd
 from storage.gltf import gltf_document
 
 
-_A100_TEXTURE_SLOTS = {"base_color", "metallic_roughness", "normal"}
+_A100_TEXTURE_SLOTS = {"base_color", "metallic_roughness", "normal", "emissive"}
 
 
 # 旧记录不含透明模式时，只在原始 GLB 所有材质均为不透明时恢复该语义。
@@ -24,7 +24,7 @@ def _legacy_glb_is_opaque(asset_directory):
 
 
 # 检查纹理与因子的合成透明度是否确实改变外观，保留 glTF OPAQUE 的 RGB。
-def _check_opacity(record, minimum_alpha):
+def _check_opacity(record, minimum_alpha, *, supports_glb_opacity=False):
     factor = record.get("base_color_factor", [1, 1, 1, 1])
     if not isinstance(factor, (list, tuple)) or len(factor) != 4 or any(
         type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1
@@ -39,14 +39,26 @@ def _check_opacity(record, minimum_alpha):
     cutoff = record.get("alpha_cutoff", 0.5) if mode == "MASK" else 1.0
     if type(cutoff) not in (int, float) or not math.isfinite(cutoff) or cutoff < 0:
         raise ValueError("glTF alpha cutoff must be a finite nonnegative number")
-    if factor[3] * minimum_alpha < cutoff:
+    if factor[3] * minimum_alpha < cutoff and not (supports_glb_opacity and mode in {"MASK", "BLEND"}):
         raise UnsupportedScene(
             f"A100 OmniPBR cannot reproduce base-color opacity for {mode or 'legacy'} material."
         )
 
 
+def check_emissive_factor(emissive, *, mapped=False):
+    if (not isinstance(emissive, (list, tuple)) or len(emissive) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                   for value in emissive)):
+        raise ValueError("Mesh emissive_factor must contain three finite nonnegative values")
+    if not mapped and any(value > 0 for value in emissive):
+        raise UnsupportedScene(
+            "The active A100 material adapter does not map emissive_factor; "
+            "the source material is preserved and no emissive contribution is silently dropped."
+        )
+
+
 # 将注册资产里的 PBR 贴图校验后映射到 Isaac Sim 上传包的相对路径。
-def prepare_mesh_textures(mesh, asset_directory, asset_identity):
+def prepare_mesh_textures(mesh, asset_directory, asset_identity, *, pbr_channels=False):
     if mesh.get("material_textures"):
         raise UnsupportedScene(
             "Legacy material_textures data has no per-material texture contract; "
@@ -60,30 +72,17 @@ def prepare_mesh_textures(mesh, asset_directory, asset_identity):
     for row in records:
         if not isinstance(row, dict):
             raise ValueError("Mesh material entries must be objects")
-        emissive = row.get("emissive_factor", [0, 0, 0])
-        if (not isinstance(emissive, (list, tuple)) or len(emissive) != 3
-                or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
-                       for value in emissive)):
-            raise ValueError("Mesh emissive_factor must contain three finite nonnegative values")
-        if any(value > 0 for value in emissive):
-            raise UnsupportedScene(
-                "The active A100 material adapter does not map emissive_factor; "
-                "the source material is preserved and no emissive contribution is silently dropped."
-            )
+        check_emissive_factor(row.get("emissive_factor", [0, 0, 0]), mapped=pbr_channels)
     root = Path(asset_directory).resolve()
     if any(row.get("textures") for row in records):
-        vertices = mesh.get("vertices")
-        texcoords = mesh.get("texcoords")
-        if not isinstance(vertices, list) or not isinstance(texcoords, list) or len(texcoords) != len(vertices):
-            raise UnsupportedScene(
-                "Textured A100 meshes require one source UV coordinate per vertex; "
-                "the adapter will not invent UVs."
-            )
-        for coordinate in texcoords:
-            if (not isinstance(coordinate, (list, tuple)) or len(coordinate) != 2
-                    or any(type(value) not in (int, float) or not math.isfinite(value)
-                           for value in coordinate)):
-                raise ValueError("Mesh texcoords must contain two finite values per vertex")
+        import numpy as np
+
+        vertices = mesh.get("vertices", [])
+        texcoords = np.asarray(mesh.get("texcoords", []))
+        if texcoords.shape != (len(vertices), 2):
+            raise UnsupportedScene("Textured A100 meshes require one source UV coordinate per vertex")
+        if texcoords.dtype.kind not in "fiu" or not np.isfinite(texcoords).all():
+            raise ValueError("Mesh texcoords must contain two finite values per vertex")
     asset_key = hashlib.sha256(asset_identity.encode("utf-8")).hexdigest()[:16]
     dependencies = []
     prepared_records = []
@@ -92,7 +91,8 @@ def prepare_mesh_textures(mesh, asset_directory, asset_identity):
         textures = row.get("textures") or {}
         if not isinstance(textures, dict):
             raise ValueError("Mesh material textures must be an object")
-        unsupported = sorted(set(textures) - _A100_TEXTURE_SLOTS)
+        supported = _A100_TEXTURE_SLOTS if pbr_channels else _A100_TEXTURE_SLOTS - {"emissive"}
+        unsupported = sorted(set(textures) - supported)
         if unsupported:
             raise UnsupportedScene(
                 "The active A100 material adapter does not map glTF texture slots: "
@@ -148,8 +148,13 @@ def prepare_mesh_textures(mesh, asset_directory, asset_identity):
                 legacy_opaque = _legacy_glb_is_opaque(root)
             if legacy_opaque:
                 row = {**row, "alpha_mode": "OPAQUE"}
-        _check_opacity(row, minimum_alpha)
-        prepared_records.append({**row, "textures": prepared_textures})
+        _check_opacity(row, minimum_alpha, supports_glb_opacity=pbr_channels)
+        alpha_mode = row.get("alpha_mode")
+        active_alpha = (pbr_channels and alpha_mode in {"MASK", "BLEND"}
+                        and row.get("base_color_factor", [1, 1, 1, 1])[3] * minimum_alpha
+                        < (row.get("alpha_cutoff", .5) if alpha_mode == "MASK" else 1.0))
+        prepared_records.append({**row, "textures": prepared_textures,
+                                 **({"native_alpha_mode": alpha_mode} if active_alpha else {})})
 
     return {**mesh, "materials": prepared_records}, dependencies
 
@@ -182,6 +187,35 @@ def _omnipbr_material(name, record, factor, roughness, metallic):
         shader_inputs.append(
             "asset inputs:normalmap_texture = @" + textures["normal"] + "@"
         )
+    emissive = record.get("emissive_factor", [0, 0, 0])
+    if any(emissive):
+        shader_inputs.extend([
+            "bool inputs:enable_emission = true",
+            "color3f inputs:emissive_color = " + usd(emissive),
+            "float inputs:emissive_intensity = 1",
+        ])
+        if "emissive" in textures:
+            shader_inputs.append("asset inputs:emissive_color_texture = @" + textures["emissive"] + "@")
+    if alpha := record.get("native_alpha_mode"):
+        shader_inputs.extend([
+            "bool inputs:enable_opacity = true",
+            "float inputs:opacity_constant = " + usd(factor[3]),
+            'string inputs:benchforge_alpha_mode = ' + usd(alpha),
+        ])
+        if "base_color" in textures:
+            shader_inputs.extend([
+                "asset inputs:opacity_texture = @" + textures["base_color"] + "@",
+                "bool inputs:enable_opacity_texture = true",
+            ])
+        if alpha == "MASK":
+            shader_inputs.extend([
+                "int inputs:opacity_mode = 1",
+                "float inputs:opacity_threshold = " + usd(record.get("alpha_cutoff", .5)),
+            ])
+        else:
+            # A fully transparent texel must leave the depth/instance hit to
+            # the next surface. Any nonzero 8-bit coverage can still blend.
+            shader_inputs.append("float inputs:opacity_threshold = " + usd(1e-8))
     shader = '\n'.join(shader_inputs)
     return f'''def Material "{name}" {{
         token outputs:mdl:surface.connect = </World/Materials/{name}/Surface.outputs:out>
@@ -191,22 +225,15 @@ def _omnipbr_material(name, record, factor, roughness, metallic):
     }}'''
 
 
-# 为一个材质分片生成 UV、颜色和材质定义，保留逐角颜色与面的对应关系。
-def author_mesh_materials(mesh, name, fallback, packed=None):
-    records = mesh.get("materials") or []
-    colors = mesh.get("vertex_colors", mesh.get("colors"))
-    faces = mesh.get("triangles", mesh.get("faces"))
-    indices = mesh.get("material_index", [0] * len(faces))
-    if len(records) > 1:
-        raise ValueError("Mesh material authoring requires one material per USD mesh prim")
-    if not records:
-        records = [{
-            "base_color_factor": [*([1, 1, 1] if colors else fallback["base_color"]), 1],
+def mesh_material_definition(name, record, fallback, has_colors):
+    """Author shader settings independently of the mesh arrays they shade."""
+    if record is None:
+        record = {
+            "base_color_factor": [*([1, 1, 1] if has_colors else fallback["base_color"]), 1],
             "roughness_factor": fallback["roughness"],
             "metallic_factor": fallback["metallic"],
             "double_sided": True,
-        }]
-    record = records[0]
+        }
     factor = record.get("base_color_factor", [1, 1, 1, 1])
     roughness = record.get("roughness_factor", fallback["roughness"])
     metallic = record.get("metallic_factor", fallback["metallic"])
@@ -214,34 +241,45 @@ def author_mesh_materials(mesh, name, fallback, packed=None):
         if (type(value) not in (int, float) or not math.isfinite(value)
                 or not 0 <= value <= 1):
             raise ValueError(f"Mesh {key} factor must be finite and between 0 and 1")
-    if len(indices) != len(faces) or any(index != 0 for index in indices):
+    if record.get("textures") or record.get("native_alpha_mode") or any(record.get("emissive_factor", [])):
+        definition = _omnipbr_material(name, record, factor, roughness, metallic)
+    else:
+        definition = material_usd(name, {**fallback, "base_color": factor[:3], "opacity": 1.0,
+                                         "roughness": roughness, "metallic": metallic},
+                                  vertex_color=has_colors)
+    return record, factor, definition
+
+
+# 为一个材质分片生成 UV、颜色和材质定义，保留逐角颜色与面的对应关系。
+def author_mesh_materials(mesh, name, fallback, packed=None):
+    records = mesh.get("materials") or []
+    colors = mesh.get("vertex_colors", mesh.get("colors"))
+    has_colors = colors is not None and len(colors) > 0
+    faces = mesh.get("triangles", mesh.get("faces"))
+    indices = mesh.get("material_index")
+    if len(records) > 1:
+        raise ValueError("Mesh material authoring requires one material per USD mesh prim")
+    record, factor, definition = mesh_material_definition(name, records[0] if records else None,
+                                                          fallback, has_colors)
+    if indices is not None and (len(indices) != len(faces) or any(index != 0 for index in indices)):
         raise ValueError("Each USD mesh prim must contain faces for exactly one material")
-    if colors and len(colors) != len(mesh["vertices"]):
+    if has_colors and len(colors) != len(mesh["vertices"]):
         raise ValueError("Mesh vertex colors must match its vertices")
 
     textures = record.get("textures") or {}
     if textures:
-        texcoords = mesh.get("texcoords") or []
-        if len(texcoords) != len(mesh["vertices"]):
+        texcoords = mesh.get("texcoords", [])
+        if texcoords is None or len(texcoords) != len(mesh["vertices"]):
             raise ValueError("Textured mesh UV count must match its vertices")
         attrs = [
             "texCoord2f[] primvars:st = " + mesh_array("primvars:st", texcoords, packed)
             + ' (interpolation = "vertex")'
         ]
-        materials = [_omnipbr_material(name, record, factor, roughness, metallic)]
     else:
-        settings = {
-            **fallback,
-            "base_color": factor[:3],
-            "opacity": 1.0,
-            "roughness": roughness,
-            "metallic": metallic,
-        }
         attrs = []
-        materials = [material_usd(name, settings, vertex_color=bool(colors))]
 
     attrs.append("uniform bool doubleSided = " + str(record.get("double_sided", True)).lower())
-    if colors and not textures:
+    if has_colors and not textures:
         source_visuals = mesh.get("appearance", {}).get("source_visuals", [])
         baked = record.get(
             "vertex_colors_include_base_factor",
@@ -267,4 +305,4 @@ def author_mesh_materials(mesh, name, fallback, packed=None):
             + mesh_array("primvars:displayColor", corner_colors, packed)
             + ' (interpolation = "faceVarying")'
         )
-    return attrs, materials
+    return attrs, [definition]

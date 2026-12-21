@@ -9,8 +9,17 @@ from capabilities.evaluation.spatial.evaluation import read_rows
 # 对每个种子从相同初始检查点独立运行三组课程实验，并汇总对比结果。
 def experiment(args,directory,config=None):
     settings=json.loads(Path(args['config']).read_text(encoding='utf8'));root=Path(args.get('run',Path(directory)/'comparison'))
-    results=[]
-    for seed in args.get('seeds',[settings.get('seed',11)]):
+    seeds=args.get('seeds',[settings.get('seed',11)])
+    if not isinstance(seeds,list) or any(type(seed) is not int or not -(2**63) <= seed < 2**64 for seed in seeds):
+        raise ValueError('Experiment seeds must be a list of integers between -2**63 and 2**64 - 1')
+    if len(set(seeds)) != len(seeds):
+        raise ValueError('Experiment seeds must be unique')
+    initial=settings.get('initial_checkpoint') or settings.get('model')
+    if seeds and not initial:
+        raise ValueError('A/B/C comparison requires initial_checkpoint or model')
+    results=[];summary=root/'comparison.json'
+    write_json(summary,{'runs':results,'budget':'same optimizer updates, batch size and pool; realized time/tokens reported separately','sealed_test_used':False})
+    for seed in seeds:
         for arm in ['A','B','C']:
             # Reinitialization restores the same initial checkpoint and RNG.
             import torch
@@ -18,8 +27,6 @@ def experiment(args,directory,config=None):
             arm_config={**settings,'seed':seed,'condition':arm};arm_config.pop('resume',None)
             # Each arm starts from the same caller-supplied initial checkpoint;
             # a run-local copy prevents one arm from mutating the next arm.
-            initial=settings.get('initial_checkpoint') or settings.get('model')
-            if not initial:raise ValueError('A/B/C comparison requires initial_checkpoint or model')
             arm_config['model']=initial
             directory=root/f'seed_{seed}'/arm
             result=run(arm_config,directory)

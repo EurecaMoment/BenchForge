@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 import re
 import uuid
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from database.access import identifier, read_transaction, validate_scope
 from database.schema import assets, asset_versions, asset_grants, workspaces
 from database.transactions import lock_entity, insert_statement
@@ -108,7 +108,8 @@ def publish_version(engine, scope, *, name, kind, manifest, storage_ref, metadat
     dependencies = sorted(set(identifier(item, "dependency version") for item in dependencies))
     public = _metadata({**(metadata or {}), "name": name, "kind": kind})
     provenance = dict(provenance or {})
-    if set(provenance) - {"run_id", "operation_id", "tool", "source_asset_id"}:
+    if set(provenance) - {"run_id", "operation_id", "tool", "source_asset_id",
+                         "registration_signature", "reconstruction_scope"}:
         raise ValueError("Unsupported asset provenance fields")
     for key, value in provenance.items():
         identifier(value, key)
@@ -201,7 +202,7 @@ def _public(row):
 
 
 # 解析可见资源的最新版本，核验完整依赖后向可信服务返回私有存储信息。
-def resolve_asset_version(engine, scope, asset_id, *, enforce_role=False):
+def resolve_asset_version(engine, scope, asset_id, *, enforce_role=False, require_derive=False):
     """Trusted resolver; grants are checked before returning private storage metadata."""
     identifier(asset_id, "asset")
     with read_transaction(engine, scope, enforce_role=enforce_role) as connection:
@@ -209,8 +210,54 @@ def resolve_asset_version(engine, scope, asset_id, *, enforce_role=False):
             _visible(scope)).order_by(asset_versions.c.version.desc()).limit(1)).mappings().first()
         if row is None:
             raise PermissionError("Asset is unavailable")
+        if require_derive:
+            _version(connection, scope, row["asset_version_id"], derive=True)
         _closure(connection, scope, row)
         return dict(row)
+
+
+def reconstruction_versions(engine, scope, signature, *, producer_scope=None):
+    """Find exact, currently authorized immutable versions before checking their payloads."""
+    with read_transaction(engine, scope, enforce_role=False) as connection:
+        conditions = [asset_versions.c.provenance['registration_signature'].as_string() == signature,
+                      _visible(scope, derive=True)]
+        if producer_scope is not None:
+            conditions.append(asset_versions.c.workspace_id == scope.workspace_id)
+            conditions.append(asset_versions.c.provenance['reconstruction_scope'].as_string() == producer_scope)
+        rows = connection.execute(select(asset_versions).where(*conditions)
+                                  .order_by(asset_versions.c.created_at.desc())).mappings()
+        result = []
+        for row in rows:
+            try:
+                _closure(connection, scope, row)
+            except PermissionError:
+                continue
+            result.append(dict(row))
+        return result
+
+
+
+def reconstruction_candidate_versions(engine, scope, label, *, asset_version_id=None):
+    """Rank currently derivable TRELLIS registrations for evidence review."""
+    with read_transaction(engine, scope, enforce_role=False) as connection:
+        query = select(asset_versions).where(
+            asset_versions.c.provenance['registration_signature'].as_string().is_not(None),
+            _visible(scope, derive=True),
+        )
+        if asset_version_id is not None:
+            query = query.where(asset_versions.c.asset_version_id == asset_version_id)
+        rows = connection.execute(query.order_by(
+            case((func.lower(asset_versions.c.metadata['name'].as_string()) == label.lower(), 0), else_=1),
+            asset_versions.c.created_at.desc(), asset_versions.c.asset_version_id,
+        ).limit(24)).mappings()
+        result = []
+        for row in rows:
+            try:
+                _closure(connection, scope, row)
+            except PermissionError:
+                continue
+            result.append(dict(row))
+        return result
 
 
 # 对已识别的私有存储引用复核资源可见性及依赖，再返回版本记录。

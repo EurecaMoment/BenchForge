@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, Mock, patch
+from zipfile import ZipFile
 
 from database.access import AccessScope
 from service_access.access_scope import TrustedAccess, access_context
@@ -108,7 +109,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
 
         runtime = Runtime.__new__(Runtime)
         runtime.root, runtime.workspace_id = self.workspace, 'workspace'
-        runtime.dsh_context, runtime.engine = {}, MagicMock()
+        runtime.dsh_context, runtime.engine, runtime.config = {}, MagicMock(), {}
         with access_context(self.access):
             result = runtime._call('capture-fixture', {})
         public = Path(result['artifact_dir'])
@@ -195,12 +196,24 @@ class ScopedOperationOutputTests(unittest.TestCase):
         with access_context(self.access), persistent_outputs(destination, config) as private:
             folder = private / 'steps/questions/dataset'
             folder.mkdir(parents=True)
-            jsonl(folder / 'questions.jsonl', [{'template_id': 'C01-T01'}])
+            question = {'item_id': 'item-1', 'template_id': 'C01-T01', 'split': 'test'}
+            jsonl(folder / 'questions.jsonl', [question])
+            jsonl(folder / 'authority.jsonl', [{**question, 'source': 'source.json'}])
+            write(folder / 'source.json', {})
+            write(folder / 'protocols.json', {})
+            write(folder / 'quality_report.json', {'execution_mode': 'exploration'})
             self.assertFalse((dataset / 'questions.jsonl').exists())
             outputs = [{'uses': 'templates.produce', 'result': {'dataset': str(dataset)}}]
             self.assertEqual(verify_delivery(plan, outputs, 'S4'), {'C01-T01': 1})
+            bundles = {'public_bundle': ['questions.jsonl'],
+                       'authority_bundle': ['authority.jsonl', 'protocols.json', 'quality_report.json', 'source.json']}
+            for name, files in bundles.items():
+                with ZipFile(folder / (name + '.zip'), 'w') as bundle:
+                    for filename in files:
+                        bundle.write(folder / filename, filename)
             write(private / 'steps/package/request.json', {'dataset': str(dataset)})
-            outputs = [{'uses': 'data.package', 'result': {},
+            outputs = [{'uses': 'data.package',
+                        'result': {name: str(dataset / (name + '.zip')) for name in bundles},
                         'result_path': str(destination / 'steps/package/result.json')}]
             self.assertEqual(verify_delivery(plan, outputs, 'S5'), {'C01-T01': 1})
 

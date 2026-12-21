@@ -41,7 +41,8 @@ def check_artifact(workspace, session, row):
         if value.get('assessment') is not None:
             from capabilities.benchmark_design.assessment import validate_assessment
             from pipelines.benchmark.design.production_steps import validate_production_steps
-            validate_assessment(value['assessment'], value.get('selections', []), value.get('inputs', {}))
+            validate_assessment(value['assessment'], value.get('selections', []), value.get('inputs', {}),
+                                validate_scene_ids=value.get('scene_object_contract') == 'scene-program-object-ids/v1')
             validate_production_steps(value['steps'], value['inputs'].get('selections', []))
             checks.append('assessment_and_production_contract')
         checks.append('saved_executable_plan')

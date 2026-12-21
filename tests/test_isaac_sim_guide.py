@@ -98,6 +98,12 @@ class GuideTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'absent from the live Isaac Sim capabilities'):
             self.guide(operation='retired.operation')
 
+    def test_benchforge_feature_can_be_looked_up_in_the_host_guide(self):
+        result = self.guide(feature_id='benchforge.collect_trajectories')['result']
+        operation, = result['workspace_operations'].values()
+        self.assertEqual(operation['feature_id'], 'benchforge.collect_trajectories')
+        self.assertEqual(result['live']['features'], [])
+
     # 验证默认指南精简在线详情，同时完整说明工具的任务生命周期。
     def test_default_guide_is_compact_and_contains_the_complete_tool_lifecycle(self):
         result = self.guide()['result']
@@ -107,7 +113,8 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(result['live']['feature_domains'][0]['feature_count'], 2)
         self.assertEqual(set(result['actions']), {'guide', 'capabilities', 'catalog', 'assets', 'upload',
                                                 'submit', 'invoke', 'status', 'wait', 'cancel', 'download',
-                                                'register_trajectory'})
+                                                'open_scene', 'register_trajectory', 'collect_trajectories',
+                                                'sync_jobs', 'register_trajectories'})
 
     def test_recording_workflow_reports_missing_routes_even_on_an_operation_detail_page(self):
         from capabilities.isaac_sim.guide import usage
@@ -121,6 +128,9 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(recording['operation_availability']['scene.capture'], 'PARTIAL')
         self.assertEqual(recording['operation_availability']['world.observe'], 'ABSENT')
         self.assertIn('cameras=[camera_prim]', recording['sample'])
+        self.assertIn('accepted plan', recording['sample'])
+        self.assertIn('original request_id', recording['resume'])
+        self.assertIn('Keep the planned sample count and physics clock', recording['resume'])
         self.assertIn('closed', recording['static'])
         self.assertIn('provenance.native_episode_id', recording['register'])
         registration = result['workspace_operations']['benchforge.register_trajectory']

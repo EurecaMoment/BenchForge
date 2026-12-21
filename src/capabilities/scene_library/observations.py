@@ -41,10 +41,106 @@ def saved_scene_identity(config, task):
     return identity
 
 
+REFERENCE_IMAGE = 'layout_reference.png'
+
+
+def diffusion_reference(config, task_id, revision):
+    """Identify diffusion output by the design receipt frozen alongside this revision."""
+    if (not config.get('artifacts') or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', task_id)
+            or type(revision) is not int or revision < 0):
+        return None
+    base = Path(config['artifacts']) / task_id
+    folder = base / f'revision_{revision}'
+    image = folder / REFERENCE_IMAGE
+    receipt = folder / 'layout_reference.json'
+    if any(path.is_symlink() for path in (base, folder, image, receipt)) or not image.is_file():
+        return None
+    try:
+        design = bounded_json(receipt)
+    except (OSError, ValueError):
+        return None
+    while isinstance(design, dict) and design.get('role') == 'design_reference_only' and design.get('gt_source') is False:
+        if design.get('mode') in ('generate', 'edit'):
+            return {'file': REFERENCE_IMAGE, 'purpose': 'diffusion_reference', 'task_id': task_id, 'revision': revision}
+        parent = design.get('prepared_from') or design.get('inherited_from')
+        design = parent.get('reference_receipt') if isinstance(parent, dict) else None
+    return None
+
+
+def is_trajectory_file(name):
+    return re.fullmatch(r'capture/interaction_\d+_(?:trajectory|timeline)\.json', name)
+
+
+EPISODE_SENSOR = re.compile(r'(registered_trajectories/trajectory-[0-9a-f]{32})/sensor_(\\d+)_(\\d+)\\.json')
+
+
+def public_sensor_preview(episode_root, receipt, bundle=None, sample=None):
+    """Resolve the exact registered manifest and optional bounded sample."""
+    from capabilities.dataset_authoring.public_sensors import load_sensor_page, validate_sensor_manifest
+    from capabilities.scene_library.truth_preview import episode_file
+
+    def manifest(item):
+        path = item['manifest']
+        file = episode_file(episode_root, {'path': path, 'version': item['versions'][path]})
+        if file is None:
+            raise ValueError('Recorded sensor manifest no longer matches its receipt')
+        value = bounded_json(file)
+        validate_sensor_manifest(value)
+        return file, value
+
+    publications = receipt.get('public_sensors', [])
+    if bundle is None:
+        result = []
+        for item in publications:
+            _, value = manifest(item)
+            result.append({key: value[key] for key in ('sensor', 'sensor_id', 'frame', 'source_kind', 'time_index')})
+        return result
+    if bundle >= len(publications):
+        raise IndexError('Unknown registered public sensor')
+    item = publications[bundle]
+    file, value = manifest(item)
+    if sample >= len(value['time_index']):
+        raise IndexError('Unknown registered sensor sample')
+    index = value['time_index'][sample]
+    page_path = str((file.parent / value['pages'][index['page']]).resolve())
+    page = episode_file(episode_root, {'path': page_path, 'version': item['versions'][page_path]})
+    if page is None:
+        raise ValueError('Recorded sensor page no longer matches its receipt')
+    start, count = index['row_start'], index['row_count']
+    maximum = 1_024 if value['sensor'] == 'rgbd_point_cloud' else 64
+    stride = max(1, (count + maximum - 1) // maximum)
+    rows = load_sensor_page(page)[start:start + count:stride].tolist()
+    return {**index, 'rows': rows, 'preview_stride': stride,
+            **{key: value[key] for key in ('sensor', 'sensor_id', 'frame',
+                                          'columns', 'source_kind', 'object_labels') if key in value}}
+
+
+def registered_episode_ref(name):
+    return re.fullmatch(r'registered_trajectories/(trajectory-[0-9a-f]{32})/(episode\.json|frame_(\d+)\.png)', name)
+
+
+def read_registered_episode(folder, identifier, task, revision, sessions):
+    location = folder / 'registered_trajectories' / identifier / 'episode.json'
+    if location.resolve() != location.absolute():
+        return None
+    try:
+        value = bounded_json(location, 16 * 1024 * 1024)
+    except (OSError, ValueError):
+        return None
+    owner = value.get('owner')
+    if not (value.get('schema') in {
+            'benchforge.registered-native-trajectory/v1', 'benchforge.registered-native-trajectory/v2'}
+            and value.get('id') == identifier and value.get('source_task_id') == task
+            and value.get('source_revision') == revision and isinstance(owner, list)
+            and len(owner) in {4, 6} and owner[1] in sessions):
+        return None
+    return value
+
+
 # 只允许已经产出的场景图像和面向操作者的标注摘要进入预览。
 def preview_kind(name):
     """Only produced scene imagery and operator-visible annotation summaries."""
-    if PREVIEW_NAME.fullmatch(name):
+    if name == REFERENCE_IMAGE or PREVIEW_NAME.fullmatch(name):
         return 'S2', 'image', 'image/png'
     if name == 'preview/scene.mp4':
         return 'S2', 'video', 'video/mp4'
@@ -52,7 +148,9 @@ def preview_kind(name):
         return 'S2', 'image', 'image/png'
     if re.fullmatch(r'capture/interaction_\d+\.mp4', name):
         return 'S2', 'video', 'video/mp4'
-    if re.fullmatch(r'capture/view_\d+\.json', name):
+    if registered_episode_ref(name):
+        return ('S3', 'json', 'application/json') if name.endswith('.json') else ('S3', 'image', 'image/png')
+    if re.fullmatch(r'capture/view_\d+\.json', name) or is_trajectory_file(name):
         return 'S3', 'json', 'application/json'
     if name in {'scene_review.json', 'capture/report.json', 'release/complete.json', 'release/collection_report.json'}:
         return 'S5', 'json', 'application/json'
@@ -107,13 +205,59 @@ def program_layout(config, task):
             'view_box': [min(xs)-pad, min(ys)-pad, width+2*pad, height+2*pad], 'footprints': shapes}
 
 
+def scene_truth(entities):
+    fields = ('id', 'label', 'kind', 'prim_path', 'world_transform', 'world_transform_convention',
+              'current_center', 'world_aabb', 'dynamic', 'support', 'collision')
+    # Geometry and declared relations carry their own provenance. Expose only the
+    # measured geometry summary, with no asset or service file locations.
+    return {identity: {key: entity[key] for key in fields if key in entity}
+            for identity, entity in (entities or {}).items() if isinstance(entity, dict)}
+
+
+def capture_view_preview(value, entities=None):
+    fields = ('frame_id', 'image_size', 'camera', 'depth_kind', 'depth_unit', 'step_id',
+              'timestamp_sim', 'annotation_backend', 'render_settings', 'sensors')
+    public = {key: value[key] for key in fields if key in value}
+    public['capture_type'] = 'snapshot'
+    public['visible_objects'] = []
+    for row in value.get('objects', [])[:200]:
+        obj = {key: row[key] for key in ('object_id', 'label', 'bbox_2d', 'mask', 'depth_z_median') if key in row}
+        entity = (entities or {}).get(row.get('object_id'), {})
+        obj.update({key: entity[key] for key in ('current_center', 'world_aabb', 'dynamic', 'support') if key in entity})
+        public['visible_objects'].append(obj)
+    return public
+
+
+def trajectory_preview(value):
+    dt = value.get('dt', value.get('physics_dt'))
+    source = value.get('trajectory', value.get('frames', []))
+    samples = []
+    for row in source:
+        if not isinstance(row, dict):
+            continue
+        step = row.get('step', row.get('physics_tick'))
+        timestamp = row.get('timestamp_sim')
+        time_source = row.get('timestamp_source', 'recorded') if timestamp is not None else None
+        if timestamp is None and type(step) is int and type(dt) in (int, float) and dt > 0 and math.isfinite(dt):
+            timestamp = step * dt
+            time_source = 'step_dt'
+        sensors = row.get('sensors')
+        sensors = dict(sensors) if isinstance(sensors, dict) else {}
+        for key in ('imu', 'imu_model', 'contacts', 'contact_model'):
+            if key in row:
+                sensors[key] = row[key]
+        samples.append({'step': step, 'timestamp_sim': timestamp, 'timestamp_source': time_source,
+                        **{key: row[key] for key in ('camera', 'bodies') if key in row},
+                        **({'sensors': sensors} if sensors else {})})
+    return {'capture_type': 'trajectory', 'dt': dt, 'samples': samples}
+
+
 # 为视图或阶段报告提取公开预览字段，排除私有答案和完整对象真值。
 def public_preview(name, value):
     if re.fullmatch(r'capture/view_\d+\.json', name):
-        return {**{key: value[key] for key in ('frame_id', 'image_size', 'camera', 'depth_kind', 'depth_unit') if key in value},
-                'visible_objects': [{key: row[key] for key in ('object_id', 'label', 'bbox_2d', 'mask') if key in row}
-                                    for row in value.get('objects', [])[:200]],
-                'scope': 'visible frame annotations; authority answers excluded'}
+        return capture_view_preview(value)
+    if is_trajectory_file(name):
+        return trajectory_preview(value)
     fields = ('status', 'frames', 'renderable', 'errors', 'capture_scope', 'render_qa', 'passed',
               'issues', 'repair_suggestions', 'visual_realism', 'interaction_passed', 'interaction_requested',
               'scene_quality_passed', 'interaction_validated', 'publication_status', 'accepted',
@@ -141,8 +285,90 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
     if scene not in run_ids and scene not in {row['id'] for row in session_runs(config, session, sessions)}:
         return {'error': 'Scene is not registered to this session', 'status_code': 403}
     if file:
-        if not task_id or not task_id.startswith(scene + '.') or not preview_kind(file):
+        from capabilities.scene_library.truth_preview import (
+            CHANNELS, EPISODE_LAYER, SNAPSHOT_LAYER, episode_file, episode_layer, snapshot_layer, snapshot_layer_path,
+        )
+        snapshot_request = SNAPSHOT_LAYER.fullmatch(file)
+        episode_request = EPISODE_LAYER.fullmatch(file)
+        sensor_request = EPISODE_SENSOR.fullmatch(file)
+        if not task_id or not task_id.startswith(scene + '.') or not (
+                preview_kind(file) or snapshot_request or episode_request or sensor_request):
             return {'error': 'File is not a public stage preview', 'status_code': 403}
+        if sensor_request:
+            registered_file = f'{sensor_request[1]}/episode.json'
+        elif episode_request:
+            registered_file = f'{episode_request[1]}/frame_{episode_request[2]}.png'
+        else:
+            registered_file = file
+        match = registered_episode_ref(registered_file)
+        if match:
+            identifier, _, index = match.groups()
+            observed = service_read(config, '/inspect', {'run_id': scene})
+            task = next((row for row in observed['tasks'] if row['id'] == task_id), None)
+            if not task or task['unit']['revision'] != revision:
+                return {'error': 'Trajectory revision is stale', 'status_code': 409}
+            folder = Path(config['artifacts']) / task_id / f'revision_{revision}'
+            value = read_registered_episode(folder, identifier, task_id, revision, (session, *sessions))
+            if value is None:
+                return {'error': 'Trajectory is unavailable in this conversation', 'status_code': 404}
+            base = folder / 'registered_trajectories' / identifier
+            if sensor_request:
+                try:
+                    preview = public_sensor_preview(base, value, int(sensor_request[2]), int(sensor_request[3]))
+                except IndexError:
+                    return {'error': 'Registered sensor sample is missing', 'status_code': 404}
+                except (OSError, ValueError, KeyError):
+                    return {'error': 'Registered sensor assets no longer match their receipt', 'status_code': 409}
+                return {'data': preview, 'content_type': 'application/json'}
+            frames = value.get('frames', [])
+            if index is None:
+                result = trajectory_preview(value)
+                if value.get('public_sensors'):
+                    try:
+                        result['public_sensors'] = public_sensor_preview(base, value)
+                    except (OSError, ValueError, KeyError):
+                        result['public_sensor_error'] = True
+                samples_by_tick = {row['step']: row for row in result['samples']}
+                for row in samples_by_tick.values():
+                    row['has_rgb'] = False
+                for frame_index, frame in enumerate(frames):
+                    row = samples_by_tick.get(frame.get('physics_tick'))
+                    if row is None:
+                        continue
+                    metadata = frame.get('frame', {})
+                    annotations = capture_view_preview(metadata)
+                    annotations.update(capture_type='trajectory', frame_id=frame.get('view_id'))
+                    if resolution := metadata.get('resolution'):
+                        annotations['image_size'] = resolution
+                    annotations['camera'] = {
+                        **(annotations['camera'] if isinstance(annotations.get('camera'), dict) else {}),
+                        **{key: metadata[key] for key in ('K', 'camera_world', 'fov_degrees', 'native_camera')
+                           if key in metadata},
+                    }
+                    if convention := metadata.get('camera_convention'):
+                        annotations['camera']['convention'] = convention
+                    if renderer := metadata.get('native_render'):
+                        annotations['render_settings'] = renderer
+                        annotations['annotation_backend'] = renderer.get('annotation_backend')
+                    if not annotations['camera']:
+                        annotations.pop('camera')
+                    row['frame_index'] = frame_index
+                    row['annotation'] = annotations
+                    row['has_rgb'] = bool(frame.get('rgb', {}).get('path'))
+                    if frame.get('private_inputs', {}).get('annotations.npz'):
+                        row['layers'] = list(CHANNELS)
+                return {'data': result, 'content_type': 'application/json'}
+            if int(index) >= len(frames):
+                return {'error': 'Trajectory frame is missing', 'status_code': 404}
+            frame = frames[int(index)]
+            if episode_request:
+                return episode_layer(base, frame, episode_request[3], bounded_json)
+            path = episode_file(base, frame.get('rgb', {}))
+            if path is None:
+                return {'error': 'Recorded frame no longer matches its receipt', 'status_code': 409}
+            return {'source_path': str(path), 'content_type': 'image/png'}
+        if file == REFERENCE_IMAGE and not diffusion_reference(config, task_id, revision):
+            return {'error': 'No diffusion reference for this revision', 'status_code': 404}
         if PREVIEW_NAME.fullmatch(file):
             observed = service_read(config, '/inspect', {'run_id': scene})
             task = next((row for row in observed['tasks'] if row['id'] == task_id), None)
@@ -163,9 +389,29 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
             saved = cached_preview(config, task_id, revision)
             return {'source_path': saved['source_path'], 'content_type': 'video/mp4'} if saved else {
                 'error': 'The scene movie has not been exported', 'status_code': 404}
-        value = service_read(config, '/evidence', {'task_id': task_id, 'revision': revision, 'file': file})
+        evidence_file = snapshot_request[1] + '.json' if snapshot_request else file
+        value = service_read(config, '/evidence', {'task_id': task_id, 'revision': revision, 'file': evidence_file})
         if revision != value['latest_revision']:
             return {'error': 'This preview is from an earlier revision; refresh the stage', 'status_code': 409}
+        if snapshot_request or re.fullmatch(r'capture/view_\d+\.json', file):
+            metadata = value.get('data', {})
+            folder = Path(config['artifacts']) / task_id / f'revision_{revision}' / 'capture'
+            frame = folder / Path(evidence_file).name
+            if frame.resolve() != frame.absolute() or frame != Path(value['source_path']):
+                return {'error': 'Frame does not match the current scene revision', 'status_code': 409}
+            if snapshot_request:
+                return snapshot_layer(frame, snapshot_request[3], metadata, snapshot_request[2] == 'raw')
+            evidence = folder / 'evidence.json'
+            entities = {}
+            if evidence.resolve() == evidence.absolute() and evidence.is_file():
+                entities = bounded_json(evidence, 8 * 1024 * 1024).get('entities', {})
+            data = capture_view_preview(metadata, entities)
+            data['objects_3d'] = scene_truth(entities)
+            arrays = {name: source for name in CHANNELS if (source := snapshot_layer_path(frame, name))}
+            data['layers'] = list(arrays)
+            data['layer_formats'] = {name: '.npy.zst' if source.suffix == '.zst' else '.npy'
+                                     for name, source in arrays.items()}
+            return {'data': data, 'content_type': 'application/json'}
         _, kind, content_type = preview_kind(file)
         result = {'source_path': value['source_path'], 'content_type': content_type}
         if kind == 'json':
@@ -197,13 +443,39 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
                 review = optional_evidence(config, {'task_id': task['id'], 'revision': rev, 'file': 'scene_review.json'})
                 if review:
                     names.append({'file': 'scene_review.json', 'bytes': review['bytes']})
-        for row in names:
+        # Read local evidence once per revision and attach only the frame's own visible entities.
+        capture = Path(config['artifacts']) / task['id'] / f'revision_{rev}' / 'capture' if config.get('artifacts') else None
+        frame_data = {}
+        if capture and capture.resolve() == capture.absolute():
+            try:
+                evidence_path = capture / 'evidence.json'
+                if evidence_path.is_symlink():
+                    raise ValueError('Capture evidence is linked')
+                evidence = bounded_json(evidence_path, 8 * 1024 * 1024)
+                frame_data = {frame['frame_id']: capture_view_preview(frame, evidence.get('entities'))
+                              for frame in evidence.get('frames', []) if isinstance(frame.get('frame_id'), str)}
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
+        if capture and (episodes := capture.parent / 'registered_trajectories').is_dir():
+            folders = sorted(episodes.iterdir(), key=lambda item: item.name)
+            for episode in folders[:16]:
+                file = 'registered_trajectories/' + episode.name + '/episode.json'
+                if registered_episode_ref(file) and read_registered_episode(capture.parent, episode.name, task['id'], rev, (session, *sessions)):
+                    items.append({'file': file, 'stage': 'S3', 'kind': 'json', 'purpose': 'trajectory',
+                                  'title': '原生观测轨迹', 'task_id': task['id'], 'revision': rev})
+        for row in sorted(names, key=lambda row: not is_trajectory_file(row['file'])):
             if len(items) >= 96:
                 truncated = True
                 break
             stage, kind, _ = preview_kind(row['file'])
             items.append({**row, 'stage': stage, 'kind': kind, 'title': Path(row['file']).name,
                           'task_id': task['id'], 'revision': rev})
+            if stage == 'S3':
+                filename = Path(row['file']).stem
+                if filename in frame_data and len(items) <= 24:
+                    items[-1]['data'] = frame_data[filename]
+                if is_trajectory_file(row['file']):
+                    items[-1].update(purpose='trajectory', title='轨迹 · ' + filename.split('_')[1])
         if not any(re.fullmatch(r'capture/view_\d+\.png', row['file']) for row in names):
             base = Path(config.get('artifacts', '')) / task['id']
             folder = base / f'revision_{rev}'
@@ -222,6 +494,9 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
         if saved:
             items.append({key: saved[key] for key in ('file', 'task_id', 'revision', 'bytes', 'frame_count', 'purpose', 'source_path', 'content_type')})
             items[-1].update(stage='S2', kind='video', title='scene.mp4', scene_name=task['unit'].get('intent', {}).get('name'))
+        reference = diffusion_reference(config, task['id'], rev)
+        if reference:
+            items.append({**reference, 'kind': 'image', 'stage': 'S2', 'scene_name': task['unit'].get('intent', {}).get('name')})
     return {'scene': scene, 'state': observed['state'], 'items': items, 'layouts': layouts, 'truncated': truncated,
             'plan': {'title': '场景生产计划', 'objective': '\n'.join(row['description'] or row['name'] or '' for row in briefs),
                      'scenes': briefs, 'source': 'saved_scene_intents'},

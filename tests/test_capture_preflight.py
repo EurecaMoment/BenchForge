@@ -77,11 +77,30 @@ class CapturePreflightTests(unittest.TestCase):
         paths = {row['path'] for row in report['issues']}
         self.assertTrue({'/objects/0/size', '/objects/0/appearance/ior', '/objects/1/kind',
                          '/objects/1/cast_shadows', '/objects/2/appearance/specular',
-                         '/render_environment/exposure',
-                         '/lights/0/kind', '/interactions/0', '/interactions/1'} <= paths)
+                         '/interactions/0', '/interactions/1'} <= paths)
+        self.assertNotIn('/render_environment/exposure', paths)
+        self.assertNotIn('/lights/0/kind', paths)
         self.assertFalse(report['passed'])
         self.assertEqual(program, original)
         self.assertEqual(report['runtime_checks']['status'], 'not_evaluated')
+
+    def test_bound_reference_checks_initial_scene_plan_even_with_new_inventory(self):
+        from capabilities.scene_authoring.validation.diagnostics import SceneDiagnostics
+
+        plan_path = str(self.root / 'plan.json')
+        (self.root / 'layout_reference.json').write_text(json.dumps({
+            'scene_design': {'source': {'path': plan_path, 'scene_design_id': 'first'}, 'plan_version': [220, 3]},
+        }), encoding='utf-8')
+        program = sample()
+        module = 'pipelines.scene_production.preflight.inspect_program'
+        good_brief = {'plan_path': plan_path, 'id': 'first', 'plan_version': [220, 3]}
+        for brief in (good_brief, {**good_brief, 'id': 'second'}):
+            with patch(module, return_value=SceneDiagnostics().finish(program, enforced=True, scene_brief=brief)):
+                report = inspect_capture_program(self.root, program, reference_directory=self.root,
+                                                 reuse_reference_estimate=False)
+            self.assertEqual(report['passed'], brief == good_brief)
+            if brief != good_brief:
+                self.assertEqual(report['issues'][0]['code'], 'scene_design_reference_mismatch')
 
     # 验证原生资源绑定和别名检查采用本次部署设置。
     def test_native_binding_and_alias_check_use_deployment_settings(self):
@@ -102,7 +121,37 @@ class CapturePreflightTests(unittest.TestCase):
         with self.assertRaises(UnsupportedScene) as caught:
             compile_scene(program, self.root, {})
         self.assertEqual(caught.exception.issues, expected)
-        self.assertEqual(len(expected), 3)
+        self.assertEqual(len(expected), 2)
+
+
+    def test_supported_lighting_preserves_native_values_and_hdr_dependency(self):
+        program = sample()
+        program['render_environment'] = {'renderer': 'PathTracing', 'exposure': .6}
+        program['lights'] = [
+            {'id': 'sky', 'kind': 'environment', 'environment_id': 'clear_day_sky',
+             'intensity': 470, 'direction': [0, -1, 0]},
+            {'id': 'point', 'kind': 'point', 'position': [1, 0, 2],
+             'intensity': 95, 'temperature': 3600, 'cast_shadows': False},
+            {'id': 'sun', 'kind': 'sun', 'direction': [0, 0, -1],
+             'intensity': 450, 'angle': 3},
+        ]
+        source = self.root / 'original.hdr'
+        source.write_bytes(b'original HDR bytes')
+        compiled = compile_scene(program, self.root,
+                                 {'environment_sources': {'clear_day_sky': str(source)}})
+        from pxr import Sdf, Usd, UsdLux
+        layer = Sdf.Layer.CreateAnonymous('.usda')
+        self.assertTrue(layer.ImportFromString(compiled['usd']))
+        stage = Usd.Stage.Open(layer)
+        point = stage.GetPrimAtPath('/World/Lights/Light1')
+        self.assertTrue(point.IsA(UsdLux.SphereLight))
+        self.assertFalse(point.GetAttribute('inputs:shadow:enable').Get())
+        self.assertEqual(point.GetAttribute('inputs:colorTemperature').Get(), 3600)
+        self.assertEqual(stage.GetPrimAtPath('/World/Lights/Light2').GetAttribute('inputs:angle').Get(), 3)
+        camera = stage.GetPrimAtPath('/World/Cameras/View0')
+        self.assertAlmostEqual(camera.GetAttribute('exposure:iso').Get(), 100*2**.6, places=4)
+        self.assertEqual(compiled['texture_dependencies'][0]['source_path'], str(source))
+        self.assertEqual(len(compiled['light_inputs']), 3)
 
     # 验证无效提交保存两类完整诊断，但不会创建队列任务。
     def test_submission_saves_adapter_and_contract_diagnostics_without_queueing(self):
@@ -215,6 +264,26 @@ class CapturePreflightTests(unittest.TestCase):
         mesh_file.unlink()
         self.assertIn('source_geometry_unavailable', {issue['code'] for issue in inspect()['issues']})
 
+    def test_static_mount_requires_objects_within_contact_tolerance(self):
+        program = sample()
+        mount = {'method': 'static_mount', 'target': 'workbench', 'axis': 2,
+                 'object_face': 'min', 'target_face': 'max'}
+        program['objects'] = [
+            object_record('workbench', dynamic=False),
+            object_record('panel', size=[.8, .1, .8], base_z=.5, support='workbench',
+                          dynamic=False, metadata={'spatial_attachment': mount}),
+        ]
+        def mount_issues():
+            report = inspect_capture_program(self.root, program, policy={'enforce_realism': True})
+            return [issue for issue in report['issues'] if issue['code'] == 'static_mount_gap']
+
+        [issue] = mount_issues()
+        self.assertTrue(issue['blocking'])
+        self.assertEqual(issue['object_ids'], ['panel', 'workbench'])
+        self.assertAlmostEqual(issue['evidence']['gap_m'], .5)
+        program['objects'][1]['base_z'] = 0
+        self.assertEqual(mount_issues(), [])
+
     # 验证异常计划角色不使预检崩溃，也不遮蔽其他对象的问题。
     def test_malformed_plan_roles_do_not_crash_or_hide_other_objects(self):
         program = sample()
@@ -231,3 +300,146 @@ class CapturePreflightTests(unittest.TestCase):
                 self.assertFalse(report['passed'])
                 self.assertIn('scene_plan', {row['code'] for row in report['issues']})
                 self.assertIn('/objects/0/size', {row['path'] for row in report['issues']})
+
+
+class CameraFramingTests(unittest.TestCase):
+    def setUp(self):
+        self.program = sample()
+        mount = {"method": "static_mount", "target": "panel", "axis": 1,
+                 "object_face": "max", "target_face": "min"}
+        self.program["objects"] = [
+            object_record("panel", size=[1., .1, .8], xy=[0., 1.], base_z=2.),
+            object_record("tool_left", size=[.1, .02, .3], xy=[-.2, .94],
+                          base_z=-.6, support="panel", metadata={"spatial_attachment": mount}),
+            object_record("tool_right", size=[.1, .02, .25], xy=[.2, .94],
+                          base_z=-.58, support="panel", metadata={"spatial_attachment": mount}),
+        ]
+        self.program["cameras"] = [
+            {"id": "closeup", "position": [0., -.4, 1.2], "target": [0., .94, 1.2],
+             "focal_length_mm": 50.},
+        ]
+
+    def inspect(self, brief=None):
+        from capabilities.scene_authoring.cameras.framing import inspect_camera_framing
+        from capabilities.scene_authoring.contracts.mounting import attachment
+        from capabilities.scene_authoring.geometry.preview import preview_scene_geometry
+
+        program = self.program
+        objects = {row["id"]: row for row in program["objects"]}
+        mounts = {key: attachment(row, objects) for key, row in objects.items()}
+        return inspect_camera_framing(
+            program, preview_scene_geometry(program), mounts,
+            camera_indexes=range(len(program["cameras"])), brief=brief,
+        )
+
+    def test_unbound_closeup_warns_for_missed_mount_group(self):
+        camera = self.program["cameras"][0]
+        self.program["cameras"].append({
+            **camera, "id": "other_subject", "target": [.8, .94, 1.2],
+        })
+        self.program["cameras"].append({**camera, "id": "exterior", "allow_external": True})
+        checks, issues = self.inspect()
+        self.assertEqual([row["camera_id"] for row in checks], ["closeup"])
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["code"], "camera_mount_group_outside_frame")
+        self.assertEqual(issues[0]["severity"], "warning")
+        self.assertEqual(issues[0]["object_ids"], ["tool_left", "tool_right"])
+        for row in issues[0]["object_projections"].values():
+            self.assertIn("top", row["separating_planes"])
+            self.assertLess(row["bounds_fraction_xyxy"][3], 0.)
+
+    def test_explicit_static_targets_block_until_retargeted(self):
+        camera = self.program["cameras"][0]
+        camera["required_object_ids"] = ["tool_left", "tool_right"]
+        original = copy.deepcopy(self.program)
+        _, issues = self.inspect()
+        self.assertEqual(self.program, original)
+        self.assertEqual([(row["code"], row["severity"]) for row in issues],
+                         [("camera_required_target_outside_frame", "error")])
+        camera["target"] = [0., .94, 2.35]
+        checks, issues = self.inspect()
+        self.assertFalse(issues)
+        self.assertEqual(checks[0]["occlusion"], "requires_capture_evidence")
+        self.assertEqual({row["status"] for row in checks[0]["objects"].values()},
+                         {"bounds_in_frame"})
+
+    def test_crossing_bounds_warn_without_certifying_mesh_clipping(self):
+        camera = self.program["cameras"][0]
+        camera.update(target=[0., .94, 1.73], required_object_ids=["tool_left"])
+        checks, issues = self.inspect()
+        self.assertEqual(checks[0]["objects"]["tool_left"]["status"], "bounds_cross_frame")
+        self.assertEqual([(row["code"], row["severity"]) for row in issues],
+                         [("camera_required_target_bounds_cross_frame", "warning")])
+
+    def test_settling_or_imported_bounds_cannot_block_a_view(self):
+        self.program["objects"].extend([
+            object_record("moving", xy=[0, 1], base_z=2.3, dynamic=True),
+            object_record("imported", kind="mug", xy=[0, 1], base_z=2.3),
+        ])
+        self.program["cameras"][0]["required_object_ids"] = ["moving", "imported"]
+        checks, issues = self.inspect()
+        self.assertEqual([(row["code"], row["severity"]) for row in issues],
+                         [("camera_required_target_outside_frame", "warning")])
+        self.assertEqual(issues[0]["object_ids"], ["moving", "imported"])
+        self.assertFalse(any(row["fixed_source_geometry"] for row in checks[0]["objects"].values()))
+
+    def test_capture_preflight_rejects_the_explicit_miss(self):
+        camera = self.program["cameras"][0]
+        camera["required_object_ids"] = ["tool_left"]
+        report = inspect_capture_program(Path.cwd(), self.program, policy={}, settings={})
+        self.assertFalse(report["passed"])
+        self.assertTrue(any(issue["code"] == "camera_required_target_outside_frame"
+                            and issue["blocking"] for issue in report["issues"]), report["issues"])
+        camera["target"] = [0., .94, 2.35]
+        report = inspect_capture_program(Path.cwd(), self.program, policy={}, settings={})
+        self.assertTrue(report["passed"], report["issues"])
+
+    def test_required_target_ids_are_validated_against_the_program(self):
+        from capabilities.scene_authoring.validation.program import program_contract_issues
+
+        self.program["cameras"][0]["required_object_ids"] = [
+            "tool_left", "not_declared", "tool_left", {},
+        ]
+        issues = program_contract_issues(self.program)
+        target_errors = [row["path"] for row in issues if "/required_object_ids" in row["path"]]
+        self.assertEqual(target_errors, [f"/cameras/0/required_object_ids/{i}" for i in (1, 2, 3)])
+
+
+    def test_old_brief_blocks_only_the_declared_frontal_mount_shot(self):
+        panel = self.program["objects"][0]
+        panel["label"] = "展示挂板（固定安装）"
+        self.program["assumptions"] = ["展示板 1.00×0.80 m 中心高 1.20 m"]
+        frontal = self.program["cameras"][0]
+        self.program["cameras"].append({
+            **frontal, "id": "oblique", "position": [-.4, -.4, 1.2], "target": [-.2, .94, 1.2],
+        })
+        brief = {
+            "layout": "展示板 (0, 1.0, 1.20)",
+            "cameras": "展示板正视与台面俯视用于框标注。",
+            "relations": [
+                {"source": key, "target": "panel", "type": "mounted_to"}
+                for key in ("tool_left", "tool_right")
+            ],
+        }
+        _, issues = self.inspect(brief)
+        self.assertEqual([(row["camera_id"], row["severity"]) for row in issues],
+                         [("closeup", "error"), ("oblique", "warning")])
+        mismatch = issues[0]
+        self.assertEqual(mismatch["code"], "camera_brief_target_height_mismatch")
+        self.assertEqual(mismatch["mount_target_id"], "panel")
+        self.assertEqual(mismatch["planned_center_m"][2], 1.2)
+        self.assertEqual(mismatch["authored_center_z_m"], 2.4)
+
+        for unrelated in ({**brief, "cameras": "台面俯视用于框标注。"},
+                          {**brief, "relations": []}):
+            with self.subTest(unrelated=unrelated):
+                self.assertTrue(all(row["severity"] == "warning"
+                                    for row in self.inspect(unrelated)[1]))
+        declaration = self.program.pop("assumptions")
+        self.assertTrue(all(row["severity"] == "warning" for row in self.inspect(brief)[1]))
+        self.program["assumptions"] = declaration
+        panel["base_z"] = .8
+        checks, issues = self.inspect(brief)
+        self.assertTrue(all(row["severity"] == "warning" for row in issues))
+        self.assertEqual({row["status"] for row in checks[0]["objects"].values()},
+                         {"bounds_in_frame"})

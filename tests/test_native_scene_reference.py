@@ -165,6 +165,21 @@ class NativeReferenceTests(unittest.TestCase):
         self.assertEqual(changes[0]['scale'], [2, 2, 2])
         self.assertEqual(compiled['entities']['robot']['articulation_roots'], ['/World/Scene/Objects/robot/base'])
 
+    def test_import_rejects_centimetre_geometry_before_applying_pose(self):
+        compiled = compile_scene(scene(), self.root, self.settings)
+        item = compiled['imports'][0]
+        expected = item['catalog']['size']
+        requests = Mock()
+        requests.extension.return_value = ({}, {'imported_size_m': [v / 100 for v in expected]})
+        with self.assertRaisesRegex(ValueError, 'USD units and up axis'):
+            _native_imports(requests, 'owned-world', compiled)
+        self.assertEqual(requests.extension.call_count, 1)
+
+        requests.reset_mock()
+        requests.extension.return_value = ({}, {'imported_size_m': expected})
+        _native_imports(requests, 'owned-world', compiled)
+        self.assertEqual(requests.extension.call_args_list[-1].args[1], 'scene.edit')
+
     # 验证带 asset 前缀的原生句柄不会被误当成生成网格。
     @unittest.skipUnless(os.name == 'posix', 'Confined submission read requires Linux descriptors')
     def test_native_handle_named_asset_prefix_is_not_a_generated_mesh(self):

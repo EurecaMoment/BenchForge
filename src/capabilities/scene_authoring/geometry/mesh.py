@@ -45,8 +45,12 @@ def transform_mesh_geometry(vertices, requested_size, coordinate_frame, mesh_tra
     rotation=rz@ry@rx@basis
     oriented=vertices@rotation.T
     lo=oriented.min(axis=0);hi=oriented.max(axis=0);extent=hi-lo
-    if (extent<=1e-8).any():raise ValueError('degenerate generated mesh bounds')
-    scale=float(np.min(requested/extent));mid=(lo+hi)/2
+    # Planar surfaces retain zero thickness and constrain scale on their occupied axes.
+    occupied = extent > 1e-8
+    if occupied.sum() < 2 or (not occupied.all() and np.linalg.matrix_rank(oriented - lo, tol=1e-8) < 2):
+        raise ValueError('degenerate generated mesh bounds')
+    scale = float(np.min(requested[occupied] / extent[occupied]))
+    mid = (lo + hi) / 2
     transformed=(oriented-mid)*scale;actual=extent*scale
     transform_matrix=np.eye(4);transform_matrix[:3,:3]=rotation*scale;transform_matrix[:3,3]=-mid*scale
     return transformed,{

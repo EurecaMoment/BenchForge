@@ -52,7 +52,7 @@ def scene_fingerprint(key):
     return hashlib.sha256(json.dumps(key, separators=(',', ':')).encode()).hexdigest()
 
 
-def capture_budget(connection, root, workspace, session, key, *, reservation=None, retained=False, limit=LIMIT):
+def capture_budget(connection, root, workspace, session, key, *, reservation=None, retained=False, limit=LIMIT, benchmark_budget=None):
     """Count distinct native capture tokens using durable reservations and old receipts."""
     if reservation is not None:
         lock_entity(connection, 's2-capture-budget', workspace, session, *key)
@@ -61,21 +61,22 @@ def capture_budget(connection, root, workspace, session, key, *, reservation=Non
         WITH owned_tasks AS (
             SELECT w.id, w.run_id, w.state, w.unit, w.failure, w.result
             FROM runs r JOIN work_items w ON w.run_id = r.id
-            WHERE (r.workspace_id = :workspace AND r.session_id = :session)
+            WHERE (w.unit->'intent'->>'benchmark_budget') IS NOT DISTINCT FROM CAST(:benchmark_budget AS text)
+              AND ((r.workspace_id = :workspace AND r.session_id = :session)
                OR (r.workspace_id IS NULL
                    AND r.plan->'context'->>'workspace_id' IS NOT DISTINCT FROM :workspace
-                   AND r.plan->'context'->>'session_id' IS NOT DISTINCT FROM :session)
+                   AND r.plan->'context'->>'session_id' IS NOT DISTINCT FROM :session))
         ), receipts AS (
             SELECT w.id, w.run_id, w.state, w.unit, review,
                    review->'production_acceptance' AS receipt
             FROM owned_tasks w
             CROSS JOIN LATERAL (SELECT COALESCE(w.failure->'scene_review', w.result->'scene_review') AS review) v
         ), committed AS (
-            SELECT w.id AS task_id, w.unit->'revision' AS revision, e.payload->'report'->>'token' AS token
+            SELECT w.id AS task_id, COALESCE(e.payload->'revision', w.unit->'revision') AS revision, e.payload->'report'->>'token' AS token
             FROM owned_tasks w JOIN events e ON e.run_id = w.run_id AND e.work_item_id = w.id
             WHERE e.event = 'benchforge.capture_committed'
               AND e.payload->'report'->>'status' = 'captured'
-              AND e.payload->'report'->>'token' = w.unit->>'capture_token'
+              AND e.payload->'report'->>'token' IS NOT NULL
               AND e.payload->'report'->'frames' > '0'::jsonb
               AND w.unit->'intent'->>'execution_mode' IS DISTINCT FROM 'exploration'
         ), evidence AS (
@@ -84,6 +85,12 @@ def capture_budget(connection, root, workspace, session, key, *, reservation=Non
                        AND c.token = e.payload->>'token') AS captured, e.id AS event_id, false AS needs_admission
             FROM owned_tasks w JOIN events e ON e.run_id = w.run_id AND e.work_item_id = w.id
             WHERE e.event = :reservation_event
+              AND (EXISTS (SELECT 1 FROM committed c WHERE c.task_id = w.id
+                           AND c.token = e.payload->>'token')
+                   OR (w.state IN ('READY', 'RUNNING', 'PENDING', 'WAITING')
+                       AND w.unit->'revision' = e.payload->'revision'
+                       AND w.unit->>'phase' = 'capture'
+                       AND (w.unit->>'capture_token' IS NULL OR w.unit->>'capture_token' = e.payload->>'token')))
               AND e.payload->'scene_key'->>0 = :scene
               AND e.payload->'scene_key'->>1 = :design
             UNION ALL
@@ -106,7 +113,7 @@ def capture_budget(connection, root, workspace, session, key, *, reservation=Non
         FROM evidence WHERE token IS NOT NULL
         ORDER BY token, needs_admission, accepted DESC NULLS LAST, captured DESC, event_id DESC NULLS LAST
     """), {'workspace': workspace, 'session': session, 'scene': scene, 'design': design,
-             'reservation_event': RESERVATION_EVENT}).mappings().all()
+             'reservation_event': RESERVATION_EVENT, 'benchmark_budget': benchmark_budget}).mappings().all()
     attempts = {}
     for row in rows:
         if row['needs_admission']:
@@ -123,6 +130,9 @@ def capture_budget(connection, root, workspace, session, key, *, reservation=Non
     evidence = sorted(attempts.values(), key=lambda row: (row['accepted'], row['captured'],
                       row['event_id'] or 0, row['task_id']), reverse=True)
     return attempts, {'scene_id': scene, 'scene_design_id': design, 'scene_key': scene_fingerprint(key), 'limit': limit,
+                      **({'benchmark_budget': benchmark_budget} if benchmark_budget else {}),
                       'used': len(attempts), 'remaining': max(0, limit - len(attempts)),
+                      'committed_captures': sum(row['captured'] for row in attempts.values()),
+                      'pending_reservations': sum(not row['captured'] for row in attempts.values()),
                       'evidence': [{k: row[k] for k in ('task_id', 'revision', 'token', 'accepted', 'captured')}
                                    for row in evidence[:limit]]}

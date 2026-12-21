@@ -104,9 +104,15 @@ class EvaluationAccessTests(unittest.TestCase):
         # The record parser is covered by descriptor tests on Linux. Bypass it
         # here so the authorization assertion also runs on Windows development.
         with access_context(self.access), patch.object(reports, '_input_rows', return_value=rows(self.items)), \
-                patch('urllib.request.build_opener') as network, self.assertRaises(PermissionError):
-            reports.model_eval({'public_items': str(self.items)}, self.output, self.config)
+                patch('urllib.request.build_opener') as network:
+            result = reports.model_eval({'public_items': str(self.items)}, self.output, self.config)
         network.assert_not_called()
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(result['models'][0]['failed'], 1)
+        self.assertEqual(result['models'][0]['completed'], 0)
+        failures = rows(result['models'][0]['predictions'].replace('predictions', 'failures'))
+        self.assertEqual(len(failures), 1)
+        self.assertTrue(failures[0]['error'])
 
     # 验证打包清单拒绝符号链接文件及目录，防止引入外部资源。
     def test_bundle_rejects_linked_files_and_directories(self):

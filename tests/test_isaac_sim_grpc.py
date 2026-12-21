@@ -16,6 +16,7 @@ import grpc
 from google.protobuf.empty_pb2 import Empty
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb, simulation_pb2 as rpc
+from capabilities.isaac_sim.grpc.unified_transport import ObservationWindowExpired
 from capabilities.isaac_sim.grpc.simulation_pb2_grpc import (
     SimulationServiceServicer, add_SimulationServiceServicer_to_server,
 )
@@ -200,6 +201,27 @@ class GrpcContractTests(unittest.TestCase):
         self.assertEqual(self.simulator.submissions, 1)
         other = DurableTasks(self.client, self.root / 'other', 'other-scene')
         self.assertNotEqual(other.submit('same', {'snapshot': {}}).job_id, jobs[0].job_id)
+
+    def test_default_wait_resumes_the_retained_job_after_an_observation_timeout(self):
+        requests = self.requests()
+        job = requests.submit('long-render', {'snapshot': {}})
+        complete = pb.Job(job_id=job.job_id, request_id=job.request_id,
+                          state=pb.SUCCEEDED, revision=2)
+        with patch.object(self.client, 'wait', side_effect=[ObservationWindowExpired('window'), complete]) as wait:
+            result = requests.wait('long-render', job)
+        self.assertEqual(result.job_id, job.job_id)
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual(self.simulator.submissions, 1)
+        self.assertEqual(wait.call_args.args[0].job_id, job.job_id)
+
+    def test_explicit_wait_timeout_preserves_the_callers_deadline(self):
+        requests = self.requests()
+        job = requests.submit('bounded-render', {'snapshot': {}})
+        with patch.object(self.client, 'wait', side_effect=ObservationWindowExpired('window')) as wait:
+            with self.assertRaises(TimeoutError):
+                requests.wait('bounded-render', job, timeout=.01)
+        self.assertEqual(wait.call_count, 1)
+        self.assertEqual(self.simulator.submissions, 1)
 
     # 验证等待接口将远端终态失败报告为错误，不伪称成功。
     def test_wait_observes_terminal_failure_and_never_claims_success(self):

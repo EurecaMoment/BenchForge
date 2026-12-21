@@ -1,4 +1,5 @@
 """Only current-program layouts may appear before a real scene image is available."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -70,6 +71,21 @@ class SceneLayoutPreviewTests(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / 'program.json').write_text('{"title":"Revised","objects":[{"id":"ball","xy":[0,1],"size":[2,2,2]}]}')
         self.assertEqual(self.query({})['layouts'][0]['name'], 'Revised')
+
+    def test_diffusion_receipt_survives_inheritance_and_stays_separate_from_capture(self):
+        folder = self.root / self.task['id'] / 'revision_0'
+        folder.mkdir(parents=True)
+        (folder / 'layout_reference.png').write_bytes(b'image')
+        receipt = folder / 'layout_reference.json'
+        base = {'role': 'design_reference_only', 'gt_source': False}
+        receipt.write_text(json.dumps({**base, 'mode': 'reference', 'prepared_from': {
+            'reference_receipt': {**base, 'mode': 'generate'}}}))
+        result = self.query({})
+        reference, = result['items']
+        self.assertEqual((reference['purpose'], reference['revision']), ('diffusion_reference', 0))
+        self.assertEqual(len(result['layouts']), 1)
+        receipt.write_text(json.dumps({**base, 'mode': 'reference', 'tool': 'source_image'}))
+        self.assertEqual(self.query({})['items'], [])
 
     def test_rendered_image_replaces_layout(self):
         folder = self.root / self.task['id'] / 'revision_0'

@@ -19,7 +19,7 @@ def current_production_status(previous, items, folder):
             return None
         path = Path(active['plan']).resolve()
         stat = path.stat()
-        if not path.is_file() or stat.st_size > 2 * 1024 * 1024:
+        if not path.is_file() or stat.st_size > 16 * 1024 * 1024:
             return None
         version = {'path': str(path), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
         plan = read_json(path, {})
@@ -28,7 +28,7 @@ def current_production_status(previous, items, folder):
         scenes = plan['assessment']['scenes']
         target = scenes['target_scene_count']
         selected = {row['id'] for row in scenes['designs']}
-        if type(target) is not int or target < 1 or len(selected) < target:
+        if type(target) is not int or target < 1:
             return None
         reference = {'path': str(path), 'ledger_version': active['version'], 'pending': False,
                      'file_version': version, 'previous_plan': active.get('previous')}

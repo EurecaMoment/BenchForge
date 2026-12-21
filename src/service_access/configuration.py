@@ -1,6 +1,7 @@
 """Resolve the provider settings used by DSH and the production service."""
 
 import math
+from pathlib import Path
 import re
 from ipaddress import IPv6Address
 from pathlib import PurePosixPath, PureWindowsPath
@@ -100,6 +101,20 @@ def isaac_config(config):
     return config.get('providers', {}).get(ISAAC_PROVIDER, {})
 
 
+def capture_request_settings(settings):
+    """Keep scheduling capacity outside the immutable native capture request."""
+    result = {key: value for key, value in settings.items() if key not in {'max_concurrent_captures', 'capture_workers', 'default_view_render_mode'}}
+    if isinstance(result.get('artifacts'), dict):
+        artifacts = {key: value for key, value in result['artifacts'].items() if key != 'shared_upload_root'}
+        if artifacts:
+            result['artifacts'] = artifacts
+        else:
+            result.pop('artifacts')
+    if isinstance(result.get('unified_capture'), dict):
+        result['unified_capture'] = capture_request_settings(result['unified_capture'])
+    return result
+
+
 def isaac_unified_settings(settings):
     """Resolve the former opt-in configuration to one SimulationService endpoint."""
     options = settings.get('unified_capture', {})
@@ -192,9 +207,49 @@ def validate_providers(config):
                 raise ValueError(f'{field}.input must be a list of text or image modalities')
     isaac = isaac_config(config)
     field = f'providers.{ISAAC_PROVIDER}'
-    _validate_fields(isaac, field, {'grpc', 'capture_timeout_seconds', 'max_concurrent_captures',
+    _validate_fields(isaac, field, {'grpc', 'capture_timeout_seconds', 'max_concurrent_captures', 'capture_workers',
                                   'image_size', 'samples_per_pixel', 'asset_sources', 'interactive_preview',
-                                  'mesh_assets', 'unified_capture', 'trajectory_asset_roots'})
+                                  'mesh_assets', 'unified_capture', 'trajectory_asset_roots', 'environment_sources', 'artifacts',
+                                  'default_view_render_mode', 'mesh_pbr_channels'})
+    if 'mesh_pbr_channels' in isaac and type(isaac['mesh_pbr_channels']) is not bool:
+        raise ValueError(f'{field}.mesh_pbr_channels must be a boolean')
+    if isaac.get('default_view_render_mode') not in (None, 'hybrid', 'path_trace'):
+        raise ValueError(f'{field}.default_view_render_mode must be hybrid or path_trace')
+    if 'capture_workers' in isaac:
+        endpoints = isaac['capture_workers']
+        if not isinstance(endpoints, list) or not 1 <= len(endpoints) <= 32:
+            raise ValueError(f'{field}.capture_workers must list 1..32 distinct gRPC worker addresses')
+        addresses = set()
+        for endpoint in endpoints:
+            if not isinstance(endpoint, str):
+                raise ValueError(f'{field}.capture_workers must contain host:port strings')
+            address = urlsplit('//' + endpoint)
+            canonical = isaac_endpoint({'host': address.hostname, 'port': address.port})
+            if canonical != endpoint or canonical in addresses:
+                raise ValueError(f'{field}.capture_workers requires distinct canonical host:port addresses')
+            addresses.add(canonical)
+    environments = isaac.get('environment_sources', {})
+    if not isinstance(environments, dict):
+        raise ValueError(f'{field}.environment_sources must map registered environment IDs to local files')
+    from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
+    for identity, path in environments.items():
+        if identity not in ENVIRONMENTS or not isinstance(path, str) or not Path(path).is_absolute():
+            raise ValueError(f'{field}.environment_sources requires registered IDs and absolute file paths')
+    artifacts = isaac.get('artifacts', {})
+    if not isinstance(artifacts, dict):
+        raise ValueError(f'{field}.artifacts must be an object')
+    _validate_fields(artifacts, field + '.artifacts', {'shared_download_roots', 'shared_upload_root', 'chunk_bytes'})
+    if 'shared_upload_root' in artifacts:
+        upload_root = artifacts['shared_upload_root']
+        if not isinstance(upload_root, str) or not Path(upload_root).is_absolute():
+            raise ValueError(f'{field}.artifacts.shared_upload_root must be an absolute directory')
+    if 'chunk_bytes' in artifacts and (type(artifacts['chunk_bytes']) is not int or artifacts['chunk_bytes'] <= 0):
+        raise ValueError(f'{field}.artifacts.chunk_bytes must be a positive integer')
+    download_roots = artifacts.get('shared_download_roots', [])
+    if not isinstance(download_roots, list) or any(
+            not isinstance(root, str) or not (PurePosixPath(root).is_absolute() or PureWindowsPath(root).is_absolute())
+            for root in download_roots):
+        raise ValueError(f'{field}.artifacts.shared_download_roots must list absolute directories')
     roots = isaac.get('trajectory_asset_roots', {})
     if not isinstance(roots, dict):
         raise ValueError(f'{field}.trajectory_asset_roots must map simulator endpoints to absolute directories')

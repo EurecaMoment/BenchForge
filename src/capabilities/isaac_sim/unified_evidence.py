@@ -10,6 +10,7 @@ import shutil
 import numpy as np
 from PIL import Image
 
+from storage.capture_arrays import load_capture_array, save_capture_array
 from capabilities.capture.quality import assess_view
 from storage.files import write_json
 
@@ -205,12 +206,33 @@ def physics_summary(job, steps, dt, plan=None):
 
 # 读取 .npy 或单数组 .npz，保留服务端数组的原始数据类型。
 def _load_array(path):
-    loaded = np.load(path, allow_pickle=False)
+    loaded = load_capture_array(path)
     if hasattr(loaded, 'files'):
         if len(loaded.files) != 1:
             raise ValueError('Isaac Sim annotation archive must contain one array')
         return np.asarray(loaded[loaded.files[0]])
     return np.asarray(loaded)
+
+
+
+def instance_annotations(frame, files):
+    labels = json.loads(resolve_artifact(frame['instance_labels'], files).read_text())
+    paths = {str(key): str(row.get('prim_path') if isinstance(row, dict) else row)
+             for key, row in labels['idToLabels'].items()}
+    instance = _load_array(resolve_artifact(frame['instance_ids'], files))
+    return instance, paths
+
+
+def snapshot_depth(frame, files, labels, view_id, step):
+    depth_convention = _labels(labels)[2]
+    if not depth_convention and frame.get('annotations'):
+        observation = json.loads(resolve_artifact(frame['annotations'], files).read_text())
+        if observation['view_id'] != view_id or observation['frame'] != step:
+            raise ValueError('Depth annotation belongs to a different view or frame')
+        depth_convention = observation['depth_convention']
+    if not depth_convention:
+        raise ValueError('Snapshot depth annotation omitted its measurement convention')
+    return _load_array(resolve_artifact(frame['depth_m'], files)), depth_convention
 
 
 # 逐帧保存 RGB、深度和语义数组，并生成与下游一致的 evidence 帧记录。
@@ -222,32 +244,21 @@ def frame_evidence(frame, files, camera_index, camera, program, plan, output, *,
                 else f'process_view_{camera_index}_step_{step:06d}')
     prefix = output / frame_id
     image = resolve_artifact(_get(frame, 'image'), files)
-    depth_file = resolve_artifact(_get(frame, 'depth_m'), files)
     semantic_file = resolve_artifact(_get(frame, 'semantic_ids'), files)
     labels_file = resolve_artifact(_get(frame, 'semantic_labels'), files)
     labels = json.loads(labels_file.read_text())
-    classes, _, depth_convention, backend = _labels(labels)
-    if not depth_convention and frame.get('annotations'):
-        observation = json.loads(resolve_artifact(frame['annotations'], files).read_text())
-        if observation['view_id'] != f'view_{camera_index}' or observation['frame'] != step:
-            raise ValueError('Depth annotation belongs to a different view or frame')
-        depth_convention = observation['depth_convention']
-    if not depth_convention:
-        raise ValueError('Snapshot depth annotation omitted its measurement convention')
-    instance_data = json.loads(resolve_artifact(frame['instance_labels'], files).read_text())
-    instances = {str(k): str(v.get('prim_path') if isinstance(v, dict) else v)
-                 for k, v in instance_data['idToLabels'].items()}
-    instance = _load_array(resolve_artifact(frame['instance_ids'], files))
+    classes, _, _, backend = _labels(labels)
+    depth, depth_convention = snapshot_depth(frame, files, labels, f'view_{camera_index}', step)
+    instance, instances = instance_annotations(frame, files)
     calibration = json.loads(resolve_artifact(frame['camera'], files).read_text())
     if calibration['id'] != f'view_{camera_index}' or calibration['frame'] != step:
         raise ValueError('Camera calibration belongs to a different view or frame')
-    depth = _load_array(depth_file)
     semantic = _load_array(semantic_file)
     if semantic.shape != depth.shape or instance.shape != depth.shape:
         raise ValueError('Isaac Sim depth and semantic arrays disagree')
-    np.save(str(prefix) + '_depth.npy', depth, allow_pickle=False)
-    np.save(str(prefix) + '_semantic.npy', semantic, allow_pickle=False)
-    np.save(str(prefix) + '_instance.npy', instance, allow_pickle=False)
+    save_capture_array(str(prefix) + '_depth.npy', depth)
+    save_capture_array(str(prefix) + '_semantic.npy', semantic)
+    save_capture_array(str(prefix) + '_instance.npy', instance)
     shutil.copyfile(image, str(prefix) + '.png')
     height, width = semantic.shape
     with Image.open(image) as opened:
@@ -277,7 +288,7 @@ def frame_evidence(frame, files, camera_index, camera, program, plan, output, *,
     matrix = np.asarray(calibration['usd_camera_to_world'], dtype=float)
     if matrix.shape != (4, 4) or calibration['width'] != width or calibration['height'] != height:
         raise ValueError('Camera calibration does not match captured dimensions')
-    quality = assess_view(rgb, depth, objects)
+    quality = assess_view(rgb, depth, objects, photometry=frame.get('photometry'))
     render = render or {}
     native_rtx = bool(job.native_rtx)
     render_settings = {'resolution': [width, height], 'native_rtx': native_rtx,

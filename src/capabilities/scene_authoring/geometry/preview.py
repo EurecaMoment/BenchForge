@@ -29,16 +29,17 @@ GUIDANCE = ('geometry_preview.json is program/source-geometry advice before simu
 def mesh_fit_preview(mesh, requested_size, mesh_transform=None):
     _,receipt=transform_mesh_geometry(mesh['vertices'],requested_size,mesh.get('coordinate_frame'),mesh_transform)
     extent=[receipt['oriented_bounds_before_scale'][1][i]-receipt['oriented_bounds_before_scale'][0][i] for i in range(3)]
-    ratios=[requested_size[i]/extent[i] for i in range(3)]
-    scale=min(ratios);actual=receipt['actual_size_m']
+    ratios = {i: requested_size[i] / value for i, value in enumerate(extent) if value > 1e-8}
+    scale = receipt['uniform_scale']
+    actual = receipt['actual_size_m']
     return {**{k:receipt[k] for k in ('actual_size_m','requested_size_limits_m','orientation_deg_xyz','orientation_source','gravity_alignment','uniform_scale','oriented_bounds_before_scale')},
         **({'camera_coordinates':mesh['camera_coordinates']} if mesh.get('camera_coordinates') else {}),
         **({'source_camera':mesh['source_camera']} if mesh.get('source_camera') else {}),
-        'limiting_axes':['xyz'[i] for i in range(3) if math.isclose(ratios[i],scale,rel_tol=1e-8)],
+        'limiting_axes':['xyz'[i] for i, ratio in ratios.items() if math.isclose(ratio,scale,rel_tol=1e-8)],
         'fill_fraction':[actual[i]/requested_size[i] for i in range(3)],
         'axis_target_examples':[{'keep_requested_axis':'xyz'[i],
             'proportional_envelope_m':[extent[j]*ratios[i] for j in range(3)],
-            'exceeds_original_limits_on':['xyz'[j] for j in range(3) if extent[j]*ratios[i]>requested_size[j]+1e-8]} for i in range(3)],
+            'exceeds_original_limits_on':['xyz'[j] for j in range(3) if extent[j]*ratios[i]>requested_size[j]+1e-8]} for i in ratios],
         'semantic_upright':'not_inferred','source':'registered mesh vertices and declared transform'}
 
 
@@ -62,7 +63,7 @@ def _fits_face(obj,size,face):
 
 
 # 只读加载场景明确引用的网格，预览放置和支撑尺寸，未知信息保持未知。
-def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
+def preview_scene_geometry(program, assets_root=None, mesh_loader=None, *, cached_rows=None, cached_warnings=(), mesh_fit_loader=None):
     """Use a validated SceneProgram and read-only registry root or mesh loader.
 
     Only named assets are loaded; no registry scan, writes or semantic pose search.
@@ -78,21 +79,31 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
                 else:
                     if root is None:raise ValueError('asset root unavailable')
                     if not isinstance(asset_id,str) or not re.fullmatch(r'asset_[a-f0-9]{16}',asset_id):raise ValueError('invalid registered asset ID')
-                    path=(root/asset_id/'mesh.json').resolve()
+                    from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
+                    path=mesh_path(root/asset_id).resolve()
                     if not path.is_relative_to(root):raise ValueError('asset path escapes registry')
-                    value=json.loads(path.read_text(encoding='utf8'))
+                    value=read_mesh(path, vertices_only=True)
                 if not isinstance(value,dict):raise ValueError('mesh record unavailable')
                 cache[asset_id]={key:value.get(key) for key in ('vertices','coordinate_frame','camera_coordinates','source_camera')}
             except (ValueError,KeyError,OSError,TypeError) as exc:cache[asset_id]={'preview_error':type(exc).__name__+': '+str(exc)[:160]}
         return cache[asset_id]
     indexes={obj['id']:index for index,obj in enumerate(program['objects'])}
+    cached_rows = cached_rows or {}
+    warnings.extend(deepcopy(list(cached_warnings)))
+    reused = []
     for obj in objects_in_support_order(program['objects']):
         index=indexes[obj['id']]
+        if obj['id'] in cached_rows:
+            row = deepcopy(cached_rows[obj['id']])
+            row['path'] = f'/objects/{index}'
+            rows.append(row);by_id[obj['id']]=row
+            reused.append(obj['id'])
+            continue
         row={'object_id':obj['id'],'path':f'/objects/{index}','kind':obj['kind'],'support':obj['support'],
              'base_z':obj['base_z'],'requested_size_m':list(obj['size']),'actual_size_m':list(obj['size'])}
         if obj['kind'] in {'mesh','generated'}:
             row['actual_size_m']=None
-            mesh=load(obj['asset_id']) if obj.get('asset_id') else {'preview_error':'asset not generated yet'}
+            mesh = ({} if mesh_fit_loader else load(obj['asset_id'])) if obj.get('asset_id') else {'preview_error': 'asset not generated yet'}
             if 'preview_error' in mesh:row['unavailable']=mesh['preview_error']
             else:
                 try:
@@ -103,7 +114,8 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
                                'orientation_deg_xyz' in transform)
                     if fit_key not in fits:
                         try:
-                            fits[fit_key] = mesh_fit_preview(mesh, obj['size'], obj.get('mesh_transform'))
+                            fits[fit_key] = (mesh_fit_loader(obj) if mesh_fit_loader else
+                                             mesh_fit_preview(mesh, obj['size'], obj.get('mesh_transform')))
                         except (ValueError, KeyError, TypeError) as error:
                             fits[fit_key] = error
                     if isinstance(fits[fit_key], Exception):
@@ -183,7 +195,7 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
         if row.get('unavailable') or base is None:warnings.append({'object_id':obj['id'],'code':'preview_incomplete','detail':row.get('unavailable','support height unavailable')})
         rows.append(row);by_id[obj['id']]=row
     return {'schema':'benchforge.geometry_preview/v1','authority':'program/source geometry advice; not simulation GT',
-        'scene_id':program['scene_id'],'objects':sorted(rows,key=lambda row:indexes[row['object_id']]),'warnings':warnings,'mesh_assets_read':len(cache),
+        'scene_id':program['scene_id'],'objects':sorted(rows,key=lambda row:indexes[row['object_id']]),'warnings':warnings,'mesh_assets_read':len(cache), 'reused_objects': reused,
         'limits':['initial geometry only; no settling/contact/occlusion assessment','native object extents follow declared normalization; native internal surfaces are not inferred','semantic upright cannot be derived from bounds','envelope_underfilled is a heuristic, not an acceptance gate'],
         'guidance':GUIDANCE}
 

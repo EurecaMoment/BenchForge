@@ -21,6 +21,7 @@ SECTIONS = {
     'generation_tools': 'Independent image generation, segmentation, reconstruction, depth and mesh import',
     'materials': 'Registered texture materials with source/repeat preview paths for read_image',
     'environments': 'Registered HDR environments',
+    'themes': 'Scene themes, initial Places365 index and workspace production declarations',
 }
 
 
@@ -47,9 +48,9 @@ def _overview():
             'item_id': 'exact listed id; use for full selected details', 'offset': 'use next_offset with the same filters',
             'limit': 'positive count, default 20; pages fit the response byte budget', 'workspace_id': 'optional lossless JSON copy of all matches'},
         'workflow': [
-            'Use benchforge_scene_preflight and benchforge_capture with a complete SceneProgram. For a new production design, first use benchforge_layout. Edit its draft poses, dimensions and registered meshes and attach the design_task_id to the capture. Compare actual captures with the task requirements and any design reference.',
-            'Use TRELLIS.2 for suitable standalone scene objects when no semantically matching registered asset exists. The benchforge_trellis task registers each returned Y-up PBR mesh and includes its asset_id in generation_stage.json; use that ID in SceneProgram with kind=mesh. Use mesh_import only for a separate user-provided static mesh. Structural architecture and articulated robots should use appropriate native or procedural representations.',
-            'Independent tools produce images, masks, meshes and depth predictions. Read task evidence before using outputs.',
+            'For new scenes, create the FLUX reference with defer_instance_analysis=true. Author the full PBR scene using Three.js in benchforge_task_code. Preview and compare before publishing the scene, camera and object ID artifacts. Use SAM3 and reconstruction only for targeted assistance.',
+            'Complete indoor enclosure or connected exterior terrain and sky, then probe every planned camera and trajectory. Author smooth profiles and PBR surfaces for procedural objects. Keep each registered mesh bound to the original SceneProgram ID and placement.',
+            'Keep the original registered TRELLIS GLB and asset_id when placing a mesh. Set the object\'s size envelope and mesh_transform in SceneProgram; the simulator applies the scale, so manual scaling and reimport are unnecessary. Read tool evidence before using outputs.',
             'Optional pipelines: layout prepares a design reference; asset generates a registered asset; run plans, captures and exports a scene.',
             'Write SceneProgram with standard file tools or task_code and submit scene_program_path to preserve your design. Scene data, assets, lights and cameras are operator-controlled.',
             'Submitted ScenePrograms retain operator control after review: inspect screenshots and scene_review, then revise your program as needed. The run exports eligible data with its actual quality outcome; it does not launch an automatic rewriting planner. Text-only scene requests keep their existing automatic repair budget.',
@@ -76,11 +77,14 @@ def _load_rows(store, section, item_id, settings=None):
             'depth':{'tool':'benchforge_depth','provider':'FastDA3','inputs':'source_image; optional matching camera intrinsics and extrinsics','outputs':'estimated_metric_depth array with explicit meter units, camera parameters and visualization; relative or unitless responses fail'},
             'reference_layout':{'tool':'benchforge_layout',
                 'inputs':'name and description; optional object hints and layout.camera',
-                'workflow':'For a generated reference, configured FastFLUX creates the design image. The session vision model identifies instances. FastSAM3 and FastDA3 analyze the exact original image. Occluded objects are completed in at most five layers before reconstruction; each crop retains its original layout evidence. Ordinary visible objects, including static robot shells, default to registered FastTrellis meshes. Moving bodies use an Isaac Sim articulated asset verified in the live catalog or a supported uploaded official model. Fixed architecture uses exact authored geometry. The camera is an explicit layout assumption when the image has no measured calibration.',
-                'outputs':'layout/reference.png, layout_estimate_overlay.png, scene_program_draft.json and layout_estimate.json with detected masks, estimated camera/world positions and sizes, registered asset IDs, missing detections and reconstruction errors. Treat all estimates as editable design guidance, never simulator GT.'},
+                'workflow':'Use defer_instance_analysis=true to preserve the image and S1 design. Build the scene freely with Three.js, inspect actual views and publish the scene artifacts for formal capture.',
+                'outputs':'layout_reference.png and layout_reference.json for code-first design. Image-led estimation additionally produces layout_estimate_overlay.png, scene_program_draft.json and layout_estimate.json with detected masks, estimated camera/world positions and sizes, registered asset IDs, missing detections and reconstruction errors. Treat all estimates as editable design guidance, never simulator GT.'},
             'mesh_import':{'tool':'benchforge_mesh_import','inputs':'static GLB/glTF/OBJ/PLY/STL source_mesh, label and source frame; optional source_gaussian; USD/robots use native upload/import','outputs':'registered asset_id and geometry'},
         }
         return _rows(tools)
+    if section == 'themes':
+        from capabilities.scene_authoring.catalog.themes import scene_themes
+        return _rows(scene_themes())
     if section == 'contracts':
         return _rows({k: v for k, v in scene_contract_capabilities().items()
                       if k not in {'native_assets', 'texture_ids', 'environment_maps'}})

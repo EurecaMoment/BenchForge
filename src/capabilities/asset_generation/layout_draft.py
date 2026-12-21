@@ -1,6 +1,8 @@
 """An editable SceneProgram built from registered meshes and the original design camera."""
 import math
 
+from capabilities.scene_authoring.geometry.reference_support import refine_reference_supports
+from capabilities.scene_authoring.geometry.support_graph import objects_in_support_order
 from capabilities.scene_authoring.validation.program import validate_program
 
 
@@ -14,9 +16,10 @@ def is_floor(row):
         'floor', 'ground', 'ground plane', 'ground surface', 'floor surface', 'floor slab', '地板', '地面'}
 
 
-def draft_program(rows, camera, title):
+def draft_program(rows, camera, title, *, image_size=None):
     objects = []
     scale_notes = []
+    support_scales = {}
     candidates = {r['object_id']: r for r in rows if r.get('mesh_asset_id') and
                   r['position_estimate'].get('trellis_fit')}
     floors = {r['object_id'] for r in rows if is_floor(r)}
@@ -42,6 +45,7 @@ def draft_program(rows, camera, title):
             longest = max(estimate['trellis_fit']['normalized_mesh_size_m'])
             target = max(limits[0], min(longest, limits[1]))
             if target != longest:
+                support_scales[identity] = target / longest
                 fields = {**fields, 'size': [extent * target / longest for extent in fields['size']]}
                 scale_notes.append(f'{identity}: uniform size adjusted from {longest:.3g} to {target:.3g} m '
                                    'using an approximate whole-object size prior.')
@@ -66,6 +70,22 @@ def draft_program(rows, camera, title):
             current = parents[current]['support']
         if current != obj['id']:
             obj.update(support=support, base_z=0.)
+    # Remap each supported object's offset in its parent's footprint when a size prior
+    # rescales that footprint. Use original offsets so nested supports move only once.
+    original_xy = {obj['id']: tuple(obj['xy']) for obj in objects}
+    for obj in objects_in_support_order(objects):
+        parent = parents.get(obj['support'])
+        if parent is None:
+            continue
+        parent_id = parent['id']
+        scale = support_scales.get(parent_id, 1.)
+        parent_origin = original_xy[parent_id]
+        if scale == 1. and tuple(parent['xy']) == parent_origin:
+            continue
+        obj['xy'] = [
+            new_origin + scale * (coordinate - old_origin)
+            for coordinate, old_origin, new_origin in zip(original_xy[obj['id']], parent_origin, parent['xy'])
+        ]
     if floors:
         # Ground in the SceneProgram is a coordinate reference. Give visible flat ground an actual collider.
         surfaces = [r for r in rows if r['object_id'] in floors]
@@ -85,10 +105,12 @@ def draft_program(rows, camera, title):
                                        'restitution': _prior(floor,'restitution',.05,1)}})
     if not objects:
         return None
+    support_notes = refine_reference_supports(objects, rows, camera, image_size)
     program = {'schema': 'benchforge.scene/v2', 'scene_id': 'reference_layout', 'title': title[:199],
                'assumptions': ['Initial positions, scale, support and physical parameters are design estimates. '
                                'Preserve this reference camera and relative layout. Limit corrections to evidenced collision, support or severe mesh damage.',
-                               *([' '.join(scale_notes)] if scale_notes else [])],
+                               *([' '.join(scale_notes)] if scale_notes else []),
+                               *([' '.join(support_notes)] if support_notes else [])],
                'objects': objects, 'cameras': [camera]}
     validate_program(program)
     return program

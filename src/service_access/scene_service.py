@@ -111,12 +111,17 @@ def service_read(config, route, value):
     return post_service_json(config['service_url'], route, value, token=config['operator_token'], timeout=3)
 
 
-# 读取主会话及去重后的有限关联会话运行列表，空响应返回空列表。
+# Read verified related sessions in bounded batches without truncating their identities.
 def session_runs(config, session, sessions=()):
-    value = service_read(config, '/workbench/session-runs', {
-        'session_id': session, 'related_session_ids': list(dict.fromkeys(sessions))[:8],
-    })
-    return value['runs'] if value else []
+    related = list(dict.fromkeys(s for s in sessions if s != session))
+    rows = {}
+    for offset in range(0, max(1, len(related)), 200):
+        value = service_read(config, '/workbench/session-runs', {
+            'session_id': session, 'related_session_ids': related[offset:offset+200],
+        })
+        for row in (value or {}).get('runs', []):
+            rows[row['id']] = row
+    return list(rows.values())
 
 
 # 按运行编号读取生产过程的当前观测快照。

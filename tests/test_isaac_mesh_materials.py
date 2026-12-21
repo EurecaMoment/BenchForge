@@ -1,10 +1,12 @@
 """Regression coverage for registered glTF meshes compiled for A100 scene capture."""
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -19,6 +21,23 @@ from tests.test_asset_capture_contract import scene_program
 
 
 class MeshMaterialTests(unittest.TestCase):
+    def test_glb_constant_pbr_material_does_not_require_uvs(self):
+        from capabilities.asset_generation.mesh_export import export_mesh
+
+        mesh = trimesh.creation.box()
+        mesh.visual = trimesh.visual.texture.TextureVisuals(
+            material=trimesh.visual.material.PBRMaterial(
+                baseColorFactor=[.2, .4, .6, 1.], metallicFactor=.3, roughnessFactor=.7))
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'box.glb'
+            source.write_bytes(trimesh.Scene(mesh).export(file_type='glb'))
+            result = export_mesh(source, source.with_suffix('.json'), source_frame='y_up')
+        material = result['materials'][0]
+        self.assertFalse(material['source_uv_present'])
+        self.assertAlmostEqual(material['metallic_factor'], .3)
+        self.assertAlmostEqual(material['roughness_factor'], .7)
+        np.testing.assert_allclose(result['colors'][0], [.2, .4, .6], atol=1 / 255)
+
     def test_partially_uploaded_legacy_material_keeps_layer_and_baked_blue(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -108,6 +127,82 @@ class MeshMaterialTests(unittest.TestCase):
                 np.testing.assert_allclose(UsdGeom.PrimvarsAPI(textured).GetPrimvar('st').Get(), uvs[3:])
                 bound = UsdShade.MaterialBindingAPI(textured).ComputeBoundMaterial()[0]
                 self.assertTrue(bound.ComputeSurfaceSource('mdl')[0])
+
+    def test_large_static_triangle_collision_preserves_every_render_triangle(self):
+        source_faces = [[0, 1, 2], [3, 4, 5], [0, 2, 3], [3, 5, 0], [0, 1, 2]]
+        record = {
+            'vertices': [[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                         [2, 0, 1], [3, 0, 1], [2, 1, 1]],
+            'faces': source_faces,
+            'coordinate_frame': 'z_up',
+            'texcoords': [[0, 0], [.2, 0], [0, .2], [1, 1], [1, .8], [1, .8]],
+            'materials': [{'textures': {'base_color': 'base.png'}}],
+        }
+        Image.new('RGB', (2, 2)).save(self.asset / 'base.png')
+        (self.asset / 'mesh.json').write_text(json.dumps(record))
+        program = scene_program()
+        program['objects'][1].update(kind='mesh', asset_id=self.asset.name, dynamic=False)
+        with patch('capabilities.isaac_sim.authoring._MAX_STATIC_COLLIDER_TRIANGLES', 2):
+            packed = {}
+            compiled = compile_scene(program, self.root, {}, packed_meshes=packed)
+            path = self.root / 'partitioned.usdc'
+            write_mesh_layer(compiled['usd'], packed, path)
+        stage = Usd.Stage.Open(str(path))
+
+        def triangles(prim):
+            mesh = UsdGeom.Mesh(prim)
+            points = np.asarray(mesh.GetPointsAttr().Get())
+            indices = np.asarray(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
+            return [tuple(map(tuple, triangle)) for triangle in points[indices]]
+
+        root = stage.GetPrimAtPath('/World/Objects/cube')
+        visual = stage.GetPrimAtPath(root.GetPath().AppendChild('Part0'))
+        self.assertFalse(visual.HasAPI(UsdPhysics.CollisionAPI))
+        self.assertEqual(UsdGeom.Mesh(visual).GetFaceVertexIndicesAttr().Get(),
+                         np.asarray(source_faces).ravel().tolist())
+        np.testing.assert_allclose(UsdGeom.PrimvarsAPI(visual).GetPrimvar('st').Get(),
+                                   record['texcoords'])
+        binding, = compiled['mesh_assets']['cube']['bindings']
+        self.assertTrue(binding['prim_path'].endswith('/Part0'))
+        self.assertIn('base_color', binding['textures'])
+        colliders = [prim for prim in root.GetChildren() if prim.HasAPI(UsdPhysics.CollisionAPI)]
+        self.assertEqual(len(colliders), 3)
+        self.assertEqual(len(compiled['entities']['cube']['geometry_parts']), len(colliders))
+        collision_triangles = []
+        for prim in colliders:
+            self.assertEqual(UsdGeom.Imageable(prim).ComputeVisibility(), 'invisible')
+            self.assertTrue(UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get())
+            self.assertEqual(UsdPhysics.MeshCollisionAPI(prim).GetApproximationAttr().Get(), 'none')
+            part_triangles = triangles(prim)
+            self.assertLessEqual(len(part_triangles), 2)
+            collision_triangles.extend(part_triangles)
+        self.assertEqual(Counter(collision_triangles), Counter(triangles(visual)))
+
+    def test_large_mesh_arrays_round_trip_across_usdc_layers(self):
+        scene = '''#usda 1.0
+def Mesh "Mesh" {
+    point3f[] points = []
+    int[] faceVertexIndices = []
+    texCoord2f[] primvars:st = [] (interpolation = "vertex")
+}
+'''
+        points = np.arange(300_000, dtype=np.float64).reshape(-1, 3)
+        indices = np.arange(300_000, dtype=np.int64) % len(points)
+        uv = np.array([[0.125, 0.75]])
+        target = self.root / 'scene.usdc'
+        packed = {'/Mesh': {'points': points, 'faceVertexIndices': indices, 'primvars:st': uv}}
+        with patch('capabilities.isaac_sim.upload_access.MAX_UPLOAD_BYTES', 2 * 1024 * 1024):
+            write_mesh_layer(scene, packed, target)
+
+        stage = Usd.Stage.Open(str(target))
+        self.assertEqual(stage.GetRootLayer().subLayerPaths, ['mesh_array_0.usdc', 'mesh_array_1.usdc'])
+        mesh = UsdGeom.Mesh.Get(stage, '/Mesh')
+        np.testing.assert_array_equal(mesh.GetPointsAttr().Get(), points)
+        np.testing.assert_array_equal(mesh.GetFaceVertexIndicesAttr().Get(), indices)
+        primvar = UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st')
+        self.assertEqual(primvar.GetInterpolation(), 'vertex')
+        np.testing.assert_array_equal(primvar.Get(), uv)
+        self.assertEqual(list(self.root.glob('*.npy')), [])
 
     # OPAQUE 忽略纹理和因子中的透明度，MASK 与 BLEND 仅在可见性真的改变时拒绝。
     def test_alpha_modes(self):

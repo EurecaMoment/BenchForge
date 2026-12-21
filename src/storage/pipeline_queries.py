@@ -3,13 +3,13 @@
 import os
 from pathlib import Path
 
-from sqlalchemy import literal_column, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.config import resolve_workspace_url
 from database.engine import engine_for
 from database.schema import pipeline_documents, workspaces
-from storage.access_documents import run_document_key
+from storage.access_documents import _CHUNKS, _serialize, hydrate_document, run_document_key
 from storage.access_identity import workspace_namespace
 
 
@@ -37,6 +37,8 @@ def _summary_document():
                 'run_id', step.value#>'{result,run_id}', 'dataset', step.value#>'{result,dataset}',
                 'schema', step.value#>'{result,schema}', 'state', step.value#>'{result,state}',
                 'items', step.value#>'{result,items}', 'required_items', step.value#>'{result,required_items}',
+                'layout_count', step.value#>'{result,layout_count}', 'state_count', step.value#>'{result,state_count}',
+                'theme_quotas', step.value#>'{result,theme_quotas}',
                 'accepted_scenes', CASE WHEN step.value#>>'{result,schema}' = 'benchforge.scene-stage/v1'
                   AND step.value->>'state' IN ('completed', 'needs_evidence')
                   AND step.value->>'state' = step.value#>>'{result,state}' THEN (
@@ -99,12 +101,12 @@ def query_pipeline_runs(workspace, runs, *, sessions=(), history=False, database
         clauses.append(pipeline_documents.c.session_id.in_(sessions))
     document = pipeline_documents.c.document if view == 'detail' else _summary_document()
     query = select(pipeline_documents.c.run_id, pipeline_documents.c.session_id,
-                   pipeline_documents.c.name, pipeline_documents.c.revision,
+                   pipeline_documents.c.name, pipeline_documents.c.workspace_id, pipeline_documents.c.revision,
                    pipeline_documents.c.updated_at, document.label('document')).join(workspaces,
         workspaces.c.workspace_id == pipeline_documents.c.workspace_id).where(*clauses)
     records = {}
     with engine.connect() as connection, connection.begin():
-        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+        connection.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         connection.exec_driver_sql("SET LOCAL statement_timeout = '5000ms'")
         for row in connection.execute(query).mappings():
             key = row['run_id']
@@ -113,14 +115,16 @@ def query_pipeline_runs(workspace, runs, *, sessions=(), history=False, database
             if record['session_id'] != row['session_id']:
                 raise PermissionError('Pipeline run has ambiguous session ownership')
             name = row['name'].removesuffix('.json')
-            record[name] = row['document']
+            record[name] = (hydrate_document(connection, {field: row[field] for field in (
+                'workspace_id', 'session_id', 'run_id', 'name')}, row['document'])
+                if view == 'detail' else row['document'])
             record['revisions'][name] = row['revision']
             if name == 'state':
                 record['updated_at'] = row['updated_at'].isoformat()
     return [record for record in records.values() if 'state' in record]
 
 
-def latest_production_execution(workspace, session, *, plan=None):
+def latest_production_execution(workspace, session, *, plan=None, plan_key=None):
     """读取同会话最近的顶层生产执行，排除嵌套运行和可被编辑的文件投影。"""
     root = Path(workspace).resolve()
     engine = engine_for(resolve_workspace_url(root))
@@ -128,16 +132,22 @@ def latest_production_execution(workspace, session, *, plan=None):
     plans = select(pipeline_documents.c.workspace_id, pipeline_documents.c.session_id,
                    pipeline_documents.c.run_id,
                    pipeline_documents.c.document['stage_review_key'].as_string().label('plan_key'),
+                   func.coalesce(pipeline_documents.c.document['assessment']['scenes']['designs'],
+                                 pipeline_documents.c.document['scene_designs']).label('scene_designs'),
+                   pipeline_documents.c.document[_CHUNKS].as_integer().label('plan_chunks'),
                    pipeline_documents.c.document['steps'].label('steps')).where(
                        pipeline_documents.c.name == 'plan.json',
                        pipeline_documents.c.document['production_contract'].as_string() ==
                        'benchforge.production-stages/v1')
     if plan is not None:
         # Revisions can share a review key while authorizing different scenes or source bindings.
-        plans = plans.where(pipeline_documents.c.document == plan)
+        from hashlib import sha256
+        plans = plans.where(pipeline_documents.c.sha256 == sha256(_serialize(plan).encode('utf-8')).hexdigest())
+    if plan_key is not None:
+        plans = plans.where(pipeline_documents.c.document['stage_review_key'].as_string() == plan_key)
     plans = plans.subquery('plans')
     query = select(pipeline_documents.c.run_id, _summary_document().label('state'),
-                   plans.c.plan_key, plans.c.steps).join(plans,
+                   plans.c.plan_key, plans.c.scene_designs, plans.c.plan_chunks, plans.c.steps).join(plans,
         (plans.c.workspace_id == pipeline_documents.c.workspace_id) &
         (plans.c.session_id == pipeline_documents.c.session_id) &
         (plans.c.run_id == pipeline_documents.c.run_id))
@@ -149,8 +159,22 @@ def latest_production_execution(workspace, session, *, plan=None):
     with engine.connect() as connection, connection.begin():
         connection.exec_driver_sql('SET TRANSACTION READ ONLY')
         connection.exec_driver_sql("SET LOCAL statement_timeout = '5000ms'")
+        # The rare legacy chunk hydration below reads multiple rows from this snapshot.
+        connection.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         row = connection.execute(query.order_by(pipeline_documents.c.updated_at.desc(),
                                                 pipeline_documents.c.run_id).limit(1)).mappings().first()
+        if row and row['scene_designs'] is None and row['plan_chunks']:
+            # Older chunked plans omitted the design summary. Hydrate only this
+            # authoritative plan to recover its already certified requirements.
+            plan_row = connection.execute(select(pipeline_documents.c.document).where(
+                pipeline_documents.c.workspace_id == namespace,
+                pipeline_documents.c.session_id == session,
+                pipeline_documents.c.run_id == row['run_id'],
+                pipeline_documents.c.name == 'plan.json')).mappings().one()
+            identity = {'workspace_id': namespace, 'session_id': session,
+                        'run_id': row['run_id'], 'name': 'plan.json'}
+            saved = hydrate_document(connection, identity, plan_row['document'])
+            row = {**row, 'scene_designs': saved.get('assessment', {}).get('scenes', {}).get('designs', [])}
     if not row:
         return None
     result = dict(row)

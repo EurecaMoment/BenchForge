@@ -63,7 +63,7 @@ def literature(args,directory,config):
 
 # 核查主张引用的原文片段是否确实存在，输出审计记录并保留语义蕴含待审范围。
 def review(args,directory,config):
-    papers=unique([{**r,'id':str(r['id'])} for r in rows(args['index'])])
+    papers=unique(rows(args['index']))
     claims=args['claims'] if isinstance(args['claims'],list) else rows(args['claims'])
     audited=[];failures=[]
     for claim in claims:

@@ -44,7 +44,7 @@ def _image(value):
 
 
 # 序列化网格材质参数并复制纹理图像，生成相对文件引用。
-def _material_record(material, texture_dir, material_index, *, gltf):
+def _material_record(material, texture_dir, material_index, *, gltf, write_textures=True):
     """Serialize a trimesh PBR/Simple material and copy image payloads."""
     default_metallic, default_roughness = (1., 1.) if gltf else (0., .55)
     if material is None:
@@ -78,17 +78,21 @@ def _material_record(material, texture_dir, material_index, *, gltf):
         image = _image(getattr(material, attribute, None))
         if image is None:
             continue
-        texture_dir.mkdir(parents=True, exist_ok=True)
         filename = f'texture_{material_index}_{slot}.png'
-        image.convert('RGBA' if 'A' in image.getbands() else 'RGB').save(texture_dir / filename, format='PNG')
+        if write_textures:
+            texture_dir.mkdir(parents=True, exist_ok=True)
+            image.convert('RGBA' if 'A' in image.getbands() else 'RGB').save(texture_dir / filename, format='PNG')
         record['textures'][slot] = (Path('textures') / filename).as_posix()
+        record.setdefault('texture_dimensions', {})[slot] = list(image.size)
     if hasattr(material, 'emissiveFactor'):
         record['emissive_factor'] = _float_factor(getattr(material, 'emissiveFactor'), [0., 0., 0.])
     return record
 
 
 # 加载源网格，转换坐标系并导出几何、材质和可选GLB文件。
-def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *, array_writer=None):
+def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
+                array_writer=None, tree_label=None, write_json=True, write_textures=True,
+                include_topology_metadata=True):
     source, output = Path(source), Path(output)
     scene = trimesh.load(source, force='scene', process=False)
     if not isinstance(scene, trimesh.Scene):
@@ -133,19 +137,25 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
             uv = np.zeros((len(mesh.vertices), 2), dtype=np.float64)
         material_index = len(materials)
         materials.append(_material_record(getattr(source_visual, 'material', None), texture_dir,
-                                          material_index, gltf=source.suffix.lower() in {'.glb', '.gltf'}))
+                                          material_index, gltf=source.suffix.lower() in {'.glb', '.gltf'},
+                                          write_textures=write_textures))
         materials[-1]['source_uv_present'] = bool(source_uv_present)
         if materials[-1]['textures'] and not source_uv_present:
             raise ValueError(f'geometry {name!r} has texture images but no valid source UVs; refusing fabricated texture coordinates')
-        visual = source_visual.to_color() if source_visual.kind == 'texture' else source_visual
-        # TextureVisuals.to_color() already applies baseColorFactor. Keep that
-        # fact with each material so downstream USD does not apply it twice.
-        materials[-1]['vertex_colors_include_base_factor'] = source_visual.kind == 'texture'
-        color = np.asarray(visual.vertex_colors)
-        if source_visual.kind == 'texture' and not materials[-1]['textures']:
-            color = np.tile(np.asarray(materials[-1]['base_color_factor']) * 255,
-                            (len(mesh.vertices), 1))
-        if len(color) != len(mesh.vertices):
+        textured = source_visual.kind == 'texture'
+        # TextureVisuals.to_color requires both a color texture and UVs.
+        # Constant PBR factors and materials with only data maps need neither.
+        materials[-1]['vertex_colors_include_base_factor'] = textured
+        color = None
+        if textured:
+            if 'base_color' in materials[-1]['textures']:
+                color = np.asarray(source_visual.to_color().vertex_colors)
+            else:
+                color = np.tile(np.asarray(materials[-1]['base_color_factor']) * 255,
+                                (len(mesh.vertices), 1))
+        elif source_visual.kind in ('vertex', 'face'):
+            color = np.asarray(source_visual.vertex_colors)
+        if color is None or len(color) != len(mesh.vertices):
             color = np.tile([180, 180, 180, 255], (len(mesh.vertices), 1))
         vertices.append(np.asarray(mesh.vertices)); faces.append(np.asarray(mesh.faces) + offset)
         colors.append(color[:, :3] / 255.); uvs.append(uv)
@@ -162,24 +172,35 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
         normal_data = normal_data[:, [0, 2, 1]] * [1, -1, 1]
     elif source_frame not in {'z_up', 'sam3d_camera'}:
         raise ValueError('unsupported source coordinate frame')
-    merged = trimesh.Trimesh(vertices=vertex_data, faces=face_data, process=False)
+    rounded_vertices = vertex_data.round(7)
+    if tree_label is not None:
+        from capabilities.asset_generation.mesh_appearance import check_tree_geometry
+        check_tree_geometry(tree_label, rounded_vertices)
+
     def values(array):
-        return array if array_writer else array.tolist()
+        return array if array_writer or not write_json else array.tolist()
 
     has_textures = any(bool(item['textures']) for item in materials)
     record = {
-        'schema': 'benchforge.mesh/v1', 'vertices': values(vertex_data.round(7)), 'faces': values(face_data),
+        'schema': 'benchforge.mesh/v1', 'vertices': values(rounded_vertices), 'faces': values(face_data),
         'normals': values(normal_data.round(7)) if any(n['origin'] == 'source_vertex_normals' for n in normal_sources) else [],
         'normals_interpolation': 'faceVarying', 'normal_sources': normal_sources,
         'colors': values(color_data.round(5)), 'texcoords': values(uv_data.round(7)) if any(v['source_uv_present'] for v in visuals) else [], 'material_index': values(material_data),
-        'materials': materials, 'bounds': merged.bounds.tolist(),
+        'materials': materials,
         'coordinate_frame': 'sam3d_camera' if source_frame == 'sam3d_camera' else 'z_up',
-        'source_coordinate_frame': source_frame, 'watertight': bool(merged.is_watertight),
+        'source_coordinate_frame': source_frame,
         'appearance': {'encoding': 'pbr_materials' if has_textures else ('texture_sampled_vertex_color' if any(v['source_encoding'] == 'texture' for v in visuals) else 'vertex_color'), 'source_visuals': visuals},
     }
+    if include_topology_metadata:
+        merged = trimesh.Trimesh(vertices=vertex_data, faces=face_data, process=False)
+        record.update(bounds=merged.bounds.tolist(), watertight=bool(merged.is_watertight))
+    if not write_json and glb_output is None:
+        return record
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(output.suffix + '.part')
-    if array_writer:
+    if not write_json:
+        pass
+    elif array_writer:
         with temporary.open('wb') as stream:
             stream.write(b'{')
             for index, (key, value) in enumerate(record.items()):
@@ -201,29 +222,61 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
             stream.write(b'}')
     else:
         temporary.write_text(json.dumps(record, separators=(',', ':'), allow_nan=False), encoding='utf-8')
-    temporary.replace(output)
+    if write_json:
+        temporary.replace(output)
     if glb_output:
         glb_output = Path(glb_output); glb_output.parent.mkdir(parents=True, exist_ok=True)
-        if source.suffix.lower() == '.glb': shutil.copy2(source, glb_output)
+        if source.suffix.lower() == '.glb':
+            if write_json:
+                shutil.copy2(source, glb_output)
+            else:
+                from storage.immutable_files import link_or_copy
+                link_or_copy(source, glb_output)
         else: glb_output.write_bytes(scene.export(file_type='glb'))
     return record
 
 
 # 解析网格转换命令行参数，执行导出并写入转换结果。
+
+def mesh_quality_summary(mesh):
+    """Measure geometric degeneracy in bounded chunks of the already loaded mesh."""
+    vertices = np.asarray(mesh['vertices'], dtype=np.float64)
+    faces = np.asarray(mesh['faces'])
+    extent = np.ptp(vertices, axis=0)
+    threshold = max(float(np.dot(extent, extent)) * 1.e-12, 1.e-30)
+    degenerate = 0
+    for start in range(0, len(faces), 131072):
+        coordinates = vertices[faces[start:start + 131072]]
+        twice_area = np.linalg.norm(np.cross(coordinates[:, 1] - coordinates[:, 0],
+                                             coordinates[:, 2] - coordinates[:, 0]), axis=1)
+        degenerate += int(np.count_nonzero(~np.isfinite(twice_area) | (twice_area <= threshold)))
+    return {'vertices': len(vertices), 'triangles': len(faces), 'degenerate_triangles': degenerate,
+            'nondegenerate_fraction': 1 - degenerate / len(faces), 'bounds_extent': extent.tolist()}
+
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--source', required=True); parser.add_argument('--output', required=True); parser.add_argument('--glb-output'); parser.add_argument('--source-frame', choices=['sam3d_camera', 'y_up', 'z_up'], default='sam3d_camera')
     parser.add_argument('--summary')
+    parser.add_argument('--tree-label')
+    parser.add_argument('--glb-only', action='store_true')
     args = parser.parse_args()
+    if args.tree_label is not None and not args.summary:
+        parser.error('--tree-label requires --summary')
+    from capabilities.asset_generation.mesh_appearance import CrossedTreeCards, inspect_mesh_appearance
     try:
         import orjson
     except ImportError:
         orjson = None
-    result = export_mesh(args.source, args.output, args.glb_output, args.source_frame, array_writer=orjson)
+    try:
+        result = export_mesh(args.source, args.output, args.glb_output, args.source_frame,
+                             array_writer=orjson, tree_label=args.tree_label, write_json=not args.glb_only)
+    except CrossedTreeCards as exc:
+        Path(args.summary).write_text(json.dumps({'tree_geometry_error': str(exc)}), encoding='utf-8')
+        return
     if args.summary:
-        from capabilities.asset_generation.mesh_appearance import inspect_mesh_appearance
         summary = {key: result[key] for key in ('materials', 'bounds', 'watertight', 'coordinate_frame', 'appearance')}
         summary['transport'] = inspect_mesh_appearance(result)
-        Path(args.summary).write_text(json.dumps(summary, allow_nan=False))
+        summary['geometry_metrics'] = mesh_quality_summary(result)
+        Path(args.summary).write_text(json.dumps(summary, allow_nan=False), encoding='utf-8')
     print(json.dumps({'status': 'ok', 'vertices': len(result['vertices']), 'triangles': len(result['faces']), 'materials': len(result['materials']), 'coordinate_frame': result['coordinate_frame']}))
 
 

@@ -52,7 +52,10 @@ class AccessContractTests(unittest.TestCase):
     def test_schema_has_no_create_time_cycles_and_identity_constraints(self):
         for table in metadata.sorted_tables:
             self.assertTrue(str(CreateTable(table).compile(dialect=postgresql.dialect())))
-        self.assertEqual(len(metadata.tables), 19)
+        from database.access_policies import policy_expressions
+        self.assertTrue(set(policy_expressions()) <= set(metadata.tables))
+        self.assertTrue({'workspace_sessions', 'asset_versions', 'pipeline_documents',
+                         'production_scene_versions', 'runs', 'work_items'} <= set(metadata.tables))
         self.assertTrue(metadata.tables["workspace_sessions"].foreign_key_constraints)
         self.assertTrue(metadata.tables["asset_versions"].foreign_key_constraints)
 

@@ -143,9 +143,13 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 'is expressible in a shared snapshot'))
         _appearance_issues(material.get('appearance'), f'/materials/{index}/appearance',
                            None, issues)
+    for index, camera in enumerate(_records(program.get('cameras'))):
+        if isinstance(camera, dict) and camera.get('exposure'):
+            issues.append(_issue(f'/cameras/{index}/exposure',
+                'Camera exposure requires the authored USD camera on the persistent route'))
     environment = program.get('render_environment')
     if isinstance(environment, dict):
-        if isinstance(environment.get('exposure'), (int, float)) and environment['exposure'] != 0:
+        if isinstance(environment.get('exposure'), (int, float)):
             issues.append(_issue('/render_environment/exposure',
                 'isaacsim_rpc.v1 has no global exposure control; do not silently discard exposure'))
         spp = environment.get('samples_per_pixel', (settings or {}).get('samples_per_pixel', 32))

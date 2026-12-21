@@ -57,6 +57,14 @@ class NativeAxisTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match'):
             self.replay()
 
+    def test_longest_local_span_measures_rotated_geometry_and_converts_to_cm(self):
+        self.row['provenance']['derivation']['oracle'] = 'native-longest-span/v1'
+        # With the fixture scales, the same longest physical span occurs on x and y.
+        validate_source_binding({'id': 'C07-T02'}, self.row, self.root, self.receipt, self.answer)
+        with self.assertRaisesRegex(ValueError, 'centimetres'):
+            validate_source_binding({'id': 'C07-T02'}, self.row, self.root, self.receipt,
+                                    {'unit': 'm', 'value': self.answer['value'] / 100})
+
     def test_unreviewed_file_wrong_target_and_subdivision_are_rejected(self):
         self.receipt['artifacts'].remove(str(self.path))
         with self.assertRaisesRegex(ValueError, 'service-accepted'):

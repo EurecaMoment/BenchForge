@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
 
 import grpc
+from capabilities.isaac_sim.compiled_upload import publish_compiled_usd, uses_shared_usd_upload
 from service_access.request_context import RunCancelled
 from storage.file_lock import file_lock
 from storage.files import safe_path, write_json
@@ -30,7 +34,16 @@ def export_binary_usd(source, destination):
     return destination
 
 
-def write_mesh_layer(scene_text, packed_meshes, destination):
+def _mesh_array_data(values, dtype):
+    import numpy as np
+
+    data = np.asarray(values, dtype=dtype, order='C')
+    if dtype == np.float32 and not np.isfinite(data).all():
+        raise ValueError('USD numbers must be finite')
+    return data
+
+
+def write_mesh_layer(scene_text, packed_meshes, destination, *, sublayers=()):
     """Populate typed mesh buffers without formatting and reparsing millions of USDA literals."""
     import numpy as np
     from pxr import Sdf
@@ -47,37 +60,47 @@ def write_mesh_layer(scene_text, packed_meshes, destination):
     partition = sum(np.asarray(v).size * 4 for attrs in packed_meshes.values()
                     for v in attrs.values()) >= MAX_UPLOAD_BYTES
     children = []
-    for prim_path, attributes in packed_meshes.items():
-        for name, values in attributes.items():
-            spec = layer.GetAttributeAtPath(prim_path + '.' + name)
-            dtype = np.int32 if spec.typeName == Sdf.ValueTypeNames.IntArray else np.float32
-            data = np.asarray(values, dtype=dtype, order='C')
-            if dtype == np.float32 and not np.isfinite(data).all():
-                raise ValueError('USD numbers must be finite')
-            value = type(spec.typeName.defaultValue).FromNumpy(data)
-            if partition and data.nbytes >= 1024 * 1024:
-                child = Sdf.Layer.CreateAnonymous('.usda')
-                prim = Sdf.CreatePrimInLayer(child, spec.path.GetPrimPath())
-                attr = Sdf.AttributeSpec(prim, spec.name, spec.typeName, spec.variability, spec.custom)
-                attr.default = value
-                spec.ClearDefaultValue()
-                children.append(child)
-            else:
-                spec.default = value
-
     with TemporaryDirectory(dir=destination.parent) as temporary:
         staging = Path(temporary)
-        names = [f'mesh_array_{i}.usdc' for i in range(len(children))]
-        def export(entry):
-            child, name = entry
-            path = staging / name
-            if not child.Export(str(path)):
-                raise ValueError(f'Could not export USD layer {name}')
-            if path.stat().st_size > MAX_UPLOAD_BYTES:
-                raise ValueError(f'USD attribute exceeds single-file upload limit: {name}')
-        with ThreadPoolExecutor(max_workers=4) as workers:
-            list(workers.map(export, zip(children, names)))
-        layer.subLayerPaths = list(layer.subLayerPaths) + names
+        for prim_path, attributes in packed_meshes.items():
+            for name, values in attributes.items():
+                spec = layer.GetAttributeAtPath(prim_path + '.' + name)
+                dtype = np.int32 if spec.typeName == Sdf.ValueTypeNames.IntArray else np.float32
+                if partition:
+                    values = np.asarray(values)
+                if partition and values.size * np.dtype(dtype).itemsize >= 1024 * 1024:
+                    prefix = 'mesh_array' if destination.name == 'scene.usdc' else destination.stem + '-array'
+                    filename = f'{prefix}_{len(children)}.usdc'
+                    children.append((staging / filename, str(spec.path), str(spec.typeName),
+                                     spec.variability == Sdf.VariabilityUniform, spec.custom, values, dtype))
+                    spec.ClearDefaultValue()
+                else:
+                    data = _mesh_array_data(values, dtype)
+                    spec.default = type(spec.typeName.defaultValue).FromNumpy(data)
+
+        # OpenUSD holds the Python GIL during Export. Run separate processes and
+        # stage one NumPy buffer per worker so the full scene is never serialized.
+        names = [child[0].name for child in children]
+        if children:
+            def export(child):
+                destination, path, type_name, uniform, custom, values, dtype = child
+                buffer = destination.with_suffix('.npy')
+                data = _mesh_array_data(values, dtype)
+                np.save(buffer, data, allow_pickle=False)
+                del data
+                worker = Path(__file__).with_name('mesh_layer_worker.py')
+                env = {**os.environ, 'OPENBLAS_NUM_THREADS': '1'}
+                try:
+                    subprocess.run([sys.executable, str(worker), str(buffer), str(destination),
+                                    path, type_name, str(int(uniform)), str(int(custom))],
+                                   check=True, env=env)
+                finally:
+                    buffer.unlink(missing_ok=True)
+
+            children.sort(key=lambda child: child[5].size, reverse=True)
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                list(workers.map(export, children))
+        layer.subLayerPaths = list(layer.subLayerPaths) + list(sublayers) + names
         root = staging / destination.name
         if not layer.Export(str(root)):
             raise ValueError('OpenUSD could not export the scene as binary USDC')
@@ -87,15 +110,36 @@ def write_mesh_layer(scene_text, packed_meshes, destination):
     return destination
 
 
+def scene_layer_dependencies(source):
+    from pxr import Sdf
+
+    root = source.parent.resolve()
+    files, pending, visited = [], [source.resolve()], set()
+    while pending:
+        path = pending.pop()
+        if path in visited:
+            continue
+        visited.add(path)
+        layer = Sdf.Layer.FindOrOpen(str(path))
+        if layer is None:
+            raise ValueError('Compiled scene USD cannot be opened')
+        for name in reversed(layer.subLayerPaths):
+            child = safe_path(path.parent, name, must_exist=True)
+            if not child.is_relative_to(root):
+                raise ValueError('Compiled scene layer is outside the bundle')
+            pending.append(child)
+        if path != source.resolve():
+            files.append({'relative_path': path.relative_to(root).as_posix(), 'path': path})
+    return files
+
+
 def split_large_layer(source, limit):
     """Move oversized mesh attributes to sibling USD layers, preserving composed values."""
     from pxr import Sdf
-    layer = Sdf.Layer.FindOrOpen(str(source))
-    def dependencies():
-        return [{'relative_path': name, 'path': safe_path(source.parent, name, must_exist=True)}
-                for name in layer.subLayerPaths]
+
     if source.stat().st_size <= limit:
-        return dependencies()
+        return scene_layer_dependencies(source)
+    layer = Sdf.Layer.FindOrOpen(str(source))
     paths = []
     layer.Traverse(Sdf.Path.absoluteRootPath, paths.append)
     names = list(layer.subLayerPaths)
@@ -120,15 +164,15 @@ def split_large_layer(source, limit):
     if not layer.Export(str(temporary)):
         raise ValueError('Could not export partitioned scene')
     temporary.replace(source)
-    return dependencies()
+    return scene_layer_dependencies(source)
 
 
 def scene_upload_layers(source, directory, *, max_bytes=512 * 1024 * 1024):
     """Split a large USD into composition layers so identical geometry fits per-file transport limits."""
     from pxr import Sdf
-    if source.stat().st_size <= max_bytes:
-        return source, []
     destination = directory / 'scene-layered.usda'
+    if not destination.exists() and source.stat().st_size <= max_bytes:
+        return source, []
     if not destination.exists():
         root = Sdf.Layer.OpenAsAnonymous(str(source))
         objects = root.GetPrimAtPath('/World/Objects')
@@ -184,6 +228,12 @@ def stage_texture_dependencies(dependencies, directory):
         temporary = target.with_name('.' + target.name + '.part')
         factor = dependency.get('metallic_factor', 1.0)
         try:
+            if relative not in frozen or factor == 1:
+                from storage.immutable_files import link_or_copy
+
+                link_or_copy(source, target)
+                staged.append(item)
+                continue
             shutil.copyfile(source, temporary)
             restore_baked = False
             if relative in frozen and factor != 1:
@@ -251,6 +301,9 @@ def _upload_asset_bundle(client, source, directory, dependencies, stop):
     if state['files'] != manifest or state['endpoint'] != endpoint:
         raise ValueError('Frozen asset upload manifest or endpoint changed')
     by_name = {row['relative_path']: row for row in manifest}
+    # Resolve any ambiguous legacy RPC receipt before staging a large shared file.
+    files.sort(key=lambda item: uses_shared_usd_upload(
+        client, item['relative_path'], by_name[item['relative_path']]['size_bytes']))
     deadline = time.monotonic() + min(client.job_timeout, 1800)
     retried = rotated = False
     while True:
@@ -262,8 +315,15 @@ def _upload_asset_bundle(client, source, directory, dependencies, stop):
                 uploaded = state['confirmed'].get(name)
                 if uploaded is None:
                     path = safe_path(directory, name, must_exist=True)
-                    uploaded = client.upload(path, asset_id=state['asset_id'], relative_path=name,
-                        sha256=expected['sha256'], deadline=deadline, stop=stop)
+                    if uses_shared_usd_upload(client, name, expected['size_bytes']):
+                        from capabilities.isaac_sim.grpc.transport import upload_slot
+
+                        with upload_slot(endpoint, deadline, stop):
+                            uploaded = publish_compiled_usd(client.shared_upload_root, path,
+                                state['asset_id'], expected, deadline=deadline, stop=stop, link_frozen=True)
+                    else:
+                        uploaded = client.upload(path, asset_id=state['asset_id'], relative_path=name,
+                            sha256=expected['sha256'], deadline=deadline, stop=stop)
                 size = uploaded.get('size_bytes')
                 if isinstance(size, str) and size.isdecimal():
                     size = int(size)

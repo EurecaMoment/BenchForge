@@ -180,11 +180,12 @@ def revise(config, row, folder, attempt=0, feedback=None):
     images = sorted((context / 'capture').glob('view_*.png'))
     if len(images) > 4:images = [images[i * (len(images) - 1) // 3] for i in range(4)]
     diagnostic = inspect_capture_program(config['artifacts'], program,
-        settings=isaac_config(config), execution_mode=config.get('execution_mode'))
+        settings=isaac_config(config), execution_mode=config.get('execution_mode'),
+        prior_scene_directory=context)
     save(work / 'baseline_preflight.json', diagnostic)
     require_repair_service(diagnostic, program, work)
     visible_diagnostic = {key: value for key, value in diagnostic.items()
-                          if key not in {'geometry_preview', 'checked'}}
+                          if key not in {'geometry_preview', 'geometry_checkpoint', 'checked'}}
     prompt = '''你是场景制作与空间布局修复者。使用所附实际场景图片、原始完整程序、物理/几何反馈，修复真实场景中不合生活常识或物理逻辑的关系，同时保留用途、主要物体和风格。不要泛泛而谈，不准改服务或降低验收标准。
 返回严格 JSON：{"brief":{"name":"中文标题","summary":"200到400字的完整场景段落，描述用途、空间、主要物体、朝向、支撑、照明、动线及取用关系","hard_requirements":[原始硬要求逐字保留],"object_roles":[{"object_id":"真实id","role":"用途与位置关系"}],"relations":[{"source":"id","type":"supported_by|mounted_to|clearance|near|facing|inside","target":"id或ground","description":"明确关系及理由"}],"physical_assumptions":["仿真材质、质量和安装方式的假设及验证范围"]},"changes":["引用实际视角或物理回执，说明发现及如何修改"],"unresolved":["尚未解决、需要补充机位或等待后续验证的问题；没有则返回空数组"],"evidence_refs":[{"path":"capture/view_0.png","observation":"该真实视角中的具体发现"},{"path":"capture/evidence.json","observation":"原生物理或验收回执中的具体发现"}],"replacements":[{"path":"/objects/0","value":完整物体记录}]}
 replacements 使用 JSON Pointer；新增字段可以直接添加，删除物体时替换完整 /objects 列表。不可只改摘要而不改错误程序；若上一轮发现摘要遗漏，可补充或修订软设计，但保留原始硬要求，写清观察依据。不要重复已失败的方案。
@@ -250,7 +251,7 @@ support 引用整个父物体顶部，不是内部层板；内部层板用准确
             provenance['sources'].append({'kind': 'scene_plan', 'path': str(plan_file), 'scene_design_id': 'repair_design'})
             admission = inspect_capture_program(config['artifacts'], candidate,
                 settings=isaac_config(config), execution_mode=config.get('execution_mode'),
-                allow_generated=True)
+                allow_generated=True, prior_scene_directory=context)
             save(work / ('candidate_preflight_' + str(trial) + '.json'), admission)
             require_repair_service(admission, candidate, work)
             if not admission['passed']:

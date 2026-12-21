@@ -9,9 +9,9 @@ from urllib.parse import unquote
 def validate_native_reference(value):
     """Validate a native handle, never a simulator or service filesystem path."""
     required = {'asset_id', 'relative_path', 'size', 'source_up_axis'}
-    if not isinstance(value, dict) or not required <= set(value) <= required | {'fix_base'}:
+    if not isinstance(value, dict) or not required <= set(value) <= required | {'fix_base', 'preserve_articulation'}:
         raise ValueError('native_asset requires asset_id, relative_path, size and source_up_axis; '
-                         'only optional fix_base is supported')
+                         'fix_base and preserve_articulation are optional')
     identity = value['asset_id']
     if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,511}', identity):
         raise ValueError('native_asset.asset_id must be an uploaded asset handle')
@@ -30,6 +30,11 @@ def validate_native_reference(value):
         raise ValueError('native_asset.source_up_axis must be Y or Z')
     if 'fix_base' in value and type(value['fix_base']) is not bool:
         raise ValueError('native_asset.fix_base must be boolean')
+    if 'preserve_articulation' in value:
+        if type(value['preserve_articulation']) is not bool:
+            raise ValueError('native_asset.preserve_articulation must be boolean')
+        if value['preserve_articulation'] and ('fix_base' in value or value['source_up_axis'] != 'Z'):
+            raise ValueError('Articulation import requires an authored Z-up asset and cannot override its base')
     return value
 
 
@@ -48,3 +53,17 @@ def native_references(program):
         return []
     return [(index, obj) for index, obj in enumerate(program['objects'])
             if isinstance(obj, dict) and obj.get('kind') == 'native']
+
+
+def native_scale_ratios(size, source_size):
+    """Return axis scale factors for positive dimensions expressed in metres."""
+    for dimensions in (size, source_size):
+        if len(dimensions) != 3 or not all(math.isfinite(v) and v > 0 for v in dimensions):
+            raise ValueError('Native dimensions must contain three positive finite values')
+    return [actual / reference for actual, reference in zip(size, source_size)]
+
+
+def native_scale_outside_policy(ratios):
+    """Use the same extent and aspect-ratio limits at admission and import."""
+    smallest, largest = min(ratios), max(ratios)
+    return smallest < 0.5 or largest > 2 or largest / smallest > 1.5

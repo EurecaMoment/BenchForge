@@ -24,7 +24,15 @@ def _resolve_model_settings(config):
     reference = config.get('models_config')
     if not reference:
         return
-    spec = selected_model(read_json(reference), 'scene')
+    model_config = read_json(reference)
+    service_providers = config.get('providers', {})
+    providers = dict(model_config.get('providers', {}))
+    for name, provider in service_providers.items():
+        providers[name] = {**providers.get(name, {}), **provider}
+    config['providers'] = providers
+    if 'models' in model_config:
+        config.setdefault('models', model_config['models'])
+    spec = selected_model(config, 'scene')
     for source, target, variable in (
         ('url', 'model_url', 'BENCHFORGE_MODEL_URL'),
         ('model', 'model_id', 'BENCHFORGE_MODEL_ID'),

@@ -29,7 +29,7 @@
       "先生成/选定场景和真值，检查信息足够和规则可满足",
       "执行任务oracle与模板变体oracle，产生一个答案或合法答案集合",
       "渲染媒体并验证标记、尺度、单位、参照系、可见性与文字一致",
-      "构造干扰项或接口；检查唯一性/多解政策、难度和浅线索",
+      "选择题从当前实例的真实误判构造干扰项，逐项独立复算。其他题型验证边界、多解、交互接口和停止规则。整批检查答题捷径及难度。",
       "检查来源权限、重复场景及数据分区，冻结协议和版本后入库"
     ],
     "rejection_rules": [
@@ -122,7 +122,12 @@
       "admission_checks",
       "provenance"
     ],
-    "authorization_note": "本交付只新增本地设计与浏览器，不修改远程题库/已有协议，不执行模型训练。"
+    "authorization_note": "本交付只新增本地设计与浏览器，不修改远程题库/已有协议，不执行模型训练。",
+    "public_question_review": [
+      "优先用图中物体名、字母或编号。句子先交代看哪里，再说明判断什么。参照系、单位、边界和作答格式只在必要处说明。",
+      "逐模板核对题干、公开材料、标准答案及干扰项是否绑定同一测量对象与规则。用常规、边界和只改一个目标变量的配对题复算。禁止用生成参数代替公开证据。",
+      "用答题者实际看到的内容做盲审。对比题干单独、只看候选或简单视觉启发式的成绩。按难度分组检查是否能区分能力水平。区分度需用校准集测量。"
+    ]
   },
   "tasks": [
     {
@@ -794,7 +799,7 @@
           "id": "C04-T01",
           "task_id": "C04",
           "title": "共同锚点最近对象",
-          "prompt_template": "在{media}中，哪个对象距离锚点{anchor}中心最近？候选为{objects}。",
+          "prompt_template": "看{media}。{objects}中，哪个物体的中心离{anchor}的中心最近？按三维直线距离判断。",
           "parameters": [
             {
               "name": "media",
@@ -830,7 +835,7 @@
           "id": "C04-T02",
           "task_id": "C04",
           "title": "远近全排序",
-          "prompt_template": "根据{media}，将{objects}按到{anchor}中心的距离从近到远排列。",
+          "prompt_template": "看{media}。按物体中心到{anchor}中心的三维直线距离，把{objects}从近到远排列。",
           "parameters": [
             {
               "name": "media",
@@ -866,7 +871,7 @@
           "id": "C04-T03",
           "task_id": "C04",
           "title": "含等距的距离分组",
-          "prompt_template": "在{media}中，将{objects}按距离锚点{anchor}的档位从近到远分组；档宽为{epsilon}米、原点为0，floor(距离/档宽)相同的对象写在同组。",
+          "prompt_template": "看{media}。按物体中心到{anchor}中心的三维直线距离，把{objects}从近到远分组。从 0 米起，每{epsilon}米一档，刚到档线的归入下一档。",
           "parameters": [
             {
               "name": "media",
@@ -990,7 +995,7 @@
           "id": "C05-T01",
           "task_id": "C05",
           "title": "二对象光轴近远",
-          "prompt_template": "从{camera}观察{image}，{A}中心的光轴深度比{B}更小、更大还是相同？相同容差为{epsilon}米。",
+          "prompt_template": "看{camera}拍摄的{image}。沿相机正前方的方向，{A}的中心比{B}的中心更靠前、更靠后，还是一样深？深度相差不超过{epsilon}米时选一样深。按更小（靠前）、更大（靠后）或相同作答。",
           "parameters": [
             {
               "name": "camera",
@@ -1036,7 +1041,7 @@
           "id": "C05-T02",
           "task_id": "C05",
           "title": "离轴欧氏距离比较",
-          "prompt_template": "在{image}中，{A}和{B}哪个中心到相机光心的直线距离更近？",
+          "prompt_template": "看{image}。从相机光心量直线距离，{A}和{B}哪个物体的中心更近？",
           "parameters": [
             {
               "name": "image",
@@ -1749,7 +1754,7 @@
           "id": "C09-T01",
           "task_id": "C09",
           "title": "真实长度二选一",
-          "prompt_template": "根据{media}，{A}和{B}沿标记长度轴哪个实际更长？",
+          "prompt_template": "看{media}。沿图中为每件物体标出的测量方向，{A}和{B}哪个实际更长？",
           "parameters": [
             {
               "name": "media",
@@ -1816,7 +1821,7 @@
           "id": "C09-T03",
           "task_id": "C09",
           "title": "真实大小与成像冲突",
-          "prompt_template": "在{image}中，虽然{A}看起来比{B}大，依据标尺哪个对象的最长实际尺寸更大？",
+          "prompt_template": "看{image}。按图中的标尺判断，{A}和{B}哪个物体的最长边实际更长？",
           "parameters": [
             {
               "name": "image",
@@ -2136,7 +2141,7 @@
           "id": "C11-T01",
           "task_id": "C11",
           "title": "距离范围内计数",
-          "prompt_template": "在{scene}中，除锚点{anchor}外，有多少对象中心到它的距离不超过{radius}米？",
+          "prompt_template": "看{scene}。物体中心到{anchor}中心的三维直线距离在{radius}米以内（含边界）的物体有几个？{anchor}本身不计。",
           "parameters": [
             {
               "name": "scene",
@@ -4746,7 +4751,7 @@
           "id": "C24-T03",
           "task_id": "C24",
           "title": "按关系反查对象",
-          "prompt_template": "从{scene}中列出满足“{relation}”的所有对象ID。",
+          "prompt_template": "看{scene}。哪些物体满足“{relation}”？写出它们在图上的标记。",
           "parameters": [
             {
               "name": "scene",
@@ -5393,7 +5398,7 @@
           "id": "C27-T03",
           "task_id": "C27",
           "title": "多实体对应表",
-          "prompt_template": "为{viewA}中的{objects}在{viewB}找出同一对象ID；不可见写null。",
+          "prompt_template": "在{viewB}中找出{viewA}里的{objects}，逐个写出对应标记。看不到的写“不可见”（提交值为 null）。",
           "parameters": [
             {
               "name": "viewA",
@@ -12209,7 +12214,7 @@
           "id": "C63-T01",
           "task_id": "C63",
           "title": "他者遮挡视线",
-          "prompt_template": "根据{scene}，位于{observer}的他者能否看见{target}？视点和朝向按图示。",
+          "prompt_template": "根据{scene}，位于{observer}的人能否看见{target}？视点和朝向按图示。",
           "parameters": [
             {
               "name": "scene",
@@ -12245,7 +12250,7 @@
           "id": "C63-T02",
           "task_id": "C63",
           "title": "视野外目标",
-          "prompt_template": "他者位于{position}面向{heading}，水平视场角{hfov}。{target}是否在其视野内且无遮挡？",
+          "prompt_template": "观察者位于{position}面向{heading}，水平视场角{hfov}。{target}是否在其视野内且无遮挡？",
           "parameters": [
             {
               "name": "position",
@@ -13280,7 +13285,7 @@
           "id": "C68-T03",
           "task_id": "C68",
           "title": "容器成员集合",
-          "prompt_template": "根据{views}，列出完全位于{container}内部的对象ID。",
+          "prompt_template": "看{views}。哪些物体完全位于{container}内部？写出图中的物体标记。",
           "parameters": [
             {
               "name": "views",

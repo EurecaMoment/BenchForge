@@ -66,3 +66,30 @@ def detailed_construction(obj):
     parts = obj.get('parts', [])
     return (obj.get('kind') == 'composite' and len(parts) >= 3 and
             len({tuple(part.get('offset', [0, 0, 0])) for part in parts}) >= 3)
+
+
+def physical_scene_objects(program, brief=None):
+    """Find physical dependencies from executable scene semantics and frozen relations."""
+    objects = [obj for obj in program.get('objects', []) if isinstance(obj, dict)]
+    required = set()
+    for obj in objects:
+        identity = obj.get('id')
+        physics = obj.get('physics') or {}
+        if isinstance(physics, dict) and physics.get('collision_enabled') is not False:
+            required.add(identity)
+        if (obj.get('dynamic') or structure(obj) or obj.get('kind') == 'native'
+                or isinstance(physics, dict) and (physics.get('kinematic_enabled') or physics.get('mass_kg'))):
+            required.add(identity)
+        required.add(obj.get('support'))
+        metadata = obj.get('metadata') or {}
+        mount = metadata.get('spatial_attachment') if isinstance(metadata, dict) else None
+        if isinstance(mount, dict) and isinstance(mount.get('target'), str):
+            required.update((identity, mount['target']))
+    actions = program.get('interactions', program.get('affordances', []))
+    for action in actions if isinstance(actions, list) else []:
+        if isinstance(action, dict) and isinstance(action.get('object_id'), str):
+            required.add(action['object_id'])
+    for relation in (brief or {}).get('relations', []):
+        if relation.get('type') in {'supported_by', 'mounted_to', 'touching', 'inside', 'clearance'}:
+            required.update((relation.get('source'), relation.get('target')))
+    return required - {None, 'ground'}

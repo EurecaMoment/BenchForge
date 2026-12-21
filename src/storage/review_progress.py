@@ -1,10 +1,13 @@
-"""Pure transitions for three checked, timed stage-review rounds."""
+"""Pure transitions for stage checks and the selected continuation mode."""
 from copy import deepcopy
 
 POLICY_VERSION = 1
 ROUNDS = 3
 WAIT_SECONDS = 60
 RELEASED = ('elapsed', 'continued')
+CONTINUATION_MODES = ('manual', 'automatic')
+LEGACY_CONTINUATION = 'timed'
+DEFAULT_CONTINUATION = 'automatic'
 
 
 # 根据评审状态、轮次和等待期限决定是否需要初检、修复、重试或继续检查。
@@ -22,8 +25,9 @@ def check_reason(row, now, *, retry=False):
         return 'initial'
     if progress.get('pending_check'):
         return 'repair'
-    if row['state'] in ('waiting_user', 'check_failed') and now >= row['deadline']:
-        return 'advance'
+    if (progress.get('continuation_mode', LEGACY_CONTINUATION) == LEGACY_CONTINUATION
+            and row['state'] == 'waiting_user'):
+        return 'release_legacy'
     if retry and row['state'] == 'check_failed':
         return 'repair'
     return None
@@ -41,10 +45,24 @@ def checked(row, reason, receipt, now):
         progress['failure'] = receipt
         return 'check_failed', deadline, progress
     progress.pop('failure', None)
+    mode = progress.get('continuation_mode', LEGACY_CONTINUATION)
+    if mode in CONTINUATION_MODES or reason == 'release_legacy':
+        if reason == 'release_legacy':
+            progress['continuation_mode'] = mode = DEFAULT_CONTINUATION
+        if not rounds:
+            rounds.append({'number': 1, 'check': receipt})
+        else:
+            rounds[-1]['last_recheck'] = receipt
     if reason == 'continue':
         progress['continue_requested'] = False
         progress['user_continued'] = True
         return 'continued', deadline, progress
+    if mode in CONTINUATION_MODES and progress.get('user_continued'):
+        return 'continued', deadline, progress
+    if mode == 'manual':
+        return 'waiting_user', deadline, progress
+    if mode == 'automatic':
+        return 'elapsed', now, progress
     if reason == 'advance':
         rounds[-1]['wait_completed_at'] = now
     if not rounds or (reason == 'advance' and len(rounds) < ROUNDS):
@@ -63,14 +81,18 @@ def checked(row, reason, receipt, now):
 def public_progress(row, now):
     progress = row['progress']
     rounds = progress.get('rounds', [])
+    mode = progress.get('continuation_mode', LEGACY_CONTINUATION)
+    required = ROUNDS if mode == LEGACY_CONTINUATION else 1
     return {
-        'policy_version': row['policy_version'], 'rounds_required': ROUNDS,
-        'round_number': min(ROUNDS, len(rounds) or 1),
-        'checks_completed': len(rounds),
-        'waits_completed': sum('wait_completed_at' in item for item in rounds),
-        'wait_seconds': WAIT_SECONDS, 'rounds': rounds,
+        'policy_version': row['policy_version'], 'rounds_required': required,
+        'continuation_mode': mode,
+        'round_number': min(required, len(rounds) or 1),
+        'checks_completed': min(required, len(rounds)),
+        'waits_completed': (sum('wait_completed_at' in item for item in rounds)
+                            if mode == LEGACY_CONTINUATION else 0),
+        'wait_seconds': WAIT_SECONDS if mode == LEGACY_CONTINUATION else 0, 'rounds': rounds,
         'check_pending': row['policy_version'] == POLICY_VERSION and bool(
             progress.get('pending_check') or not rounds and row['state'] not in RELEASED),
         'last_check': progress.get('last_check'), 'check_failure': progress.get('failure'),
-        'remaining_seconds': max(0, round(row['deadline'] - now)),
+        'remaining_seconds': None if mode == 'manual' else max(0, round(row['deadline'] - now)),
     }

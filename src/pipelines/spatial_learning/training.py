@@ -12,7 +12,7 @@ import subprocess
 import uuid
 from collections import defaultdict
 from pathlib import Path
-from pipelines.spatial_learning.curriculum import allocate
+from pipelines.spatial_learning.curriculum import allocate, curriculum_settings, validate_allocation
 from pipelines.spatial_learning.curriculum import update_state
 from capabilities.evaluation.spatial.evaluation import read_rows
 from storage.json_io import write_json
@@ -71,8 +71,24 @@ def select_record(rows,recommendation,rng):
 
 # 加载训练及开发分区，执行课程窗口、检查点选择和可恢复训练状态保存。
 def run(config,run_directory,solver=None):
+    windows=config.get('windows',3)
+    steps_per_window=config.get('steps_per_window',20)
+    batch_size=config.get('batch_size',1)
+    if type(windows) is not int or windows < 0:
+        raise ValueError('Training windows must be a nonnegative integer')
+    for name,value in (('steps_per_window',steps_per_window),('batch_size',batch_size)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f'Training {name} must be a positive integer')
+    condition=config.get('condition','C')
+    validate_allocation(steps_per_window*batch_size, condition)
+    stages=config.get('stages',[])
+    if not isinstance(stages,list):
+        raise ValueError('Training stages must be a list of curriculum stage names')
+    for stage in stages:
+        validate_allocation(steps_per_window*batch_size, condition, stage)
+    curriculum_settings(config.get('curriculum',{}))
     root=Path(run_directory);root.mkdir(parents=True,exist_ok=True);dataset=Path(config['dataset'])
-    rng=random.Random(config.get('seed',11));condition=config.get('condition','C')
+    rng=random.Random(config.get('seed',11))
     training=resolve_media(read_rows(dataset/'train/sft.jsonl'),dataset);by_template=defaultdict(list)
     for row in training:by_template[row['template_id']].append(row)
     dev=resolve_media(read_rows(dataset/'curriculum_dev/questions.jsonl'),dataset);selection=resolve_media(read_rows(dataset/'selection_dev/questions.jsonl'),dataset)
@@ -114,9 +130,10 @@ def run(config,run_directory,solver=None):
         write_json(path/'run-state.json',{'curriculum':state,'step':step,'next_window':next_window,'sampler_state':rng.getstate(),
             'accepted_checkpoint':str(accepted.resolve()),'reference_selection':reference,'reference_selection_score':reference_score})
     save_state(accepted,start_window)
+    write_json(root/'state.json',state)
     emit(root,'development',window='baseline',mastery=state['mastery'],selection_score=reference_score)
-    for window in range(start_window,config.get('windows',3)):
-        batches=config.get('steps_per_window',20);batch_size=config.get('batch_size',1)
+    for window in range(start_window,windows):
+        batches=steps_per_window
         categories={tid:'interactive' if rows[0].get('input_mode')=='interactive' else 'joint' if any(len(r['capabilities'])>1 for r in rows) else 'single' for tid,rows in by_template.items()}
         stages=config.get('stages',[]);stage=stages[min(window,len(stages)-1)] if stages else None
         allocation=allocate(state,batches*batch_size,condition,list(by_template),seed=config.get('seed',11)+window,categories=categories,stage=stage)

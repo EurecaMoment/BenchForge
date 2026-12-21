@@ -39,6 +39,7 @@ class StageControlTests(unittest.TestCase):
 
     def test_idle_transaction_timeout_can_renew_the_same_lease(self):
         timeout = InternalError(None, None, IdleInTransactionSessionTimeout())
+        self.assertEqual(request_error_status('POST', timeout), 503)
         self.store.run_state.side_effect = timeout
         self.assertFalse(self.signal.is_set())
         self.store.renew_stage.side_effect = [timeout, True, False]

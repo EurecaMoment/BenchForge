@@ -1,5 +1,7 @@
 from capabilities.scene_authoring.geometry.reference_placement import retain_reference_placement
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from copy import deepcopy
 from functools import lru_cache
 from storage.files import write_json
@@ -12,7 +14,7 @@ from service_access.openai_client import completion
 from service_access.request_context import RunContext
 from capabilities.asset_generation.generation import GenerationTools
 from capabilities.asset_generation.generation import ResourceWait
-from capabilities.asset_generation.asset_review import review_generated_asset
+from capabilities.asset_generation.asset_review import review_generated_asset, severe_asset_defect
 from capabilities.asset_generation.layout import prepare_layout
 from capabilities.asset_generation.layout import design_directory
 from service_access.progress import record_progress
@@ -37,17 +39,18 @@ def _strict_policy(root, execution_mode):
     return policy if execution_mode != 'exploration' else {}
 
 SCENE_ASSET_ROUTE_GUIDANCE = (
-    'For a new sketch-led scene, use each registered mesh from its corresponding cropped instance first. '
-    'For existing scenes, reuse an existing registered asset when it semantically matches the requested object. '
-    'For a suitable independent recognizable object outside the sketch with no semantic match, prefer kind=generated '
-    'with a specific visual generation prompt; the backend runs diffusion→SAM3→TRELLIS and registers '
-    'the resulting mesh automatically. Keep architectural structure and room geometry procedural, '
-    'use native assets for articulated or simulator-specific objects, and retain suitable existing assets. '
-    'This is a soft default without quotas: choose another representation when it better fits the object or task.'
+    'For each object visible in a reference image, first describe the specific instance in detail before searching: '
+    'silhouette, component count and arrangement, relative dimensions, color and material cues, distinctive details, '
+    'pose, occlusion, and its relation to nearby anchors. Keep the description tied to its object ID and visible evidence. '
+    'Search the registered asset library with that description and reuse an asset only when its shape, parts, appearance, '
+    'scale and task role match. If no suitable match exists, create a new asset from the reference image and its instance mask. '
+    'For complex objects, submit the reference mask to native TRELLIS.2 before first build, using the native1024 '
+    'profile for 1024 geometry and dual 2K PBR maps. Use parametric geometry and PBR surfaces for room shells, floors, '
+    'cabinets, shelves and other '
+    'regular structures. Preserve articulated or simulator-specific assets when the task needs their motion or contacts.'
 )
-
 # 在资产生成前校验完整候选、父场景继承、保存简报和生产准入。
-def _validate_scene_candidate(root, program, execution_mode, *, base=None, complete=False, estimate=None):
+def _validate_scene_candidate(root, program, execution_mode, *, base=None, complete=False, estimate=None, reference_origin=None):
     candidate = deepcopy(program)
     if base and not complete:
         candidate = merge_scene_extension(base, candidate)
@@ -59,7 +62,9 @@ def _validate_scene_candidate(root, program, execution_mode, *, base=None, compl
         if (any(candidate_objects.get(obj['id']) != obj for obj in base['objects']) or
                 not set(candidate_objects) - existing_ids):
             raise ValueError('A scene extension must preserve every existing parent object unchanged and add at least one object')
-    admit_program(root, candidate, allow_generated=True, execution_mode=execution_mode)
+    admit_program(root, candidate, allow_generated=True, execution_mode=execution_mode,
+                  reference_estimate=estimate, prior_scene_directory=reference_origin,
+                  enforce_reference_assets=True)
     return candidate
 
 # 在程序副本上按 JSON 指针应用字段替换，支持追加列表项及完整文档替换。
@@ -119,7 +124,12 @@ def plan_scene(store,task,stop):
     # 读取已登记网格的顶点和坐标系信息，供场景几何预览使用。
     @lru_cache(maxsize=8)
     def load_preview_mesh(asset_id):
-        mesh=json.loads(tools.asset_path(asset_id,'mesh.json').read_text(encoding='utf8'))
+        if tools.access is not None:
+            from capabilities.asset_generation.shared_library import preview_geometry
+            mesh = preview_geometry(tools.root, tools.access, asset_id)
+        else:
+            from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
+            mesh = read_mesh(mesh_path(tools.assets / asset_id), vertices_only=True)
         return {key:mesh.get(key) for key in ('vertices','coordinate_frame')}
     if not direct:
         prompt+='\n'+GEOMETRY_GUIDANCE
@@ -185,7 +195,7 @@ def plan_scene(store,task,stop):
         overlay_path=directory/'layout_estimate_overlay.png'
         if overlay_path.is_file():
             images.append(overlay_path)
-        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Keep the DA3 camera and relative layout. Retain object IDs or give renamed objects metadata.reference_object_id. Author added structure and extra measurement cameras in that same frame. For a newly added duplicate mesh instance use metadata.reference_new=true. Local exceptions require metadata.reference_adjustment with reason collision, support, or severe_mesh_damage and concrete evidence for that object. Keep a suitable TRELLIS mesh for each recognizable prop, including across revisions. Fix placement, orientation, scale, support or material on the same mesh first. Minor cosmetic differences are advisory. Replace a mesh only for demonstrated wrong identity, broken geometry, or a physical or task requirement it cannot meet. Record the affected role, original asset ID and evidence in the SceneProgram assumptions; try another registered TRELLIS mesh or reconstruct just that prop. Use procedural geometry for structure and surfaces or a documented necessary exception. Choose geometry and assets that match the required appearance and dimensions. A TRELLIS mesh can fall, slide, collide or be grasped as a rigid body. Use an articulated asset with verified joints and drives for a mechanism whose internal actuation, grasping action or locomotion is being evaluated. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
+        layout_instruction='\nThe last attached image is the FastSAM3 segmentation overlay for the preceding design/layout reference. Both are design evidence, not simulator captures. Keep the DA3 camera and relative layout. Retain object IDs or give renamed objects metadata.reference_object_id. Author added structure and extra measurement cameras in that same frame. For a newly added duplicate mesh instance use metadata.reference_new=true. Local exceptions require metadata.reference_adjustment with reason collision, support, or severe_mesh_damage and concrete evidence for that object. Keep a suitable TRELLIS mesh for each recognizable prop, including across revisions. Fix placement, orientation, scale, support or material on the same mesh first. Minor cosmetic differences are advisory. Replace a mesh only for demonstrated wrong identity, broken geometry, or a physical or task requirement it cannot meet. Record the affected role, original asset ID and evidence in the SceneProgram assumptions; try another registered TRELLIS mesh or reconstruct just that prop. Use procedural geometry for structure and surfaces. For an ordinary referenced prop, prefer a registered replacement or kind=generated. Reuse a procedural replacement only when the saved scene evidence verifies that exact object and its requirements. Choose geometry and assets that match the required appearance and dimensions. A TRELLIS mesh can fall, slide, collide or be grasped as a rigid body. Use an articulated asset with verified joints and drives for a mechanism whose internal actuation, grasping action or locomotion is being evaluated. Do not randomize reference-based positions. Existing base objects remain immutable for extend. Preserve provenance and never use image predictions as native GT.'
         if layout_estimate is not None:
             if draft := layout_estimate.get('scene_program_draft'):
                 layout_instruction += ('\nStart with these registered meshes and proportional placement. '
@@ -201,6 +211,17 @@ def plan_scene(store,task,stop):
                 'reconstruction_errors':layout_estimate.get('reconstruction_errors',[]),
             },ensure_ascii=False)
             layout_instruction+=' Use reported mesh_asset_id and geometry suggestions as starting values. For missing detections or failed reconstruction, keep the requested object and state what evidence is missing instead of substituting a proxy.'
+            if task_layout := layout_estimate.get('task_layout'):
+                correspondence = layout_estimate.get('task_layout_correspondence', {})
+                matches = [{key: row.get(key) for key in ('object_id', 'status', 'box_iou')}
+                           for row in correspondence.get('objects', [])]
+                layout_instruction += (
+                    '\nTask-driven design evidence. Carry these requirements into the final SceneProgram, including '
+                    'any additional task cameras and actions. Use missing or displaced instances as review items. '
+                    'Validate relationships and motion from native capture. ' +
+                    json.dumps({**task_layout, 'reference_matches': matches,
+                                'reference_constraint_checks': correspondence.get('constraint_checks', [])},
+                               ensure_ascii=False))
         prompt+=layout_instruction
         if repair_context is not None:
             reference_index=len(images)-1 if overlay_path.is_file() else len(images)
@@ -213,8 +234,10 @@ def plan_scene(store,task,stop):
         bound_repair_context(repair_context)
         write_json(directory/'repair_context.json',repair_context)
     if submission:write_json(directory/'submitted_program.json',submission['program'])
+    reviewed_mesh_bindings = submission.get('reviewed_mesh_bindings') if direct else None
     if direct:
-        p=retain_reference_placement(submission['program'], layout_estimate, base=base)
+        # Capture the admitted submission. The reference draft remains evidence for review.
+        p=deepcopy(submission['program'])
         validate_program(p)
         if base:
             submitted={obj['id']:obj for obj in normalize_native_asset_references(p)['objects']}
@@ -222,7 +245,10 @@ def plan_scene(store,task,stop):
             if (any(submitted.get(obj['id'])!=obj for obj in base['objects']) or
                     not set(submitted)-existing):
                 raise ValueError('A submitted scene extension must preserve every existing parent object unchanged')
-        admit_program(store.root,p,allow_generated=True,execution_mode=execution_mode)
+        admit_program(store.root,p,allow_generated=True,execution_mode=execution_mode,
+                      reference_estimate=layout_estimate, previous_program=repair_baseline,
+                      prior_scene_directory=repair_source or parent_directory, enforce_reference_assets=True,
+                      reviewed_mesh_bindings=reviewed_mesh_bindings)
         write_json(directory/'proposal.json',p)
     elif (directory/'proposal.json').exists() and not strict:
         p=retain_reference_placement(json.loads((directory/'proposal.json').read_text()), layout_estimate, base=base)
@@ -251,7 +277,8 @@ def plan_scene(store,task,stop):
             error=quality_feedback
         if raw is not None:
             try:
-                p=_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate)
+                p=_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate,
+                                            reference_origin=repair_source or parent_directory)
             except (ValueError,KeyError,TypeError,IndexError) as exc:error=str(exc);p=None
             if needs_quality_repair:p=None
         if p is None:
@@ -286,7 +313,8 @@ def plan_scene(store,task,stop):
                         raw=response if isinstance(response,dict) and isinstance(response.get('objects'),list) else None
                         if raw is None:raise ValueError('planner response must be a scene object with objects list')
                     p=_validate_scene_candidate(store.root,raw,execution_mode,
-                                                base=base,complete=cached_complete,estimate=layout_estimate)
+                                                base=base,complete=cached_complete,estimate=layout_estimate,
+                                            reference_origin=repair_source or parent_directory)
                     break
                 except (ValueError,KeyError,TypeError,IndexError) as exc:
                     error=str(exc)
@@ -301,29 +329,73 @@ def plan_scene(store,task,stop):
                     # A malformed replacement must not hide the still-invalid
                     # scene field behind an unrelated JSON-pointer error.
                     if raw is not None:
-                        try:_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate)
+                        try:_validate_scene_candidate(store.root,raw,execution_mode,base=base,complete=cached_complete,estimate=layout_estimate,
+                                            reference_origin=repair_source or parent_directory)
                         except (ValueError,KeyError,TypeError,IndexError) as remaining:
                             if str(remaining)!=error:error+='\nUnresolved scene validation: '+str(remaining)
                     if attempt==2:raise ValueError('scene planning exhausted 3 attempts: '+error) from exc
         p['schema'] = p['schema']
         write_json(directory/'proposal.json',p)
-    generated_objects=[obj for obj in p['objects'] if obj['kind']=='generated']
-    for generated_index,obj in enumerate(generated_objects):
-        if obj['kind']=='generated':
-            record_progress(directory,'asset_generation',object_id=obj['id'],label=obj['label'],asset_index=generated_index+1,asset_total=len(generated_objects))
-            spec={'label':obj['label'],'size_hint_m':obj['size'],**obj['generation']}
-            try:generated=tools.generate_asset(spec,directory/'generation'/obj['id'],stop)
-            except ResourceWait:raise
-            except (ValueError,RuntimeError) as exc:
-                record_progress(directory,'asset_generation_failed',object_id=obj['id'],label=obj['label'],error=str(exc)[:600],reference_image=str(directory/'generation'/obj['id']/'reference.png'))
-                raise ValueError(f'asset {obj["id"]} ({obj["label"]}): {exc}') from exc
-            reviewed=generated if unit['intent'].get('capture_only') else review_generated_asset(tools,spec,generated,directory/'asset_reviews'/obj['id'],stop)
-            obj['kind']='mesh';obj['asset_id']=reviewed['asset_id'];obj['asset_quality']=reviewed.get('quality',{})
-            obj.pop('generation',None)
+    generated_objects = [obj for obj in p['objects'] if obj['kind'] == 'generated']
+    if generated_objects:
+        context = RunContext.from_record(unit.get('run_context'))
+        prior = repair_source or parent_directory
+
+        def prepare_asset(obj):
+            object_id = obj['id']
+            work = directory / 'generation' / object_id
+            spec = {'label': obj['label'], 'size_hint_m': obj['size'], **obj['generation']}
+            try:
+                asset = tools.generate_asset(
+                    spec, work, stop, prior_scene_directory=prior,
+                    object_id=object_id, review_context=context,
+                )
+                if strict and severe_asset_defect(asset.get('quality') or {}):
+                    raise ValueError('Candidate asset already has a failed semantic review')
+                if unit['intent'].get('capture_only') or (
+                    asset.get('scene_object_reuse')
+                    and asset.get('quality', {}).get('semantic_review') == 'passed'
+                ):
+                    return asset
+                candidate = asset.get('asset_version_id') or asset['asset_id']
+                review_work = directory / 'asset_reviews' / object_id / candidate
+                selected = review_generated_asset(tools, spec, asset, review_work, stop)
+                if strict and severe_asset_defect(selected.get('quality') or {}):
+                    raise ValueError('Generated asset failed the required semantic review; candidate and feedback retained')
+                return selected
+            except ResourceWait:
+                raise
+            except (ValueError, RuntimeError) as exc:
+                record_progress(work, 'asset_generation_failed', object_id=object_id,
+                                label=obj['label'], error=str(exc)[:600],
+                                reference_image=str(work / 'reference.png'))
+                raise ValueError(f'asset {object_id} ({obj["label"]}): {exc}') from exc
+
+        record_progress(directory, 'asset_generation', asset_total=len(generated_objects))
+        with ThreadPoolExecutor(max_workers=min(3, len(generated_objects)),
+                                thread_name_prefix='plan-assets') as executor:
+            futures = {
+                executor.submit(copy_context().run, prepare_asset, obj): obj
+                for obj in generated_objects
+            }
+            try:
+                for future in as_completed(futures):
+                    reviewed = future.result()
+                    obj = futures[future]
+                    obj.update(kind='mesh', asset_id=reviewed['asset_id'], asset_quality=reviewed.get('quality', {}))
+                    obj.pop('generation')
+            finally:
+                for future in futures:
+                    future.cancel()
     p=normalize_native_asset_references(p)
+    from capabilities.asset_generation.procedural_surfaces import register_surfaces
+    register_surfaces(p, tools, directory, stop)
     validate_program(p)
     try:
-        admission=admit_program(store.root,p,execution_mode=execution_mode)
+        admission=admit_program(store.root,p,execution_mode=execution_mode,
+                      reference_estimate=layout_estimate, previous_program=repair_baseline,
+                      prior_scene_directory=repair_source or parent_directory, enforce_reference_assets=True,
+                      reviewed_mesh_bindings=reviewed_mesh_bindings)
     except ScenePreflightError as error:
         write_json(directory/'scene_preflight.json',error.report)
         raise
@@ -335,6 +407,10 @@ def plan_scene(store,task,stop):
     geometry=admission.get('geometry_preview') or preview_scene_geometry(p,mesh_loader=load_preview_mesh)
     write_json(directory/'geometry_preview.json',geometry)
     write_json(directory/'program.json',p)
+    if admission.get('enforced'):
+        from capabilities.scene_authoring.validation.evidence_versions import freeze_admitted_program
+        freeze_admitted_program(directory, p, unit['intent'].get('capture_options'), admission,
+                                reviewed_mesh_bindings=reviewed_mesh_bindings)
     if repair_baseline is not None:
         comparison=p
         if base:comparison={**p,'objects':[obj for obj in p['objects'] if obj['id'] not in {o['id'] for o in base['objects']}]}
@@ -342,4 +418,5 @@ def plan_scene(store,task,stop):
             'capture_status':'not_yet_captured','scene_changes':scene_changes(repair_baseline,comparison,repair_older)})
     if submission:write_json(directory/'program_handoff.json',handoff_receipt(submission,p,unit['revision']))
     record_progress(directory,'isaac_sim_queued',geometry_preview='geometry_preview.json',geometry_warning_count=len(geometry['warnings']))
-    store.update(task['id'],state='READY',unit={**unit,'phase':'capture'},attempt=task['attempt']+1)
+    store.update(task['id'],state='READY',unit={**unit,'phase':'capture','scene_snapshot_required': bool(admission.get('enforced'))},
+                 attempt=task['attempt']+1)

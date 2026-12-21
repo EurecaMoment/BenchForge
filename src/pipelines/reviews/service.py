@@ -28,15 +28,29 @@ def review(workspace, session, action="status", *, now=None, **options):
             if not reason:
                 return ledger.review(workspace, session, review_id=row["id"], now=clock)
             try:
+                version = ledger.artifact_version(row["artifact"])
                 receipt = {"passed": True, **check_artifact(workspace, session, row)}
+                if version != ledger.artifact_version(row["artifact"]):
+                    raise ValueError("Review artifact changed during the check")
+                receipt["artifact_version"] = version
             except (ValueError, OSError, KeyError, TypeError) as error:
-                receipt = {"passed": False, "artifact": row["artifact"], "error": str(error)}
+                receipt = {"passed": False, "artifact": row["artifact"], "error": str(error),
+                           "artifact_version": ledger.artifact_version(row["artifact"])}
             finished = time.time() if now is None else now
             receipt["checked_at"] = finished
             return ledger.complete_check(workspace, row, reason, receipt, now=finished)
     except RunBusyError:
         # Another caller owns the same check. Polling must not count a round.
         return ledger.review(workspace, session, review_id=row["id"], now=clock)
+
+
+def set_continuation(workspace, session, mode, *, workspace_mode=None, now=None):
+    """Set the trusted session preference and complete a ready automatic gate."""
+    result = ledger.set_continuation(workspace, session, mode, workspace_mode=workspace_mode, now=now)
+    settings = {key: result[key] for key in ("mode", "effective_mode")}
+    if result.get("check_pending") and result["state"] == "waiting_user":
+        result = review(workspace, session, review_id=result["review_id"], now=now)
+    return {**result, **settings, "session_continuation_mode": settings["effective_mode"]}
 
 
 # 为指定生产阶段和真实产物开启或恢复统一评审门禁。

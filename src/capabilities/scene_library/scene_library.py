@@ -10,13 +10,13 @@ import time
 
 from service_access.scene_service import load_workbench_config
 from service_access.scene_service import service_read
-from capabilities.scene_library.observations import stage_artifacts
+from capabilities.scene_library.observations import REFERENCE_IMAGE, diffusion_reference, stage_artifacts
 from capabilities.scene_library.source_policy import load_policy
 from capabilities.scene_library.source_policy import check_source
 from capabilities.scene_library.source_policy import classify_planned
 from capabilities.scene_library.source_policy import CLASSIFIER_VERSION
 from capabilities.scene_library.source_policy import scene_design_parser
-from capabilities.scene_library.acceptance import verified_scene
+from capabilities.scene_library.acceptance import AuxiliarySceneError, verified_scene
 
 SCHEMA = 'benchforge.scene-library/v1'
 SELECTION_SCHEMA = 'benchforge.scene-selection/v1'
@@ -252,6 +252,8 @@ def scanned_items(config, folder, previous, tasks=None):
         try:
             verified_scene(source_root, {**task, 'unit': unit})
             accepted = True
+        except AuxiliarySceneError:
+            continue
         except (ValueError, KeyError, OSError, TypeError):
             accepted = False
         if (policy.get('require_scene_brief') or policy.get('enforce_realism')) and not receipt.get('scene_brief'):accepted=False
@@ -345,6 +347,7 @@ def public_media(config, row):
     programs = [source / 'program.json', source / 'capture/program.json']
     program = next((str(path) for path in programs if path.is_file() and not path.is_symlink()), None)
     return {**row, 'available': bool(frames or video), 'frames': frames, 'video': video,
+            'diffusion_reference': diffusion_reference(config, row['task_id'], row['revision']),
             'frame_count': len(frames), 'program_path': program}
 
 
@@ -419,7 +422,7 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
             check_source(load_policy(workspace), task_id=task_id)
         except ValueError as error:
             raise LibraryError(str(error), 410) from error
-        if not row or not row['available']:
+        if not row or (not row['available'] and file != REFERENCE_IMAGE):
             raise LibraryError('The scene is not in this workspace library', 403)
         if revision is not None and row['revision'] != revision:
             raise LibraryError('This scene version changed; refresh the library', 409)

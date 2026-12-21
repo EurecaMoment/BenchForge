@@ -14,22 +14,97 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             raise ValueError('Operation is absent from the live Isaac Sim capabilities')
     if feature_id:
         features = [row for row in features if row['id'] == feature_id]
-        if not features:
-            raise ValueError('Feature is absent from the live Isaac Sim catalog')
-    return {
+    guide = {
         'schema': 'benchforge.isaac-sim-guide/v1',
         'service': 'isaacsim_rpc.v1.SimulationService',
         'workspace_operations': {
             'benchforge.capture_views': {
-                'description': 'Render fresh cameras of an owned, settled scene revision. One call publishes each camera ZIP in the conversation workspace.',
+                'description': 'Render fresh cameras of an authorized, settled scene revision with the configured renderer. A pending result returns native job IDs and resume arguments. Use those arguments to publish verified camera ZIPs when ready.',
                 'action': 'invoke', 'feature_id': 'benchforge.capture_views',
                 'request': {'task_id': '<source task ID>', 'revision': 0,
                             'cameras': [{'id': 'front', 'position': [2, 0, 1.5], 'target': [0, 0, 0.5]}]},
             },
+            'benchforge.open_scene': {
+                'description': 'Open a fresh native session from an accepted scene revision owned by this conversation. '
+                               'Set placement=sensor_history to use intra-step sensor sampling.',
+                'action': 'invoke', 'feature_id': 'benchforge.open_scene',
+                'request': {'task_id': '<accepted task ID>', 'revision': 0},
+            },
+            'benchforge.collect_trajectories': {
+                'description': 'Submit a coherent trajectory plan to the Host using a stable request_id. '
+                               'Before opening a world, use request={plan_path, validate_only:true} to audit the saved route. '
+                               'For production in DSH pass request={plan_path, background:true} for a prompt checkpoint receipt. '
+                               'DSH tracks RUNNING checkpoints in the background. '
+                               'Continue independent work and use the terminal notification to retrieve the registered episode. '
+                               'An exact compatible request on the same owned import returns the existing request_id; use the returned ID to resume. '
+                               'Use one fresh owned import per independent plan and keep its world open. '
+                               'For camera-only tracks omit body_path. New sensor benchmark plans bind every channel, including RGB-D, to the same movable embodied camera carrier. Mount the camera under an enabled dynamic or kinematic-controlled rigid body using scene.edit mount_camera. Read scene.inspect sensor_mount to confirm carrier_motion and use its camera_mounts path and carrier body_path. Pass sensor_mount_contract from the frozen plan to collect_trajectories or register_trajectory. The carrier may be stationary at an observation. A separate event subject can be observed without using it as the sensor carrier.',
+                'action': 'invoke', 'feature_id': 'benchforge.collect_trajectories',
+                'request': {'task_id': '<accepted task ID>', 'revision': 0, 'import_job_id': '<asset.import job ID>',
+                            'tracks': [{'camera_path': '<camera prim>', 'body_path': '<rigid body prim>'}],
+                            'samples': ['<one list of {path, translation, optional rotation_deg} transforms per sample; '
+                                        'a translation-only camera move retains its current orientation. For object lifecycle tasks, start '
+                                        'with world.observe(inventory=true). Submit scene.edit object_presence with the native '
+                                        'object path and present boolean, then cite its job as lifecycle_edit in the next sample.'],
+                            'physics': {'steps': 8, 'dt': 0.02}, 'capture': {
+                                'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                            'clearance': {'bounds': {'x': ['<min x>', '<max x>'], 'y': ['<min y>', '<max y>']},
+                                          'margin_m': 0.05, 'body_radius_m': 0., 'camera_radius_m': 0.05,
+                                          'parked_paths': [], 'static_obstacles': []}},
+            },
+            'critical_event_evidence': {
+                'description': 'Add event to a collect_trajectories plan for body_displacement, body_speed, body_region or contact. For a paired contact use other_path and phase=contact or separation. Use normal_force_n in N and integrate force over the native tick duration for N·s. '
+                               'Use physics.steps=1 and bind subject_path to the actual event body, independently of the camera carrier. '
+                               'For body_region use region_world_m with min/max XYZ in meters. '
+                               'Enable physics.contacts for contact. The first qualifying tick is the event onset. '
+                               'Capture before, event and after at exact native ticks, and use the registered event '
+                               'observation job and view IDs in the item media provenance. '
+                               'Declare the matching contract under S1 inputs.observation_requirements[template_id].event '
+                               'with subject_role naming a template parameter in place of subject_path.',
+                'plan_fields': {
+                    'event': {'kind': 'body_displacement', 'subject_path': '<tracked native body prim>',
+                              'threshold_m': 0.1, 'minimum_duration_ticks': 2,
+                              'window': {'before_ticks': 1, 'after_ticks': 3},
+                              'observations': [{'role': 'before', 'channels': ['rgb']},
+                                               {'role': 'after', 'channels': ['rgb', 'depth_m']}],
+                              'visibility': {'check': 'sufficient_visible_pixels', 'minimum_pixels': 20,
+                                             'roles': ['before', 'after']}},
+                },
+            },
+            'public_sensor_evidence': {
+                'description': 'In a collect_trajectories plan, request public_sensors for the channels needed by the item. '
+                               'Use the returned manifest and numeric page paths as evidence assets and bind '
+                               'provenance.native_episode_id to the returned episode. Put the manifest asset index in '
+                               'question_spec.observation_inputs with representation=sensor_table or a configured file format. '
+                               'Open with placement=sensor_history and use physics.sensor_history to sample within each native step job. '
+                               'Omit the history field for last-tick snapshots.',
+                'plan_fields': {
+                    'physics': {'steps': 8, 'dt': 0.005, 'contacts': True, 'sensor_history': {'imu': 2, 'contacts': 1}},
+                    'public_sensors': {
+                        'imu': True, 'contact': {'object_labels': {'<tracked body prim>': 'object',
+                                                                   '<contact counterpart prim>': 'surface'}},
+                        'rgbd_point_cloud': {'depth_kind': 'axial_depth', 'include_rgb': True},
+                    },
+                },
+            },
+            'benchforge.sync_jobs': {
+                'description': 'Refresh up to 256 owned Isaac jobs with compact output. Complete receipts stay on the Host.',
+                'action': 'invoke', 'feature_id': 'benchforge.sync_jobs',
+                'request': {'job_ids': ['<native job ID>']},
+            },
+            'benchforge.register_trajectories': {
+                'description': 'Register 1 to 32 existing tracks from the same import and accepted revision. Each '
+                               'request uses the register_trajectory format. Returns one compact receipt per track.',
+                'action': 'invoke', 'feature_id': 'benchforge.register_trajectories',
+                'request': {'requests_path': '<workspace JSON file with a requests array>'},
+            },
             'benchforge.register_trajectory': {
                 'description': 'Register a recorded camera trajectory from completed native jobs in this conversation. '
-                               'Supply 3 to 64 samples in native tick order. Each sample references the jobs that '
-                               'edited the camera, advanced physics, observed the world and captured that tick.',
+                               'Supply 2 to 64 samples in native tick order. Each sample references the jobs that '
+                               'edited the camera, advanced physics, observed the world and captured that tick. '
+                               'When a separate scene.edit moved the measured body before the step, include its '
+                               'job ID as body_edit in the corresponding sample. For a combined edit or '
+                               'multi-camera capture, include camera_path. Add body_path when measuring a native rigid body.',
                 'action': 'invoke', 'feature_id': 'benchforge.register_trajectory',
                 'request': {'task_id': '<accepted task ID>', 'revision': 0, 'import_job_id': '<asset.import job ID>',
                             'samples': [{'camera_edit': f'<scene.edit job {n}>', 'physics_step': f'<physics.step job {n}>',
@@ -43,22 +118,30 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 name: availability.get('extension.' + name, 'ABSENT')
                 for name in ('asset.import', 'scene.inspect', 'scene.edit', 'physics.step',
                              'world.observe', 'scene.capture')},
-            'start': 'Check each required operation and its live schema. For an accepted scene, upload its '
-                     'unchanged scene.usdz with request={task_id, revision}. Import the returned asset handle '
-                     'without fix_base, keep the new owned session open, and inspect its Camera prim paths. '
+            'start': 'Check each required operation and its live schema. For an accepted scene, invoke '
+                     'benchforge.open_scene with request={task_id, revision}. Wait for the import job to succeed, '
+                     'keep its new owned session open, and inspect its Camera and rigid body prim paths. '
                      'Record the source revision and import job. The imported session has its own clock.',
-            'sample': 'For a moving camera, edit its authored prim before stepping. In the same open session, '
-                      'run physics.step at the plan dt, then world.observe and scene.capture with cameras=[camera_prim] '
-                      'and annotations=true. Wait for each job to succeed before the next step. For a five-sample '
-                      'plan, repeat at five increasing native ticks. Match body states, RGB-D, instances and '
-                      'calibration by session, tick and frame ID. Keep the job IDs and downloaded artifacts.',
+            'sample': 'Use benchforge.collect_trajectories for the full sample count, steps and dt in the accepted '
+                      'plan. The Host applies edits, steps physics, records observations and captures RGB and '
+                      'annotations at each native tick. For manual recording, use cameras=[camera_prim] and '
+                      'annotations=true, capture immediately after the physics step, then observe the same tick. '
+                      'Keep the original native job IDs, including any separate body edit.',
+            'resume': 'After a service repair, resume a checkpointed batch with its original request_id. '
+                      'For older manually submitted work, sync_jobs and register_trajectories can reuse complete '
+                      'native job sequences. If a world was closed before its sequence was complete, reopen the '
+                      'accepted scene revision for that unfinished sequence. A capture precondition failure '
+                      'is a service or scene diagnostic. Keep the planned sample count and physics clock, '
+                      'and report the failed job and tick when the diagnostic persists.',
             'static': 'capture_views uses camera_views on a settled, closed source. All views share its retained '
                       'tick. Count distinct native ticks for temporal coverage. Submit evidence for S3 validation.',
-            'register': 'After recording and before annotating or building S3 candidates, call register_trajectory '
-                        'with the existing import and per-tick job IDs. If registration rejects a reference, '
-                        'resolve its diagnostic first. Set provenance.native_episode_id to the returned episode.id. '
-                        'For each public trajectory image, use the original RGB and put its batch_id (episode.id), '
-                        'job_id and view_id from episode.frames in the corresponding provenance.retained_frames slot.',
+            'register': 'collect_trajectories registers completed tracks itself. For manually captured tracks, '
+                        'call register_trajectory with the existing import and per-tick job IDs. '
+                        'Set provenance.native_episode_id to the returned episode ID. For each public trajectory '
+                        'image, use the certified RGB and put its batch_id, job_id and view_id from episodes.frames '
+                        'in the corresponding provenance.retained_frames slot. S3 resolves these receipts on the '
+                        'same accepted scene revision, including episodes registered after S2. Resume the same run '
+                        'with s3_preflight_only and the updated evidence JSONL.',
         },
         'rules': [
             'Use public capability and catalog responses to select operations. Do not inspect Git, '
@@ -100,6 +183,7 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             'upload': 'Upload a workspace file. Omit asset_id on the first upload and reuse the returned handle '
                       'for additional bundle files. For an unchanged accepted capture/scene.usdz with native '
                       'MDL materials, copy it with benchforge_scene_evidence and supply request={task_id, revision}.',
+            'open_scene': 'Import the certified export for request={task_id, revision} into a new owned session.',
             'submit': 'SubmitJob.native_task carries the native task. Put request_id at the tool request root.',
             'invoke': 'SubmitJob.native_feature carries the live catalog feature_id and its arguments.',
             'status': 'Read a job in this conversation. Completed capture_views jobs use their saved native '
@@ -107,6 +191,9 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             'wait': 'WatchJob/GetJob: observe job_id for timeout_seconds in (0, 60], without resubmission.',
             'cancel': 'CancelJob: a running GPU job can refuse cancellation; inspect the returned state.',
             'download': 'DownloadArtifact: only SUCCEEDED job-manifest artifacts are copied into this workspace.',
+            'collect_trajectories': 'Advance a checkpointed trajectory plan with a stable request_id.',
+            'sync_jobs': 'Refresh existing native job IDs in one call without returning sensor payloads.',
+            'register_trajectories': 'Register existing tracks in one call with compact episode receipts.',
             'register_trajectory': 'Register completed moving-camera job references, preserving the accepted task '
                                    'and revision. Use the request example in workspace_operations.',
         },
@@ -136,3 +223,9 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                  'feature_count': len(domain.get('features', []))} for domain in catalog.get('domains', [])],
         },
     }
+
+    if feature_id in guide['workspace_operations']:
+        guide['workspace_operations'] = {feature_id: guide['workspace_operations'][feature_id]}
+    elif feature_id and not features:
+        raise ValueError('Feature is absent from the live Isaac Sim catalog')
+    return guide

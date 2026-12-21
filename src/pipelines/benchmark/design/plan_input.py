@@ -10,9 +10,11 @@ FIELDS = {
     'applies_edit', 'user_markdown', 'markdown_resolution', 'new_task',
 }
 CONTROL_FIELDS = {'validate_only'}
+PLAN_DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 REVISION_INPUTS = ('execution_mode', 'quantity_contract', 'scene_selection',
-                   'preserve_source_splits', 'target_scene_count', 'seed', 'split')
+                   'preserve_source_splits', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
+                   'observation_requirements')
 
 
 # 同任务修订继承省略的生产约束与等价模板分配；显式输入仍须经过完整契约校验。
@@ -48,14 +50,19 @@ def inherit_revision_inputs(args, previous):
 def _document(source, workspace, field):
     if not isinstance(source, str) or not source.strip():
         raise ValueError(f'{field} must name an existing JSON file')
-    path = Path(source)
-    if not path.is_absolute():
-        path = Path(workspace) / path
-    path = path.resolve()
-    if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
-        raise ValueError(f'{field} must be an existing JSON file no larger than 2 MB: {path}')
+    root = Path(workspace).resolve()
+    path = root / source
+    from service_access.access_scope import current_access, workspace_path
+    if current_access() is not None:
+        path = workspace_path(path)
+    else:
+        path = path.resolve()
     try:
-        value = json.loads(path.read_text(encoding='utf-8-sig'))
+        with path.open('rb') as stream:
+            raw = stream.read(PLAN_DOCUMENT_LIMIT + 1)
+        if len(raw) > PLAN_DOCUMENT_LIMIT:
+            raise ValueError(f'{field} exceeds the 16 MiB plan limit. Keep evidence and products in separate files.')
+        value = json.loads(raw.decode('utf-8-sig'))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f'{field} contains invalid JSON: {path}: {error}') from error
     if not isinstance(value, dict):

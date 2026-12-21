@@ -1,5 +1,6 @@
 """Persist service ownership and require fresh discovery before capture recovery."""
 from copy import deepcopy
+from capabilities.isaac_sim.grpc.receipts import retained_observation_timeout
 import json
 
 
@@ -85,6 +86,9 @@ def is_execution_diagnosis(value):
     """Return diagnosis evidence for typed native execution failures only."""
     if capture_service_defect(value):
         return False
+    remote = value.get('remote_job_failure') if isinstance(value, dict) else remote_job_failure(value)
+    if remote and retained_observation_timeout(remote):
+        return False
     if isinstance(value, dict):
         if value.get('execution_diagnosis') == 'isaac_sim_execution':
             return True
@@ -100,15 +104,23 @@ def is_execution_diagnosis(value):
 def stage_failure(error, phase):
     """持久保存阶段异常及完整服务问题，避免把服务错配交给几何修复。"""
     failure = {'error': type(error).__name__, 'detail': str(error)[:1000]}
+    from service_access.http_tools import ProviderJobFailed
+    if isinstance(error, ProviderJobFailed):
+        failure.update(stage=phase, provider='FastTrellis2', provider_job=error.receipt)
     issues = failure_issues(error)
     if issues:
         failure['issues'] = issues
     if phase == 'capture':
+        from capabilities.isaac_sim.exposure_preflight import ExposurePreflightFailed
+        if isinstance(error, ExposurePreflightFailed):
+            return {**failure, 'stage': 'capture_exposure_preflight',
+                    'retry_unchanged': False, 'native_receipts_retained': True,
+                    'exposure_preflight': error.evidence_path}
         failure.update(stage='capture_execution', native_receipts_retained=True)
         remote = remote_job_failure(error)
         if remote is not None:
             failure.update(remote_job_failure=remote, repair_owner='isaac_sim_execution',
-                           retry_unchanged=False)
+                           retry_unchanged=retained_observation_timeout(remote))
         issues = failure_issues(error)
         if any(row.get('repair_owner') == 'isaac_sim_execution' for row in issues):
             failure.update(execution_diagnosis='isaac_sim_execution',
@@ -148,19 +160,28 @@ def require_live_service(program, settings, capture_options=None):
         raise UnsupportedScene('\n'.join(row['message'] for row in issues), issues=issues)
 
 
-def verify_capture_service_recovery(task, directory):
+def verify_capture_service_recovery(task, directory, *, capture_settings=None):
     """从保存程序重新发现服务，仅在实时核对通过后允许恢复原采集。"""
     unit = task['unit']
     frozen_path = directory / 'isaac_sim' / f"attempt_{unit.get('capture_generation', 0)}" / 'capture.json'
     frozen = json.loads(frozen_path.read_text(encoding='utf-8')) if frozen_path.is_file() else {}
-    settings = current_capture_settings(frozen.get('settings'))
+    settings = (current_capture_settings(frozen.get('settings'))
+                if capture_settings is None else capture_settings)
     program = json.loads((directory / 'program.json').read_text(encoding='utf-8'))
     require_live_service(program, settings, unit.get('intent', {}).get('capture_options'))
     failure = task.get('failure') or {}
     remote = failure.get('remote_job_failure') or {}
     if capture_service_defect(failure) or remote.get('operation') in ('scene.export', 'extension.scene.export'):
         verify_native_recovery(task, directory, settings)
-    return bool(frozen and frozen.get('settings') != settings)
+    from service_access.configuration import capture_request_settings
+    return bool(frozen and (not isinstance(frozen.get('settings'), dict) or
+                            capture_request_settings(frozen['settings']) != capture_request_settings(settings)))
+
+
+class ServiceRecoveryPending(RuntimeError):
+    def __init__(self, message, *, code='SERVICE_RECOVERY_PENDING'):
+        super().__init__(message)
+        self.code = code
 
 
 def verify_native_recovery(task, directory, settings):
@@ -171,28 +192,43 @@ def verify_native_recovery(task, directory, settings):
 
     failed = task['failure']['remote_job_failure']
     marker = directory / 'isaac_sim/service_recovery.json'
-    if not marker.is_file() or marker.stat().st_size > 4096:
-        raise ValueError('Service recovery requires isaac_sim/service_recovery.json '
-                         'binding the failed job to a verified simulator job')
-    recovery = json.loads(marker.read_text(encoding='utf-8'))
-    if (not isinstance(recovery, dict)
-            or recovery.get('schema') != 'benchforge.isaac-service-recovery/v1'
-            or recovery.get('failed_job_id') != failed['job_id']
-            or not isinstance(recovery.get('verified_job_id'), str)
-            or not recovery['verified_job_id']
-            or recovery['verified_job_id'] == failed['job_id']):
-        raise ValueError('Service recovery evidence must name this failed native job and a new verified job')
+    recovery = None
+    if marker.is_file() and marker.stat().st_size <= 4096:
+        candidate = json.loads(marker.read_text(encoding='utf-8'))
+        if (isinstance(candidate, dict) and candidate.get('schema') == 'benchforge.isaac-service-recovery/v1'
+                and candidate.get('failed_job_id') == failed['job_id']
+                and isinstance(candidate.get('verified_job_id'), str)
+                and candidate['verified_job_id'] and candidate['verified_job_id'] != failed['job_id']):
+            recovery = candidate
     generation = task['unit'].get('capture_generation', 0)
     exporting = failed['operation'] in ('scene.export', 'extension.scene.export')
     jobs = directory / 'isaac_sim' / f'attempt_{generation}/jobs'
     receipt = jobs / ('export' if exporting else 'views-0') / 'receipt.json'
     original = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+    if not exporting and original.get('job_id') != failed['job_id']:
+        for candidate in jobs.glob('views-*/receipt.json'):
+            row = json.loads(candidate.read_text(encoding='utf-8'))
+            if row.get('job_id') == failed['job_id']:
+                receipt, original = candidate, row
+                break
     failed_at = original.get('created_at_unix', 0)
     client = capture_service_client({'providers': {'IsaacSim4A100': settings}})
     try:
-        if recovery.get('endpoint') != client.endpoint:
-            raise ValueError('Service recovery evidence belongs to another configured Isaac service')
-        job = document(client.get(recovery['verified_job_id']))
+        if recovery is None:
+            from capabilities.isaac_sim.recovery_probe import RecoveryInputMissing, probe_failed_capture
+            try:
+                job = probe_failed_capture(client, directory, receipt, failed['job_id'])
+            except RecoveryInputMissing as error:
+                raise ServiceRecoveryPending(str(error), code='NATIVE_RECOVERY_INPUT_MISSING') from error
+            except ValueError as error:
+                if str(error).startswith(('Waiting for ', 'The native recovery probe is in backoff')):
+                    raise ServiceRecoveryPending(str(error)) from error
+                raise
+            recovery = {'endpoint': client.endpoint, 'verified_job_id': job['job_id']}
+        else:
+            if recovery.get('endpoint') != client.endpoint:
+                raise ValueError('Service recovery evidence belongs to another configured Isaac service')
+            job = document(client.get(recovery['verified_job_id']))
     finally:
         client.close()
     frames = (job.get('result') or {}).get('frames') or []
@@ -213,8 +249,18 @@ def verify_native_recovery(task, directory, settings):
                 and annotation.get('class_count', 0) > 0)
 
     if exporting:
-        request = json.loads((receipt.parent / 'request.json').read_text(encoding='utf-8'))
-        arguments = request['payload']['extension']['arguments']
+        request_file = receipt.parent / 'request.json'
+        try:
+            request = json.loads(request_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise ServiceRecoveryPending(
+                'Native export recovery is waiting for the service to restore its original request: '
+                + str(request_file), code='NATIVE_RECOVERY_INPUT_MISSING') from error
+        payload = request.get('payload') if isinstance(request, dict) else None
+        extension = payload.get('extension') if isinstance(payload, dict) else None
+        arguments = extension.get('arguments') if isinstance(extension, dict) else None
+        if not isinstance(arguments, dict) or not arguments.get('session_id'):
+            raise ValueError('Service recovery requires the original retained-session export request')
         result = job.get('result') or {}
         valid_result = (job.get('operation') in ('scene.export', 'extension.scene.export')
                         and result.get('session_id') == arguments['session_id']

@@ -202,6 +202,15 @@ reviews = Table(
     UniqueConstraint("workspace_id", "session", "key", "stage", name="uq_stage_reviews_identity"),
 )
 Index("ix_stage_reviews_workspace_session", reviews.c.workspace_id, reviews.c.session, reviews.c.id)
+stage_review_continuations = Table(
+    "stage_review_continuations", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("session", String, primary_key=True),
+    Column("mode", String, nullable=False),
+    Column("workspace_mode", String, nullable=False, server_default="manual"),
+    CheckConstraint("workspace_mode IN ('manual', 'automatic')", name="ck_stage_review_workspace_mode"),
+    CheckConstraint("mode IN ('manual', 'automatic')", name="ck_stage_review_continuation_mode"),
+)
 legacy_review_ids = Table(
     "legacy_review_ids", metadata,
     Column("workspace_id", String, primary_key=True),
@@ -240,4 +249,105 @@ native_jobs = Table(
     Column("session_id", String, nullable=False),
     Column("request_id", String, nullable=False),
 )
+
+production_template_versions = Table(
+    "production_template_versions", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("template_version_id", Text, primary_key=True),
+    Column("template_id", Text, nullable=False),
+    Column("version", String, nullable=False),
+    Column("task_id", String),
+    Column("contract", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("workspace_id", "template_id", "version", name="uq_production_template_version"),
+)
+production_scene_versions = Table(
+    "production_scene_versions", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("scene_version_id", Text, primary_key=True),
+    Column("task_id", String, nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("baseline_scene_version_id", Text),
+    Column("snapshot", JSON, nullable=False),
+    Column("capabilities", JSON, nullable=False),
+    Column("acceptance", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(["workspace_id", "baseline_scene_version_id"],
+                         ["production_scene_versions.workspace_id", "production_scene_versions.scene_version_id"],
+                         name="fk_production_scene_baseline"),
+    UniqueConstraint("workspace_id", "task_id", "revision", name="uq_production_scene_version"),
+    CheckConstraint("revision >= 0", name="ck_production_scene_revision"),
+)
+production_question_groups = Table(
+    "production_question_groups", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("group_id", Text, primary_key=True),
+    Column("run_id", Text),
+    Column("session_id", String),
+    Column("template_version_id", Text, nullable=False),
+    Column("scene_version_id", Text, nullable=False),
+    Column("recipe", JSON, nullable=False),
+    Column("state", String, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("receipts", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(["workspace_id", "template_version_id"],
+                         ["production_template_versions.workspace_id", "production_template_versions.template_version_id"],
+                         name="fk_production_group_template"),
+    ForeignKeyConstraint(["workspace_id", "scene_version_id"],
+                         ["production_scene_versions.workspace_id", "production_scene_versions.scene_version_id"],
+                         name="fk_production_group_scene"),
+    CheckConstraint("version > 0", name="ck_production_group_version"),
+)
+Index("ix_production_groups_run", production_question_groups.c.workspace_id,
+      production_question_groups.c.run_id, production_question_groups.c.state)
+production_evidence_requests = Table(
+    "production_evidence_requests", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("request_id", String, primary_key=True),
+    Column("scene_version_id", Text),
+    Column("spec", JSON, nullable=False),
+    Column("state", String, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("job_id", Text),
+    Column("result", JSON, nullable=False),
+    Column("lease_owner", String),
+    Column("lease_until", Float),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("version > 0", name="ck_production_request_version"),
+)
+Index("ix_production_requests_scene", production_evidence_requests.c.workspace_id,
+      production_evidence_requests.c.scene_version_id, production_evidence_requests.c.state)
+production_group_evidence = Table(
+    "production_group_evidence", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("group_id", Text, primary_key=True),
+    Column("request_id", String, primary_key=True),
+    Column("active", Boolean, nullable=False, server_default="true"),
+    ForeignKeyConstraint(["workspace_id", "group_id"],
+                         ["production_question_groups.workspace_id", "production_question_groups.group_id"],
+                         name="fk_production_subscription_group"),
+    ForeignKeyConstraint(["workspace_id", "request_id"],
+                         ["production_evidence_requests.workspace_id", "production_evidence_requests.request_id"],
+                         name="fk_production_subscription_request"),
+)
+Index("ix_production_evidence_subscribers", production_group_evidence.c.workspace_id,
+      production_group_evidence.c.request_id, production_group_evidence.c.active)
+production_item_evidence = Table(
+    "production_item_evidence", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("item_id", Text, primary_key=True),
+    Column("group_id", Text, nullable=False),
+    Column("member_id", Text),
+    Column("evidence_request_ids", JSON, nullable=False),
+    Column("public_evidence", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(["workspace_id", "group_id"],
+                         ["production_question_groups.workspace_id", "production_question_groups.group_id"],
+                         name="fk_production_item_group"),
+    UniqueConstraint("workspace_id", "group_id", "member_id", name="uq_production_group_member"),
+)
+Index("ix_production_items_group", production_item_evidence.c.workspace_id, production_item_evidence.c.group_id)
 

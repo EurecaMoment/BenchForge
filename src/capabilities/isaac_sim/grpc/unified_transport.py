@@ -77,6 +77,10 @@ def job_state(job):
     return (job.state or '').strip().lower()
 
 
+class ObservationWindowExpired(TimeoutError):
+    """The local polling window expired while the server still owned the job."""
+
+
 class RemoteJobFailed(RuntimeError):
     # 保留远程任务完整回执，并将状态与错误写入异常。
     def __init__(self, job):
@@ -105,6 +109,7 @@ class SimulationClient:
         self.job_timeout = settings.get('capture_timeout_seconds', 1800)
         artifacts = settings.get('artifacts', {})
         self.shared_download_roots = tuple(Path(x) for x in artifacts.get('shared_download_roots', ()))
+        self.shared_upload_root = Path(artifacts['shared_upload_root']) if artifacts.get('shared_upload_root') else None
         self.chunk_bytes = int(artifacts.get('chunk_bytes', 2 * 1024 * 1024))
         token_name = connection.get('token_env')
         token = os.environ.get(token_name, '') if token_name else ''
@@ -113,10 +118,7 @@ class SimulationClient:
         self.metadata = (('authorization', 'Bearer ' + token),) if token else ()
         certificate = connection.get('tls_ca_file')
         options = [('grpc.max_receive_message_length', 64 * 1024 * 1024),
-                   ('grpc.enable_http_proxy', 0),
-                   ('grpc.keepalive_time_ms', 30000),
-                   ('grpc.keepalive_timeout_ms', 10000),
-                   ('grpc.keepalive_permit_without_calls', 1)]
+                   ('grpc.enable_http_proxy', 0)]
         if certificate:
             credentials = grpc.ssl_channel_credentials(Path(certificate).read_bytes())
             self.channel = grpc.secure_channel(self.endpoint, credentials, options=options)
@@ -188,7 +190,7 @@ class SimulationClient:
                 raise RunCancelled(f'Isaac Sim observation detached from {job.id}; receipt retained')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f'Isaac Sim job {job.id} still exists; resume the retained receipt')
+                raise ObservationWindowExpired(f'Isaac Sim job {job.id} still exists; resume the retained receipt')
             time.sleep(min(poll_interval(time.monotonic() - started), remaining))
             try:
                 job = self.get(job.id)

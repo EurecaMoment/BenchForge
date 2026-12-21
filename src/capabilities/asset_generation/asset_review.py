@@ -21,7 +21,9 @@ Judge only what is visibly supported by the image and the user's requested
 object/function. Do not infer hidden 3D geometry, mass, material coefficients,
 or simulator ground truth. Check object identity, requested visible state
 (including words such as closed/open, folded/unfolded, empty/full), completeness,
-single-object presentation, and obvious generation artifacts.
+single-object presentation, and obvious generation artifacts. Mark acceptable=false
+only for a specific identity mismatch, required state mismatch, or severely
+missing/damaged object structure. Ordinary appearance differences are advisory.
 Return only JSON:
 {"acceptable":boolean,"identity_match":boolean,"state_match":boolean,
 "completeness":1,"issues":[string],"repair_prompt":string}
@@ -107,7 +109,7 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
         return selected
     candidates = [{"asset": asset, "review": initial}]
     selected = asset
-    if not initial["acceptable"] and repair and (not spec.get("source_image") or spec.get("edit_reference")):
+    if severe_asset_defect(initial) and repair and (not spec.get("source_image") or spec.get("edit_reference")):
         if stop.is_set():
             raise RuntimeError("asset review canceled; original candidate retained")
         repair_prompt = initial["repair_prompt"].strip() or (
@@ -126,7 +128,7 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
             except Exception as exc:
                 revised_review = {"acceptable": False, "identity_match": False, "state_match": False, "completeness": 0, "issues": [f"review unavailable: {type(exc).__name__}: {exc}"], "repair_prompt": ""}
             candidates.append({"asset": revised_asset, "review": revised_review})
-            if revised_review["acceptable"] and not initial["acceptable"]:
+            if revised_review["acceptable"]:
                 selected = revised_asset
                 initial = revised_review
         except ResourceWait:
@@ -143,3 +145,10 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
     payload = {"selected": selected, "candidates": [{"asset_id": c["asset"].get("asset_id"), "review": c["review"]} for c in candidates], "selection_reason": "semantic_review"}
     write_json(selection_path, payload)
     return selected
+
+
+def severe_asset_defect(review):
+    """A candidate defect needs a concrete finding and a failed required feature."""
+    return (bool(review.get('issues')) and
+            (review.get('identity_match') is False or review.get('state_match') is False
+             or review.get('completeness', 5) <= 2))
