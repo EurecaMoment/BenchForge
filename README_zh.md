@@ -2,6 +2,8 @@
 
 # BenchForge
 
+[项目主页](https://eurecamoment.github.io/BenchForge/) · [主论文](https://arxiv.org/abs/2609.13082) · [综述论文（PDF）](https://arxiv.org/pdf/2606.12207) · [Hugging Face 评测集](https://huggingface.co/datasets/benchforge)
+
 BenchForge 将可复用能力组合成场景生产、评测开发和空间学习三条内置流程。命令行与 HTTP 服务提供完整流程和独立能力的入口。DSH 插件提供统一 BenchForge 智能体预设以及可展开的评测工作台，锁定版本的 DSH 由 `deepseek-harness4BenchForge` 子模块提供。
 
 ```mermaid
