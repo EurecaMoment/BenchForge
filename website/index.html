@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Embodied-BenchForge: A Closed-Loop Agentic Workflow for Embodied Benchmark Construction.">
+  <meta name="description" content="Explore the Embodied-BenchForge paper, the companion survey on embodied benchmark construction, and the Offline EQA and Interactive Embodied benchmark datasets.">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="theme-color" content="#ffffff">
   <title>Embodied-BenchForge: Embodied Benchmark Construction</title>
@@ -20,11 +20,12 @@
       <h1><span class="project-name">Embodied-BenchForge:</span><br>A Closed-Loop Agentic Workflow for<br class="desktop-break"> Embodied Benchmark Construction</h1>
       <p class="authors"><span>Baoyang Jiang<sup>1</sup>,</span> <span>Fengchun Zhang<sup>2</sup>,</span> <span>Leyuan Wang<sup>3</sup>,</span> <span>Haotian Li<sup>3</sup>,</span> <span>Yida Wang<sup>3</sup>,</span> <span>Zhe Ji<sup>4</sup>,</span><br class="desktop-break"> <span>Jinshan Lai<sup>2</sup>,</span> <span>Xi Ren<sup>5</sup>,</span> <span>Danyang Li<sup>6</sup>,</span> <span>Zheng Yang<sup>6</sup>,</span> <span>Jianwei Hu<sup>1</sup>,</span> <span>Qiang Ma<sup>1,†</sup></span></p>
       <p class="affiliations"><span><sup>1</sup>QiYuan Lab</span><span><sup>2</sup>University of Electronic Science and Technology of China</span><br class="desktop-break"><span><sup>3</sup>Beijing University of Posts and Telecommunications</span><span><sup>4</sup>Northeastern University</span><br class="desktop-break"><span><sup>5</sup>Beihang University</span><span><sup>6</sup>Tsinghua University</span><span>† Corresponding author</span></p>
-      <div class="publication-links" aria-label="Paper resources">
-        <a class="resource-button" href="https://arxiv.org/abs/2609.13082" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h8l5 5v15H5V2h1Zm7 2v5h5M8 13h8M8 17h8"/></svg>Paper</a>
+      <nav class="publication-links" aria-label="Research and benchmark links">
+        <a class="resource-button primary-resource" href="https://arxiv.org/abs/2609.13082" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h8l5 5v15H5V2h1Zm7 2v5h5M8 13h8M8 17h8"/></svg>Research paper</a>
+        <a class="resource-button" href="https://arxiv.org/pdf/2606.12207" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v15M12 5c-3-2-6-2-9-1v14c3-1 6-1 9 2 3-3 6-3 9-2V4c-3-1-6-1-9 1Z"/></svg>Survey paper</a>
+        <a class="resource-button" href="https://huggingface.co/datasets/benchforge" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Benchmarks</a>
         <a class="resource-button" href="https://github.com/EurecaMoment/BenchForge" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg>Code</a>
-        <a class="resource-button" href="#examples"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Examples</a>
-      </div>
+      </nav>
     </header>
 
     <section class="teaser container" aria-label="Framework overview">
@@ -32,7 +33,50 @@
         <a class="figure-link" href="assets/images/overview.webp" target="_blank" rel="noopener" aria-label="Open the framework overview at full resolution"><img src="assets/images/overview.webp" alt="Embodied-BenchForge overview: forward artifact synthesis and backward verification and repair produce offline QA and interactive task artifacts." width="1721" height="763"></a>
         <figcaption><strong>Embodied-BenchForge</strong> transforms evaluation intents and embodied resources into grounded question-answering benchmarks and executable tasks through artifact-specific verification and targeted repair.</figcaption>
       </figure>
-      <nav class="section-nav" aria-label="Page sections"><a href="#abstract">Abstract</a><span>·</span><a href="#method">Method</a><span>·</span><a href="#examples">Benchmark examples</a><span>·</span><a href="#interactive">Interactive tasks</a><span>·</span><a href="#results">Results</a></nav>
+      <nav class="section-nav" aria-label="Page sections"><a href="#research">Papers and benchmarks</a><span>·</span><a href="#abstract">Abstract</a><span>·</span><a href="#method">Method</a><span>·</span><a href="#examples">Benchmark examples</a><span>·</span><a href="#interactive">Interactive tasks</a><span>·</span><a href="#results">Results</a></nav>
+    </section>
+
+    <section class="research-section container section-pad" id="research" aria-labelledby="research-heading">
+      <h2 id="research-heading">Papers and Benchmarks</h2>
+      <div class="paper-grid">
+        <article class="paper-card">
+          <p class="paper-type">Research paper</p>
+          <h3><a href="https://arxiv.org/abs/2609.13082" target="_blank" rel="noopener">Embodied-BenchForge: A Closed-Loop Agentic Workflow for Embodied Benchmark Construction</a></h3>
+          <p class="paper-description">An agentic workflow that constructs, verifies, and repairs observation-grounded questions and executable embodied tasks.</p>
+          <a class="research-link" href="https://arxiv.org/pdf/2609.13082" target="_blank" rel="noopener">Read the research paper PDF <span aria-hidden="true">↗</span></a>
+        </article>
+        <article class="paper-card survey-card">
+          <p class="paper-type">Survey paper</p>
+          <h3><a href="https://arxiv.org/abs/2606.12207" target="_blank" rel="noopener">Intelligent Automation for Embodied Benchmark Construction: Pipelines, Embodiments, Simulators, and Trends</a></h3>
+          <p class="paper-description">A five-stage survey of benchmark construction, covering how data, simulation, automation, and validation shape embodied evaluation.</p>
+          <a class="research-link" href="https://arxiv.org/pdf/2606.12207" target="_blank" rel="noopener">Read the survey PDF <span aria-hidden="true">↗</span></a>
+        </article>
+      </div>
+      <div class="benchmark-panel" aria-labelledby="benchmark-heading">
+        <div class="benchmark-heading">
+          <h3 id="benchmark-heading">BenchForge datasets</h3>
+          <a class="research-link" href="https://huggingface.co/datasets/benchforge" target="_blank" rel="noopener">Browse on Hugging Face <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="benchmark-tracks">
+          <div>
+            <h4>Offline EQA <span>60,000 questions</span></h4>
+            <ul class="dataset-links" aria-label="Offline EQA datasets">
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialHome-Task" target="_blank" rel="noopener">SpatialHome-Task</a></li>
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialHome-Nav" target="_blank" rel="noopener">SpatialHome-Nav</a></li>
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialDrive" target="_blank" rel="noopener">SpatialDrive</a></li>
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialArm" target="_blank" rel="noopener">SpatialArm</a></li>
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialQuadruped" target="_blank" rel="noopener">SpatialQuadruped</a></li>
+              <li><a href="https://huggingface.co/datasets/benchforge/SpatialUAV" target="_blank" rel="noopener">SpatialUAV</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Interactive <span>220 executable tasks</span></h4>
+            <ul class="dataset-links" aria-label="Interactive Embodied dataset">
+              <li><a href="https://huggingface.co/datasets/benchforge/Interactive-Embodied-Track" target="_blank" rel="noopener">Interactive Embodied Track</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="abstract-section" id="abstract">
@@ -85,7 +129,7 @@
       </div>
     </section>
 
-    <section class="container resources section-pad" id="resources"><h2>Resources</h2><p><a href="https://arxiv.org/abs/2609.13082" target="_blank" rel="noopener">Paper</a><span> / </span><a href="https://github.com/EurecaMoment/BenchForge" target="_blank" rel="noopener">Source code</a><span> / </span><a href="downloads/selected-examples.zip" download>Selected example records</a></p></section>
+    <section class="container resources section-pad" id="resources"><h2>Resources</h2><p><a href="#research">Papers and datasets</a><span> / </span><a href="https://github.com/EurecaMoment/BenchForge" target="_blank" rel="noopener">Source code</a><span> / </span><a href="downloads/selected-examples.zip" download>Selected example records</a></p></section>
     <section class="container citation-section" id="citation"><h2>BibTeX</h2><pre><code>@article{jiang2026embodiedbenchforge,
   title={Embodied-BenchForge: A Closed-Loop Agentic Workflow
          for Embodied Benchmark Construction},

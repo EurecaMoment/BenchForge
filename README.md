@@ -1,5 +1,7 @@
 # BenchForge
 
+[Project website](https://eurecamoment.github.io/BenchForge/) · [Research paper](https://arxiv.org/abs/2609.13082) · [Survey paper (PDF)](https://arxiv.org/pdf/2606.12207) · [Benchmarks on Hugging Face](https://huggingface.co/datasets/benchforge)
+
 BenchForge composes reusable capabilities into three built-in pipelines for scene production, benchmark development, and spatial learning. The command line and HTTP service expose both workflows and individual capabilities. The DSH plugin adds one BenchForge preset with an expandable workbench. DSH is supplied by the pinned `deepseek-harness4BenchForge` submodule.
 
 ```mermaid
