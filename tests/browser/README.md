@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # Workbench browser regression
 
 These tests mount the production React workbench components in a real headless browser. The transport uses a temporary loopback server with synthetic media, sensor rows and capture annotations. It exercises polling and rendered evidence without loading deployed sessions.

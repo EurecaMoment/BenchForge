@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # DSH integration
 
 This package assembles one custom **BenchForge** preset with an expandable workbench.
@@ -5,7 +7,7 @@ The button opens or closes DSH's native right sidebar in the current conversatio
 It preserves the session, draft, attachments and selected stage. New conversations
 start with the workbench closed.
 
-Enabling **数据生产** in the composer enables native agent team collaboration for
+Enabling ** data production** in the composer enables native agent team collaboration for
 that conversation through `agentTeams.setEnabled`. The native team switch remains
 available; editing production fields or reopening the workbench never overrides it.
 
@@ -248,7 +250,7 @@ only, preserving user content, CLI operation IDs and filesystem paths.
 Run the focused regression checks from the repository root:
 
 ```bash
-python -m unittest discover -s tests -v
+python -m pytest tests -ra
 node --test src/dsh/host/session_operations.test.mjs src/dsh/production/lifecycle.test.mjs src/dsh/workbench/artifacts/artifacts.test.mjs
 node --test src/dsh/tools/invocation/*.test.mjs src/dsh/tools/benchmark/guidance.test.mjs
 npm run prepare --prefix src/dsh
@@ -314,3 +316,9 @@ maintenance while copying an attached source; it creates the destination through
 `sessionController.create` and logs a migration-origin notice in its native inbox
 without starting a model turn. Migration copies no task control, stage approval
 or production ownership. The old session header and history are never rewritten.
+
+## Current production integration
+
+The BenchForge preset supports independent, scene-scoped child sessions which can author, preview, publish and validate their assigned scene. The production host tracks durable capture jobs and receipts, advances independent work and resumes at output-limit or recoverable transport boundaries. Formal stage controls and workspace access continue to apply. The workbench reports accepted scene and dataset evidence through the service rather than inferred completion.
+
+Run the Python contract suite with the `test` extra and `python -m pytest tests -ra`. CI also runs the Node suite, native Host/lifecycle integration and browser integration on Linux.

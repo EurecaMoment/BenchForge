@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # Native Host integration gate
 
 Run from the BenchForge repository root on the Linux staging host:

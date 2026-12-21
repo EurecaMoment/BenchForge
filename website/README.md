@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # Embodied-BenchForge project page
 
 Open `index.html` in a modern browser. All images, data, and styles are local; no build or installation is required. The case explorer also works when opened directly from disk.

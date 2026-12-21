@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # BenchForge
 
 BenchForge composes reusable capabilities into three built-in pipelines for scene production, benchmark development, and spatial learning. The command line and HTTP service expose both workflows and individual capabilities. The DSH plugin adds one BenchForge preset with an expandable workbench. DSH is supplied by the pinned `deepseek-harness4BenchForge` submodule.
@@ -20,34 +22,27 @@ flowchart TB
   Capabilities --> Providers[Configured provider connections]
 ```
 
-## 源码目录
+## Source directory
 
-| 目录 | 职责 |
+| Directory | Responsibility |
 | --- | --- |
-| [`src/capabilities/`](src/capabilities/) | 独立的场景、资产、采集、数据集、任务目录、评分与训练执行能力。 |
-| [`src/pipelines/`](src/pipelines/) | 三个内置流程的阶段顺序、配方、验收和实验策略。流程调用独立能力。 |
-| [`src/server/`](src/server/) | HTTP 和 CLI 入口，装配流程、能力和作业存储。 |
-| [`src/storage/`](src/storage/) | 文件、工作区作业、场景队列、阶段审查和训练记录。 |
-| [`src/service_access/`](src/service_access/) | 服务配置、HTTP/OpenAI 客户端、运行上下文及进程控制。 |
-| [`src/dsh/`](src/dsh/) | DSH 的单一预设、工具注册、Host 投影与 Typert Remote 契约。 |
-| [`src/ui/`](src/ui/) | 可展开的评测工作台和独立的训练监控页面。 |
+| [`src/capabilities/`](src/capabilities/) | Reusable scene, asset, capture, dataset, task catalog, scoring and training capabilities. |
+| [`src/pipelines/`](src/pipelines/) | Built-in workflows, recipes, stage acceptance and experiment strategies. |
+| [`src/server/`](src/server/) | HTTP and CLI entry points composing workflows, capabilities and job storage. |
+| [`src/storage/`](src/storage/) | Files, workspace jobs, scene queues, stage reviews and training records. |
+| [`src/service_access/`](src/service_access/) | Configuration, HTTP/OpenAI clients, execution context and process management. |
+| [`src/dsh/`](src/dsh/) | DSH preset, tool registration, Host projections and Typert Remote contracts. |
+| [`src/ui/`](src/ui/) | Expandable workbench and standalone training monitoring pages. |
 
-能力、存储和服务访问只依赖底层模块。`pipelines/`、`server/`、`ui/` 和 `dsh/` 由上层装配。
-工作台通过 DSH Remote 读取和提交数据，训练监控通过自身的 HTTP 入口访问训练记录。
-[完整源码目录与依赖边界](src/README.md) 展示所有层级。
+Capabilities, storage and service access depend on lower layers. Pipelines, server, UI and DSH assemble the components above. The workbench reads and submits data over DSH Remote. Training monitoring accesses training records through its HTTP entry point. See the [source layout and dependency boundaries](src/README.md).
 
-`config/` 提供部署配置，`third_party/` 提供固定版本的外部模型和仿真源码。
+The `config/` directory holds deployment configuration. The `third_party/` directory holds pinned provider and simulation source.
 
-## 独立部署与统一 Agent 预设
+## Standalone deployment and unified agent preset
 
-下方提供 Linux 服务机的完整安装步骤，可在另一台机器或另一目录部署，
-不需要已有 FIT 服务、旧 DSH 配置或其他分支的文件。按顺序执行
-[独立部署指令](#独立部署指令linux)，先启动 Web、BenchForge 和独立数据库。
+Follow the [standalone Linux deployment](#standalone-linux-deployment) to install the Web service, BenchForge and a separate database in a new directory or on another machine. Existing FIT services, DSH profiles and files from other branches are unnecessary for this installation.
 
-本分支安装一个自定义 **BenchForge** 预设（`benchforge`）。
-“评测工作台”按钮展开、收起右侧工作台；切换显示保留同一会话、输入草稿和执行状态。
-
-基础安装不需要 GPU、模型密钥或 Isaac Sim。模型问答、图像生成和仿真采集需要另外配置对应服务。
+The `benchforge` preset opens the evaluation workbench in the right panel while retaining the current session, draft and execution state. Basic installation requires no GPU or model key. Model inference, image generation and simulator capture need separately configured providers.
 
 ## Current capabilities
 
@@ -57,6 +52,12 @@ flowchart TB
 - **Evaluation and training:** deterministic local scoring, dataset packaging, spatial capability templates, and local training tools.
 
 The task/template catalog and the separate spatial-learning capability graph serve different purposes. Model predictions are candidate annotations, not ground truth. Ground truth must be derived from an accepted official source, executable task, or simulator evidence.
+
+### Production workflow
+
+The S1–S5 benchmark workflow freezes task and template versions, delegates independent scene construction and acceptance in S2, collects and registers native evidence in S3, generates questions from executable truth programs in S4, and audits and packages them in S5. Grouped production can advance independent shards when another shard is waiting. Shared evidence is bound to compatible scene versions, camera settings and native receipts. Three.js supports local scene previews and authored geometry; formal simulator evidence remains scoped to its capture contract. The Isaac Sim adapter supports native RGB-D, segmentation, calibrated trajectories and registered sensor observations, subject to the deployed backend and task contract.
+
+The production service runs on Linux. Provider deployment guides retain NVIDIA A100, RTX 4090, and Iluvatar TG-V200 / CoreX profiles where supported. Hardware-specific runtime dependencies, weights and service addresses are configured independently. The repository's submodule revisions pin source, rather than the installed GPU drivers or model weights.
 
 ## Third-party provider libraries
 
@@ -82,36 +83,36 @@ The root `.gitignore` excludes local configuration and generated output.
 
 ## Verification
 
-CI builds the DSH bundle and checks installation and CLI startup on Windows and Linux. The scene production service uses Python 3.12 in CI.
+CI runs the complete Python and Node behavior suites on Ubuntu with Python 3.11 and 3.12, including branch coverage, disposable PostgreSQL integration, historical defect regression receipts, native DSH integration, and browser integration. GPU simulation requires a separately configured test environment.
 
-## 独立部署指令（Linux）
+## Standalone Linux deployment
 
-以下命令在 **Linux 服务器的 Bash 终端**执行，只有第 6 节的 SSH 隧道在自己的
-电脑上执行。每一组成功后再执行下一组；失败时先处理错误，避免拿半安装状态启动。
-示例选择 Web `3092`、API `3858`、数据库 `55548`，可在第 3 节改成自己的空闲端口。
+The following command is executed on the Bash terminal of the **Linux server**, only the SSH channel in Section 6 is on its own
+Computer execution. Each set is successfully executed and the next set is executed; failure is dealt with first, to avoid half-installation.
+For example, select Web `3092`, API `3858` and database `55548` to be converted into your own empty port in Section 3.
 
-### 0. 准备运行环境
+### 0. Prepared to run environment
 
-| 软件 | 要求 | 检查命令 |
+| Software | Requirements | Check the command |
 | --- | --- | --- |
-| Git | **2.26 或更新**，DSH 安装脚本有此要求 | `git --version` |
-| Python | 完整部署用 3.11、3.12 或 3.13，并包含 venv/ensurepip | `python3.11 --version` |
-| Node.js / npm | Node 24.9 或更新 | `node --version`、`npm --version` |
-| Docker Engine / Compose | 当前用户可使用 Docker；Compose v2 支持 `--wait` | `docker info`、`docker compose version` |
-| 系统工具 | `bash`、`ss`、`curl`、`setsid`、C/C++ 编译工具 | `command -v bash ss curl setsid cc make` |
-| bubblewrap | 执行隔离任务代码时使用；基础页面验收不调用它 | `command -v bwrap` |
+| Git | **2.26 or updated**, DSH installation script has this requirement | `git --version` |
+| Python | Complete deployment with 3.11 or 3.12 or 3.13, and include venv/ensurepip | `python3.11 --version` |
+| Node.js / npm | Node 24.9 or updated | `node --version`、`npm --version` |
+| Docker Engine / Compose | Current users can use Docker; Compose v2 supports `--wait` | `docker info`、`docker compose version` |
+| System tools | `bash`、 `ss`, `curl`, `setsid` , C/C++ compiling tools | `command -v bash ss curl setsid cc make` |
+| bubblewrap | Used when executing the isolation task code; base page acceptance does not call it | `command -v bwrap` |
 
-本文统一用 `python3.11` 创建环境；已经安装 3.12/3.13 时，只需把下面创建环境的
-`python3.11` 换成该命令，后续都使用 `.venv/bin/python`。系统的 `python3` 可能仍是
-3.8，不要仅凭命令存在就继续。需要联网下载 GitHub 源码、npm/PyPI 包和 PostgreSQL 镜像。
+This article unifies the environment with `python3.11`; when 3.12/3.13 has been installed, simply create the environment below.
+`python3.11` replaced this command with `.venv/bin/python`. The `python3` of the system may still be used.
+3.8, don't just go ahead with the commands. You need to connect to the Internet to download the GitHub source code, npm/PyPI packages and PostgreSQL mirrors.
 
-**已有 Conda 时，推荐创建专用环境，避免修改其他项目的 Git、Node 或 Python：**
+**While Conda is available, it is recommended to create a dedicated environment to avoid modifying Git, Node or Python for other projects:**
 
 ```bash
-# 新终端找不到 conda 时，先加载自己安装位置的初始化脚本。
-# Miniconda 默认位置：
+# When the new terminal does not find the conda, it first loads the initialization script for its installation location.
+# Miniconda is the default location:
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
-# Miniforge 用户改用：source "$HOME/miniforge3/etc/profile.d/conda.sh"
+# Miniforge user modified:source "$HOME/miniforge3/etc/profile.d/conda.sh"
 
 conda create -n benchforge --override-channels -c conda-forge \
   --repodata-fn current_repodata.json python=3.11 nodejs=24 'git>=2.26' -y
@@ -122,9 +123,9 @@ node --version
 npm --version
 ```
 
-如果长时间停在 `Collecting package metadata`，先按 Ctrl+C 结束这次创建，再用
-[TUNA 的 conda-forge 镜像](https://mirrors.tuna.tsinghua.edu.cn/help/anaconda/) 重试。
-下列命令只为本次创建选择镜像，不修改其他项目的全局 Conda 配置：
+If you stop at `Collecting package metadata` for a long time, click Ctrl+C to end the creation and then use
+[Re-testing of the conda-forge mirror ](https://mirrors.tuna.tsinghua.edu.cn/help/anaconda/) by TUNA.]
+The following commands are only used to create a selection of mirrors and do not change the overall Conda configuration of other projects:
 
 ```bash
 conda create -n benchforge --override-channels \
@@ -137,57 +138,57 @@ node --version
 npm --version
 ```
 
-若提示 `benchforge` 已存在，先激活并检查版本；已有环境符合要求时直接使用，
-不符合时为新环境换一个名字，保留旧环境。
+If `benchforge` is prompted to exist, activate and verify the version first; use it directly when the environment is already compliant.
+When it is not appropriate to change a name for the new environment, keep the old environment.
 
-没有 Conda 可先按 [Miniforge 官方安装说明](https://github.com/conda-forge/miniforge#install)
-安装，然后执行上述创建环境的命令；已有符合版本要求的工具可跳过创建环境。
-再次登录服务器后，先 `conda activate benchforge`，再进入仓库目录。
+If you don't have a Conda, you can click on [Miniforge official installation instructions ](https://github.com/conda-forge/miniforge#install)]
+Install and then execute the above created environment commands; tools that meet the version requirements already exist to skip the created environment.
+After logging back into the server, `conda activate benchforge` is used first, and then into the warehouse directory.
 
-Ubuntu/Debian 缺少系统工具时，管理员可执行：
+Ubuntu/Debian When a system tool is missing, the administrator can execute:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential curl ca-certificates iproute2 util-linux bubblewrap
 ```
 
-`benchforge_task_code` 强制在 bubblewrap 中执行 Python；DSH 会话的
-`danger-full-access` 不会取消这层隔离。没有 sudo 时，可由管理员提供兼容的
-非 setuid `bwrap`，或按 [bubblewrap 上游说明](https://github.com/containers/bubblewrap)
-编译到用户目录。把其 `bin` 目录加入 **BenchForge 后端与 DSH 启动进程的 PATH**，
-再重启这两个服务。仅修改交互终端的 PATH 不会更新已经运行的服务。
-这种安装需要主机允许非特权 user namespaces；不能仅凭 `bwrap --version` 判断可用。
-应实际运行隔离命令，并通过 `benchforge_task_code` 验证任务文件可写、源码和资产只读、
-主机网络不可达。缺少沙箱时工具拒绝执行，不会自动降级为无隔离运行。
+`benchforge_task_code` forced to perform Python in a bubblewrap; DSH session
+`danger-full-access` does not remove this layer of isolation.
+`bwrap` is not setuid, or according to [bubblewrap upstream description ](https://github.com/containers/bubblewrap)]
+Compile to the user directory. Add its `bin` directory to the **BenchForge backend with the PATH** of the DSH startup process,
+Restarting both services. PATH that modifies only the interface terminals will not update the services that are already running.
+This installation requires the host to allow non-privileged user namespaces; it cannot be judged by `bwrap --version` alone.
+The isolation commands should be executed and the task file verified by `benchforge_task_code` can be written, source and asset read only.
+The host network is inaccessible. The tool refuses to execute in the absence of a sandbox, and will not automatically be downgraded to uninsulated operation.
 
-Docker 尚未安装时，按 [Docker 官方 Linux 安装说明](https://docs.docker.com/engine/install/)
-选择系统，安装 Engine 和 Compose plugin。普通用户访问权限按
-[安装后配置](https://docs.docker.com/engine/install/linux-postinstall/) 设置；
-重新登录后确认下面两条命令成功，再继续。不要为了绕过权限问题用 sudo 运行整套 Python/DSH。
+Docker When not yet installed, press [ Docker Official Linux Installation instructions ](https://docs.docker.com/engine/install/)
+Select the system, install the Engine and Compose plugin.
+[Configure ](https://docs.docker.com/engine/install/linux-postinstall/) settings after installation;
+After logging in again, confirm the following two commands are successful and continue. Do not run the entire Python/DSH with sudo to avoid permission issues.
 
 ```bash
 docker info
 docker compose version
 ```
 
-### 1. 下载 main 到新目录
+### 1. Clone a deployment branch into a new directory
 
-`benchforge-3092` 是示例部署的独立目录名；已有同名目录时换一个新名称。
+`benchforge-3092` is a standalone directory name for example deployments; a new name is changed when the same directory is available.
 
 ```bash
 cd "$HOME"
-git -c http.version=HTTP/1.1 clone --branch main --single-branch https://github.com/EurecaMoment/BenchForgeV2.git benchforge-3092
+git -c http.version=HTTP/1.1 clone --branch "${BENCHFORGE_BRANCH:-main}" --single-branch https://github.com/EurecaMoment/BenchForge.git benchforge-3092
 cd benchforge-3092
 git branch --show-current
 ```
 
-最后一行应输出 `main`。之后所有服务器命令都在这个目录执行。
-不要复制旧部署的 `config/`、`.benchforge/` 或 `.benchforge/backend/`。
-`-c http.version=HTTP/1.1` 仅对本次克隆生效，用于减少部分网络链路上的 GitHub
-连接中断，不修改全局 Git 配置。若下载仍失败，保留错误并检查网络；重试前确认目标
-目录尚未创建，已有目录则换新名称，不要删除已有部署。
+The final line prints the selected branch. Use `develop-tianshu` for the Tianshu deployment and `main` for the upstream release. Run subsequent server commands in the selected directory.
+Do not copy the old `config/`, `.benchforge/` or `.benchforge/backend/` deployed.
+`-c http.version=HTTP/1.1` is only valid for this clone and is used to reduce GitHub on some network links.
+Disconnect without modifying Git's global configuration. If the download still fails, save errors and check the network; confirm the target before retrying.
+The directory has not yet been created and the directory already exists has been renamed, so do not delete the already deployed ones.
 
-### 2. 安装 Python 后端与 Node 插件
+### 2. Install Python rear end and Node plugins
 
 ```bash
 python3.11 -m venv .venv
@@ -196,14 +197,14 @@ npm ci --prefix src/dsh
 .venv/bin/python benchforge_app.py setup
 ```
 
-`.venv/` 是核心与 DSH 辅助程序环境，`.benchforge/backend/venv/` 是后端环境。
-`npm ci --prefix src/dsh` 安装插件依赖，生成工作台的 Typert 声明，编译 Host 服务并打包 Web Client。
-这一步完成后还没有启动服务，也没有配置模型或仿真器。
+`.venv/` is the core and DSH auxiliary program environment, while `.benchforge/backend/venv/` was the backend environment.
+`npm ci --prefix src/dsh` installs plugins, generates Typert declarations, composes Host services and packs Web Client.
+This step is complete without launching the service or configuring the model or simulator.
 
-### 3. 初始化本实例配置
+### 3. Initialize this instance configuration
 
-先检查这三个端口；没有输出表示当前未被监听。如有输出，换三个空闲端口，并在
-后面的初始化、启动和隧道命令中使用对应数值。不要停止别人占用端口的进程。
+Check the three ports first; no output indicates that it is not currently being monitored. If there is an output, replace the three empty ports and enter the message.
+Use the corresponding numeric values in the following initialization, start and channel commands. Do not stop the process of other people occupying the port.
 
 ```bash
 ss -ltnp | grep -E ':(3092|3858|55548)\b' || true
@@ -214,207 +215,207 @@ ss -ltnp | grep -E ':(3092|3858|55548)\b' || true
   --web-port 3092 --port 3858 --db-port 55548 --project benchforge-3092
 ```
 
-之后只编辑 **`config/benchforge.local.json`**。同机部署多套实例时，每套使用独立的
-`database.project` 和端口。重复执行 `init` 会使用本机文件中的既有配置。
+After that, edit **`config/benchforge.local.json`**. When multiple instances are deployed on the same machine, each set uses separate instances.
+`database.project` and port. Repeat execution of `init` will use the configuration already in the native file.
 
-| 配置键 | 用途 |
+| Configuration keys | Useful |
 | --- | --- |
-| `dsh` | 从配置模板同步的 DSH fork、子模块路径、版本和构建要求。实际提交由 Git 子模块指针锁定。 |
-| `web.port` | DSH Web 端口。可用 `BENCHFORGE_WEB_PORT` 临时覆盖。 |
-| `web.default_workspace` | DSH 的默认工作区目录。支持绝对路径和相对配置文件目录的路径。启动时创建或复用目录并登记工作区。值为 `null` 时沿用 DSH 的默认行为。 |
-| `server` | 本机 BenchForge API 端口、对客户端公开的服务地址、产物目录、场景策略和认证环境变量名。 |
-| `database` | PostgreSQL 端口、Compose 项目名和密码环境变量名。复用外部数据库时设置 `url` 或 `url_env`。 |
-| `client` | DSH 和 CLI 连接的 BenchForge 后端。默认使用本机服务，亦可填 `service_config` 或 `service_url`。 |
-| `providers` | 六个 `third_party/` 提供方。包括 OpenAI 对话模型、四个 HTTP 工具和 Isaac 采集。 |
+| `dsh` | From the DSH fork synchronized to the configuration template, the sub-module path, version and build requirements. |
+| `web.port` | DSH Web port. Temporary coverage is available for `BENCHFORGE_WEB_PORT`. |
+| `web.default_workspace` | DSH's default workspace directory. It supports absolute paths and paths for relative profile file directories. It creates or duplicates a directory and registers the workspace when it launches. The value of `null` is the default behavior along the DSH when  is used. |
+| `server` | Native BenchForge API ports, service addresses, product directories, scenario strategies and environmental variable names that are open to customers. |
+| `database` | PostgreSQL port, Compose project name and password environment variable name. Set `url` or `url_env` when duplicating an external database. |
+| `client` | DSH and CLI-connected BenchForge rear-end. By default, native service is used, and `service_config` or `service_url` can be filled in. |
+| `providers` | Six `third_party/` providers; including OpenAI dialog model, four HTTP tools, and Isaac Collection. |
 
-`init` 和 `sync` 生成 `config/generated/` 下的服务端、客户端和 Compose 配置。
-启动服务会自动建立并验证独立的 PostgreSQL 只读角色，凭据保存在本机私有配置中。复用外部数据库时，服务账号需要 `CREATEROLE`，或在 `database.reader_url_env` 指定已有受限只读连接的环境变量名；缺少权限会明确停止，不会使用管理员连接代替模型查询。
-`dsh-setup` 生成 DSH 预设。配置中的相对路径以 `config/benchforge.local.json` 所在目录为基准。
-例如将 `web.default_workspace` 设为 `../workspaces/benchforge`，重启后 Web 在没有已选工作区时使用该目录。
-已有部署更新 DSH 子模块版本后，先运行 `python benchforge_app.py dsh-setup` 构建锁定的 DSH，再启动 Web。
-模型密钥通过各字段指定的环境变量传入。首次初始化会为本实例生成缺省的数据库密码和服务令牌，
-保存在被 Git 忽略的部署状态里。
+`init` and `sync` produce the service end, client and compose configurations under `config/generated/`.
+The startup service automatically establishes and verifies independent PostgreSQL read-only roles, with credentials kept in a native private configuration. When duplicating an external database, the service account requires `CREATEROLE`, or the name of an environment variable that has a restricted read-onely connection specified by `database.reader_url_env`; the lack of permissions will explicitly stop and no administrator connection will be used to replace model queries.
+`dsh-setup` generates DSH default. Relative paths in configuration are referenced in the `config/benchforge.local.json` directory.
+For example, set `web.default_workspace` to `../workspaces/benchforge` and use the directory when the Web has not selected a work area after restarting.
+After updating the DSH sub-module version, run `python benchforge_app.py dsh-setup` to build a locked DSH and then start Web.
+Model keys are entered through the environment variables specified in each field. First initialization will generate missing database passwords and service tokens in this instance, and the resulting data will be stored in the database.
+It's in a state of deployment that's been ignored by Git.
 
-### 4. 安装 DSH 并生成完整预设
+### 4. Install DSH and generate the full default
 
 ```bash
 .venv/bin/python benchforge_app.py dsh-setup
 ```
 
-此命令初始化 `third_party/deepseek-harness4BenchForge/` 子模块，构建配置中注明的 DSH `0.2.2-rc.3`，
-然后按本机配置生成含统一预设和工作台插件的
-`config/generated/benchforge.local.yml` 与
-`.benchforge/runtime.json`。首次源码构建可能需要数分钟，最后应看到
-`Ready. Run: python benchforge.py start`，且命令退出码为 0。
+This command initializes the `third_party/deepseek-harness4BenchForge/` sub-module to construct the DSH `0.2.2-rc.3`, which is noted in the configuration.
+Then generate a homogeneous preset and desktop plug-in by default.
+`config/generated/benchforge.local.yml` and
+`.benchforge/runtime.json`. The first source code build may take a few minutes and should be seen at the end.
+`Ready. Run: python benchforge.py start`, and the command to exit code is 0.
 
-这里必须使用 **`dsh-setup`**（或下方等价命令），它会将第 3 节的服务配置接入预设：
+This must be done using **`dsh-setup`**** or the following equivalent command), which presets the service configuration access in Section 3:
 
 ```bash
-# 与上一条二选一，不需要重复执行。
+# The first option is not required to be repeated.
 .venv/bin/python benchforge.py setup --benchforge-config config/generated/benchforge-client.local.json
 ```
 
-`benchforge.py setup` 默认使用本实例的 `config/generated/benchforge-client.local.json`。
-从旧版升级时先重新执行第 2 节的 `npm ci --prefix src/dsh`，再运行 `dsh-setup` 以更新预设。已有手工模型配置时先备份本地 YAML。
-DSH 本身默认通过锁定的 pnpm 版本安装；不需要复制另一部署的 DSH。
+`benchforge.py setup` uses `config/generated/benchforge-client.local.json` by default in this example.
+The `npm ci --prefix src/dsh` section 2 will be re-executed from the previous version when upgraded, and the `dsh-setup` will be run to update the default.
+DSH is installed by default through a locked pnpm version; no need to copy another DSH deployed.
 
-如果此步骤在下载 DSH 时出现 `unexpected eof`、`SSL_read` 或 `schannel` 连接错误，
-先确认网络恢复。使用 Git 2.31+（上方推荐的 Conda 环境满足要求），可按下面的方式
-重试，让本次安装调用的 Git 也使用 HTTP/1.1；这些环境变量只在该命令中生效：
+If this step shows `unexpected eof`, `SSL_read` or `schannel` connection errors when downloading DSH
+Confirm network recovery using Git 2.31+ (Conda environment requirements recommended above), as follows:
+Re-test and let the Git that is called for this installation also use HTTP/1.1; these environment variables are only valid in the command:
 
 ```bash
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 \
   .venv/bin/python benchforge_app.py dsh-setup
 ```
 
-该命令仍使用 BenchForge 锁定的子模块提交。
+The command is still submitted using a sub-module locked by BenchForge.
 
-### 5. 启动本实例
+### 5. Starting this example
 
 ```bash
 ./start.sh
 ```
 
-脚本依次启动本实例的 PostgreSQL、BenchForge 和 DSH，日志及 PID 写入当前目录的
-`.benchforge/`。成功时会打印带 token 的 Web 地址，例如：
+The script then starts the PostgreSQL, BenchForge and DSH examples, logs and PIDs are written into the current directory.
+`.benchforge/`. Successfully, the Web addresses of the tokens are printed, such as:
 
 ```text
-http://127.0.0.1:3092/?token=本次启动的实际令牌
+http://127.0.0.1:3092/?token=ACTUAL_STARTUP_TOKEN
 ```
 
-后台服务与终端分离，安装成功后关闭 SSH 终端不会结束服务。
-Web 端口使用本机配置里的 `web.port`。
-DSH 的会话和设置保存在当前目录 `.benchforge/dsh-home/`。
+The SSH terminals will not be terminated after the back-end service is separated from the terminal, and the SSH terminal will be shut down after successful installation.
+Web ports use the `web.port` configuration of the machine itself.
+DSH sessions and settings are kept in the current `.benchforge/dsh-home/` directory.
 
-如果没有正常结束或没有新地址，先查看本实例日志；仅端口监听不能证明插件加载完成：
+If there is no normal end or no new address, check the case log first; port monitoring alone cannot prove that the plug-in load has been completed:
 
 ```bash
 tail -n 40 .benchforge/logs/benchforge.log
 tail -n 60 .benchforge/logs/dsh.log
 ```
 
-### 6. 在自己的电脑上打开网页
+### 6. Open a web page on your computer
 
-在**自己的电脑**新开终端，将 `your-user@your-server` 替换为服务器账号与地址
-（也可使用已有 SSH 别名）：
+On your ** computer ** new terminal, replace `your-user@your-server` with server account and address
+(Also available with SSH names):
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -L 13092:127.0.0.1:3092 your-user@your-server
 ```
 
-此命令持续运行、不返回提示符是正常现象，保持终端打开。在浏览器中使用第 5 节
-输出的完整 URL，把端口 `3092` 改为本地 `13092`，保留原 token：
+This command is running continuously. It is normal not to return the prompt and keep the terminal open.
+The full URL of the output is changed to `3092` and the port is changed to local `13092`.
 
 ```text
-http://127.0.0.1:13092/?token=第5节输出的实际令牌
+http://127.0.0.1:13092/?token=TOKEN_FROM_STEP_5
 ```
 
-本地 `13092` 被占用时只改隧道左侧端口，并同步改浏览器 URL。
-直接打开不带 token 的根地址可能返回 `dsh web authentication required`。
-进入页面后，新建会话选择 **`BenchForge`**。
-点击“评测工作台”展开面板；尚未配置模型时先完成模型服务配置。
+Local `13092` is occupied only by changing the port on the left side of the channel and synchronizing the browser URL.
+The root address of a direct opening without a token can be returned to `dsh web authentication required`.
+After entering the page, select **`BenchForge`** to create a new session.
+Click on the dashboard to open the panel; when the model has not been configured, complete the model service configuration.
 
-### 7. 验收基础安装
+### 7. Acceptance of basic installation
 
-回到**服务器的仓库目录**执行：
+Return to the server's warehouse directory to perform:
 
 ```bash
-# 检查该实例的数据库容器，状态应为 healthy。外部数据库实例跳过此条。
+# Check the database container for the instance and the state should be healthy. External database instances skip this section.
 project="$(.venv/bin/python benchforge_app.py setting database.project)"
 docker ps --filter "label=com.docker.compose.project=$project" --filter 'label=com.docker.compose.service=database'
 
-# 发起真实、带认证的 POST /catalog，不需要手动复制 token。
+# To create a genuine, authenticated POST/catalog, no manual copying of tokens is required.
 .venv/bin/python benchforge_app.py status
 .venv/bin/python src/dsh/cli.py status --config config/generated/benchforge-client.local.json
 
 ```
 
-两次目录查询应返回 `catalog_schema: benchforge.operator-catalog/v2` 和 `sections`，
-不应返回认证错误。`model: unconfigured` 表示还没有配置后端规划模型，基础安装允许此状态。
-不要用普通 `GET /catalog` 的 HTTP 200 代替检查：GET 会返回介绍页，实际目录接口是 POST。
+The two directory queries shall be returned to `catalog_schema: benchforge.operator-catalog/v2` and `sections`.
+The `model: unconfigured` indicates that the rear-end planning model has not been configured yet, and the basic installation allows this state.
+Do not replace HTTP 200 with normal `GET /catalog` checks: GET will return to the introduction page and the actual directory interface is POST.
 
-若端口被占用，编辑 `config/benchforge.local.json` 的 `web.port`、`server.port` 或
-`database.port`，然后重新启动该实例。Web 端口也可临时用 `BENCHFORGE_WEB_PORT=3090 ./start.sh` 覆盖。
+If the port is occupied, edit `config/benchforge.local.json` to `web.port`、 `server.port` or
+`database.port`, then restart the instance. Web ports can also be temporarily covered with `BENCHFORGE_WEB_PORT=3090 ./start.sh`.
 
-再确认网页能够登录、只有一个 BenchForge 预设，且工作台开关可展开、收起，没有加载错误。
-页面验收使用 **`BenchForge`** 会话、绑定本实例的独立工作区并展开工作台，确认
-“S1 计划、S2 场景选取或新建、S3 采集（包含标注）、S4 出题、S5 质检与交付”五个阶段可以打开。S2 按服务验收的场景身份计数；S3 按真实采集与标注合同验收，预览样本不代表整批完成。
-只看到 DSH 默认 Standard 对话页面，不能算工作台安装成功。仓库部署首次启动时自动导入
-**“样板 · SpatialForge”** 并置顶，归入独立的 **“BenchForge 示例”** 工作区。
-该工作区位于本实例 `DSH_HOME/examples/SpatialForge`，默认是
-`.benchforge/dsh-home/examples/SpatialForge`；示例产物复制到其中的 `example/SpatialForge/`，
-右侧工作台可读取示例清单、场景程序和采集图。导入不调用模型或仿真服务，不自动执行历史任务。
-示例保留完整历史，但公开资产仅覆盖 3 个场景、10 条采集记录、25 道题；旧历史提到的已删产物不代表仍然存在。
-新建生产对话仍显示空状态，不混入示例或其他实例的任务。重复启动不重复导入、不覆盖用户修改，
-用户归档或删除示例后不会自动恢复。缺少示例包或文件损坏时，启动明确报错；稀疏检出须包含 `example/SpatialForge`。
-仅安装 npm 预设包不附带这份大型资产；可在 Host 行 `benchforge-examples` 的 `sourceDirectory` 配置完整示例目录。
-如需关闭自动导入，在同一 Host 行设置 `config.enabled: false`。
-这些结果验证基础部署；Isaac 画面、生成模型质量和真实生产吞吐需要分别验收。
+It also confirms that only one BenchForge is enabled to log in, and that the workstation switch can be opened and started without loading errors.
+The page accepts the use of **`BenchForge`** sessions, binds the standalone workspace in this instance and unlocks the worksite, confirming
+The workbench opens all five stages: S1 planning, S2 scene selection or creation, S3 capture and annotation, S4 question production, and S5 quality inspection and delivery. S2 counts scenes by accepted service identity. S3 follows the native capture and annotation contract, with previews treated as preliminary evidence.
+Only seeing the default Standard dialog page of DSH can't calculate the success of the desktop installation.
+**Spacesheet · SpatialForge Spaces** and roofed and inserted into the independent **Spaced BenchForge Example Spaces*** work area.
+The work area is located in the example `DSH_HOME/examples/SpatialForge`, and the default is
+`.benchforge/dsh-home/examples/SpatialForge`; the sample product is copied to the `example/SpatialForge/`,
+The right-hand desktop can read sample lists, scenarios, and graphs. Imports do not call models or simulation services, and do not automatically execute historical tasks.
+The examples retain a complete history, but the public assets cover only three scenes, 10 collected records, 25 questions; the deleted product mentioned in old history does not mean that it still exists.
+The newly created production dialog still displays a blank state, not mixing instances or other instances of tasks. Reboot, not importing, not covering user modifications.
+The user will not automatically recover after archiving or deleting examples. When missing examples packages or files are damaged, explicit error reporting is initiated; scarcity detection must include `example/SpatialForge`.
+Only installing the npm default package does not include this large asset; the complete `sourceDirectory` instance directory can be configured on the `benchforge-examples` host line.
+If you want to turn off auto-input, set `config.enabled: false` to the same host line.
+These results verify the underlying deployment; Isaac images, generating model quality and real production throughput need to be validated respectively.
 
-### 8. 配置自己需要的模型和仿真能力
+### 8. Configure the models and simulations you need
 
-业务数据库统一使用 PostgreSQL，配置与迁移入口见
-[数据库说明](src/database/README.md)。升级旧部署时先停止 DSH 和后端、备份工作区，
-先将旧账本导出为 `database-import/<table>.jsonl`，再对每个旧工作区执行 `python -m server.database_migration --workspace /绝对工作区路径 --config config/generated/benchforge-server.local.json`，
-核对导入计数后再启动。迁移不删除历史源文件，也不改写 DSH 原生对话归档和产物。
+Business database unification using PostgreSQL, configuration and migration input see
+[Database description ](src/database/README.md). First stop DSH and back end, backup work area when upgrading the old deployment,
+First export the old account to `database-import/<table>.jsonl` and then execute `python -m server.database_migration --workspace /absolute_workspace_path --config config/generated/benchforge-server.local.json` for each old workstation.
+After the verification of import counts is restarted. The migration does not delete the historical source file or rewrite the DSH original dialog file and output.
 
-在 **`config/benchforge.local.json`** 编辑提供方设置。新实例从
-[`config/benchforge.example.json`](config/benchforge.example.json) 初始化，模板中的
-`null` 地址表示尚未配置对应服务。
+Set the provider in the **`config/benchforge.local.json`** editor. New examples are from
+[`config/benchforge.example.json`](config/benchforge.example.json) Initialization, in the template
+The `null` address indicates that the corresponding service has not yet been configured.
 
-| `providers` 条目 | 要配置的接口 |
+| `providers` entries | Interfaces to be configured |
 | --- | --- |
-| `providers` 条目 | 接口和 DSH 工具 |
+| `providers` entries | Interfaces and DSH tools |
 | --- | --- |
-| `DSpark4A100` / `FastQwen` | 二选一配置主模型，填 OpenAI 兼容的 base URL 和部署模型 ID，供 DSH Host、场景规划和标注使用。各角色可在 `roles` 中覆盖；显式 `reasoning_effort` 也用于后台审图，不会被延迟优化关闭。上下文与推理档位应按实际服务配置。 |
-| `FastFLUX2Klein` | `benchforge_diffusion` 调用 Images API 生成或编辑图像。 |
-| `FastSAM3` | `benchforge_scene_sam3` 调用 Chat Completions，获取文本或框提示对应的分割掩码。 |
-| `FastDA3` | `benchforge_depth` 调用 Depth Estimations，保存预测深度、相机参数和预览。 |
-| `FastTrellis2` | `benchforge_trellis` 提交 3D 任务并下载 Y-up GLB。用 `benchforge_mesh_import` 注册选中的网格。 |
-| `IsaacSim4A100` | 生产采集和 `benchforge_isaac_sim` 共用 A100 与 RTX 的 SimulationService。 |
+| `DSpark4A100` / `FastQwen` | Select a configuration main model, fill in the OpenAI compatible base URL and deployment model ID, for use with DSH Host, scenic planning and marking. Roles can be covered in `roles`; the explicit `reasoning_effort` is also used for background checks, and will not be delayed by optimization shutdown. |
+| `FastFLUX2Klein` | `benchforge_diffusion` uses the Images API to generate or edit images. |
+| `FastSAM3` | `benchforge_scene_sam3` calls Chat Completions to get the corresponding partition masks for text or box prompting. |
+| `FastDA3` | `benchforge_depth` calls for Depth Estimations to save predicted depths, camera parameters and previews. |
+| `FastTrellis2` | `benchforge_trellis` Submit 3D missions and download Y-up GLB. Register with the `benchforge_mesh_import` selected grid. |
+| `IsaacSim4A100` | Production acquisition and `benchforge_isaac_sim` collaboration with A100 and RTX SimulationService. |
 
-四个 HTTP 提供方各自配置以 `/v1` 结尾的 `url`、`model` 和 `timeout_seconds`。
-需要认证时，把密钥变量名填入该提供方的 `token_env`，值从启动环境或
-`config/dsh.env` 读取。可在 `request_defaults` 中设置提供方 API 参数，例如
-FLUX 的 `num_inference_steps` 或 DA3 的 `process_res`。
+The four HTTP providers are configured with `/v1` ending in `url`, `model` and `timeout_seconds` respectively.
+When authentication is required, enter the key variable name `token_env` of the provider, the value from the startup environment or
+`config/dsh.env` read. Provider API parameters can be set in `request_defaults`, such as
+FLUX's `num_inference_steps` or DA3's `process_res`.
 
-Isaac Sim 使用统一作业协议 `isaacsim_rpc.v1.SimulationService`。[协议定义](src/capabilities/isaac_sim/grpc/simulation.proto)在 `providers.IsaacSim4A100.grpc` 填写 `host`、`port` 和
-`timeout_seconds`；可选 `token_env`、`tls_ca_file`。`capture_timeout_seconds` 是观察期限，
-超时保留远端作业；`max_concurrent_captures` 控制后端并发场景数，默认 4。
+Isaac Sim It's a common operating protocol. `isaacsim_rpc.v1.SimulationService` [Definition of protocol] ](src/capabilities/isaac_sim/grpc/simulation.proto)  `providers.IsaacSim4A100.grpc` Fill in `host` It's not. `port` and
+`timeout_seconds`; optional `token_env`, `tls_ca_file`. `capture_timeout_seconds` is the observation period, and the  is the period of observation.
+Overtime retains remote operation; `max_concurrent_captures` controls the number of concurrent back end scenarios, by default 4.
 
-启动 A100 仓库的 `serve-grpc.sh` 后，运行 `python benchforge_app.py sync` 并重启后端及 DSH。
-无需额外采集进程。DSH 原生工具 `benchforge_isaac_sim` 通过公共工具注册和执行器提供
+Starting A100 The warehouse. `serve-grpc.sh` And then it runs. `python benchforge_app.py sync` And reboot the rear end and DSH - What?
+DSH native tool `benchforge_isaac_sim` is available through public tool registry and executor
 capabilities、catalog、assets、upload、submit、invoke、status、wait、cancel、download。
-先读取在线 catalog，再按其 schema 提交；返回 job_id 表示受理，只有 SUCCEEDED 和真实产物才能证明执行完成。
-取消后通过 `GetJob` 核对作业终态。中断客户端观察时，服务继续保存已受理的作业。
+Read the online catalog first and submit according to its schema; return job_id is accepted, and only SUCCEEDED and real products can prove execution complete.
+It was cancelled. `GetJob` Verify the end of the operation. The service continues to preserve the accepted operations when the client is observed.
 
-`benchforge_capture` 依据 `Health` 选择共享快照或持久 USD 场景采集。同一场景的机位使用同一物理状态。带原始 PBR 贴图的 TRELLIS 网格通过资产登记、USD 导入和正式采集保留材质。后端下载 RGB、米制深度与独立实例标注，将产物和作业回执交给场景验收。原生资产可用 `asset_sources` 或已授权的上传句柄引用。机器人与世界交互按部署公开的操作目录调用。
+`benchforge_capture` depending on the `Health` option to share snapshots or durable USD scene collection. The location of the same scene uses the same physical state. The TRELLIS grid with the original PBR sticker is mapped via asset registration, USD import and formally collects retained materials. The back end downloads RGB, meter depth and independent instance labels, returns products and operations to the site receipt. The original assets are available for `asset_sources` or authorized uplinking. The robot uses open operating directories deployed by interaction with the world.
 
-版本 4 的本地配置由 `sync` 迁移到版本 5，先保存旧配置副本再统一提供方拼写，移除旧采集连接配置。
-数据库历史、会话和产物保留。旧的设备租约需运行一次
+Local configuration for version 4 was moved from `sync` to version 5, before preserving the old configuration copy and unifying the provider's spelling, removing the old collection connection configuration.
+Database history, sessions and product preservation. Old equipment leases need to run once
 `python -m server.migrate_capture --config config/generated/benchforge-server.local.json`，
-它保存迁移前快照并将未完成的旧采集记录标记为需要显式恢复，不推测旧作业是否完成。
+It saves snapshots before the migration and marks unfinished old collection records as requiring explicit restoration, without speculating on whether old operations are completed.
 
-### 9. 停止、重启和更新
+### 9. Stop, restart and update
 
-以下命令仍在**本实例目录**执行，已安装的运行环境应处于激活状态：
+The following commands are still being executed in this instance directory, and the installed operating environment should be in an active state:
 
 ```bash
-# 修改本地配置后，保留数据库并重启应用。
+# After modifying the local configuration, retain the database and restart the application.
 ./restart.sh
 
-# 只停止应用，保留数据库运行。
+# Just stop applying and keep the database running.
 ./shutdown.sh --keep-db
 
-# 停止本实例全部服务；数据库数据卷仍然保留。
+# Stop all service in this instance; database volumes remain.
 ./shutdown.sh
 ```
 
-更新 `main` 时，先保留本地配置和数据，再停止应用、拉取代码和更新依赖。
+When updating `main`, keep local configurations and data, then stop applying, pulling code and updating dependencies.
 
 ```bash
 BENCHFORGE_WEB_PORT=3092 ./shutdown.sh --keep-db
-git pull --ff-only origin main
+git pull --ff-only origin "$(git branch --show-current)"
 .venv/bin/python -m pip install -e '.[dsh,production,research]'
 npm ci --prefix src/dsh
 .venv/bin/python benchforge_app.py setup
@@ -422,49 +423,49 @@ npm ci --prefix src/dsh
 ./start.sh
 ```
 
-除非确实需要重新生成预设，否则不要再次运行 `dsh-setup` 覆盖自己的模型配置。
-需要重新生成时先备份 `config/generated/benchforge.local.yml`，生成后合回自己的追加项。
-已有实例首次切换到 DSH fork，或拉取的版本更新了 DSH 子模块指针时，先执行上述备份，再运行
-`.venv/bin/python benchforge_app.py dsh-setup`，然后启动实例。
-升级旧版实例前，按上一节更新 `config/benchforge.local.json` 并保留原数据库连接和工件路径。
-启动时会更新本实例预设里的旧插件源码路径。独立维护的 DSH profile 使用
-[`src/dsh/presets/hot_update.py`](src/dsh/presets/hot_update.py) 更新。
-旧采集部署切换到 A100 gRPC 时，按
-[Isaac Sim 接入与迁移说明](src/capabilities/isaac_sim/README.md) 备份配置并迁移队列。
-历史产物保留。原 A100 作业可凭同一端点保留的作业 ID 和回执在新版服务续查。迁移到空作业库时须先处理仍在执行的旧任务。
+Don't run `dsh-setup` again unless you really need to re-create the default, or your own model configuration covers .
+The `config/generated/benchforge.local.yml` must be backed up when it is re-generated, and the additional items must be reconfigured after it is generated.
+There are instances where the first switch to the DSH fork, or the drawn version updates the DSH sub-module pointer, first performs the above backup and then runs.
+`.venv/bin/python benchforge_app.py dsh-setup`, then start the instance.
+Prior to upgrading the older version of the example, press the previous section to update `config/benchforge.local.json` and retain the original database connection and workflow paths.
+When started, the old plugin source path in this instance is updated. DSH Using the profile
+[`src/dsh/presets/hot_update.py`](src/dsh/presets/hot_update.py) updated ].
+When the old collection deployment switched to the A100 gRPC, the
+[Isaac Sim Access and Migration describes ](src/capabilities/isaac_sim/README.md) backup configuration and migration queue.]
+Historical product retention. The original A100 function can be retrieved with the same endpoint with the same operating ID and retrieved in the new version of the service. The migration to an empty operating library must first deal with old tasks that are still being executed.
 
-### 10. 常见失败及处理
+### 10. Common failures and handling
 
-| 现象 | 原因与处理 |
+| The phenomenon | Causes and treatment |
 | --- | --- |
-| `Git 2.26 or newer is required` | 当前终端仍使用旧 Git。执行第 0 节环境激活与版本检查，确认 `git --version` 后重跑第 4 节。不要跳过官方安装检查。 |
-| `Python 3.10+ is required` / `BenchForge requires Python 3.11` | 选择了旧系统 Python；按第 0 节准备 3.11，再创建 `.venv`。 |
-| `venv` / `ensurepip` 缺失 | Conda 路线包含所需组件；系统 Python 路线需安装对应版本的 venv 包，例如 `python3.11-venv`。 |
-| Docker `permission denied` / daemon 不可用 | 完成 Docker 官方安装后配置并重新登录，先让 `docker info` 成功。 |
-| 端口占用 | 新部署在初始化前换空闲端口和独立 `--project`；不要让启动脚本误认其他实例的监听端口。 |
-| `benchforge-scene-tools` 的配置文件 `ENOENT` | 执行 `benchforge_app.py sync` 再启动；如更换了预设绑定的路径，重新运行 `dsh-setup`。 |
-| `Cannot find module '@deepseek-ai/...'` | 在仓库执行 `npm ci --prefix src/dsh`，然后重启当前实例。 |
-| token 无效 / `dsh web authentication required` | 使用当前进程的新 URL；通过隧道时只替换端口，保留完整 token。 |
-| 端口已监听却没有新 token | 查看 `.benchforge/logs/dsh.log` 的真实错误；并非所有情况都是 inotify 问题。 |
-| 明确出现 `ENOSPC: file watchers` | 主机文件监视器配额耗尽；可请管理员提高 inotify 配额，或按下方方法在当前实例关闭配置热更新。 |
-| 页面无可用模型 / 模型请求失败 | 完成第 8 节，核对提供方、模型 ID、地址与凭据；页面能打开不代表模型已配置。 |
+| `Git 2.26 or newer is required` | The current terminal is still using the old Git. Perform Section 0 environment activation and version checks, confirming that `git --version` is back running Section 4. Do not skip the official installation check. |
+| `Python 3.10+ is required` / `BenchForge requires Python 3.11` | Selecting the old system Python; preparing 3.11, according to section 0, and creating `.venv`. |
+| `venv` / `ensurepip` is missing | The Conda route contains the required components; the system Python route requires the installation of the corresponding version of the venv package, such as the `python3.11-venv`. |
+| Docker `permission denied` / daemon not available | After the Docker has been officially installed and reconfigured, `docker info` will be successful. |
+| Port occupancy | The new deployment replaces the empty port and independent `--project` before initialization; do not allow the startup script to misidentify other instances of listening ports. |
+| `benchforge-scene-tools` profile of `ENOENT` | Run `benchforge_app.py sync` and restart it; re-run `dsh-setup` if the default path is changed. |
+| `Cannot find module '@deepseek-ai/...'` | In the warehouse execute `npm ci --prefix src/dsh` and then restart the current instance. |
+| The token is invalid. `dsh web authentication required` | Using the new URL of the current process; only replacing the port when passing through the channel, retaining the full token. |
+| The port has been monitored but no new tokens | See the true error of `.benchforge/logs/dsh.log`; not all cases are inotify problems. |
+| `ENOSPC: file watchers` is clearly visible. | The host file monitor quota is exhausted; administrators can either increase the inotify quota, or close the hot update in the current instance using the following method: |
+| Page with no available model / Model request failed | After completing Section 8, verify the provider, model ID, address and credentials; the page can be opened that does not represent that the model has been configured. |
 
-关闭当前实例的配置热更新：在 **`config/generated/benchforge.local.yml` 的顶层列表末尾**追加
-以下条目，然后执行第 9 节的重启命令。这是可选修复，生成预设时不会自动追加：
+Closing current instances: Added at the top of the list at **`config/generated/benchforge.local.yml`**
+The following entry is followed by the restart command in Section 9. This is an optional fix that will not be automatically added when generating the default:
 
 ```yaml
 - id: hmr
   disabled: true
 ```
 
-追加前可备份：`cp config/generated/benchforge.local.yml config/generated/benchforge.local.yml.bak-before-hmr`。
-禁用后，每次修改配置需重启；重新生成预设也需重新保留这条覆盖。
+Added pre-backup: `cp config/generated/benchforge.local.yml config/generated/benchforge.local.yml.bak-before-hmr`.
+After disabling, each configuration modification needs to be restarted; re-generating the default also needs to re-preserve the coverage.
 
-## 已有后端时的连接方式
+## How to connect in the back end
 
-这条路线适用于**明确要复用既有服务**的人，独立部署请使用上面的第 0–7 节。
-同机复用时，在 `config/benchforge.local.json` 的 `client.service_config` 填入既有服务端
-JSON 的路径。客户端从该文件读取地址、operator token 和生产策略。
+This route applies to those who are specifically required to use the existing service, and independent deployments can use Section 07.
+When the same machine is replicated, fill in the existing service terminals in `config/benchforge.local.json`'s `client.service_config`
+The client reads the addresses, operator tokens and production strategies from the JSON file.
 
 ```bash
 .venv/bin/python benchforge_app.py sync
@@ -473,16 +474,16 @@ JSON 的路径。客户端从该文件读取地址、operator token 和生产策
 .venv/bin/python benchforge.py start --no-open
 ```
 
-跨机器连接时，在 `client` 填写 `service_url`、`operator_token_env`、`execution_mode`
-和本机可读的 `scene_policy_path`。生产模式使用与后端一致的有效策略文件。将 token
-注入指定环境变量后执行上述验证与启动。仍可用 `--benchforge-config` 指定已有客户端文件。
+When connecting across machines, fill in `client` with `service_url`, `operator_token_env`, `execution_mode`
+`scene_policy_path`. The production model uses a valid strategy document that is consistent with the back end.
+After inserting the specified environment variable, perform the above verification and start-up. `--benchforge-config` is still available to specify existing client files.
 
-这条路线不使用 `start.sh` 创建另一数据库。已构建 DSH 可额外传入
-`--dsh-root /path/to/deepseek-harness`；新手独立安装无需此选项。
+This route is not used. `start.sh` Create another database. It's been built. DSH Can be added
+`--dsh-root /path/to/deepseek-harness`; newcomers install independently without this option.
 
-## 开发检查
+## Development of checks
 
-开发时可重新构建 DSH 插件并检查 Python 的 CLI 入口。
+The DSH plugins can be reconstructed during development and the CLI input of the Python can be checked.
 
 ```bash
 npm ci --prefix src/dsh

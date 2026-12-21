@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # Isaac Sim integration
 
 ### New camera views of a prepared scene
@@ -119,7 +121,7 @@ published scope and schema, or `feature_id` for one catalog feature. These are
 live service reads, not Git version checks or deployment-directory discovery.
 A generic object schema does not describe supported fields. `AVAILABLE` means
 current readiness, not task acceptance; the actual job result and artifacts remain
-necessary. See [DSH–Isaac Sim interface map](../../../docs/DSH-IsaacSim-接口对照.md)
+necessary. See [DSH–Isaac Sim interface map](../../../docs/DSH-IsaacSim-%E6%8E%A5%E5%8F%A3%E5%AF%B9%E7%85%A7.md)
 for calls, source locations and the separate deployment acceptance record.
 
 The DSH tool reads discovery and sends both retained tasks and catalog features
@@ -165,3 +167,7 @@ S3 for `world.collect`, without a simulator-specific frontend protocol.
 Use **Isaac Sim** in displayed text, **IsaacSim4A100** for the repository and
 provider, and **isaac_sim** for the integration module and tool suffix. The old
 provider spelling appears only in one-way configuration migration and its tests.
+
+## Current rendering and sensor contracts
+
+Discover the configured simulator's operations and limits before submitting work. The TG-V200/CoreX backend exposes hybrid and path-traced render modes, depending on the worker capability. Retained capture uses versioned scene and camera identities, durable job IDs and per-view receipts. Long-running requests can be resumed through their existing job. Registered trajectory observations can include RGB-D, point clouds and IMU where the native contract supports them. The embodied sensor mount contract binds camera and carrier poses and checks the applicable sensor calibration and time alignment.

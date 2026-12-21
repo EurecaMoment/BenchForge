@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # DSH lifecycle integration regression
 
 Run `node tests/dsh_lifecycle/run.mjs /path/to/built/deepseek-harness` after

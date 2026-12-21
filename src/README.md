@@ -1,96 +1,98 @@
-# 源码目录与依赖边界
+[Chinese translation](README_zh.md)
 
-`src/` 将三个成熟流程作为内置 pipeline。可复用实现集中在 `capabilities/`，供流程、HTTP 和 CLI 入口调用。每个能力按实际职责命名。
+# Source directories and boundaries of dependence
 
-| 目录 | 职责 |
+`src/` will use three mature processes as a built-in pipeline. Reusable implementation is concentrated in `capabilities/`, for process, HTTP and CLI input calls. Each capability is named after its actual responsibilities.
+
+| Directory | Responsibilities |
 | --- | --- |
-| [`pipelines/`](pipelines/) | 内置流程的编排、配方、阶段验收和恢复策略。`catalog.py` 汇集场景和数据配方。 |
-| [`capabilities/`](capabilities/) | 提供独立的 Python 操作及对应的领域契约和静态资源。 |
-| [`server/`](server/) | HTTP、CLI、工作区和训练监控入口，负责把请求交给流程或独立能力。 |
-| [`database/`](database/) | PostgreSQL 连接、统一表定义、迁移和事务；不依赖业务能力或界面。 |
-| [`storage/`](storage/) | 工件、文件锁、场景作业、工作区任务、阶段审查与训练记录的持久化。 |
-| [`service_access/`](service_access/) | 配置、HTTP 和 OpenAI 协议访问、请求上下文、进度记录与进程控制。 |
-| [`dsh/`](dsh/) | DSH 预设、Host 服务装配、工具适配、工作台投影和 Typert Remote 契约。 |
-| [`ui/`](ui/) | 工作台组件、状态和样式，以及训练监控的浏览器页面。 |
+| [`pipelines/`](pipelines/) | `catalog.py`: A collection of scenarios and data formulas. |
+| [`capabilities/`](capabilities/) | Provides independent Python operational and corresponding field contracts and static resources. |
+| [`server/`](server/) | HTTP, CLI, work area and training monitoring inputs, responsible for submitting requests to processes or independent capabilities. |
+| [`database/`](database/) | PostgreSQL Connections, Unified Table Definitions, Migration and Transactions; not dependent on business capabilities or interfaces. |
+| [`storage/`](storage/) | Perpetuation of workpieces, file locks, scene operations, work area tasks, phase review and training records. |
+| [`service_access/`](service_access/) | Configuration, HTTP and OpenAI protocol access, context requests, progress recording and process control. |
+| [`dsh/`](dsh/) | DSH Preset, Host service installation, tool adaptation, desktop projection and Typert Remote contract |
+| [`ui/`](ui/) | Workstation components, status and style, and browser pages for training monitoring. |
 
-三个内置流程共享这些能力。它们各自拥有流程所需的决策和阶段状态。
+These capabilities are shared by the three built-in processes. Each of them has the decision-making and stage status required by the process.
 
-| 流程 | 编排内容 |
+| The process | Content organized |
 | --- | --- |
-| [`scene_production/`](pipelines/scene_production/) | 规划场景，生成资产，排队采集，验收和修复。保留场景创建、采集、细化、扩展和资产准备配方。 |
-| [`benchmark/`](pipelines/benchmark/) | 应用评测计划，绑定步骤和产物，推进五个评测阶段，管理人工审查和进度。保留能力数据和数据集打包配方。 |
-| [`spatial_learning/`](pipelines/spatial_learning/) | 安排训练课程，执行空间学习训练，比较同预算的 A/B/C 实验。 |
+| [`scene_production/`](pipelines/scene_production/) | Planning scenarios, generating assets, queuing for collection, acceptance and repair. Creating, collecting, refining, expanding and preparing for asset conservation scenarios. |
+| [`benchmark/`](pipelines/benchmark/) | Apply evaluation plans, binding steps and products, advance five evaluation phases, manage artificial reviews and progress. |
+| [`spatial_learning/`](pipelines/spatial_learning/) | Organize training courses, perform space learning training, and compare A/B/C experiments with the same budget. |
 
-| 能力目录 | 操作与资源 |
+| List of competencies | Operations and Resources |
 | --- | --- |
-| `asset_generation/` | 资产生成、布局参考、网格处理和资产审查。 |
-| `benchmark_design/` | 评测设计契约、模板和校验。 |
-| `capture/` | 采集范围、图像质量检查和通用观测证据。 |
-| `data_acquisition/` | 模拟器采集器、证据导入、清洗和测量。 |
-| `dataset_authoring/` | 题目契约、证据数据集、空间任务生成、打包和导出。 |
-| `evaluation/` | 评测协议评分、基线与报告，以及空间任务评分和评估。 |
-| `isaac_sim/` | Isaac Sim 原生 A100 gRPC、作业回执、场景编译、并发采集和证据适配。 |
-| `literature/` | 研究资料提取和整理。 |
-| `scene_authoring/` | SceneProgram 契约、原生资产目录、几何、机位、预检和验收。 |
-| `scene_library/` | 场景目录、源策略、会话选择、预览及修复上下文。 |
-| `task_catalog/` | 评测任务模板与空间能力图。 |
-| `training/` | 可独立调用的模型训练执行器。 |
+| `asset_generation/` | Asset generation, layout references, grid processing and asset review. |
+| `benchmark_design/` | Assessment of design contracts, templates and tests. |
+| `capture/` | Scope of collection, image quality inspection and general observation evidence. |
+| `data_acquisition/` | Simulator collectors, evidence import, cleaning and measurement. |
+| `dataset_authoring/` | Subject matches, evidence datasets, space assignments generated, packaged and exported. |
+| `evaluation/` | Assessment of protocol scores, baselines and reports, and space mission scores and assessments. |
+| `isaac_sim/` | Isaac Sim native A100 gRPC, operational feedback, scene compilation, concurrent collection and evidence adaptation. |
+| `literature/` | Research materials are extracted and organized. |
+| `scene_authoring/` | SceneProgram contracts, directory of real assets, geography, location, pre-checking and validation. |
+| `scene_library/` | Scenario directory, source strategy, session selection, preview and correction of the context. |
+| `task_catalog/` | Assessment of task templates and spatial capability charts. |
+| `training/` | Independent model training executor that can be called. |
 
-`capabilities/`、`storage/` 和 `service_access/` 仅依赖底层模块，禁止反向导入 `pipelines/`、`server/`、`ui/` 和 `dsh/`。
-评测流程负责把活动评测计划的完成度投影到场景目录，场景目录的通用查询和文件索引在能力层完成。
-模型推理由配置的 HTTP/OpenAI 提供方执行，Isaac Sim 连接和采集执行由 `capabilities/isaac_sim/` 管理。
+`capabilities/` It's not. `storage/` and `service_access/` It's just a matter of relying on the underlying modules and prohibiting reverse importation. `pipelines/` It's not. `server/` It's not. `ui/` and `dsh/` - What?
+The evaluation process is responsible for projecting the completion of the activity evaluation plan to the scenarios, general queries and document indexation of the scenarios at the capability level.
+The HTTP/OpenAI provider executes the model reasoning configuration, and the Isaac Sim connection and acquisition execution is managed by `capabilities/isaac_sim/`.
 
-DSH 只安装一个 `benchforge` 预设。工作台在同一会话的右侧栏展开、收起，保留草稿和执行状态。
-`dsh/remote/` 声明工作台契约，`ui/workbench/` 使用据此生成的客户端调用 Host。
-`ui/training_monitor/` 使用独立的训练监控 HTTP 入口。
+DSH installs only one `benchforge` default. The desktop opens, picks up, keeps the draft and execute in the same session.
+`dsh/remote/` declares a workstation contract, and `ui/workbench/` uses the client calls generated accordingly to Host.
+`ui/training_monitor/` uses independent training to monitor HTTP inputs.
 
-提交和重试规则在 `pipelines/scene_production/lifecycle.py`，由同目录
-`service.py` 装配到 Store；`storage/scene_jobs/` 保留事务、租约、状态转换和发布围栏。
-批量预检由 `pipelines/scene_production/preflight.py` 组合
-`scene_authoring/validation/` 的完整诊断与 `isaac_sim/scene_requirements.py` 的适配器限制。
-HTTP 和 DSH 只传递结构化结果；缺陷分组与准入判断不进入浏览器，
-场景领域也不反向依赖具体模拟器。每次预检保存输入快照，静态警告与原生验收分开。
-跨流程审阅由 `pipelines/reviews/` 组合各自的产物检查，流程之间不互相回调。
-模板数量的共用合同在 `capabilities/task_catalog/allocation.py`。
-S4 分片分配与 S5 实际交付分别由评测的 `production_allocation.py` 和
-`delivery_contract.py` 对齐活动计划。
+Submit and retest rules at `pipelines/scene_production/lifecycle.py`, by the same directory
+`service.py` is installed in Store; `storage/scene_jobs/` maintains transactions, leases, status conversions and release fences.
+Batch pre-checks by `pipelines/scene_production/preflight.py` combination
+Complete diagnosis of `scene_authoring/validation/` is limited by the adapter for `isaac_sim/scene_requirements.py`.
+HTTP and DSH only convey structured results; fault grouping and access judgement do not enter the browser,
+The field of scenarios is also not reverse dependent on specific simulators. Each pre-check preserves input snapshots, static warnings separated from the original live receiver.
+Cross-processing is a product inspection by `pipelines/reviews/`, combined with the product inspection, without feedback between processes.
+The number of common templates is `capabilities/task_catalog/allocation.py`.
+The S4 split distribution with the actual delivery of S5 is determined by the evaluated `production_allocation.py` and Z respectively.
+`delivery_contract.py` Coordinated Activity Plans.
 
-`storage/operation_index.py` 负责工作区索引迁移与会话筛选，
-`storage/native_jobs.py` 负责原生仿真作业归属，`file_lock.py` 提供跨进程文件锁。
-查询入口在 `server/workspace_operations.py`；DSH Host 通过服务接口读取领域数据，不直接访问数据库表。
-配置读取保持无副作用，只有可执行服务入口调用 `apply_runtime_environment`。
+`storage/operation_index.py` is responsible for the migration of the work area index and the screening of meetings.
+`storage/native_jobs.py` is responsible for native simulation operations, and `file_lock.py` provides cross-process file locks.
+The query input is at `server/workspace_operations.py`; DSH Host reads domain data through the service interface, without direct access to database tables.
+Configuring the readings is without side effects, and only `apply_runtime_environment` can be executed by the service input call.
 
-按 [DSH 开发规范](../docs/DSH-预设能力与编写规范.md)，预设继续通过
-`defineTool` 和 `ctx.tools.register` 贡献工具；Host 拥有进程和会话生命周期，
-`remote/src/` 声明阶段审阅、进度和场景产物契约，UI 通过生成的客户端读取。
-业务验收不放入前端，后台资源随 Host 的 `ctx.effect` 释放。
-可复制测量脚本只在能力目录维护，构建时放入 bundle 的 `dist/task_support/`。
+I'm going to go to [] DSH Developing specifications ](../docs/DSH-%E9%A2%84%E8%AE%BE%E8%83%BD%E5%8A%9B%E4%B8%8E%E7%BC%96%E5%86%99%E8%A7%84%E8%8C%83.md) The Commission is expected to continue to adopt
+`defineTool` and `ctx.tools.register` contributing tools; Host has a process and session lifecycle, which is the same as the host.
+`remote/src/` Declaration Stage Review, Progress and Scenario Product Agreement, which the UI reads through the client generated.
+Business acceptance is not included in the front end, and backend resources are released with Host's `ctx.effect`.
+The replicable measurement script is maintained in the capability directory only and is placed in the bundle `dist/task_support/` when constructed.
 
-回归测试按领域放在 `tests/`，DSH/前端行为测试与相应模块相邻。
-`tests/test_source_boundaries.py` 检查底层反向依赖和 Python 模块循环，
-Windows/Linux CI 同时执行 Python 和 Node 行为测试。
+The regression test is located in the field `tests/`, DSH/front-end behaviour test adjacent to the corresponding module.
+`tests/test_source_boundaries.py` checks the reverse dependence of the bottom layer and the Python module loop,
+Ubuntu CI runs Python 3.11/3.12 and Node behavior contracts, branch coverage, PostgreSQL integration, native DSH integration, and browser integration.
 
-下面是职责索引，完整受版本控制的文件清单用 `git ls-files src` 查询。避免手维护逐文件树造成缺漏；新增模块应同时更新对应领域的职责说明。
+The following is the task index, a complete list of version-controlled files to be queried using `git ls-files src`. Avoid manual maintenance of file trees causing leaks; new modules should update the task description for the corresponding fields at the same time.
 
 ```text
 src/
-├── database/              # PostgreSQL 基础设施
-├── storage/               # 领域存储、权限、工件发布与权威查询
-├── service_access/        # 配置、身份、外部服务访问和取消
-├── capabilities/          # 独立领域能力；不导入流程或界面
-│   ├── asset_generation/  # 生成执行与独立的资产查询/授权
-│   ├── isaac_sim/         # 原生 gRPC、实时合同、采集与证据
-│   ├── scene_authoring/   # 场景契约、几何、批量预检
-│   └── scene_library/     # 场景来源、选择及工件索引
-├── pipelines/             # 编排、阶段审核、恢复策略
-├── server/                # 业务 HTTP/CLI 查询与提交入口
-├── dsh/                   # 预设、Host、工具、Skill、工作台投影
-│   ├── workbench/         # Host 装配；查询与投影分模块
-│   ├── remote/            # 前后端共享 Remote 契约
-│   └── skills/            # 模型可读的能力和接口说明
-└── ui/                    # 展示与交互，不承担业务验收
+├── database/              # PostgreSQL infrastructure
+├── storage/               # domain storage, authorization, artifact publication and authoritative queries
+├── service_access/        # configuration, identity, provider access and cancellation
+├── capabilities/          # independent capabilities, with no pipeline or UI imports
+│   ├── asset_generation/  # generation, asset lookup and authorization
+│   ├── isaac_sim/         # native gRPC, live contracts, capture and evidence
+│   ├── scene_authoring/   # scene contracts, geometry and batch preflight
+│   └── scene_library/     # scene sources, selection and artifact index
+├── pipelines/             # orchestration, stage review and recovery
+├── server/                # domain HTTP/CLI query and submission endpoints
+├── dsh/                   # presets, Host, tools, skills and workbench projection
+│   ├── workbench/         # Host assembly with separate query and projection components
+│   ├── remote/            # shared Remote contract
+│   └── skills/            # model-readable capability and API documentation
+└── ui/                    # presentation and interaction; domain acceptance belongs to the service
 ```
 
-公开运行配置、模型模板和容器编排统一放在仓库根 `config/`；机器私有配置也应置于部署的 `config/` 目录并排除版本控制。DSH 必需的 bundle 声明、包清单、编译配置和协议/任务数据保留各自规范位置，不与运行配置混合。
+Open running configurations, model templates and container layouts are unified into the warehouse root `config/`; the machine's private configuration should also be in the deployed `config/` directory and excludes version control. DSH requires bundle declarations, package lists, compile configurations and protocol/task data to retain their specifications, not mixed with running configurations.
 
-工作台运行状态经服务端查询 PostgreSQL 权威记录，任务文件是工件与下载投影。示例会话使用自带静态数据，不能以文件中的伪造完成状态覆盖真实任务。JSON 工件共用严格有限数值序列化和原子发布；访问范围与领域授权仍由各自入口验证。
+The workstation runs a status query through the service end of the PostgreSQL authority record, the task file is a projection of the workpiece and a download. Example sessions use self-contained static data, and cannot cover real tasks with a false completion status in the file. JSON workpieces share strictly limited numerical sequencing and atomic release; access scope and domain authorization are still validated by their respective inputs.

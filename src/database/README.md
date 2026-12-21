@@ -1,3 +1,5 @@
+[Chinese translation](README_zh.md)
+
 # BenchForge database boundary
 
 `database` is the only place where BenchForge creates engines, initializes the
@@ -139,7 +141,7 @@ from scene queue runs. Raw DSH conversations retain official persistence.
 
 ```bash
 BENCHFORGE_TEST_POSTGRES_URL=postgresql+psycopg://.../disposable_test_db \
-  python -m unittest discover -s tests -v
+  python -m pytest tests -ra
 ```
 
 The PostgreSQL tests use unique temporary workspaces and a disposable schema;
