@@ -74,3 +74,10 @@ rad.json
 *.bclicense
 *.flf
 config/generated/
+
+# Local hot-deployment helpers and generated runtime data
+/src/dsh/node-compile-cache/
+/src/dsh/client/index-*-v1.js
+/src/dsh/client/workbench-live.js
+/third_party/Hunyuan3D-2-f8db63096c8282cb27354314d896feba5ba6ff8a/
+/third_party/hunyuan3d2-source.tar.gz.part

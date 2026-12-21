@@ -17,7 +17,7 @@ from service_access.runtime_config import expand_environment, read_json
 
 
 SECTIONS = ('web', 'server', 'database', 'client')
-SERVER_PATHS = ('artifacts', 'harness', 'task_root', 'scene_policy_path')
+SERVER_PATHS = ('artifacts', 'harness', 'task_root', 'scene_policy_path', 'isaac_cpu_python')
 CLIENT_PATHS = (*SERVER_PATHS, 'models_config', 'service_config')
 CONFIG_VERSION = 5
 DEPLOYMENT_DEFAULTS = {

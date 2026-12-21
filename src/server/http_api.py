@@ -1,6 +1,7 @@
 import argparse
 import faulthandler
 import signal
+import socket
 import hmac
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
@@ -19,7 +20,6 @@ from pipelines.scene_production.engine import coordinate
 from capabilities.asset_generation.generation import GenerationTools
 from capabilities.scene_authoring.program_submission import read_program_submission
 from pipelines.scene_production.preflight import read_capture_submission, inspect_capture_submission
-from capabilities.asset_generation.layout import start_design_request
 from capabilities.asset_generation.layout import require_prior_reference
 from server import scene_requests as _scene_requests
 from server.scene_requests import context_from_request as _request_context
@@ -33,17 +33,26 @@ scene_intent = _scene_requests.scene_intent
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Queue simultaneous client connections while the accept loop dispatches workers."""
     request_queue_size = max(128, _ThreadingHTTPServer.request_queue_size)
+    # A successor owns the listener during a reload. Let current HTTP handlers
+    # finish on the old process while the scheduler detaches its native jobs.
+    daemon_threads = False
 
 
 # 将领域异常映射为 HTTP 状态，区分缺失资源、拒绝访问、请求错误和内部故障。
 def request_error_status(method, exc):
+    from pipelines.scene_production.service_failures import ServiceRecoveryPending
+    if isinstance(exc, ServiceRecoveryPending):
+        return 503
     from capabilities.isaac_sim.retained_views import IncompleteViewBatch, RetainedViewFailure
+    from storage.scene_jobs.storage_capacity import ArtifactStoragePressure
+    if isinstance(exc, ArtifactStoragePressure):
+        return 507
     if isinstance(exc, IncompleteViewBatch):
         return 408
     if isinstance(exc, RetainedViewFailure):
         return 502
-    from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
-    if isinstance(exc, (DatabaseTimeout, OperationalError)):
+    from pipelines.scene_production.stage_control import DATABASE_ERRORS, recoverable_database_error
+    if isinstance(exc, DATABASE_ERRORS) and recoverable_database_error(exc):
         return 503
     if isinstance(exc, FileNotFoundError) or (isinstance(exc, KeyError) and method == 'GET'):
         return 404
@@ -62,6 +71,9 @@ def gallery_path(run_id):
 # 生成有长度上限的错误摘要，同时保留完整的场景领域诊断报告。
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
+    from pipelines.scene_production.service_failures import ServiceRecoveryPending
+    if isinstance(exc, ServiceRecoveryPending):
+        return {'error': type(exc).__name__, 'code': exc.code, 'detail': str(exc), 'retryable': True}
     from capabilities.isaac_sim.retained_views import RetainedViewFailure
     if isinstance(exc, RetainedViewFailure):
         return {'error': type(exc).__name__, 'detail': str(exc)[:1000]}
@@ -70,7 +82,11 @@ def request_error_payload(exc, status):
     from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
     payload = {'error': type(exc).__name__,
                'detail': str(exc)[:1000] if status < 500 else 'Internal server error'}
-    if isinstance(exc, ScenePreflightError):
+    from storage.scene_jobs.storage_capacity import ArtifactStoragePressure
+    if isinstance(exc, ArtifactStoragePressure):
+        payload.update(code=exc.code, detail=str(exc), free_bytes=exc.free_bytes,
+                       required_bytes=exc.required_bytes, retryable=True)
+    elif isinstance(exc, ScenePreflightError):
         payload.update(code=exc.code, preflight=exc.report)
     elif isinstance(exc, (ProgramValidationError, CaptureBudgetExhausted)):
         payload.update(code=exc.code, issues=exc.issues)
@@ -92,6 +108,9 @@ def start_scene_request(store,value,max_scenes=1000,*,settings=None):
 def start_generation_request(store,tool,value):
     from capabilities.asset_generation.generation_stage import validate_generation_request
     parameters=validate_generation_request(GenerationTools(store.root),tool,{k:v for k,v in value.items() if k not in {'request_key','context'}})
+    if tool == 'trellis':
+        from capabilities.asset_generation.first_build_review import bind_reviewed_generation
+        bind_reviewed_generation(store, parameters)
     intent={'tool':tool,'parameters':parameters}
     kwargs={}
     context=_request_context(value)
@@ -132,25 +151,41 @@ def extend_scene_request(store,value,*,settings=None):
 # 加载服务配置、任务存储与调度器，注册经过身份校验的 HTTP 接口并管理服务生命周期。
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
-    parser.add_argument('--retained-only', action='store_true',
-                        help='Serve retained views and catalog on loopback without starting a production scheduler')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--retained-only', action='store_true',
+                      help='Serve retained views and catalog without starting a production scheduler')
+    mode.add_argument('--review-only-port', type=int,
+                      help='Serve authenticated stage review reads on a separate loopback port')
+    parser.add_argument('--listen-fd', type=int, help='Adopt the existing loopback listener during a rolling reload')
     args=parser.parse_args()
+    review_only = args.review_only_port is not None
+    if review_only and not 1 <= args.review_only_port <= 65535:
+        parser.error('--review-only-port must be between 1 and 65535')
+    # A detached launcher can pass SIGINT as ignored. Rolling reload relies on
+    # KeyboardInterrupt to release this listener and detach recoverable work.
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     faulthandler.enable()
     if hasattr(signal,'SIGUSR1'):faulthandler.register(signal.SIGUSR1)
     from service_access.runtime_config import load_service_config, apply_runtime_environment
     config=load_service_config(args.config)
+    from storage.scene_jobs.storage_capacity import artifact_reserve
     from service_access.configuration import isaac_config
     capture_settings = isaac_config(config)
     apply_runtime_environment(config)
-    store=create_store(config['artifacts'],config.get('harness'),config.get('database_url'))
+    store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'),
+                         default_view_render_mode=capture_settings.get('default_view_render_mode'),
+                         capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config))
     from capabilities.isaac_sim.retained_views import RetainedViewService
-    retained_views = RetainedViewService(store, config)
+    retained_views = None if review_only else RetainedViewService(store, config)
     from storage.scene_jobs.migrate_capture import migrate_capture
     stop=threading.Event()
-    if not args.retained_only:
-        logging.getLogger(__name__).info('Capture protocol migration: %s', migrate_capture(store))
-        thread=threading.Thread(target=coordinate,args=(store,stop),kwargs={'config':config},daemon=True)
-        thread.start()
+    admission = None
+    fixed_capacity = None
+
+    def report_capacity(controller, maximum):
+        nonlocal admission, fixed_capacity
+        admission, fixed_capacity = controller, maximum
 
     class Handler(BaseHTTPRequestHandler):
         # 映射异常并记录内部故障的请求身份，返回可诊断且受限的错误响应。
@@ -175,13 +210,22 @@ def main():
                 if access is not None:
                     from storage.access_identity import bind_run_scope
                     bind_run_scope(store.repo.engine, access.scope, value['run_id'])
-            data=json.dumps(value,ensure_ascii=False,default=str).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            data = json.dumps(value, ensure_ascii=False, default=str).encode()
+            try:
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # The HTTP caller canceled its wait before the backend finished.
+                pass
         # 发送带正确类型和长度的二进制响应。
         def binary(self,data,mime='application/zip'):
             self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
         # 校验操作者凭据后处理图像、图库和下载等读取路由。
         def do_GET(self):
-            if args.retained_only:
+            if args.retained_only or review_only:
                 self.reply({'error':'unknown operation'},404);return
             # Gallery and image routes share the operator authentication boundary.
             if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + config['operator_token']):
@@ -189,6 +233,27 @@ def main():
                 return
             try:
                 path=unquote(urlparse(self.path).path)
+                if path == '/runtime':
+                    from shutil import which
+                    from capabilities.dataset_authoring.retained_interaction import SCHEMA as joint_contract
+                    from capabilities.dataset_authoring.retained_control import SCHEMA as control_contract
+                    from capabilities.dataset_authoring.long_horizon import SCHEMA as task_contract
+                    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
+                    self.reply({'status': 'ready', 'revision': 'production-benchmark-native-evidence-v3',
+                                'capabilities': {'scene_receipt_summary': True,
+                                                 'capture_array_zstd': which('zstd') is not None,
+                                                 'ordered_public_observations': True,
+                                                 'sensor_observation_adapters': ['sensor_table', 'sensor_files'],
+                                                 'embodied_sensor_mount_contract': MOUNT_CONTRACT,
+                                                 'retained_interaction_contract': joint_contract,
+                                                 'retained_interaction_contracts': [joint_contract, control_contract],
+                                                 'long_horizon_task_contract': task_contract}})
+                    return
+                if path == '/scheduler/capture-capacity':
+                    state = admission.status if admission is not None else {
+                        'mode': 'fixed' if fixed_capacity is not None else 'starting', 'target': fixed_capacity}
+                    self.reply(state)
+                    return
                 if path.startswith('/image/'):
                     file=safe_path(Path(config['artifacts']),path[len('/image/'):],must_exist=True)
                     if file.suffix.lower()!='.png':raise ValueError('only public PNG imagery')
@@ -217,6 +282,8 @@ def main():
         def do_POST(self):
             if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+config['operator_token']):self.reply({'error':'unauthorized'},401);return
             if args.retained_only and self.path not in ('/catalog', '/capture/retained-view'):
+                self.reply({'error':'unknown operation'},404);return
+            if review_only and self.path != '/stage-review/read':
                 self.reply({'error':'unknown operation'},404);return
             from service_access.access_scope import access_context, resolve_ticket
             try:
@@ -287,8 +354,11 @@ def main():
                 elif self.path=='/catalog':
                     from capabilities.scene_authoring.catalog.operators import catalog_response
                     self.reply(catalog_response(store,value,settings=capture_settings))
+                elif self.path == '/scene/first-build-review':
+                    from capabilities.asset_generation.first_build_review import review_first_build
+                    self.reply(review_first_build(store, value))
                 elif self.path=='/layout':
-                    self.reply(start_design_request(store,value))
+                    self.reply(_scene_requests.start_layout_request(store, value))
                 elif self.path in {'/diffusion','/sam3','/trellis','/depth','/mesh-import'}:
                     tool=self.path[1:].replace('-', '_')
                     self.reply(start_generation_request(store,tool,value))
@@ -305,9 +375,17 @@ def main():
                     # 复用同一次静态检查的完整几何预览，保留既有对象路径和响应格式。
                     self.reply(submission['preflight']['geometry_preview'])
                 elif self.path == '/scene-preflight':
+                    prior, execution_mode = None, value.get('execution_mode')
+                    if value.get('parent_task_id'):
+                        parent, _, prior = _scene_requests.captured_refinement_source(store, value)
+                        if execution_mode is None:
+                            execution_mode = parent['unit']['intent'].get('execution_mode')
+                    elif 'source_revision' in value:
+                        raise ValueError('source_revision requires parent_task_id')
                     self.reply(inspect_capture_submission(
-                        store.root, value['scene_program_path'], execution_mode=value.get('execution_mode'),
-                        settings=capture_settings))
+                        store.root, value.get('scene_program_path'), execution_mode=execution_mode,
+                        settings=capture_settings, capture_options=value.get('capture_options'),
+                        **_scene_requests.asset_reference_options(store, value.get('layout'), prior=prior)))
                 elif self.path=='/asset':
                     intent=value['intent']
                     if not isinstance(intent,dict) or not {'name','description'}<=set(intent) or set(intent)-{'name','description','label','source_image','source_mask','source_mesh','source_gaussian','asset_id','seed','source_up_axis','size_hint_m','subject_box','edit_reference','remesh'}:raise ValueError('invalid asset intent')
@@ -328,15 +406,18 @@ def main():
                     result=wait_for_change(store,value['run_id'],None,value.get('timeout_seconds',60),stop)
                     result.pop('cursor');self.reply(result)
                 elif self.path=='/task-code':
-                    from server.task_workspace import run_task_code
-                    self.reply(run_task_code(store.root,value['workspace_id'],value['code'],value.get('timeout_seconds',60)))
+                    from server.task_workspace import task_code_request
+                    self.reply(task_code_request(store.root, value, capture_settings.get('environment_sources')))
                 elif self.path=='/evidence':
                     from capabilities.capture.operator_evidence import evidence
-                    self.reply(evidence(store,value['task_id'],value.get('revision'),value.get('file'),value.get('workspace_id')))
+                    self.reply(evidence(store, value['task_id'], value.get('revision'), value.get('file'),
+                                        value.get('workspace_id'), approved_artifacts=value.get('_approved_scene_artifacts')))
                 elif self.path=='/capture/retained-view':
                     self.binary(retained_views.capture(value), 'application/zip')
                 elif self.path=='/production/register-trajectory':
                     self.reply(_scene_requests.register_trajectory_request(store, config, value))
+                elif self.path=='/production/scene-progress':
+                    self.reply(_scene_requests.scene_plan_progress(store, value))
                 elif self.path=='/production/acceptance':
                     from capabilities.scene_library.acceptance import accepted_scenes
                     self.reply(accepted_scenes(store, value.get('scene_sources')))
@@ -356,9 +437,34 @@ def main():
                 elif self.path=='/cancel':store.cancel(value['run_id']);self.reply({'cancel_requested':True})
                 else:self.reply({'error':'unknown operation'},404)
             except Exception as exc:self.fail(exc)
-    server=ThreadingHTTPServer(('127.0.0.1',config.get('port',3841)),Handler)
-    try:server.serve_forever()
-    finally:stop.set();server.server_close()
+    port = args.review_only_port if review_only else config.get('port', 3841)
+    address = ('127.0.0.1', port)
+    if args.listen_fd is None:
+        server = ThreadingHTTPServer(address, Handler)
+    else:
+        listener = socket.socket(fileno=args.listen_fd)
+        if listener.getsockname() != address or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            listener.close()
+            raise ValueError('Inherited socket must already listen on the configured loopback address')
+        server = ThreadingHTTPServer(address, Handler, bind_and_activate=False)
+        server.socket.close()
+        listener.set_inheritable(False)
+        listener.setblocking(False)
+        server.socket = listener
+        server.server_name, server.server_port = address
+    try:
+        if not (args.retained_only or review_only):
+            migration = migrate_capture(store)
+            logging.getLogger(__name__).info('Capture protocol migration: %s', migration)
+            thread = threading.Thread(target=coordinate, args=(store, stop), kwargs={'config': config, 'report_capacity': report_capacity}, daemon=True)
+            thread.start()
+        print(f'BenchForge HTTP ready on {address[0]}:{port}', flush=True)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        server.server_close()
 
 
 if __name__=='__main__':main()

@@ -29,6 +29,24 @@ def apply_configured_temp_environment(environment, configured):
             environment[name] = configured[name]
 
 
+def check_linux_workspace_sandbox(environment):
+    """Exercise the namespace and mount features required by managed Linux workspaces."""
+    if not sys.platform.startswith('linux'):
+        return
+    runner = shutil.which('bwrap', path=environment.get('PATH'))
+    if not runner:
+        raise ValueError('Managed Linux workspaces require bubblewrap on the DSH and backend PATH. See README.md.')
+    try:
+        subprocess.run([runner, '--unshare-all', '--new-session', '--die-with-parent',
+                        '--clearenv', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib',
+                        *(['--ro-bind', '/lib64', '/lib64'] if Path('/lib64').is_dir() else []),
+                        '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--', '/usr/bin/true'],
+                       env=environment, capture_output=True, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, 'stderr', None) or str(error)
+        raise ValueError(f'Workspace sandbox probe failed for {runner}: {detail.strip()}') from error
+
+
 # 把路径等参数统一转为字符串后执行命令，非零退出码立即向外报告。
 def run(argv, **kwargs):
     return subprocess.run([str(x) for x in argv],check=True,**kwargs)
@@ -162,6 +180,7 @@ def main():
         paths.append(env['PYTHONPATH'])
     env['PYTHONPATH'] = os.pathsep.join(paths)
     try:
+        check_linux_workspace_sandbox(env)
         port = args.port if args.port is not None else benchforge_app.configured_web_port()
         workspace = benchforge_app.configured_default_workspace()
     except ValueError as error:
@@ -181,6 +200,10 @@ def main():
         raise SystemExit(error.returncode) from None
     if args.check_config:
         return
+    profile_dir = Path(env['DSH_HOME']) / 'profiles' / 'web'
+    if not (profile_dir / 'package.json').exists():
+        run([config['node'], ROOT / 'src/dsh/init_web_profile.mjs',
+             Path(config['dsh_root']) / 'apps/cli/package.json', profile_dir], cwd=ROOT, env=env)
     # An overlay and isolated home keep official presets and other installations untouched.
     command = [config['node'], str(Path(config['dsh_root']) / 'apps/cli/lib/bin.js'),
                '--profile', 'web', '--patch', str(preset)]

@@ -19,6 +19,18 @@ def isaac_sim(args, directory, config):
         return create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
 
     # Catalog-only/base installations do not need the optional gRPC dependencies.
+    if (args.get('action') == 'collect_trajectories' or
+            (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.collect_trajectories')):
+        from capabilities.scene_library.trajectory_collection import collect_trajectories
+        return collect_trajectories(capture_store(), config, args.get('request'), args.get('request_id'))
+    if (args.get('action') == 'sync_jobs' or
+            (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.sync_jobs')):
+        from capabilities.scene_library.registered_trajectory import sync_native_jobs
+        return sync_native_jobs(capture_store(), config, args.get('request'))
+    if (args.get('action') == 'register_trajectories' or
+            (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.register_trajectories')):
+        from capabilities.scene_library.registered_trajectory import register_native_trajectories
+        return register_native_trajectories(capture_store(), config, args.get('request'))
     if (args.get('action') == 'register_trajectory' or
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.register_trajectory')):
         from server.scene_requests import register_trajectory_request
@@ -36,7 +48,8 @@ def isaac_sim(args, directory, config):
             if not context.get('session_id') or not context.get('call_id'):
                 raise ValueError('Supply a stable request_id for calls outside DSH')
             batch_id = 'dsh-' + uuid5(NAMESPACE_URL, context['session_id'] + ':' + context['call_id']).hex
-        result = RetainedViewService(capture_store(), config).publish_views(args.get('request'), batch_id, directory)
+        result = RetainedViewService(capture_store(), config).publish_views(
+            args.get('request'), batch_id, directory, defer=True)
         return {'action': 'capture_views', **result}
     from capabilities.isaac_sim.tool_api import execute
     return execute(args, directory, config, capture_store=capture_store)

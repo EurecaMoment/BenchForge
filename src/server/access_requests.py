@@ -1,9 +1,8 @@
 """Authorize model-facing service requests before domain handlers read files."""
 
-from sqlalchemy import select
-from database.schema import runs
 from service_access.access_scope import current_access, workspace_path
 from service_access.request_context import REVIEW_ROUTE_FIELDS
+from service_access.run_access import require_run
 
 _START = {"/start", "/capture", "/layout", "/asset", "/diffusion", "/sam3",
           "/trellis", "/depth", "/mesh-import", "/extend", "/refine"}
@@ -16,22 +15,6 @@ def creates_run(route):
     return route in _START
 
 
-# 在读取业务运行前核对其已存工作区与会话归属，可信操作者请求沿用独立认证。
-def require_run(engine, run_id):
-    access = current_access()
-    if access is None:
-        return  # Trusted operator/maintenance call, separately authenticated.
-    with engine.connect() as connection:
-        row = connection.execute(select(runs).where(runs.c.id == run_id)).mappings().first()
-    if not row:
-        raise PermissionError("Run is unavailable in this conversation")
-    context = row["plan"].get("context") or {}
-    workspace = row.get("workspace_id") or context.get("workspace_id")
-    session = row.get("session_id") or context.get("session_id")
-    if workspace not in access.scope.ledger_namespaces or session != access.scope.session_id:
-        raise PermissionError("Run is unavailable in this conversation")
-
-
 # 在领域处理器读取文件前校验运行、查询和输入引用，并由宿主身份注入上下文及幂等键。
 def authorize_request(store, route, value):
     access = current_access()
@@ -41,12 +24,30 @@ def authorize_request(store, route, value):
         return value
     if not isinstance(value, dict):
         raise ValueError("Request must be an object")
+    if access.scene_assignment:
+        if route in ('/start', '/extend', '/production/register-trajectory'):
+            raise PermissionError('A scene worker uses capture and refine for its assigned S2 scene')
+        if route == '/refine' and (not value.get('scene_program_path') or value.get('target_items') is not None):
+            raise ValueError('A scene worker refines its capture with a complete SceneProgram')
+    approved_artifacts = None
     for key in ("run_id", "task_id", "parent_task_id"):
-        if value.get(key):
+        if not value.get(key):
+            continue
+        try:
             require_run(store.repo.engine, str(value[key]).split(".scene", 1)[0])
+        except PermissionError:
+            if key != "task_id" or route not in {'/evidence', '/capture/retained-view', '/production/register-trajectory'}:
+                raise
+            from capabilities.scene_library.acceptance import accepted_scene_source
+
+            scene, _, _ = accepted_scene_source(store, value[key], value.get('revision'))
+            if route == '/evidence':
+                approved_artifacts = scene['artifacts']
     if route.startswith("/session-search/"):
         raise PermissionError("Session indexing is a Host-only operation")
-    result = dict(value)
+    result = {key: child for key, child in value.items() if key != '_approved_scene_artifacts'}
+    if approved_artifacts is not None:
+        result['_approved_scene_artifacts'] = approved_artifacts
     if route == '/stage-review/read':
         if value.get('workspace') not in (None, access.root_path) or value.get('session') not in (None, access.scope.session_id):
             raise PermissionError('Review query belongs to another conversation')

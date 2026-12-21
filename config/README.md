@@ -35,6 +35,9 @@ DSH 与后端共同设置 `BENCHFORGE_TASK_RUNTIME` 为该投影的绝对路径�
 可显式配置主提供方的 `roles.scene`。独立服务调用沿用服务配置中的模型。
 交互输出与重试上限可用 `dsh_max_tokens` 和 `dsh_retries` 单独设置。
 `benchforge_model_eval` 默认调用有 HTTP 端点的模型条目，`evaluation: false` 可将仅供对话的模型排除在默认名单外。
+现有 CPU PhysX 交互模板可通过 `server.isaac_cpu_python` 指向部署中已安装 OVPhysX、OVStage 和 OpenUSD 的解释器。该配置供服务端执行，工作区无需安装。
+需要公开传感器输入的模型可在 `models` 配置中声明 `observation_adapters.sensor_table` 或 `observation_adapters.sensor_files` 支持的通道。数值表可配置 `max_sensor_table_cells`；文件表示仅用于实际支持该格式的 Responses 端点。
+
 评测可用 `api` 选择 Chat Completions 或 Responses。输入限于公开题目和媒体，标准答案留给评分器。
 
 在 `dsh.env` 中将 `TMPDIR`、`TMP` 和 `TEMP` 指向任务工作区之外的可写目录。DSH 启动器会将这些配置传给工具进程，供受限操作创建私有暂存目录；不要在 systemd 环境中再次覆盖它们。
@@ -46,9 +49,15 @@ BenchForge 预设按已配置模型的窗口和回答预算生成压缩策略。
 主模型上下文、回答上限和推理强度保持原配置。`sync` 与预设安装/更新都会补齐缺失策略；
 操作者显式配置的原生 `modelPolicies` 优先，不会被生成器静默覆盖。
 `benchforge-summary-policy.targetTokens` 默认为 4000，只指导检查点正文，不截断正常回答或必需的用户约束。
-进度通知使用 `progressSilenceMs=60000`、`progressReminderIntervalMs=300000`；无新业务状态且未回应的同一提醒不再重复注入。
+工作台显示实时生产进度。审核放行、新的失败诊断和采集结果通过各自的业务事件通知生产会话。
 场景工具的 `reportMaxChars=6000` 为原生结果裁剪预留空间，支持 `json_pointer`、`offset`、`limit` 和 `detail=true`；
 原始证据始终完整保留，概览和分页都明确标记未读部分，不能作为验收通过的依据。
+
+### Isaac Sim 采集并发
+
+在 `providers.IsaacSim4A100.capture_workers` 中填写路由器后方各个独立 worker 的 gRPC 地址后，调度器会按可领取的采集工作项、有效租约、worker 健康与队列、主机内存余量调整准入。各地址沿用 Isaac 提供方的认证与 TLS 配置。实际作业仍通过原来的服务端点提交。每个可用 worker 提供一个执行位置。网关有排队作业，或同一 worker 已接纳多个运行作业时，该 worker 暂停贡献额外的准备位置。全部 worker 都有积压时，暂停新增采集，等待在途作业自然完成。`max_concurrent_captures` 控制总上限。省略 `capture_workers` 时沿用固定并发配置。
+
+通过已有的操作者认证访问 `GET /scheduler/capture-capacity`，可查看当前目标、在途数、可领取数、各 worker 的健康采样和调节原因。下调目标时，在途作业继续运行，新作业等到有空位时领取。
 
 ### Isaac Sim 轨迹与场景预览
 

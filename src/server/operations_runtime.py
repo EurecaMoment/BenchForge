@@ -23,6 +23,17 @@ class Runtime(WorkspaceJobs):
             return overview()
         return super().call(tool, args)
 
+    def _call(self, tool, args):
+        if tool == 'observe_retained_views':
+            from capabilities.isaac_sim.capture_receipts import observe_retained_batch
+            from pipelines.scene_production.service import create_store
+
+            def store():
+                return create_store(self.config['artifacts'], self.config.get('harness'), self.config.get('database_url'))
+
+            return observe_retained_batch(store, self.root, args['operation_id'], self.config)
+        return super()._call(tool, args)
+
     # 根据工具类型分派采集、建集、评测及模型调用，并把结果保存在本次操作目录。
     def execute(self, tool, args, directory):
         from server.operations import OPERATIONS

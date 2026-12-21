@@ -34,6 +34,10 @@ def build_environment(*, database=True):
     environment = settings.read_env(CONFIG / 'dsh.env', shell=True)
     projected = settings.read_env(GENERATED / 'database.env') if database else {}
     environment = {**environment, **projected, **os.environ}
+    # Both services use the same checkout-local runner when the operator installs one.
+    local_bin = ROOT / '.venv' / 'bin'
+    if (local_bin / 'bwrap').is_file() and not shutil.which('bwrap', path=environment.get('PATH')):
+        environment['PATH'] = str(local_bin) + os.pathsep + environment.get('PATH', os.defpath)
     if projected.get(settings.MANAGED_MARKER) == 'true':
         # Compose and both server-side readers must address the same managed DB.
         for key in (*settings.DATABASE_SETTINGS, settings.MANAGED_URL, settings.READER_URL):
