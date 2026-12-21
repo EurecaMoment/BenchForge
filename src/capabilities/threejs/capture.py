@@ -28,7 +28,7 @@ def freeze_project(root, folder, destination, publication, geometry):
     project = workspace_path(folder / request['project'])
     inputs = request['inputs']
     entry = request['entry']
-    if entry not in inputs or len(inputs) > 512:
+    if not isinstance(inputs, dict) or entry not in inputs or len(inputs) > 512:
         raise ValueError('Invalid Three.js project dependency list')
     if 'benchforge_capture.json' in inputs:
         raise ValueError('benchforge_capture.json is reserved for the native capture state')
@@ -36,8 +36,12 @@ def freeze_project(root, folder, destination, publication, geometry):
     remaining = 512 * 1024**2
     source_inputs = {}
     for name, stamp in inputs.items():
-        if not isinstance(stamp, list) or len(stamp) not in (2, 4):
-            raise ValueError('Invalid published Three.js dependency version')
+        # Archived publications record size and mtime. Current receipts also bind inode and ctime.
+        if (not isinstance(stamp, list) or len(stamp) not in (2, 4)
+                or type(stamp[0]) is not int or stamp[0] < 0
+                or any(not isinstance(field, str) or not field.isascii()
+                       or not field.removeprefix('-').isdecimal() for field in stamp[1:])):
+            raise ValueError(f'Invalid published Three.js dependency version: {name}')
         size = stamp[0]
         relative = Path(name)
         if relative.is_absolute() or '..' in relative.parts:
@@ -47,7 +51,7 @@ def freeze_project(root, folder, destination, publication, geometry):
         with open_owned_resource(project / relative, artifact_root=root) as source:
             before = os.fstat(source.fileno())
             measured = [before.st_size, str(before.st_mtime_ns), str(before.st_ino), str(before.st_ctime_ns)]
-            if (measured[:len(stamp)] != stamp or size < 0 or size > remaining):
+            if (measured[:len(stamp)] != stamp or size > remaining):
                 raise ValueError(f'Three.js project dependency changed or exceeded capture budget: {name}')
             with target.open('xb') as output:
                 shutil.copyfileobj(source, output)

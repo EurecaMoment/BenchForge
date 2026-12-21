@@ -178,6 +178,31 @@ class FirstBuildReviewTests(unittest.TestCase):
         self.assertEqual(result['environment_coverage'], environment)
         self.assertEqual(result['approved_refinements'], [])
 
+    def test_threejs_snapshot_accepts_current_and_archived_dependency_versions(self):
+        from capabilities.threejs.capture import freeze_project
+
+        publisher = self.build / 'scene.js'
+        publisher.write_text('export const scene = {};')
+        metadata = publisher.stat()
+        stamp = [metadata.st_size, str(metadata.st_mtime_ns), str(metadata.st_ino),
+                 str(metadata.st_ctime_ns)]
+        receipt = self.build / 'threejs_source.json'
+        for length in (2, 4):
+            with self.subTest(length=length):
+                write_json(receipt, {'project': '.', 'entry': publisher.name,
+                                     'inputs': {publisher.name: stamp[:length]}})
+                destination = self.store.root / f'frozen-{length}'
+                result = freeze_project(self.store.root, self.build, destination,
+                                        {'objects': []}, {'objects': []})
+                self.assertEqual((destination / publisher.name).read_bytes(), publisher.read_bytes())
+                self.assertEqual(result['source_identity']['inputs'][publisher.name], list(map(int, stamp)))
+
+        write_json(receipt, {'project': '.', 'entry': publisher.name,
+                             'inputs': {publisher.name: stamp[:3]}})
+        with self.assertRaisesRegex(ValueError, 'dependency version: scene.js'):
+            freeze_project(self.store.root, self.build, self.store.root / 'invalid',
+                           {'objects': []}, {'objects': []})
+
     def test_approved_only_same_mask_and_camera(self):
         result = review.review_first_build(self.store, self.request)
         approved = result['approved_refinements'][0]
