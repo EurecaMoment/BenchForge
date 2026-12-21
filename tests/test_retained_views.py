@@ -355,6 +355,7 @@ class RetainedViewTests(unittest.TestCase):
             self.assertEqual(original.read('frame.json'), reused.read('frame.json'))
         self.assertEqual(len(second['job_ids']), 2)
 
+    @unittest.skipUnless(__import__("sys").platform == "linux", "Requires Linux descriptor-based publication")
     def test_reuse_verified_frame_and_replace_only_its_failed_peer(self):
         cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
         request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}

@@ -16,6 +16,11 @@ from database.access import AccessScope
 from storage.files import write_json
 
 
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux production filesystem and renderer")
+
 class FirstBuildReviewTests(unittest.TestCase):
     def test_reviewed_authored_mesh_stays_bound_to_the_admitted_asset(self):
         from capabilities.scene_authoring.validation import acceptance, evidence_versions

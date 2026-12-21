@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check out simulator deployment contracts
         if: runner.os == 'Linux'
-        run: git submodule update --init --depth 1 third_party/IsaacSim4A100
+        run: git submodule update --init --depth 1 third_party/IsaacSim4A100 third_party/FastTrellis2
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -34,11 +34,20 @@ jobs:
         run: python -m ruff check src
       - name: Install benchmark workflows and test dependencies
         run: python -m pip install -e ".[dsh,production,research,test]"
+      - name: Normalize Windows temporary paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tempPath = Join-Path $env:RUNNER_TEMP 'benchforge-tests'
+          New-Item -ItemType Directory -Force $tempPath | Out-Null
+          "TEMP=$tempPath" >> $env:GITHUB_ENV
+          "TMP=$tempPath" >> $env:GITHUB_ENV
       - name: Python behavior contracts
         run: python -m coverage run --branch --source=src -m pytest tests -ra --junitxml=python-tests.xml
         env:
           PYTHONPATH: src
           PYTHONIOENCODING: utf-8
+          PYTHONUTF8: 1
       - name: Python coverage
         if: always()
         run: python -m coverage xml -o python-coverage.xml
@@ -80,7 +89,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check out simulator deployment contracts
         if: runner.os == 'Linux'
-        run: git submodule update --init --depth 1 third_party/IsaacSim4A100
+        run: git submodule update --init --depth 1 third_party/IsaacSim4A100 third_party/FastTrellis2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

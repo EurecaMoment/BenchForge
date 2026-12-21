@@ -49,6 +49,11 @@ def proposal(parent, parameters, steps, result, **output):
                 'steps': steps, 'result': result}, **output}
 
 
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux production filesystem and renderer")
+
 class ComposedAdmission(TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()

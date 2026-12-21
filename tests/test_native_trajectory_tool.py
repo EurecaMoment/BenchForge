@@ -19,6 +19,7 @@ from service_access.access_scope import TrustedAccess, access_context
 from service_access.configuration import validate_providers
 
 
+@unittest.skipUnless(__import__("sys").platform == "linux", "Requires Linux descriptor-based registration")
 class RegistrationEntryTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

@@ -80,7 +80,7 @@ class SceneAuditRepairTests(unittest.TestCase):
                      'visual_alignment_fallback': {'source': 'native_hybrid'}}
             with self.assertRaises(ExposurePreflightFailed) as raised:
                 check_final_exposure(attempt, directory, [frame], ['/Camera'])
-            self.assertEqual(raised.exception.evidence_path, 'attempt/final_rgb_exposure.json')
+            self.assertEqual(Path(raised.exception.evidence_path).as_posix(), 'attempt/final_rgb_exposure.json')
             saved = json.loads((attempt / 'final_rgb_exposure.json').read_text())
             self.assertFalse(saved['passed'])
             self.assertEqual(saved['views'][0]['rgb_source']['render_mode'], 'hybrid')

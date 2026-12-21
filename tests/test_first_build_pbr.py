@@ -18,6 +18,11 @@ def load_builder():
     return module.SceneProgramBuilder
 
 
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux production filesystem and renderer")
+
 class FirstBuildPbrTests(unittest.TestCase):
     def test_environment_coverage_uses_back_wall_and_outdoor_ground(self):
         try:

@@ -21,6 +21,11 @@ from service_access.access_scope import TrustedAccess, access_context
 from storage.scene_jobs.store import Store
 
 
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux production filesystem and renderer")
+
 class LayoutAccessTests(unittest.TestCase):
     def setUp(self):
         """准备真实存储提交逻辑，仅替换数据库连接与后台生成执行。"""
