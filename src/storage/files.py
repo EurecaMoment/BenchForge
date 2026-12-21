@@ -22,8 +22,19 @@ def safe_path(root: Path, relative: str, must_exist: bool = False) -> Path:
         path /= part
         if path.is_symlink():
             raise ValueError(f"Symlinks are forbidden: {relative}")
-    if not path.resolve().is_relative_to(root):
-        raise ValueError(f"Artifact path escapes its root: {relative}")
+    # Resolve the existing ancestor rather than a not-yet-published path.
+    # Windows can return an incomplete canonical path while a concurrent
+    # publisher is creating the final directory or file.
+    ancestor = path
+    while ancestor != root:
+        try:
+            resolved = ancestor.resolve(strict=True)
+        except FileNotFoundError:
+            ancestor = ancestor.parent
+            continue
+        if not resolved.is_relative_to(root):
+            raise ValueError(f"Artifact path escapes its root: {relative}")
+        break
     if must_exist and not path.is_file():
         raise FileNotFoundError(relative)
     return path
