@@ -411,7 +411,7 @@ The following commands are still being executed in this instance directory, and 
 ./shutdown.sh
 ```
 
-When updating `main`, keep local configurations and data, then stop applying, pulling code and updating dependencies.
+For an upgrade of the selected deployment branch, back up local configuration and data, wait for jobs to finish, stop the application, pull the branch, and update dependencies.
 
 ```bash
 BENCHFORGE_WEB_PORT=3092 ./shutdown.sh --keep-db

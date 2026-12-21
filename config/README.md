@@ -71,8 +71,9 @@ In addition to the private configuration, the preview can be accessed on a pre-e
 {"size": 1024, "spp": 4}
 ```
 
-### node1 service log
+### Service logs for the existing node1 profile
 
-And then there's the DA3, the FLUX, the SAM3, the node 1. TRELLIS It's a great way to share gRPC, scenarios, previews and services with IsaacSim. `config/node1-service-logs/99-benchforge-logs.conf` Systemd adds standard output and standard error to the `/slow_share2/jby/benchforge-logs/node1/<service_name>.log`  `%N` Open as a service name. When changing the shared disk location, create a new directory to write to the service account, update the configuration, and execute it. `systemctl --user daemon-reload` It is also possible to use the service after the end of the day. `readlink /proc/$(systemctl --user show spatialforge-trellis -p MainPID --value)/fd/1` Check the actual writing path.
+DA3, FLUX, SAM3, TRELLIS and Isaac Sim gRPC, scene and preview services share `config/node1-service-logs/99-benchforge-logs.conf`. Systemd appends stdout and stderr to `/slow_share2/jby/benchforge-logs/node1/<service_name>.log`, where `%N` expands to the service name. When relocating the shared log directory, create a directory writable by the service account, update the configuration, run `systemctl --user daemon-reload`, and restart the relevant services after their jobs finish. Inspect the actual log path with `readlink /proc/$(systemctl --user show spatialforge-trellis -p MainPID --value)/fd/1`.
 
-In closed-scene switching, `providers.IsaacSim4A100.grpc` can be set to `retainedCaptureEndpoint` to point to the collection gateway that shares the same scene storage, formatted as `host:port`. The original scene's creation and release continue to bind the original point. The CUDA service supports `retainedCaptureStrategy` with `view_parallel` (different locations are allocated to each card) or `sample_parallel` ((four cards share the same machine sample).
+
+In closed-scene switching, `providers.IsaacSim4A100.grpc` can be set to `retainedCaptureEndpoint` to point to the collection gateway that shares the same scene storage, formatted as `host:port`. The original scene's creation and release continue to bind the original point. The four-GPU CUDA service supports `retainedCaptureStrategy` with `view_parallel` (different locations are allocated to each card) or `sample_parallel` ((four cards share the same machine sample).
