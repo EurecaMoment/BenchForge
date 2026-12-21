@@ -16,6 +16,7 @@
     ".": "./dist/benchmark-tools.mjs",
     "./benchforge-tools": "./dist/benchmark-tools.mjs",
     "./benchforge-scene-tools": "./dist/scene-tools.mjs",
+    "./child-scene-preview": "./dist/child-scene-preview.mjs",
     "./benchforge-ui": "./client/index.js",
     "./capture-runtime": "./dist/capture-runtime.mjs",
     "./session-operations": "./dist/session-operations.mjs",

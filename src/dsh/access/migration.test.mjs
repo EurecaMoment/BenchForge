@@ -27,7 +27,7 @@ async function fixture(t, {aliasedRoot = false} = {}) {
   const store = new WorkspaceBindings({table: {/** 按测试键读取内存记录或模拟服务。 */ get: id => records.get(id), /** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put: async (id, row) => records.set(id, structuredClone(row))},
     hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(root, 'workspaces'), resourceRoot: path.join(root, 'resources')});
   await store.initialize();
-  const header = Object.freeze({id: sourceId, cwd: source, agentPreset: 'benchforge'});
+  const header = Object.freeze({id: sourceId, cwd: source, agentPreset: 'standard'});
   const state = {cursor: 10, disposed: 0, files: [
     {path: path.join(source, files[0]), source: 'mutation'},
     {path: path.join(source, files[1]), source: 'present'},
@@ -37,7 +37,7 @@ async function fixture(t, {aliasedRoot = false} = {}) {
   const agents = new Map(), created = [], notices = [];
   const migration = createWorkspaceMigration({
     /** 返回可调版本的源会话快照，供测试模拟预览后变动。 */
-    observe: async () => ({header, cursor: state.cursor, projections: {values: {benchforgeArtifacts: {files: state.files}}},
+    observe: async () => ({header, cursor: state.cursor, projections: {values: {agentPreset: 'benchforge', benchforgeArtifacts: {files: state.files}}},
       /** 累计观察快照释放次数，便于确认迁移读取不会泄漏资源。 */
       [Symbol.dispose]() {state.disposed++;}}),
     /** 核对源工作区与会话参数，并提供本会话及外部会话的对照操作记录。 */

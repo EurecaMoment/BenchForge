@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createReviewPolicy, reviewDenial} from './review_policy.mjs';
+import {currentAccessScope, runWithAccessScope} from '../access/context.mjs';
 
 const pending = {stage: 'S1', state: 'waiting_user'};
+const access = {
+  scopeForHeader: async header => ({session_id: header.id, root_path: header.cwd}),
+};
 
 test('pending reviews block shell, direct simulation, production and delegation routes', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：pending reviews block shell, direct simulation, production and delegation routes。 */ () => {
   for (const name of ['bash', 'run_code', 'shell_write', 'shell_start', 'benchforge_task_code',
@@ -45,24 +49,25 @@ test('released reviews and ordinary chats do not reduce tool concurrency or capa
 
 test('child operations use the verified parent identity and workspace', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：child operations use the verified parent identity and workspace。 */ async () => {
   const observed = [];
-  const parent = {id: 'parent', session: {header: {cwd: '/workspace'}}};
-  const guard = createReviewPolicy({agents: new Map([['parent', parent]]),
+  const parent = {id: 'parent', session: {header: {id: 'parent', cwd: '/workspace'}}};
+  const guard = createReviewPolicy({access, agents: new Map([['parent', parent]]),
     /** 返回用例控制的复核快照，并在需要时记录实际读取的会话归属。 */
     readReview: (workspace, id) => {observed.push([workspace, id]); return pending;}});
-  assert.ok(await guard({name: 'bash', agent: {id: 'child', session: {header: {cwd: '/workspace/synthesis/child', parentSession: 'parent'}}}}));
+  assert.ok(await guard({name: 'benchforge_pipeline_run', agent: {id: 'child', session: {header: {cwd: '/workspace/synthesis/child', parentSession: 'parent'}}}}));
   assert.deepEqual(observed, [['/workspace', 'parent']]);
 });
 
 test('an unloaded parent cannot hide its review behind a child working directory', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：an unloaded parent cannot hide its review behind a child working directory。 */ async () => {
   const guard = createReviewPolicy({agents: new Map(), /** 返回用例控制的复核快照，并在需要时记录实际读取的会话归属。 */ readReview: () => null});
   const agent = {id: 'child', session: {header: {cwd: '/workspace/synthesis/child', parentSession: 'parent'}}};
-  assert.ok(await guard({name: 'bash', agent}));
+  assert.equal(await guard({name: 'bash', agent}), undefined);
+  assert.ok(await guard({name: 'benchforge_pipeline_run', agent}));
   assert.equal(await guard({name: 'read', agent}), undefined);
 });
 
 test('independent child drafts use the child root while production reads the parent review', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：independent child drafts use the child root while production reads the parent review。 */ async () => {
-  const observed = [], parent = {id: 'parent', session: {header: {cwd: '/managed/parent'}}};
-  const guard = createReviewPolicy({agents: new Map([['parent', parent]]),
+  const observed = [], parent = {id: 'parent', session: {header: {id: 'parent', cwd: '/managed/parent'}}};
+  const guard = createReviewPolicy({access, agents: new Map([['parent', parent]]),
     /** 返回用例控制的复核快照，并在需要时记录实际读取的会话归属。 */
     readReview: (workspace, id) => {observed.push([workspace, id]); return pending;}});
   const agent = {id: 'child', session: {header: {cwd: '/managed/child', parentSession: 'parent'}}};
@@ -70,4 +75,75 @@ test('independent child drafts use the child root while production reads the par
   assert.ok(await guard({name: 'write', arguments: {file_path: '/managed/parent/tasks/plan.py'}, agent}));
   assert.ok(await guard({name: 'benchforge_capture', agent}));
   assert.deepEqual(observed, [['/managed/parent', 'parent'], ['/managed/parent', 'parent']]);
+});
+
+test('parent credentials apply only to the stage review request', async () => {
+  const parent = {id: 'parent', session: {header: {id: 'parent', cwd: '/managed/parent'}}};
+  const child = {id: 'child', session: {header: {id: 'child', cwd: '/managed/child', parentSession: 'parent'}}};
+  const policy = createReviewPolicy({
+    access, agents: new Map([['parent', parent]]),
+    readReview: async (workspace, id) => {
+      await Promise.resolve();
+      assert.deepEqual(currentAccessScope(), {session_id: id, root_path: workspace});
+      return {state: 'continued'};
+    },
+  });
+  const childScope = await access.scopeForHeader(child.session.header);
+  await runWithAccessScope(childScope, async () => {
+    assert.equal(await policy({name: 'bash', agent: child}), undefined);
+    assert.deepEqual(currentAccessScope(), childScope);
+  });
+});
+
+test('a child cannot run general task code during stage review', () => {
+  const agent = {session: {header: {origin: 'subagent'}}};
+  const review = {stage: 'S2', state: 'waiting_user'};
+  assert.ok(reviewDenial({agent, name: 'benchforge_task_code', arguments: {workspace_id: 'scene-preview'}},
+    review, '/child'));
+  assert.ok(reviewDenial({agent, name: 'benchforge_task_code', arguments: {workspace_id: 'different'}},
+    review, '/child'));
+  assert.ok(reviewDenial({agent, name: 'benchforge_capture', arguments: {workspace_id: 'scene-preview'}},
+    review, '/child'));
+});
+
+
+test('dedicated child scene preview remains available behind the parent stage gate', () => {
+  const review = {stage: 'S2', state: 'waiting_user'};
+  const child = {session: {header: {origin: 'subagent'}}};
+  assert.equal(reviewDenial({agent: child, name: 'benchforge_scene_preview', arguments: {}}, review, '/child'), undefined);
+  assert.ok(reviewDenial({name: 'benchforge_scene_preview', arguments: {}}, review, '/workspace'));
+});
+
+test('local drafts survive review service outages while a verified pause and formal review still gate work', async () => {
+  const notices = [];
+  const parent = {id: 'parent', cwd: '/managed/parent'};
+  const child = {id: 'child', session: {header: {id: 'child', cwd: '/managed/child',
+    parentSession: parent.id, origin: 'subagent'}}};
+  const assignment = {parent_session_id: parent.id, design_id: 'scene'};
+  let review = {stage: 'S2', state: 'waiting_user'};
+  let pause;
+  const policy = createReviewPolicy({
+    access: {...access, get: () => ({rootPath: child.session.header.cwd,
+      parentSessionId: parent.id, sceneAssignment: assignment}), storedHeader: () => parent},
+    localReview: () => pause,
+    readReview: async (workspace, id) => {
+      notices.push([workspace, id, currentAccessScope()?.session_id]);
+      if (!review) throw new Error('unavailable');
+      return review;
+    },
+  });
+  const call = (name, args) => policy({agent: child, name, arguments: args});
+  assert.equal(await call('benchforge_capture'), undefined);
+  assert.deepEqual(notices, [[parent.cwd, parent.id, parent.id]]);
+  review = pending;
+  assert.equal((await call('benchforge_capture')).info.code, 'STAGE_REVIEW_PENDING');
+  review = null;
+  assert.equal(await call('benchforge_task_code'), undefined);
+  assert.equal(await call('benchforge_prepare', {action: 'append_inputs'}), undefined);
+  assert.equal(notices.length, 2);
+  assert.equal((await call('benchforge_capture')).info.code, 'BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE');
+  pause = {stage: 'S2', state: 'paused'};
+  assert.equal((await call('benchforge_task_code')).info.code, 'STAGE_REVIEW_PENDING');
+  assert.equal(await call('write', {file_path: 'tasks/scene/draft.py'}), undefined);
+  assert.equal(notices.length, 3);
 });

@@ -1,55 +1,69 @@
 import {canonicalToolName} from '../../invocation/identifiers.mjs';
+import {checkpointedCapture} from './retained_watch.mjs';
 import {budgetRejection, captureProducers} from './budget.mjs';
 import {backgroundWaitRun, trackedSubmission} from './capture_watch.mjs';
+import {completedRunStatus,newPlanAfterCompletion,sameWorkspacePath,toolReceipt} from '../../../production/receipts.mjs';
 /** 合并消息中的文本块，供识别生产请求与通知内容使用。 */
 const body = message => (message?.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
 /** 容错解析工具事件中的 JSON 文本，忽略无法解析的内容。 */
 const json = text => {try {return JSON.parse(text);} catch {return null;}};
 
 /** 创建空的采集历史归约状态，初始化轮次、调用、任务代际和中断标记。 */
-const initial = () => ({calls:new Map(),captures:new Map(),budgets:new Map(),waits:new Set(),turn:0,production:false,completed:false,
+const initial = (workspace='') => ({calls:new Map(),captures:new Map(),retained:new Map(),budgets:new Map(),waits:new Set(),turn:0,production:false,completed:false,workspace,plan:'',run:'',
   interrupted:false,disposalSeq:0,workflowSeq:0,activitySeq:0,activeTurn:false,taskSeq:0,taskKey:'',seq:-1});
 /** 按事件序号增量归约原生历史，追踪生产任务、采集提交、停止及交付状态。 */
-function consume(state, events) {
-  const {calls,captures,budgets,waits} = state;
-  for (const event of events) {
+function consume(state, events, start = 0) {
+  const {calls,captures,retained,budgets,waits} = state;
+  for (let index = start; index < events.length; index++) {
+    const event = events[index];
     if (event.seq != null && event.seq <= state.seq) continue;
     state.seq = event.seq ?? state.seq;
     const data = event.data;
     if (event.type === 'turn/start') {state.turn = data.turn; state.interrupted = false; state.disposalSeq = 0; state.activeTurn = false;}
     if (event.type === 'user/message' && ['benchforge/capture-watch','benchforge/capture-continuation','benchforge/production-resume'].includes(data.source?.kind)) state.activeTurn = true;
-    if (event.type === 'user/message' && data.source?.kind === 'benchforge/capture-watch') waits.delete(data.source.capture?.run_id);
+    if (event.type === 'user/message' && data.source?.kind === 'benchforge/capture-watch' &&
+        data.source.capture?.state !== 'observer_failed') waits.delete(data.source.capture?.run_id);
     if (event.type === 'turn/end' && data.reason?.kind === 'aborted') {
       state.interrupted = data.reason.reason?.kind !== 'disposed';
       if (!state.interrupted) state.disposalSeq = event.seq;
     }
-    if (event.type === 'tool/call') {calls.set(data.callId, {...data,turn:state.turn}); state.activitySeq = event.seq;}
+    if (event.type === 'tool/call') {calls.set(data.callId, {...data,seq:event.seq,turn:state.turn}); state.activitySeq = event.seq;}
     if (event.type !== 'tool/result' && event.type !== 'tool/ptc-dispatch') continue;
     const ptc = event.type === 'tool/ptc-dispatch';
     if (ptc) state.activitySeq = event.seq;
     const message = ptc ? {content:data.content,isError:data.isError} : data.message;
     const callId = ptc ? data.subCallId : message?.source?.callId || message?.toolCallId;
-    const call = ptc ? {...data,turn:state.turn} : calls.get(callId);
+    if(event.surfaceOp==='replace')continue;
+    const call = ptc ? {...data,seq:event.seq,turn:state.turn} : calls.get(callId);
     calls.delete(callId);
-    if (!call) continue;
+    if (!call || call.seq < state.taskSeq) continue;
     const name = canonicalToolName(data.meta?.benchforgeInvocation?.resolved?.name || call.name);
     const text = body(message);
     const budget = captureProducers.has(name) && budgetRejection(text);
     if (budget) budgets.set(budget.scene_key || budget.scene_id, {budget,seq:event.seq});
     if (message?.isError || data.error || budget) continue;
-    const receipt = json(text);
-    if (!receipt) continue;
+    const receipt = toolReceipt(name,json(text),data.meta);
+    if (!receipt || receipt.preflight_only===true) continue;
+    const args=data.meta?.benchforgeInvocation?.resolved?.arguments ??
+      (typeof call.arguments==='string'?json(call.arguments):call.arguments) ?? {};
+    const workspace=args.workspace || state.workspace;
+    if(name==='benchforge_pipeline_run' && args.plan && state.plan && workspace &&
+       !sameWorkspacePath(workspace,args.plan,state.plan))continue;
     if (name === 'benchforge_pipeline_plan' && receipt.production_contract === 'benchforge.production-stages/v1') {
       const key = String(receipt.stage_review?.review_id || receipt.plan || event.seq);
-      if ((receipt.review_revision?.kind === 'new_task' || state.completed || !state.production) && key !== state.taskKey) {
+      if(state.completed && (call.seq<=state.completedSeq || !newPlanAfterCompletion(workspace,receipt,state.plan)))continue;
+      if (state.completed || (receipt.review_revision?.kind === 'new_task' || !state.production) && key !== state.taskKey) {
         captures.clear();
+        retained.clear();
         budgets.clear();
         waits.clear();
         state.taskSeq = event.seq;
         state.taskKey = key;
         state.workflowSeq = 0;
+        state.run = '';
       }
       state.production = true;
+      if(receipt.plan)state.plan=receipt.plan;
       state.completed = false;
       state.activeTurn = true;
     }
@@ -64,7 +78,19 @@ function consume(state, events) {
     if ((['benchforge_scene_status','benchforge_wait'].includes(name) && terminalCapture(receipt)) ||
         (name === 'benchforge_cancel' && receipt.cancel_requested === true)) waits.delete(receipt.run_id);
     if (receipt.production_contract === 'benchforge.production-stages/v1') state.production = true;
-    if (name === 'benchforge_pipeline_run' && receipt.state === 'completed') state.completed = true;
+    if (name==='benchforge_pipeline_run' && receipt.run && !state.completed) state.run=receipt.run;
+    if (!state.completed && receipt.state==='completed' && (name==='benchforge_pipeline_run' ||
+        name==='benchforge_pipeline_status' && completedRunStatus(workspace,receipt,state.run,state.plan))) {
+      if(receipt.run)state.run=receipt.run;
+      state.completed=true;state.completedSeq=event.seq;waits.clear();
+    }
+    const retainedView = checkpointedCapture(name,receipt);
+    if (retainedView) {
+      const previous = retained.get(retainedView.run_id);
+      if (retainedView.request || retainedView.state !== 'pending' || !previous || previous.state !== 'pending')
+        retained.set(retainedView.run_id,{...retainedView,seq:event.seq,task_seq:state.taskSeq,submitted_at:event.time || 0});
+      state.activeTurn = true;
+    }
     const run = receipt.run_id || (name === 'benchforge_retry' ? receipt.task_id?.split('.')[0] : '');
     if (!captureProducers.has(name) || !/^sf_[A-Za-z0-9_-]+$/.test(run || '')) continue;
     captures.delete(run);
@@ -72,23 +98,39 @@ function consume(state, events) {
       submitted_at:event.time || 0,turn:call.turn,production:state.production,task_seq:state.taskSeq});
     state.activeTurn = true;
   }
-  const {calls:ignored,...value} = state;
-  return {...value,captures:[...captures.values()],budgets:[...budgets.values()],waits:[...waits]};
+  const {calls:ignored,workspace,plan,run,...value} = state;
+  return {...value,captures:[...captures.values()],retained:[...retained.values()],budgets:[...budgets.values()],waits:[...waits]};
 }
 
 /** Recover ownership and obligations from standard DSH events, including PTC. */
 /** 从完整事件历史构建采集续接上下文。 */
-export function captureContinuations(events) {return consume(initial(),events);}
+export function captureContinuations(events, workspace='') {return consume(initial(workspace),events);}
 
 /** Parse each settled tool result once, even in long-running conversations. */
 /** 按会话弱引用缓存增量归约状态，历史回退时重建缓存。 */
 export function createCaptureHistory() {
   const sessions = new WeakMap();
   return /** 根据会话最新事件序号增量更新历史缓存；事件回退时重新构建归约状态。 */ session => {
-    const events = session.snapshotEvents(), last = events.at(-1)?.seq ?? -1;
     let cached = sessions.get(session);
-    if (!cached || last < cached.state.seq) {cached = {state:initial()}; sessions.set(session,cached);}
-    if (last !== cached.state.seq || !cached.view) cached.view = consume(cached.state,events);
+    const end = Number.isInteger(session.seq) ? session.seq : undefined;
+    if (!cached || end !== undefined && end <= cached.state.seq) {
+      cached = {state:initial(session.header?.cwd)};
+      sessions.set(session,cached);
+    }
+    if (cached.view && end === cached.state.seq + 1) return cached.view;
+    const events = end === undefined ? session.snapshotEvents() : session.snapshotEvents(cached.state.seq + 1,end);
+    const last = events.at(-1)?.seq ?? -1;
+    if (end === undefined && last < cached.state.seq) cached.state = initial(session.header?.cwd);
+    if (last !== cached.state.seq || !cached.view) {
+      // Older Session adapters return their full log. Locate the new tail without rescanning it.
+      let low = 0, high = events.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (events[middle].seq <= cached.state.seq) low = middle + 1;
+        else high = middle;
+      }
+      cached.view = consume(cached.state,events,low);
+    }
     return cached.view;
   };
 }
@@ -96,7 +138,7 @@ export function createCaptureHistory() {
 /** 同时检查待处理收件箱和已持久化历史，判断同一通知是否已经投递。 */
 export function noticeDelivered(agent, key) {
   const pending = [...(agent.inbox?.nextStep || []), ...(agent.inbox?.nextTurn || [])];
-  return pending.some(message => message.source?.noticeKey === key) ||
+  return (agent.status !== 'inactive' && pending.some(message => message.source?.noticeKey === key)) ||
     agent.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source?.noticeKey === key);
 }
 

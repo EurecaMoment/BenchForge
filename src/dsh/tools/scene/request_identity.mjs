@@ -18,3 +18,13 @@ export function sceneReviewContext(agent) {
     ...(route.reasoningEffort && {review_effort: route.reasoningEffort}),
   };
 }
+
+/** Resolve the exact input snapshot the host granted to this scene worker. */
+export function assignedLayoutPlan(args, assignment, grants) {
+  if (!assignment) return args;
+  const snapshot = grants.find(grant => grant.kind === 'input' &&
+    grant.parentSessionId === assignment.parent_session_id && grant.source === assignment.plan_path);
+  if (args.plan_path !== undefined && args.plan_path !== snapshot?.path) return args;
+  return {...args, plan_path: assignment.plan_path,
+    scene_design_id: args.scene_design_id ?? assignment.design_id};
+}

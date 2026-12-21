@@ -51,12 +51,21 @@ for (const aliased of [false, true]) test('imports a bundled example once' + (al
       attached.push({directory, title}); return {/** 记录工作区与会话的绑定操作。 */ attachSession: async id => attached.push(id)};
     }};
     const summaries = [], publishSummary = /** 记录示例会话头及事件，用于检查冷投影摘要发布。 */ (header, events) => summaries.push({header, events});
-    const first = await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary});
+    const bindings=[];
+    const bindImportedProject=header=>bindings.push(header);
+    const first = await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary, bindImportedProject});
     assert.equal(first.status, 'imported');
     assert.equal(handles.length, 1);
     assert.equal(imports.get('spatialforge-v1').state, 'complete');
     assert.equal(await readFile(path.join(home, 'examples', 'SpatialForge', 'example', 'SpatialForge', 'README.md'), 'utf8'), 'example');
-    const second = await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary});
+    persistence.open = async (id, mode) => {
+      assert.equal(id, header.id); assert.equal(mode, 'read'); return handles[0];
+    };
+    const second = await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary, bindImportedProject});
+    assert.equal(bindings.length, 2);
+    assert.equal(bindings[0], bindings[1]);
+    assert.equal(bindings[1].id, header.id);
+    assert.equal(bindings[1].agentPreset, 'benchforge');
     assert.deepEqual(second, {status: 'existing', sessionId: header.id});
     assert.equal(attached.length, 2);
     assert.deepEqual(pinned, [header.id]);

@@ -18,7 +18,16 @@ def build(standard, python, config_path, service_config, *, package_imports=Fals
                                package_imports=package_imports)
     # This is the upstream Loader identity, disabled before our Host provider mounts.
     models = [] if package_imports else base.model_patches(config_path)
-    profile = [{'id': 'session-query-sqlite', 'disabled': True}, {'insert': entries}, *models]
+    # BenchForge progress comes from production receipts and the task tree.
+    # Periodic prose competes with production for the same model route.
+    profile = [{'id': 'session-query-sqlite', 'disabled': True},
+               {'id': 'timeline-experimental', 'config': {'reportsEnabled': False}},
+               {'insert': entries}, *models]
+    if not package_imports:
+        # The checkout bundle lives outside the profile module inventory.
+        profile.append({'id': 'hmr', 'config': {'root': [
+            str(base.DSH_ROOT / 'dist' / name) for name in ('scene-tools.mjs', 'workbench.mjs')
+        ]}})
     base.configure_context_policy(profile, models)
     return profile
 

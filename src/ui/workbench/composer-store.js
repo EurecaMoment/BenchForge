@@ -17,7 +17,7 @@ export function createWorkbenchViewStore(defineStore) {
       /** 切换需求编辑模式并保留现有生产上下文。 */
       requestChange: (state) => {state.demand.mode = 'append';},
       /** 导航到场景选择界面并保留当前会话其他视图状态。 */
-      openScenes: (state) => {state.route.stage = 'S2';},
+      openScenes: (state) => {state.route.timelineView = 'library';},
     },
   });
 }

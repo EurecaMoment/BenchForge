@@ -4,7 +4,14 @@ import {matchesSession, readJson, scopeOf} from '../../host/session_scope.mjs';
 import {stageOfStep} from '../../production/stages.mjs';
 import {collectionSummary} from '../../production/collection.mjs';
 import {workspaceOperations} from '../operations.mjs';
-import {operationRunEntries} from './run_queries.mjs';
+import {operationRunEntries, pipelineSceneIds} from './run_queries.mjs';
+
+export function sceneQuotas(receipt) {
+  if (receipt?.schema !== 'benchforge.scene-stage/v1' || !['completed', 'needs_evidence'].includes(receipt.state) ||
+      !Array.isArray(receipt.theme_quotas) || !receipt.theme_quotas.length) return null;
+  return {state: receipt.state, layout_count: receipt.layout_count, state_count: receipt.state_count,
+    themes: receipt.theme_quotas};
+}
 
 /** 用宿主持有的进程作用域运行只读辅助查询。 */
 const execute = (config, args, options) =>
@@ -46,6 +53,7 @@ export function createProductionProgress({scheduleSceneMovies, workbenchUrl}) {
           if (!snapshot || seen.has(id)) continue;
           seen.add(id);
           const {state, plan} = snapshot;
+          for (const sceneId of pipelineSceneIds(state)) remoteIds.add(sceneId);
           const planned = plan?.steps || [];
           const steps = planned.map((step) => {
             const actual = state.steps?.[step.id];
@@ -56,6 +64,7 @@ export function createProductionProgress({scheduleSceneMovies, workbenchUrl}) {
               stage: stageOfStep(step) || (captureWait ? 'S2' : stageOf(step.uses)),
               state: actual?.state || 'unknown',
               collection: collectionSummary(actual?.result),
+              scene_quotas: sceneQuotas(actual?.result),
               error: actual?.error || null};
           });
           const completed = steps.filter((step) => step.state === 'completed').length;
@@ -80,8 +89,8 @@ export function createProductionProgress({scheduleSceneMovies, workbenchUrl}) {
         const {stdout} = await execute(config, ['-B', '-m',helper, '--config', config.productionConfig,
           '--session', session, '--sessions', JSON.stringify(config._sessionIds || []),
           '--workspace', roots[0].path,
-          '--run-ids', JSON.stringify([...remoteIds].slice(0, 12))],
-        {signal, timeout: 12000, maxBuffer: 2 * 1024 * 1024});
+          '--run-ids', JSON.stringify([...remoteIds])],
+        {signal, timeout: 30000, maxBuffer: 16 * 1024 * 1024});
         scenes = JSON.parse(stdout);
         const removed=new Set();
         for(const root of roots) {
@@ -89,7 +98,7 @@ export function createProductionProgress({scheduleSceneMovies, workbenchUrl}) {
           if(policy?.enabled)for(const id of policy.excluded_tasks || [])removed.add(id);
         }
         scenes.runs=(scenes.runs || []).map(row=>({...row,tasks:(row.tasks || []).filter(task=>!removed.has(task.id))})).filter(row=>row.tasks.length);
-        scheduleSceneMovies(config, session, scenes.runs || [], [...remoteIds].slice(0, 12));
+        scheduleSceneMovies(config, session, scenes.runs || [], [...remoteIds]);
       } catch (error) {
         if (signal?.aborted) throw error;
         scenes = {status: 'unavailable', error: 'Production observer could not read the service (' + (error.code || error.name) + ')', runs: []};

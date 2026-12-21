@@ -12,6 +12,7 @@ const repository = path.resolve(dsh, '../..');
 const contract = path.join(dsh, './remote');
 const require = createRequire(path.join(dsh, 'package.json'));
 const {build} = require('esbuild');
+const workbenchOnly = process.argv.includes('--workbench-only');
 
 const protocol = '@deepseek-ai/dsh-typert-protocol';
 const stage = await mkdtemp(path.join(tmpdir(), 'benchforge-typert-'));
@@ -96,11 +97,12 @@ await writeFile(path.join(directory, 'client.js'), browserScript.text.replace(
 const source = path.resolve(dsh, '..');
 await build({
   absWorkingDir: source,
-  entryPoints: {
+  entryPoints: workbenchOnly ? {workbench: 'dsh/workbench/host.mjs'} : {
     workbench: 'dsh/workbench/host.mjs',
     'benchmark-tools': 'dsh/tools/benchmark/tools.mjs',
     'spatial-tools': 'dsh/tools/spatial/tools.mjs',
     'scene-tools': 'dsh/tools/scene/tools.mjs',
+    'child-scene-preview': 'dsh/tools/scene/preview.mjs',
     'capture-runtime': 'dsh/tools/scene/capture/capture_runtime.mjs',
     'session-operations': 'dsh/host/session_operations.mjs',
     examples: 'dsh/examples/host.mjs',
@@ -117,4 +119,4 @@ await build({
   packages: 'external', nodePaths: [path.join(dsh, 'node_modules')],
   legalComments: 'none',
 });
-await import('./stage_package.mjs');
+if (!workbenchOnly) await import('./stage_package.mjs');

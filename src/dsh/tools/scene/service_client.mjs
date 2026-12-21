@@ -185,6 +185,8 @@ export function signAccessScope(scope, secret, now = Date.now()) {
     workspace_id: scope.workspace_id, root_path: scope.root_path,
     policy_epoch: scope.policy_epoch, root_generation: scope.root_generation,
     legacy_namespace: null, aud: 'benchforge-service', exp: Math.floor(now / 1000) + 300,
+    ...(scope.scene_assignment ? {scene_assignment: scope.scene_assignment} : {}),
+    ...(scope.template_review ? {template_review: scope.template_review} : {}),
   };
   const encoded = Buffer.from(JSON.stringify(value)).toString('base64url');
   return encoded + '.' + createHmac('sha256', secret).update(encoded).digest('hex');

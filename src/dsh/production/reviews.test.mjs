@@ -3,6 +3,7 @@ import test from 'node:test';
 import {setImmediate as nextTick} from 'node:timers/promises';
 import {createStageReviewReader} from './reviews.mjs';
 import {createReviewPolicy} from './review_policy.mjs';
+import {reviewSnapshot} from './review_snapshot.mjs';
 
 test('a refused review connection recovers and a newly paused review still blocks production',async()=>{
   let calls=0;
@@ -11,7 +12,7 @@ test('a refused review connection recovers and a newly paused review still block
     return {review_id:3,state:'paused',stage:'S2'};
   }});
   const policy=createReviewPolicy({readReview:reader.latest});
-  const denial=await policy({name:'bash',agent:{id:'s',session:{header:{cwd:'/workspace'}}}});
+  const denial=await policy({name:'benchforge_pipeline_run',agent:{id:'s',session:{header:{cwd:'/workspace'}}}});
   assert.equal(calls,2);
   assert.equal(denial.info.code,'STAGE_REVIEW_PENDING');
 });
@@ -24,7 +25,7 @@ test('each dispatch sees committed backend state, without caching prior approval
   assert.equal((await reader.byId('/workspace','session-test',1)).review_id,12);
   state='paused';
   const policy=createReviewPolicy({readReview:reader.latest});
-  assert.ok(await policy({name:'bash',agent:{id:'session-test',session:{header:{cwd:'/workspace'}}}}));
+  assert.ok(await policy({name:'benchforge_pipeline_run',agent:{id:'session-test',session:{header:{cwd:'/workspace'}}}}));
   assert.deepEqual(requests.map(value=>value.route),['/stage-review/read','/stage-review/read']);
   assert.deepEqual(requests[0].args,{workspace:'/workspace',session:'session-test',review_id:1});
 });
@@ -42,9 +43,10 @@ test('unavailable or invalid backend state fails closed but inspection remains a
   for(const service of [async()=>{throw Error('offline');},async()=>null]){
     const reader=createStageReviewReader({service}),policy=createReviewPolicy({readReview:reader.latest});
     const agent={id:'session-test',session:{header:{cwd:'/workspace'}}};
-    const denial=await policy({name:'bash',agent});
+    const denial=await policy({name:'benchforge_pipeline_run',agent});
     assert.equal(denial.info.code,'BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE');
     assert.equal(await policy({name:'read',agent}),undefined);
+    assert.equal(await policy({name:'bash',agent}),undefined);
   }
 });
 
@@ -55,4 +57,13 @@ test('the reader never turns an expired deadline into approval and enforces its 
   const keepAlive=setTimeout(()=>{},1000);
   try{await assert.rejects(blocked.latest('/workspace','session'),{name:'TimeoutError'});}
   finally{clearTimeout(keepAlive);}
+});
+
+
+test('legacy review snapshots omit absent optional revision for lossless JSON',()=>{
+  const previous={review_id:50,state:'waiting_user',stage:'S1',artifact:'/workspace/plan.json',deadline:400,revision:9};
+  const snapshot=reviewSnapshot({state:'elapsed'},previous);
+  assert.equal(Object.hasOwn(snapshot,'revision'),false);
+  assert.deepEqual(snapshot,JSON.parse(JSON.stringify(snapshot)));
+  assert.equal(reviewSnapshot({state:'elapsed',revision:10},previous).revision,10);
 });

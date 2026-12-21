@@ -146,5 +146,13 @@ def migrate_profile(profile, generated, revision=None):
         if 'disabled' in override:
             profile[:] = [patch for patch in profile if patch.get('id') != override['id']]
             profile.append(override)
-    base.refresh_host_models(profile, [patch for patch in overrides if 'config' in patch])
+    hmr = next((patch for patch in overrides if patch.get('id') == 'hmr'), None)
+    if hmr is not None:
+        installed_hmr = next((patch for patch in reversed(profile) if patch.get('id') == 'hmr'), None)
+        if installed_hmr is None:
+            profile.append(hmr)
+        elif not installed_hmr.get('disabled'):
+            config = installed_hmr.setdefault('config', {})
+            config['root'] = list(dict.fromkeys([*config.get('root', ()), *hmr['config']['root']]))
+    base.refresh_host_models(profile, [patch for patch in overrides if 'config' in patch and patch.get('id') != 'hmr'])
     return profile

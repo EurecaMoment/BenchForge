@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createProductionLifecycle} from './lifecycle.mjs';
 import {productionProjection} from './projection.mjs';
+import {createWorkbenchState} from '../../ui/workbench/state.js';
 
 test('production projection consumes canonical execution metadata after a misspelled call', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：production projection consumes canonical execution metadata after a misspelled call。 */ () => {
   let state = productionProjection.init({cwd: '/workspace'});
@@ -20,7 +21,7 @@ test('production projection consumes canonical execution metadata after a misspe
 });
 
 /** 创建可控时钟、事件投影、持久化表与调度队列，驱动生产复核生命周期测试。 */
-function harness(waitingForCapture=()=>false) {
+function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false) {
   let clock=100000,state=productionProjection.init({cwd:'/workspace'}),seq=0,live=true,restored=0;
   const events=[],sent=[],records=new Map(),timers=[];
   const agent={id:'session-test',status:'running',session:{header:{cwd:'/workspace'}},
@@ -32,13 +33,13 @@ function harness(waitingForCapture=()=>false) {
   const event=(type,data)=>{const row={seq:++seq,time:clock,type,data};events.push(row);state=productionProjection.apply(state,row);productionProjection.stateSchema.parse(state);return row;};
   let review={id:1,state:'waiting_user',deadline:400,stage:'S1'};
   /** 用测试调度器、可控复核服务和 Agent 恢复计数创建生产生命周期实例。 */
-  const create=(advanceReview)=>createProductionLifecycle({projection:{/** 返回夹具当前生产投影，模拟会话投影服务。 */ stateOf:()=>state},table,agents:{/** 按夹具的驻留标记决定当前 Agent 是否可直接取得。 */ get:()=>live?agent:undefined},advanceReview,
+  const create=(advanceReview,reconcileCaptures)=>createProductionLifecycle({projection:{/** 返回夹具当前生产投影，模拟会话投影服务。 */ stateOf:()=>state},table,agents:{/** 按夹具的驻留标记决定当前 Agent 是否可直接取得。 */ get:()=>live?agent:undefined},advanceReview,reconcileCaptures,
     /** 恢复测试 Agent 的驻留状态，并累计宿主恢复次数。 */
-    waitingForCapture,restoreAgent:async()=>{restored++;live=true;return agent;},
+    waitingForCapture,waitingForPreparation,restoreAgent:async()=>{restored++;live=true;return agent;},
     /** 根据可控时钟返回复核等待或已到期状态。 */
     readReview:async()=>{
       if(review instanceof Error)throw review;
-      return {...review,state:review.state==='waiting_user'&&clock>=400000?'elapsed':review.state};
+      return {...review,state:review.state==='waiting_user'&&clock>=review.deadline*1000?'elapsed':review.state};
     },
     /** 保留测试消息结构，便于断言实际投递内容。 */
     createMessage:value=>value,/** 返回夹具当前毫秒时钟，避免测试依赖真实时间。 */ now:()=>clock,/** 记录待执行定时任务和延迟，供测试按需触发。 */ schedule:(fn,ms)=>{timers.push({fn,ms});return timers.length;},/** 测试调度器的移除接口由用例显式控制，无需真实计时器。 */ unschedule:()=>{}});
@@ -67,6 +68,75 @@ function harness(waitingForCapture=()=>false) {
     cold:()=>live=false,/** 返回 Agent 恢复次数，供断言后台协调是否重复恢复。 */ restores:()=>restored};
 }
 
+test('S3 waits for active preparation without injecting another recovery',async()=>{
+  let pending=true;
+  const h=harness(undefined,()=>pending),runtime=h.create();
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run'});
+  h.event('assistant/message',{message:{content:[{type:'text',text:'等待原分片。'}]}});
+  for(let attempt=0;attempt<10;attempt++) await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,0);
+  pending=false;
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+  await runtime.dispose();
+});
+
+test('S3 evidence repair continues after a visible report and a successful preflight is only a candidate',async()=>{
+  const h=harness(),runtime=h.create();
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run'});
+  h.event('assistant/message',{message:{content:[{type:'text',text:'有一条证据需要修复。'}]}});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.match(h.sent.at(-1).content[0].text,/benchforge_pipeline_run/);
+  h.receipt('benchforge_pipeline_run',{preflight_only:true,ready:true,state:'completed',stage:'S3',run:'/workspace/run'});
+  assert.equal(h.view().state,'needs_evidence');
+  assert.equal(h.view().stage,'S3');
+});
+
+test('S3 counts each native checkpoint advance once, including new episode receipts',()=>{
+  const h=harness();
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run'});
+  const receipt={action:'collect_trajectories',request_id:'first-route',samples_completed:2,episodes:[]};
+  h.receipt('benchforge_isaac_sim',receipt);
+  const sampled=h.view().trajectoryProgress;
+  assert.ok(sampled);
+  h.receipt('benchforge_isaac_sim',receipt);
+  h.receipt('benchforge_isaac_sim',{...receipt,samples_completed:1});
+  assert.equal(h.view().trajectoryProgress,sampled);
+  h.event('tool/call',{name:'benchforge_isaac_sim',callId:'trajectory',arguments:'{}'});
+  h.event('tool/result',{message:{source:{callId:'trajectory'},content:[{type:'text',text:'truncated'}]},
+    meta:{benchforgeReceipt:{...receipt,episodes:undefined,episodes_completed:1}}});
+  assert.ok(h.view().trajectoryProgress>sampled);
+});
+
+test('relative plan and truncated terminal receipt close a delivered run, while another plan stays isolated',async()=>{
+  const h=harness(),runtime=h.create();
+  h.plan();
+  const text=createWorkbenchState({}).productionRequest({mode:'new',objective:'执行一次评测',count:100,capability:''});
+  const requestSeq=h.event('user/message',{source:{kind:'user'},content:[{type:'text',text}]}).seq;
+  const plan='/workspace/operations/current/plan.json';
+  h.receipt('benchforge_pipeline_plan',{state:'planned',plan,total_steps:4,production_contract:'benchforge.production-stages/v1',
+    review_revision:{kind:'new_task',user_request_seq:requestSeq},stage_review:{stage:'S1',artifact:plan,review_id:2,state:'elapsed',deadline:400}});
+  assert.equal(h.view().plan,plan);
+  const terminal={state:'completed',run:'/workspace/run',total_steps:4,
+    steps:Object.fromEntries(['accepted_scenes','collection','questions','package'].map(key=>[key,{state:'completed'}]))};
+  function submit(callId,file) {
+    h.event('tool/call',{name:'benchforge_pipeline_run',callId,arguments:JSON.stringify({plan:file})});
+    h.event('tool/result',{message:{source:{callId},content:[{type:'text',text:'truncated receipt...'}]},meta:{benchforgeReceipt:terminal}});
+  }
+  submit('stale','operations/other/plan.json');
+  assert.notEqual(h.view().state,'completed');
+  submit('current','./operations/current/plan.json');
+  assert.equal(h.view().state,'completed');
+  assert.equal(h.view().completed,4);
+  h.event('deliverables/presented',{});
+  h.event('assistant/message',{message:{content:[{type:'text',text:'已交付。'}]}});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,0);
+});
+
 test('review outages preserve the turn and review record, then recover on the next step',async()=>{
   const h=harness(),runtime=h.create();
   h.plan();
@@ -82,6 +152,27 @@ test('review outages preserve the turn and review record, then recover on the ne
   await h.preStep(runtime);
   assert.equal(h.records.get(h.agent.id).review.state,'paused');
   await runtime.dispose();
+});
+
+test('a review outage after changing stages schedules the current review and wakes an idle session',async t=>{
+  const h=harness();
+  let checked;
+  const runtime=h.create(async(_workspace,_session,reviewId)=>{
+    checked=reviewId;
+    return {review_id:reviewId,stage:'S2',state:'elapsed',deadline:400};
+  });
+  t.after(()=>runtime.dispose());
+  h.plan();
+  await h.preStep(runtime);
+  h.receipt('benchforge_pipeline_run',{state:'running',stage:'S2',run:'/workspace/run',
+    stage_review:{review_id:2,stage:'S2',artifact:'/workspace/run/reviews/S2.json',deadline:400,state:'waiting_user'}});
+  h.setReview(Object.assign(new Error('backend unavailable'),{code:'BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE'}));
+  await h.preStep(runtime);
+  assert.equal(h.records.get(h.agent.id).review.review_id,2);
+  h.agent.status='idle';
+  await h.timers.at(-1).fn();
+  assert.equal(checked,2);
+  assert.equal(h.sent.at(-1).source.kind,'benchforge/production-resume');
 });
 
 test('restored production notices adopt migrated review IDs without rewriting session events', /** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：restored production notices adopt migrated review IDs without rewriting session events。 */ async () => {
@@ -129,7 +220,7 @@ test('a synchronous retry budget rejection blocks only its current S2 capture',a
   assert.equal((await h.preStep(runtime)).kind,'enter');
 });
 
-test('a capture notice admitted in this step suppresses only the stale generic progress reminder',/** 验证尚未提交的采集终态通知原样进入模型，不同时追加仍在等待采集的旧提醒。 */ async()=>{
+test('capture outcomes preserve user input and update the projection without a second notice',/** 验证尚未提交的采集终态通知原样进入模型，不同时追加仍在等待采集的旧提醒。 */ async()=>{
   for(const state of ['FAILED_FINAL','SUCCEEDED','observer_failed']) {
     const h=harness();h.plan();h.receipt('benchforge_capture',{run_id:'sf_capture',state:'submitted'});h.setTime(161000);
     const runtime=h.create(),capture={source:{kind:'benchforge/capture-watch',noticeKey:'capture:sf_capture:'+state,
@@ -143,10 +234,7 @@ test('a capture notice admitted in this step suppresses only the stale generic p
     h.event('user/message',capture);
     const expected=state==='FAILED_FINAL'?'needs_repair':state==='SUCCEEDED'?'scene_ready':'capture_error';
     assert.equal(h.view().state,expected);
-    const next=await h.preStep(runtime);
-    assert.equal(next.messages.length,1);
-    assert.match(next.messages[0].content[0].text,new RegExp('状态='+expected));
-    assert.doesNotMatch(next.messages[0].content[0].text,/状态=waiting_capture/);
+    assert.deepEqual((await h.preStep(runtime)).messages,[]);
     await runtime.dispose();
   }
 });
@@ -178,7 +266,7 @@ const productionRequest={source:{kind:'user'},content:[{type:'text',text:
   '请实际执行一次 BenchForge 评测数据集生产任务，完整完成五阶段。\nexecution_mode=production；quantity_contract=minimum。\n生产100条机器狗轨迹数据。'}]};
 const emptyReply={message:{role:'assistant',content:[]}};
 
-test('released plan resumes scene preparation and only consecutive text-only stops share a retry budget',async t=>{
+test('released plan resumes scene preparation and a new stage resets the retry budget',async t=>{
   const h=harness(),runtime=h.create();t.after(()=>runtime.dispose());h.plan();
   const diagnostic={schema:'benchforge.scene-diagnostics/v1',passed:true,blocking_total:0};
   h.receipt('benchforge_scene_preflight',diagnostic);
@@ -188,7 +276,7 @@ test('released plan resumes scene preparation and only consecutive text-only sto
   assert.equal(h.view().stage,'S2');
   assert.equal(h.view().plan,'/workspace/plan.json');
   for(let i=0;i<3;i++){
-    if(i===2)h.receipt('benchforge_scene_preflight',diagnostic);
+    if(i===2)h.receipt('benchforge_pipeline_run',{state:'running',stage:'S3',run:'/workspace/run'});
     h.event('assistant/message',{message:{content:[{type:'text',text:'现在开始执行。'}]}});
     await runtime.stopping({agent:h.agent,turn:1});
     const notice=h.sent.at(-1);
@@ -198,11 +286,10 @@ test('released plan resumes scene preparation and only consecutive text-only sto
   }
 });
 
-test('a visible progress report can finish its turn while the host owns the wait',async()=>{
+test('the host-owned capture wait ends silently even without a visible progress report',async()=>{
   let watching=true;
   const h=harness(()=>watching),runtime=h.create();
   h.plan();h.receipt('benchforge_capture',{run_id:'sf_capture',state:'submitted'});
-  h.event('assistant/message',{message:{content:[{type:'text',text:'采集仍在执行。'}]}});
   for(let i=0;i<4;i++)await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,0);
   watching=false;
@@ -260,13 +347,34 @@ test('a released review cannot permit a premature final reply to replace continu
   const h=harness();h.plan();h.setReview({review_id:1,state:'continued',deadline:100,stage:'S1'});
   h.event('assistant/message',{message:{content:[{type:'text',text:'接下来会继续。'}]}});
   const runtime=h.create();await runtime.stopping({agent:h.agent,turn:1});
-  assert.match(h.sent.at(-1).content[0].text,/继续执行下一项/);await runtime.dispose();
+  assert.equal(h.sent.at(-1).source.kind,'benchforge/production-resume');
+  assert.match(h.sent.at(-1).content[0].text,/benchforge_pipeline_run/);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+  await runtime.dispose();
 });
 
 test('a real waiting gate with a visible update can end its turn without skipping the gate',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：a real waiting gate with a visible update can end its turn without skipping the gate。 */ async()=>{
   const h=harness();h.plan();h.event('assistant/message',{message:{content:[{type:'text',text:'计划已保存，正在等待审核窗口。'}]}});
   const runtime=h.create();await runtime.stopping({agent:h.agent,turn:1});
-  assert.equal(h.sent.length,0);await runtime.dispose();
+  assert.equal(h.sent.length,0);
+  h.event('turn/end',{turn:1,reason:{kind:'completed'}});
+  assert.equal(h.view().state,'waiting_user');
+  await runtime.dispose();
+});
+
+test('a silent stop at a real waiting gate receives one status prompt',async t=>{
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.event('assistant/message',emptyReply);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.match(h.sent[0].content[0].text,/当前审核仍需等待/);
+  h.event('user/message',h.agent.inbox.nextStep.shift());
+  h.event('assistant/message',emptyReply);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+  assert.equal(h.records.get(h.agent.id).review.state,'waiting_user');
 });
 
 test('stop interrupts a pre-step queued behind a stuck background review and prevents a late continuation',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：stop interrupts a pre-step queued behind a stuck background review and prevents a late continuation。 */ async()=>{
@@ -296,14 +404,13 @@ test('PTC capture dispatches use the same production projection as native tools'
   stateSchema.parse(state);assert.equal(state.view.state,'waiting_capture');assert.equal(state.view.stage,'S2');
 });
 
-test('tool-only work is visible and prompts a concise update after one minute',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：tool-only work is visible and prompts a concise update after one minute。 */ async()=>{
+test('tool activity remains visible without asking the model for a status report',async()=>{
   const h=harness(),runtime=h.create();h.plan();
   h.setTime(161000);h.event('tool/call',{name:'bash',callId:'shell',arguments:'{}'});
   await h.preStep(runtime);
   assert.equal(h.view().shells,1);
-  assert.match(h.sent[0].content[0].text,/简短说明/);
   await h.preStep(runtime);
-  assert.equal(h.sent.length,1);
+  assert.deepEqual(h.sent,[]);
   await runtime.dispose();
 });
 
@@ -314,7 +421,8 @@ test('a stale projection never describes a released domain review as waiting',/*
     await h.preStep(runtime);
     assert.equal(h.view().review.state,'waiting_user');
     const text=h.sent[0].content[0].text;
-    assert.match(text,/该审核已放行/);assert.doesNotMatch(text,/审核仍未放行|审核期间不启动/);
+    assert.equal(h.sent[0].source.kind,'benchforge/production-resume');
+    assert.match(text,/审核已放行/);assert.doesNotMatch(text,/审核仍未放行|审核期间不启动/);
     await runtime.dispose();
   }
 });
@@ -362,7 +470,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,17);
+    assert.equal(productionProjection.stateVersion,29);
   }
 });
 
@@ -499,6 +607,23 @@ test('long tool errors do not become model progress text',/** 验证生产阶段
   assert.equal(h.view().state,'planned');
 });
 
+test('a synchronous review release does not schedule another automatic release',async t=>{
+  const h=harness();
+  let advances=0;
+  const runtime=h.create(()=>{advances++;return {review_id:1,state:'continued',deadline:400,stage:'S1'};});
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.setTime(400000);
+  const released={review_id:1,state:'continued',deadline:400,stage:'S1',artifact:'/workspace/plan.json'};
+  h.setReview(released);
+  h.receipt('benchforge_stage_review',released);
+  await runtime.observe(h.agent);
+  await runtime.resume(h.agent);
+  await h.fire();
+  assert.equal(advances,0);
+  assert.equal(h.sent.length,0);
+});
+
 test('review expiry continues the same plan exactly once across reload',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：review expiry continues the same plan exactly once across reload。 */ async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);await runtime.dispose();
   h.agent.status='idle';h.setTime(400000);runtime=h.create();await runtime.resume(h.agent);await h.fire();await runtime.resume(h.agent);await h.fire();
@@ -541,6 +666,20 @@ test('only an unload interruption is recoverable automatically',/** 验证生产
   h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});
   h.agent.status='idle';h.setTime(401000);runtime=h.create();await runtime.resume(h.agent);await h.fire();
   assert.equal(h.sent.length,1);await runtime.dispose();
+});
+
+test('a resumed native S2 turn reopens dispatch after host disposal only', () => {
+  for (const [kind, expected] of [['disposed', 'running'], ['user', 'interrupted']]) {
+    const h = harness();
+    h.plan();
+    h.receipt('benchforge_pipeline_run', {stage:'S2',state:'needs_evidence',run:'/workspace/run'});
+    h.event('turn/end', {turn:1,reason:{kind:'aborted',reason:{kind}}});
+    assert.equal(h.view().state, 'interrupted');
+    h.event('turn/start', {turn:2});
+    assert.equal(h.view().state, expected);
+    assert.equal(h.view().plan, '/workspace/plan.json');
+    assert.equal(h.view().run, '/workspace/run');
+  }
 });
 
 test('a committed review notice does not suppress recovery after a later disposal',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：a committed review notice does not suppress recovery after a later disposal。 */ async()=>{
@@ -614,16 +753,21 @@ test('unchanged production state does not rewrite domain storage on every tool',
   assert.equal(h.records.get(h.agent.id),initial);await runtime.dispose();
 });
 
-test('progress reminders preserve fresh user input and can recur without flooding',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：progress reminders preserve fresh user input and can recur without flooding。 */ async()=>{
-  const h=harness();h.plan();const runtime=h.create(),input={content:[{type:'text',text:'保留原参数'}]};
+test('ordinary progress stays in the workbench even after silence or reload',async()=>{
+  const h=harness();h.plan();const runtime=h.create();
+  const input={source:{kind:'user'},content:[{type:'text',text:'保留原参数'}]};
+  const stale={source:{kind:'benchforge/production-progress'},content:[]};
   h.setTime(161000);
-  const result=await runtime.preStep({agent:h.agent},async()=>({kind:'enter',messages:[input]}));
-  assert.equal(result.messages[0],input);assert.equal(result.messages.length,2);
-  h.setTime(222000);await h.preStep(runtime);assert.equal(h.sent.length,0);
-  h.event('user/message',result.messages[1]);
+  const result=await runtime.preStep({agent:h.agent},async()=>({kind:'enter',messages:[input,stale]}));
+  assert.deepEqual(result.messages,[input]);
+  h.setTime(222000);h.setReview({id:1,state:'waiting_user',deadline:600,stage:'S1',revision:2});
+  assert.deepEqual((await h.preStep(runtime)).messages,[]);
+  assert.equal(h.records.get(h.agent.id).review.deadline,600);
   await runtime.dispose();
   const restored=h.create();
-  h.setTime(330000);await h.preStep(restored);assert.equal(h.sent.length,0);
+  h.setTime(590000);
+  assert.deepEqual((await h.preStep(restored)).messages,[]);
+  assert.deepEqual(h.sent,[]);
   await restored.dispose();
 });
 
@@ -675,7 +819,24 @@ test('failed artifact checks report the issue once without a production-resume n
   await runtime.observe(h.agent);await runtime.refresh(h.agent.id);await runtime.refresh(h.agent.id);
   assert.equal(h.sent.length,1);assert.equal(h.sent[0].source.kind,'benchforge/production-check-failed');
   assert.match(h.sent[0].content[0].text,/Saved collection source changed/);
-  assert.equal(h.records.get(h.agent.id).suspended,true);
+  assert.equal(h.records.get(h.agent.id).suspended,false);
+  await runtime.dispose();
+});
+
+test('reload redelivers a failed check that was lost before its log commit', async()=>{
+  const h=harness();h.plan();h.agent.status='idle';
+  const failedReview={review_id:1,revision:2,state:'check_failed',deadline:100,stage:'S1',
+    check_failure:{code:'source_changed',error:'Saved collection source changed'}};
+  const make=()=>h.create(async()=>failedReview);
+  let runtime=make();await runtime.observe(h.agent);await runtime.refresh(h.agent.id);
+  assert.equal(h.sent.length,1);
+  await runtime.dispose();h.agent.inbox.nextTurn=[];
+  runtime=make();runtime.start();await h.fire();
+  assert.equal(h.sent.length,2);
+  assert.equal(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);
+  h.event('user/message',h.sent[1]);h.agent.inbox.nextTurn=[];
+  await runtime.dispose();runtime=make();runtime.start();await h.fire();
+  assert.equal(h.sent.length,2);
   await runtime.dispose();
 });
 
@@ -693,13 +854,13 @@ test('committed release notices refresh the projection and durable observer with
   await runtime.dispose();
 });
 
-test('fresh domain changes bypass reminder throttling and persist through ordinary session events',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：fresh domain changes bypass reminder throttling and persist through ordinary session events。 */ async()=>{
+test('a newly released review emits one actionable event and updates the projection',/** 验证生产阶段状态、复核门禁和任务续接在该用例中的具体边界，完成准备、调用和结果断言。用例：a newly released review emits one actionable event and updates the projection。 */ async()=>{
   const h=harness();h.plan();const runtime=h.create();
-  const initial=await h.preStep(runtime);
-  h.event('user/message',initial.messages.at(-1));
+  assert.deepEqual((await h.preStep(runtime)).messages,[]);
   h.setReview({review_id:1,revision:8,state:'continued',deadline:400,stage:'S1'});
   const changed=await h.preStep(runtime);
   assert.equal(changed.messages.length,1);
+  assert.equal(changed.messages[0].source.kind,'benchforge/production-resume');
   assert.equal(changed.messages[0].source.review.state,'continued');
   assert.doesNotMatch(changed.messages[0].content[0].text,/状态=waiting_user/);
   h.event('user/message',changed.messages[0]);
@@ -729,8 +890,8 @@ test('continue recovery carries authoritative release and never mistakes a stale
   h.setReview({review_id:1,revision:4,state:'continued',deadline:400,stage:'S1'});
   h.event('assistant/message',{message:{content:[{type:'text',text:'准备继续。'}]}});
   const runtime=h.create();await runtime.stopping({agent:h.agent,turn:1});
-  assert.equal(h.sent.length,1);assert.equal(h.sent[0].source.kind,'benchforge/production-continue');
-  assert.match(h.sent[0].content[0].text,/继续执行下一项/);
+  assert.equal(h.sent.length,1);assert.equal(h.sent[0].source.kind,'benchforge/production-resume');
+  assert.match(h.sent[0].content[0].text,/benchforge_pipeline_run/);
   h.event('user/message',h.sent[0]);assert.equal(h.view().state,'running');
   await runtime.dispose();
 });
@@ -830,20 +991,28 @@ test('a truncated run receipt completes production from compact metadata and sto
   await runtime.dispose();
 });
 
-test('stops that keep calling tools without business progress end after a bounded number of reminders',async()=>{
-  const h=harness(),runtime=h.create();h.plan();
-  h.receipt('benchforge_stage_review',{stage:'S1',review_id:1,state:'elapsed',artifact:'/workspace/plan.json',deadline:400});
-  const diagnostic={schema:'benchforge.scene-diagnostics/v1',passed:true,blocking_total:0};
-  let failure;
-  for(let i=0;i<12&&!failure;i++){
-    h.receipt('benchforge_scene_preflight',diagnostic);
-    h.event('assistant/message',{message:{content:[{type:'text',text:'继续检查场景。'}]}});
-    try{await runtime.stopping({agent:h.agent,turn:1});}catch(error){failure=error;break;}
-    h.event('user/message',h.sent.at(-1));h.agent.inbox.nextStep=[];
+test('diagnostic calls cannot extend the stop retry budget in S1 through S5',async t=>{
+  for(const stage of ['S1','S2','S3','S4','S5']) {
+    const h=harness(),runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.plan();
+    h.setReview({stage:'S1',review_id:1,state:'elapsed',artifact:'/workspace/plan.json',deadline:400});
+    h.receipt('benchforge_stage_review',{stage:'S1',review_id:1,state:'elapsed',artifact:'/workspace/plan.json',deadline:400});
+    if(stage!=='S1')h.receipt('benchforge_pipeline_run',{state:'running',stage,run:'/workspace/run'});
+    for(let attempt=0;attempt<3;attempt++) {
+      h.receipt('benchforge_pipeline_status',{state:'running',stage,run:h.view().run});
+      h.event('assistant/message',{message:{content:[{type:'text',text:'继续检查。'}]}});
+      if(attempt===2) {
+        await assert.rejects(runtime.stopping({agent:h.agent,turn:1}),{
+          code:'BENCHFORGE_PRODUCTION_INCOMPLETE',message:/自动续接 2 次/,
+        });
+      } else {
+        await runtime.stopping({agent:h.agent,turn:1});
+        h.event('user/message',h.agent.inbox.nextStep.shift());
+      }
+    }
+    assert.equal(h.sent.length,2,stage);
   }
-  assert.equal(failure?.code,'BENCHFORGE_PRODUCTION_INCOMPLETE');
-  assert.match(failure.message,/连续收尾 8 次/);
-  await runtime.dispose();
 });
 
 /** 构造已通过 S5 审核并由运行回执确认完成的生产会话。 */
@@ -856,6 +1025,121 @@ function completeRun(h) {
   h.receipt('benchforge_pipeline_run',{run:'/workspace/pipeline_run',state:'completed',steps,total_steps:4,production_contract:'benchforge.production-stages/v1'});
   assert.equal(h.view().state,'completed');assert.equal(h.view().stage,'S5');
 }
+
+test('terminal run and delivery survive late results, review controls, abort and follow-up turns',async()=>{
+  const h=harness(),runtime=h.create();completeRun(h);
+  h.event('deliverables/presented',{});
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',run:'/workspace/pipeline_run',steps:{}});
+  h.receipt('benchforge_stage_review',{state:'check_failed',stage:'S3',review_id:10,artifact:'/workspace/S3.json',deadline:900});
+  h.receipt('benchforge_scene_blocker',{state:'blocked',reason:'late scene job'});
+  h.receipt('benchforge_pipeline_plan',{state:'needs_execution_repair',run:'/workspace/pipeline_run',stage:'S3'});
+  h.receipt('benchforge_pipeline_plan',{state:'planned',production_contract:'benchforge.production-stages/v1',plan:'/workspace/plan.json'});
+  h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});
+  h.event('turn/start',{turn:2});
+  h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:'查看结果'}]});
+  assert.deepEqual([h.view().state,h.view().completed,h.view().delivered,h.view().error],['completed',4,true,'']);
+  const stale={source:{kind:'benchforge/production-resume'},content:[]};
+  const fresh={source:{kind:'user'},content:[{type:'text',text:'查看结果'}]};
+  const decision=await runtime.preStep({agent:h.agent},async()=>({kind:'enter',messages:[stale,fresh]}));
+  assert.deepEqual(decision.messages,[fresh]);
+  await runtime.stopping({agent:h.agent,turn:2});
+  assert.equal(h.sent.length,0);await runtime.dispose();
+});
+
+test('reload delivers the completed original run after its uncommitted handoff was lost',async()=>{
+  const h=harness();completeRun(h);
+  h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});
+  h.agent.status='idle';
+  let runtime=h.create();await runtime.resume(h.agent);await runtime.resume(h.agent);await h.fire();
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.completedDelivery,true);
+  assert.match(h.sent[0].content[0].text,/\/workspace\/pipeline_run/);
+  await runtime.dispose();h.agent.inbox.nextTurn=[];
+  runtime=h.create();await runtime.resume(h.agent);await h.fire();
+  assert.equal(h.sent.length,2);
+  assert.equal(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);
+  h.event('deliverables/presented',{});h.agent.inbox.nextTurn=[];
+  await runtime.dispose();runtime=h.create();await runtime.resume(h.agent);await h.fire();
+  assert.equal(h.sent.length,2);
+  await runtime.dispose();
+});
+
+test('reload reconciles an interrupted pipeline without reopening a previous review',async()=>{
+  const h=harness();h.plan();
+  h.receipt('benchforge_pipeline_run',{stage:'S4',state:'needs_evidence',run:'/workspace/original-run'});
+  h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});
+  h.agent.status='idle';
+  let reconciled=0;
+  const runtime=h.create(undefined,async()=>{reconciled++;});
+  await runtime.resume(h.agent);await runtime.resume(h.agent);await h.fire();
+  assert.equal(reconciled,1);
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0].content[0].text,/\/workspace\/original-run/);
+  await runtime.dispose();
+});
+
+test('old timer rechecks completion after async capture reconciliation',async()=>{
+  const h=harness();h.plan();
+  const runtime=h.create(undefined,()=>h.receipt('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'}));
+  await runtime.observe(h.agent);h.setTime(401000);
+  await runtime.refresh(h.agent.id);
+  assert.equal(h.sent.length,0);assert.equal(h.records.get(h.agent.id).suspended,true);
+  await runtime.dispose();
+});
+
+test('same run status path closes the task and full step count cannot release a pending S5',()=>{
+  const h=harness();h.plan();
+  const steps={package:{state:'completed'}};
+  h.receipt('benchforge_pipeline_run',{run:'./run',state:'waiting_user',steps,total_steps:1,
+    stage_review:{review_id:5,state:'waiting_user',stage:'S5',artifact:'/workspace/S5.json',deadline:500}});
+  h.receipt('benchforge_pipeline_status',{run:'/workspace/other',state:'completed',steps});
+  assert.equal(h.view().state,'waiting_user');
+  h.receipt('benchforge_pipeline_plan',{state:'planned',plan:'/workspace/unrelated',production_contract:'benchforge.production-stages/v1'});
+  assert.notEqual(h.view().plan,'/workspace/unrelated');
+  h.receipt('benchforge_pipeline_status',{run:'/workspace/run',state:'completed',steps});
+  assert.equal(h.view().state,'completed');
+});
+
+test('status recovers a lost first run receipt only for the confirmed plan and its default run',async()=>{
+  const h=harness(),runtime=h.create();h.plan();
+  const receipt={state:'completed',production_contract:'benchforge.production-stages/v1',source_plan:'/workspace/plan.json',
+    run:'/workspace/pipeline_run',total_steps:1,steps:{package:{state:'completed'}}};
+  h.receipt('benchforge_pipeline_status',{...receipt,source_plan:'/workspace/other.json'});
+  h.receipt('benchforge_pipeline_status',{...receipt,run:'/workspace/previous_run'});
+  assert.notEqual(h.view().state,'completed');
+  h.receipt('benchforge_pipeline_status',receipt);
+  assert.equal(h.view().state,'completed');
+  assert.equal(h.view().stage,'S5');
+  assert.equal(h.view().completed,1);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+  const staleReminder=h.sent[0];
+  h.event('deliverables/presented',{});
+  const decision=await runtime.preStep({agent:h.agent,signal:new AbortController().signal},
+    async()=>({kind:'enter',messages:[staleReminder]}));
+  assert.deepEqual(decision.messages,[]);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+  await runtime.dispose();
+});
+
+test('completed run permits a confirmed new batch and ignores a prior in-flight receipt',()=>{
+  const h=harness();completeRun(h);h.event('deliverables/presented',{});
+  h.event('tool/call',{name:'benchforge_pipeline_run',callId:'old',arguments:'{}'});
+  h.receipt('benchforge_pipeline_plan',{state:'planned',production_contract:'benchforge.production-stages/v1',plan:'/workspace/new.json',total_steps:4,
+    review_revision:{kind:'new_task'},stage_review:{review_id:7,stage:'S1',state:'waiting_user',artifact:'/workspace/new.json',deadline:500}});
+  h.event('tool/result',{message:{source:{callId:'old'},content:[{type:'text',text:JSON.stringify({run:'/workspace/old',state:'completed'})}]}});
+  assert.deepEqual([h.view().state,h.view().plan,h.view().completed,h.view().delivered],['planned','/workspace/new.json',0,false]);
+});
+
+test('formal stage completion takes precedence over stale drafts, child activity and failed scene jobs',()=>{
+  const {stageState}=createWorkbenchState({});
+  const run={state:'completed',steps:[{stage:'S2',state:'completed',uses:'scene.acceptance'},
+    {stage:'S3',state:'completed',uses:'collection.validate'},{stage:'S4',state:'completed',uses:'templates.produce'}]};
+  assert.equal(stageState('S2',run,null,[],null,[],{state:'waiting'}),'completed');
+  assert.equal(stageState('S3',run,{state:'FAILED_FINAL',tasks:[{stage:'S3',state:'FAILED_FINAL'}]}),'completed');
+  assert.equal(stageState('S4',run,null,[],null,[],null,{state:'failed'}),'completed');
+});
 
 test('reading released reviews or running extra captures after completion keeps the run completed',()=>{
   const h=harness();completeRun(h);
@@ -887,4 +1171,134 @@ test('a delivered run receives no progress reminder or further work instruction'
   const result=await h.preStep(runtime);
   assert.equal(result.messages.some(message=>message.source?.kind==='benchforge/production-progress'),false);
   await runtime.dispose();
+});
+
+
+test('only the explicit user production event can bind an independent S1 after needs_evidence', () => {
+  const h=harness(); enterCollection(h);
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run'});
+  const text=createWorkbenchState({}).productionRequest({mode:'new', objective:'独立测试',count:10,capability:''});
+  const request={source:{kind:'user'},content:[{type:'text',text}]};
+  const old=h.view(), seq=h.event('user/message',request).seq;
+  const plan='/workspace/new/plan.json', receipt={state:'planned',production_contract:'benchforge.production-stages/v1',
+    plan,total_steps:4,review_revision:{kind:'new_task',review_reused:false,user_request_seq:seq},
+    stage_review:{stage:'S1',artifact:plan,review_id:2,state:'waiting_user',deadline:900}};
+  h.receipt('benchforge_pipeline_plan',{...receipt,review_revision:{...receipt.review_revision,user_request_seq:seq-1}});
+  assert.equal(h.view().run,old.run);
+  h.receipt('benchforge_pipeline_plan',receipt);
+  assert.equal(h.view().plan,plan); assert.equal(h.view().run,''); assert.equal(h.view().stage,'S1');
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S2',plan,run:'/workspace/new/run'});
+  h.receipt('benchforge_pipeline_plan',receipt);
+  assert.equal(h.view().run,'/workspace/new/run');
+  for(const message of [productionRequest, {...request,source:{kind:'benchforge/production-resume'}},
+    {...productionRequest,content:[{type:'text',text:'请将以下要求应用于当前会话的生产任务：\n'+request.content[0].text}]}]){
+    const id=h.event('user/message',message).seq;
+    h.receipt('benchforge_pipeline_plan',{...receipt,review_revision:{...receipt.review_revision,user_request_seq:id}});
+    assert.equal(h.view().run,'/workspace/new/run');
+  }
+});
+
+test('output limit resumes the same S1 draft once at idle and respects the recovery budget',()=>{
+  const h=harness(),runtime=h.create();
+  h.event('turn/start',{turn:1});
+  h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:
+    '请实际执行一次 BenchForge 评测数据集生产任务，IMU\nproduction_action=new\nexecution_mode=production;quantity_contract=exact'}]});
+  h.receipt('benchforge_pipeline_plan',{state:'needs_plan_revision',issues:['Missing theme IDs']});
+  for(let turn=1;turn<=3;turn++){
+    h.event('turn/end',{turn,reason:{kind:'max-tokens'}});
+    runtime.recoverOutputLimit(h.agent);
+    assert.equal(h.sent.length,turn-1);
+    h.agent.status='idle';
+    runtime.recoverOutputLimit(h.agent);
+    runtime.recoverOutputLimit(h.agent);
+    assert.equal(h.sent.length,Math.min(turn,2));
+    if(turn===3)break;
+    assert.match(h.sent.at(-1).content[0].text,/原任务/);
+    h.agent.status='running';
+    h.event('turn/start',{turn:turn+1});
+    h.event('user/message',h.agent.inbox.nextTurn.shift());
+    assert.equal(h.view().workflowTurn,turn+1);
+  }
+});
+
+test('output limit leaves a paused review and queued user turn in control',()=>{
+  const h=harness(),runtime=h.create();
+  h.plan();
+  h.event('turn/end',{turn:1,reason:{kind:'max-tokens'}});
+  h.agent.status='idle';
+  runtime.recoverOutputLimit(h.agent);
+  assert.deepEqual(h.sent,[]);
+  const queued=harness(),queuedRuntime=queued.create();
+  queued.event('turn/start',{turn:1});
+  queued.event('user/message',{source:{kind:'user'},content:[{type:'text',text:
+    '请实际执行一次 BenchForge 评测数据集生产任务，IMU\nproduction_action=new\nexecution_mode=production;quantity_contract=exact'}]});
+  queued.event('turn/end',{turn:1,reason:{kind:'max-tokens'}});
+  queued.agent.status='idle';
+  queued.agent.inbox.nextTurn.push({source:{kind:'user'}});
+  queuedRuntime.recoverOutputLimit(queued.agent);
+  assert.deepEqual(queued.sent,[]);
+});
+
+
+test('external S2 evidence wait stays subscribed without a suspended flag',async()=>{
+  const h=harness(),runtime=h.create();
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S2',run:'/workspace/run'});
+  const record=await runtime.observe(h.agent);
+  assert.equal(record.suspended,false);
+  assert.equal(record.waitState,'evidence');
+  assert.equal(record.workflowState,'needs_evidence');
+  assert.equal(h.sent.length,0);
+  await runtime.dispose();
+});
+
+test('notification member acknowledgements survive changing handoff groups and scene revisions',()=>{
+  let state=productionProjection.init({cwd:'/workspace'});
+  const event=(seq,keys)=>({type:'user/message',seq,data:{source:{kind:'benchforge/s2-receipts',
+    noticeKey:'group-'+seq,noticeKeys:keys},content:[]}});
+  state=productionProjection.apply(state,event(1,['handoff-A','scene-1/rev-0']));
+  state=productionProjection.apply(state,event(2,['handoff-B','scene-1/rev-1']));
+  assert.ok(state.notices.includes('handoff-A'));
+  assert.ok(state.notices.includes('handoff-B'));
+  assert.ok(state.notices.includes('scene-1/rev-0'));
+  assert.ok(state.notices.includes('scene-1/rev-1'));
+});
+
+
+test('disposed turn recovery restores every stage while preserving explicit review controls',()=>{
+  for(const stage of ['S1','S2','S3','S4','S5']) {
+    let state=productionProjection.init({cwd:'/workspace'});
+    state={...state,view:{...state.view,active:true,plan:'/workspace/plan.json',run:'/workspace/run',
+      state:'running',stage,turn:1,workflowTurn:1}};
+    state=productionProjection.apply(state,{type:'turn/end',seq:1,data:{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}}});
+    assert.equal(state.view.state,'interrupted');
+    const restored=productionProjection.apply(state,{type:'turn/start',seq:2,data:{turn:2}});
+    assert.equal(restored.view.state,'running',stage);
+    assert.equal(restored.view.workflowTurn,2);
+    const paused=productionProjection.apply({...state,view:{...state.view,review:{
+      review_id:1,stage,state:'paused',artifact:'/workspace/plan.json',deadline:100,
+    }}},{type:'turn/start',seq:2,data:{turn:2}});
+    assert.equal(paused.view.state,'paused',stage);
+  }
+});
+
+
+test('an unloaded production pre-step returns its existing compaction decision without reading closed state',async()=>{
+  let release,started,reads=0;
+  const ready=new Promise(resolve=>started=resolve);
+  const next=new Promise(resolve=>release=resolve);
+  const runtime=createProductionLifecycle({
+    projection:{stateOf:()=>{reads++;throw Error('closed projection');}},
+    table:{get:()=>{reads++;throw Error("domain 'benchforge_production' is closed");}},
+    agents:{get:()=>undefined},createMessage:value=>value,readReview:async()=>undefined,
+  });
+  const decision={kind:'enter',messages:[{content:[{type:'text',text:'existing checkpoint'}]}]};
+  const pending=runtime.preStep({agent:{id:'original-owner'},signal:new AbortController().signal},async()=>{started();return next;});
+  await ready;
+  await runtime.dispose();
+  release(decision);
+  assert.equal(await pending,decision);
+  await runtime.resume({id:'original-owner'});
+  await runtime.stopping({agent:{id:'original-owner'}});
+  assert.equal(reads,0);
 });

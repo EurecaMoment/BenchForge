@@ -9,8 +9,50 @@ import {createCaptureContinuation} from './continuation.mjs';
 import {captureContinuations,createCaptureHistory,repeatedRepairFailure} from './continuation_state.mjs';
 import {repairEvidence,repairImageContent} from './repair_evidence.mjs';
 import {trackCaptureSubmission} from './submission.mjs';
+import {pendingCapture} from './quality_review.mjs';
+
+test('post-delivery scene inspection cannot reopen an old capture but a fresh submission is still reviewed',()=>{
+  const events=[{seq:1,type:'turn/start',data:{turn:1}}];
+  const invoke=(name,id,args,value)=>{
+    events.push({seq:events.length+1,type:'tool/call',data:{name,callId:id,arguments:JSON.stringify(args)}});
+    events.push({seq:events.length+1,type:'tool/result',data:{message:{source:{callId:id},content:[{type:'text',text:value}]}}});
+  };
+  invoke('benchforge_capture','old',{},'{"run_id":"sf_old"}');
+  invoke('benchforge_scene_status','inspect',{run_id:'sf_old'},'{}');
+  assert.equal(pendingCapture(events,1,3),undefined);
+  invoke('benchforge_capture','bad',{},'truncated');
+  assert.equal(pendingCapture(events,1,3),undefined);
+  invoke('benchforge_capture','new',{},'{"run_id":"sf_new"}');
+  assert.equal(pendingCapture(events,1,3).runId,'sf_new');
+});
+
+test('capture history distinguishes a ready preflight from truncated production completion',()=>{
+  const events=[];
+  function receipt(name,result,args={},truncated=false) {
+    const callId='tool-'+events.length;
+    events.push({seq:events.length+1,type:'tool/call',data:{name,callId,arguments:JSON.stringify(args)}});
+    events.push({seq:events.length+1,type:'tool/result',data:{meta:{benchforgeReceipt:result},
+      message:{source:{callId},content:[{type:'text',text:truncated?'truncated':JSON.stringify(result)}]}}});
+  }
+  const plan={plan:'/work/plan.json',production_contract:'benchforge.production-stages/v1',state:'planned'};
+  receipt('benchforge_pipeline_plan',plan);
+  receipt('benchforge_pipeline_run',{state:'completed',run:'/work/run',preflight_only:true});
+  assert.equal(captureContinuations(events,'/work').completed,false);
+  receipt('benchforge_pipeline_run',{state:'waiting_user',run:'run'},{plan:'plan.json'});
+  receipt('benchforge_pipeline_status',{state:'completed',run:'/work/other'});
+  assert.equal(captureContinuations(events,'/work').completed,false);
+  receipt('benchforge_pipeline_status',{state:'completed',run:'/work/run'},{},true);
+  const boundary=captureContinuations(events,'/work').completedSeq;
+  assert.equal(boundary,events.at(-1).seq);
+  receipt('benchforge_pipeline_status',{state:'completed',run:'/work/run'});
+  receipt('benchforge_pipeline_plan',{...plan,plan:'/work/draft',review_revision:{kind:'new_task'}});
+  assert.equal(captureContinuations(events,'/work').completedSeq,boundary);
+  receipt('benchforge_pipeline_plan',plan);
+  assert.equal(captureContinuations(events,'/work').completed,true);
+});
 import {captureNotice} from './notice.mjs';
 import {createDeliveryReview} from './quality_review.mjs';
+import {currentAccessScope, runWithAccessScope} from '../../../access/context.mjs';
 import {createProductionLifecycle} from '../../../production/lifecycle.mjs';
 
 /** 构造带场景质量诊断的最终失败观察结果，允许指定运行和具体问题。 */
@@ -21,7 +63,7 @@ const failure = (run='sf_scene', issue='dog_go2 has no recognizable asset', scen
 });
 const running = {run_id:'sf_scene',state:'RUNNING',terminal:false,tasks:[]};
 /** 创建可控事件历史、持久化续接表和采集服务，收集通知、请求与错误。 */
-function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/artifacts',review=()=>null}={}) {
+function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/artifacts',review=()=>null,readOwner,deliverMessage,observeRetained,advanceTrajectory,retryService}={}) {
   const sent=[],errors=[],requests=[],abort=new AbortController();
   let seq=events.at(-1)?.seq||0;
   /** 把原生事件加入测试历史并分配连续序号及确定性时间。 */
@@ -44,11 +86,11 @@ function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/a
   const table={/** 按测试键读取内存记录或模拟服务。 */ get:key=>data.get(key),/** 返回测试内存表中的全部记录，供恢复与遍历逻辑使用。 */ entries:()=>data.entries(),/** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put:async(key,value)=>{data.set(key,structuredClone(value));},
     /** 按更新函数修改持久化记录并保存副本，模拟原子表更新。 */
     update:async(key,fn)=>{const value=fn(data.get(key));data.set(key,structuredClone(value));return value;}};
-  const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,
+  const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,observeRetained,advanceTrajectory,retryService,
     /** 收集采集服务路由与参数，再转给测试传入的可控读取器。 */
     read:async(route,args,signal)=>{requests.push({route,args});return read(route,args,signal);},
     /** 返回持有采集任务的测试 Agent，模拟重载后的原生恢复。 */
-    resolveAgent:async()=>agent,/** 保留测试消息结构，便于断言实际投递内容。 */ createMessage:value=>value,/** 收集后台续接错误，供测试在结束时确认没有遗漏异常。 */ onError:error=>errors.push(error),/** 立即完成测试退避等待，使故障重试无需真实计时。 */ delay:async()=>{}});
+    resolveAgent:async()=>agent,readOwner,deliverMessage,/** 保留测试消息结构，便于断言实际投递内容。 */ createMessage:value=>value,/** 收集后台续接错误，供测试在结束时确认没有遗漏异常。 */ onError:error=>errors.push(error),/** 立即完成测试退避等待，使故障重试无需真实计时。 */ delay:async()=>{}});
   /** 写入原生轮次开始和生产计划回执，建立续接所属的生产任务。 */
   const plan=()=>{append('turn/start',{turn:1});call('benchforge_pipeline_plan',{production_contract:'benchforge.production-stages/v1',state:'planned'});};
   /** 写入指定运行的采集提交回执，模拟模型已经成功启动任务。 */
@@ -128,6 +170,37 @@ test('delivery review uses retained evidence after the matching scene is exhaust
   assert.match(h.sent.at(-1).content[0].text,/submit one revised capture/);
 });
 
+test('delivery review uses the capture owner even when a parent wakes the worker', async t => {
+  const h = harness();
+  t.after(() => h.dispose());
+  h.plan();
+  h.capture();
+  const scope = {session_id: h.agent.id, root_path: h.agent.session.header.cwd};
+  const checked = [];
+  let denied = true;
+  const review = createDeliveryReview({
+    scopeForHeader: async header => {
+      assert.equal(header, h.agent.session.header);
+      return scope;
+    },
+    api: async (route, args) => {
+      checked.push([route, args, currentAccessScope()]);
+      if (denied) throw Object.assign(new Error('Run is unavailable'), {status: 403});
+      return failure();
+    },
+    createMessage: value => value,
+  });
+  const input = {agent: h.agent, turn: 1, signal: h.abort.signal};
+  await runWithAccessScope({session_id: 'parent'}, async () => {
+    await review(input);
+    assert.equal(currentAccessScope().session_id, 'parent');
+    denied = false;
+    await review(input);
+  });
+  assert.deepEqual(checked, Array(2).fill(['/inspect', {run_id: 'sf_scene'}, scope]));
+  assert.equal(h.sent.length, 0);
+});
+
 const layout = (run, state='RUNNING') => ({run_id:run,state,terminal:state!=='RUNNING',
   tasks:[{id:run+'.scene0',state,workflow:'layout'}]});
 
@@ -144,14 +217,13 @@ test('production stops while an explicit owned layout wait is live and resumes n
   assert.equal(wait.watch.accepted,true);
   h.call('benchforge_wait',wait);
   await lifecycle.stopping({agent:h.agent,turn:1});
-  assert.equal(h.sent.length,1);
-  assert.match(h.sent[0].source.summary,/布局.*sf_layout/);
+  assert.deepEqual(h.sent,[]);
   await lifecycle.stopping({agent:h.agent,turn:1});
-  assert.equal(h.sent.length,1);
+  assert.deepEqual(h.sent,[]);
   terminal.resolve(layout('sf_layout','SUCCEEDED'));await h.runtime.settled();
-  assert.equal(h.sent.length,2);
-  assert.equal(h.sent[1].source.capture.workflow,'layout');
-  assert.equal(h.sent[1].source.capture.state,'SUCCEEDED');
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.capture.workflow,'layout');
+  assert.equal(h.sent[0].source.capture.state,'SUCCEEDED');
   view.pendingCaptures=[];
   h.consume();
   for(let attempt=0;attempt<2;attempt++){
@@ -425,6 +497,52 @@ test('a retry supersedes an active observation without losing the new generation
   assert.match(h.sent[0].source.noticeKey,/:retry:FAILED_FINAL$/);await h.dispose();
 });
 
+test('transient capture read failures keep one watcher and emit only the final service result',async t=>{
+  const entered=Promise.withResolvers(), terminal=Promise.withResolvers();
+  const temporary=[new DOMException('The operation was aborted due to timeout','TimeoutError'),
+    Object.assign(new Error('Service unavailable'),{status:503}),
+    new TypeError('fetch failed',{cause:{code:'UND_ERR_CONNECT_TIMEOUT'}}),
+    new DOMException('The operation was aborted due to timeout','TimeoutError')];
+  let reads=0,aborted=0;
+  const h=harness({read:async(_route,_args,signal)=>{
+    if (++reads===1) return running;
+    if (temporary.length) throw temporary.shift();
+    entered.resolve();
+    signal.addEventListener('abort',()=>aborted++,{once:true});
+    return terminal.promise;
+  }});
+  t.after(async()=>{terminal.resolve(failure());await h.dispose();});
+  h.plan();h.capture();await h.runtime.reconcile(h.agent);await entered.promise;
+  const waits=await Promise.all(Array.from({length:6},()=>h.runtime.wait(h.agent,'sf_scene',running)));
+  assert.ok(waits.every(wait=>wait.watch.accepted));
+  await h.stop();
+  assert.equal(aborted,0);assert.equal(h.sent.length,0);assert.equal(reads,6);
+  assert.deepEqual(h.requests.map(request=>request.route),['/observe','/wait','/observe','/observe','/observe','/observe']);
+  assert.equal(h.runtime.records(h.agent.id)[0].state,'watching');
+  terminal.resolve(failure());await h.runtime.settled();
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.capture.state,'FAILED_FINAL');
+  assert.match(h.sent[0].content[0].text,/dog_go2 has no recognizable asset/);
+});
+
+test('restore resumes a legacy observation timeout even after an automatic stop',async t=>{
+  for (const state of ['observer_failed','delivered','blocked']) {
+    const h=harness();t.after(()=>h.dispose());h.plan();h.capture();
+    const context=captureContinuations(h.events);
+    const generation=context.captures[0].call_id;
+    const oldKey='capture:session-owner:sf_scene:'+generation+':observer_failed';
+    h.data.set('session-owner:sf_scene',{owner:h.agent.id,run_id:'sf_scene',state,generation,
+      submitted_at:1,task_seq:context.taskSeq,observation:running,error:'The operation was aborted due to timeout',
+      notice_key:oldKey,blocker:state==='blocked' ? {kind:'execution'} : undefined});
+    h.append('user/message',{source:{kind:'benchforge/capture-watch',noticeKey:oldKey,capture:{run_id:'sf_scene',state:'observer_failed'}}});
+    h.runtime.restore();await h.runtime.settled();
+    assert.equal(h.requests.length,1,state);
+    assert.equal(h.sent.length,1,state);
+    assert.equal(h.sent[0].source.capture.state,'FAILED_FINAL');
+    assert.equal(h.runtime.records(h.agent.id)[0].error,undefined);
+  }
+});
+
 test('observer errors are bounded; explicit recovery can deliver a distinct terminal result',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：observer errors are bounded; explicit recovery can deliver a distinct terminal result。 */ async()=>{
   let available=false;
   const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async()=>{if(!available)throw Error('service temporarily unavailable');return failure();}});
@@ -514,4 +632,139 @@ test('canonical metadata, PTC and incremental history preserve native ownership'
   h.call('benchforge_retry',{task_id:'sf_ptc.scene0',state:'PENDING'});
   assert.equal(history(h.agent.session).captures.at(-1).retry,true);
   assert.deepEqual(history(h.agent.session),captureContinuations(h.events));
+});
+
+// The persisted owner can be cold after native child settlement; its old Agent
+// must not receive a followup on its disposed driver.
+test('terminal capture delivers through a durable cold-child route and retries capacity without resubmission', async()=>{
+  const terminal=Promise.withResolvers();
+  const deliveries=[];
+  let reads=0,attempts=0;
+  const h=harness({read:async()=>++reads===1?running:terminal.promise,
+    readOwner:async()=>({...h.agent,status:'inactive',inbox:{nextStep:[],nextTurn:[]}}),
+    deliverMessage:async(id,message)=>{
+      assert.equal(id,h.agent.id);
+      if (++attempts===1) throw Object.assign(new Error('native pool full'),{code:'ACTIVATION_LIMIT_REACHED'});
+      deliveries.push(message);
+      h.append('user/message',message);
+    }});
+  h.plan();h.capture();await h.runtime.reconcile(h.agent);
+  h.append('turn/end',{turn:1,reason:{kind:'completed'}});
+  terminal.resolve(failure());await h.runtime.settled();
+  assert.equal(reads,2);
+  assert.equal(attempts,2);
+  assert.equal(deliveries.length,1);
+  assert.equal(h.sent.length,0);
+  assert.equal(h.data.get(h.agent.id+':sf_scene').state,'delivered');
+  assert.equal(h.data.get(h.agent.id+':sf_scene').delivery_error,undefined);
+  await h.dispose();
+});
+
+test('retained views park the turn and wake the original owner once, even after repeated polls', async()=>{
+  let finish;
+  const observed=new Promise(resolve=>{finish=resolve;});
+  const reads=[];
+  const h=harness({observeRetained:(request,owner)=>{
+    reads.push([request.operation,owner.id]);
+    return observed;
+  }});
+  h.plan();
+  const first={action:'capture_views',state:'pending',requested_batch_id:'batch-one',
+    source_task_id:'sf_retained.scene0',source_revision:0,operation_id:'1'.repeat(16)};
+  h.call('benchforge_isaac_sim',first);
+  h.call('benchforge_isaac_sim',{...first,operation_id:'2'.repeat(16)});
+  await h.stop();
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  await nextTick();
+  assert.deepEqual(reads,[[first.operation_id,h.agent.id]]);
+  finish({...first,jobs:[{job_id:'native-job',state:'SUCCEEDED'}],
+    resume:{action:'capture_views',request_id:first.requested_batch_id,request:{}}});
+  await h.runtime.settled();
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.capture.workflow,'retained_views');
+  assert.match(h.sent[0].content[0].text,/native-job/);
+  h.consume();
+  h.call('benchforge_isaac_sim',{...first,state:'completed',operation_id:'3'.repeat(16)});
+  await h.runtime.reconcileRetained(h.agent);
+  assert.equal(h.runtime.records(h.agent.id)[0].state,'settled');
+  assert.equal(h.runtime.hasPendingWait(h.agent),false);
+  assert.deepEqual(h.requests,[]);
+  await h.dispose();
+});
+
+test('trajectory checkpoints advance in parallel and wake their original owner exactly once',async()=>{
+  const first=Promise.withResolvers(), second=Promise.withResolvers();
+  const reads=[];
+  const receipt=(request,state='RUNNING',samples=1)=>({action:'collect_trajectories',request_id:request,
+    state,samples_completed:samples,samples_total:4,episodes:state==='SUCCEEDED'?[{id:'episode'}]:[]});
+  const h=harness({advanceTrajectory:async({request},owner)=>{
+    reads.push([request,owner.id]);
+    if (request==='first' && reads.filter(([id])=>id===request).length===1) return receipt(request,'RUNNING',2);
+    return request==='first'?first.promise:second.promise;
+  }});
+  h.plan();
+  h.call('benchforge_isaac_sim',receipt('first'));
+  h.call('benchforge_isaac_sim',receipt('second'));
+  await h.stop();
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  await h.runtime.reconcile(h.agent);
+  await nextTick();
+  assert.deepEqual(reads.map(([request])=>request).sort(),['first','first','second']);
+  assert.ok(reads.every(([,owner])=>owner===h.agent.id));
+  first.resolve(receipt('first','SUCCEEDED',4));
+  second.resolve({...receipt('second','BLOCKED'),failure:{role:'sensor_capture',message:'native failure'}});
+  await h.runtime.settled();
+  assert.deepEqual(h.sent.map(message=>message.source.capture.state).sort(),['FAILED_FINAL','SUCCEEDED']);
+  assert.ok(h.sent.every(message=>message.source.capture.workflow==='native_trajectory'));
+  assert.match(h.sent.find(message=>message.source.capture.failed).content[0].text,/native failure/);
+  await h.dispose();
+});
+
+test('a reloaded host resumes the saved trajectory using the original request ID',async()=>{
+  const finish=Promise.withResolvers(), first=harness({advanceTrajectory:(_capture,_owner,signal)=>
+    new Promise(resolve=>signal.addEventListener('abort',()=>resolve(undefined),{once:true}))});
+  first.plan();
+  first.call('benchforge_isaac_sim',{action:'collect_trajectories',request_id:'checkpoint:1',
+    state:'RUNNING',samples_completed:2,samples_total:4,episodes:[]});
+  await first.stop();
+  await nextTick();
+  await first.dispose();
+  const h=harness({data:first.data,events:first.events,advanceTrajectory:async(capture,owner)=>{
+    assert.equal(capture.request,'checkpoint:1');
+    assert.equal(owner.id,first.agent.id);
+    return finish.promise;
+  }});
+  h.runtime.restore();
+  await nextTick();
+  finish.resolve({action:'collect_trajectories',request_id:'checkpoint:1',state:'SUCCEEDED',
+    samples_completed:4,samples_total:4,episodes:[{id:'accepted-episode'}]});
+  await h.runtime.settled();
+  assert.equal(h.sent.length,1);
+  await h.dispose();
+});
+
+
+test('service recovery waits for a host probe and resumes the original run before delivery',async()=>{
+  const run_id='sf_original';
+  const task_id=run_id+'.scene0';
+  const calls=[];
+  let ready=false;
+  const h=harness({
+    read:async()=>ready ? {run_id,state:'SUCCEEDED',terminal:true,tasks:[]} :
+      {run_id,state:'FAILED_FINAL',terminal:true,tasks:[{id:task_id,state:'FAILED_FINAL',phase:'capture',
+        failure:{stage:'capture_transport',error:'TimeoutError'}}]},
+    retryService:async(id,owner)=>{
+      calls.push([id,owner]);
+      if(calls.length===1) throw Object.assign(new Error('pending'),{status:503});
+      ready=true;
+    },
+  });
+  h.plan();h.capture(run_id);
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  assert.deepEqual(calls,[[task_id,h.agent.id],[task_id,h.agent.id]]);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.capture.state,'SUCCEEDED');
+  assert.equal(h.runtime.records(h.agent.id)[0].service_recovery.attempts,1);
+  await h.dispose();
 });

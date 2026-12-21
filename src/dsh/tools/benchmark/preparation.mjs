@@ -21,7 +21,7 @@ export async function savedPreparationPlan(workspace, planPath, agent, signal) {
   const root = await fs.realpath(workspace);
   const cwd = await fs.realpath(agent.session.header.cwd);
   const file = await fs.realpath(path.resolve(root, planPath));
-  if (!inside(root, cwd) || !inside(root, file) || !(await fs.stat(file)).isFile())
+  if (root !== cwd || !inside(root, file) || !(await fs.stat(file)).isFile())
     throw new Error('Preparation plan and parent must belong to the named workspace');
   const policy = await readJson(path.join(root, 'scene-library', 'policy.json'));
   if (policy?.enabled && (policy.excluded_paths || []).some(folder => inside(folder, file)))
@@ -41,15 +41,21 @@ export async function savedPreparationPlan(workspace, planPath, agent, signal) {
 /** 用已验证的父计划启动准备工作，或从父会话自己的批次领取准备稿。 */
 export function createPreparationHandler(preparation) {
   return async (args, {agent, signal}) => {
-    if (args.action === 'status') {
+    if (['status', 'append_inputs', 'pause', 'resume'].includes(args.action)) {
       const header = agent?.session?.header;
       if (!header?.cwd || !agent.id || agent.id !== header.id) throw new Error('Preparation needs the current parent Agent');
-      return preparation(header.cwd).read({parentId: agent.id, batchKey: args.batch_key}, signal);
+      const batches = preparation(header.cwd);
+      const identity = {parentId: agent.id, batchKey: args.batch_key};
+      if (['pause','resume'].includes(args.action))
+        return batches.control({...identity,childId:args.child_id,action:args.action},signal);
+      if (args.action === 'append_inputs')
+        return batches.appendInputs({...identity, childId: args.child_id, inputFiles: args.input_files}, signal);
+      return batches.read(identity, signal);
     }
-    if (!args.workspace || !args.plan_path || !args.tasks?.length) {
-      throw new Error('Starting preparation requires workspace, plan_path and tasks');
+    if (!args.plan_path || !args.tasks?.length) {
+      throw new Error('Starting preparation requires plan_path and tasks');
     }
-    const scope = await savedPreparationPlan(args.workspace, args.plan_path, agent, signal);
+    const scope = await savedPreparationPlan(args.workspace ?? agent?.session?.header?.cwd, args.plan_path, agent, signal);
     return preparation(scope.workspacePath).start({
       parentId: scope.parentId, planPath: scope.planPath, batchKey: args.batch_key, tasks: args.tasks,
     }, signal);

@@ -5,9 +5,12 @@ import {createPrimitives} from './primitives.js';
 import {createWorkbenchState} from './state.js';
 import {createApiHooks, createWorkbenchRequest} from './api.js';
 import {createProgressComponents} from './components/progress.js';
+import {createCaptureEvidence} from './components/capture-evidence.js';
 import {createGalleryComponents} from './components/gallery.js';
 import {createProductComponents} from './components/products.js';
 import {createWorkbenchComponent} from './components/workbench.js';
+import {createProductionTimelineComponents} from './components/timeline.js';
+import './timeline.css';
 import {createComposerComponents} from './components/composer.js';
 import {createWorkbenchViewStore} from './composer-store.js';
 import {createProductionInput} from './production-input.js';
@@ -31,7 +34,8 @@ const PLAN_FIELDS = {
   id: '编号', capability: '测量能力', research_question: '具体评测问题', success_criterion: '成功条件', exclusions: '范围边界',
   objective_id: '目标编号', template_id: '模板', count: '题数', difficulty: '难度', conditions: '测量条件', selection_reason: '选择理由',
   source_policy: '来源策略', selection_path: '场景选择记录', selected_scenes: '选用场景', allow_new_scenes: '允许新增场景',
-  target_scene_count: '目标场景数', designs: '场景设计', name: '场景名称', purpose: '测量用途', layout: '布局', objects: '物体配置',
+  target_scene_count: '目标场景数', theme_quotas: '主题布局配额', theme_id: '主题', theme_ids: '主题',
+  layout_count: '独立布局数', state_keys: '每个布局要求的状态', state_key: '场景状态', designs: '场景设计', name: '场景名称', purpose: '测量用途', layout: '布局', objects: '物体配置',
   cameras: '视角与采集', variation: '变化维度', artifact: '预览产物', reuse_constraints: '复用约束', preview_policy: '视频或全景展示',
   authority_source: '真值来源', fields: '字段与单位', derivation: '推导方法', alignment: '媒体与标注对齐', validation: '校验规则',
   public_observations: '公开观测', answerability: '可回答性', output_contract: '输出格式', difficulty_design: '难度设计',
@@ -51,15 +55,17 @@ const PLAN_FIELDS = {
 /** 组合工作台界面模块、共享辅助函数与原生宿主集成入口。 */
 function createClient(React, defineStore, ui) {
   const h = React.createElement;
-  const primitives = createPrimitives({React, PLAN_FIELDS, PLAN_SECTIONS});
+  const primitives = createPrimitives({React, PLAN_FIELDS, PLAN_SECTIONS, ui});
   const state = createWorkbenchState({STAGES, sceneName: primitives.sceneName});
   const hooks = createApiHooks({React});
   const helpers = {...primitives, ...state, ...hooks, productsResourceAddress, STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, workbenchPolish, dictionaries};
   const progress = createProgressComponents({React, helpers});
-  const gallery = createGalleryComponents({React, helpers});
-  const components = {...progress, ...gallery, ...createProductComponents({React, helpers, components: {...progress, ...gallery}})};
+  const evidence = createCaptureEvidence({React, helpers});
+  const gallery = createGalleryComponents({React, helpers, evidence});
+  const components = {...progress, ...gallery, ...evidence, ...createProductComponents({React, helpers, components: {...progress, ...gallery}})};
   const composer = createComposerComponents({React, helpers, ui});
   const {Workbench} = createWorkbenchComponent({React, helpers, components});
+  const {TimelinePanel} = createProductionTimelineComponents({React, Workbench, STAGES, ui, sceneName:primitives.sceneName, lifecycle:state.lifecycle});
 
   /** 读取当前会话原生权限投影，将可否提交生产传给目标组件。 */
   function ProductionEnvironment({t, component: Component = Workbench, ...props}) {
@@ -78,6 +84,11 @@ function createClient(React, defineStore, ui) {
       workbenchCtx.effect(() => workbenchCtx.resources.register(createProductsResource(workbenchCtx.remote)),
         'benchforge-workbench: conversation products resource');
       const sidebar = workbenchCtx.sidebarRight;
+      workbenchCtx.on('timeline/composer-target', (sessionId) => {
+        const binding = workbenchCtx.sessions.binding(sessionId);
+        const preset = binding?.session.projections.faceOf('agentPreset').getSnapshot();
+        return preset === PRESET_ID ? WORKBENCH_KIND : undefined;
+      });
       const store = createWorkbenchViewStore(defineStore);
       const production = createProductionInput({ctx: workbenchCtx, requestWorkbench,
         productionRequest: helpers.productionRequest, productionContext: helpers.productionContext, t});
@@ -97,7 +108,7 @@ function createClient(React, defineStore, ui) {
             if (!result.ok) throw new Error(result.error?.message || t('stopFailed'));
           },
           /** 切换工作台到场景选择，并展开右侧面板。 */
-          openScenes: () => {actions.openScenes(); sidebar.openTab(WORKBENCH_KIND);},
+          openScenes: () => {actions.openScenes(); sidebar.openTabIn(sessionId, WORKBENCH_KIND);},
         };
       };
       workbenchCtx.effect(() => workbenchCtx.sidebarRightTabs.register({
@@ -105,10 +116,13 @@ function createClient(React, defineStore, ui) {
       }));
       workbenchCtx.slots.inject('sidebar.right.pane.tab', /** 在插槽提供方作用域内注册对应工作台面板、输入设置或切换按钮，并随依赖卸载释放。 */ () => workbenchCtx.slots.register({
         name: 'sidebar.right.pane.tab', key: WORKBENCH_TAB, locale: NS, store, inject: environment,
+        children: {'timeline.reports': {kind: 'single', scope: 'session'}},
       }, /** 仅为 BenchForge 预设会话渲染带权限环境的工作台面板。 */ function WorkbenchPanel(props) {
         const preset = props.useProjection('agentPreset');
         if (preset !== PRESET_ID) return null;
-        return h(ProductionEnvironment, {...props, key: props.sessionId, t});
+        return h(ProductionEnvironment, {...props, key: props.sessionId, t,
+          treeUI: workbenchCtx.bail('timeline/tree-presentation'), timelineT: workbenchCtx.locale.bind('timeline'),
+          openTaskControls: () => sidebar.openTabIn(props.sessionId, 'timeline'), component: TimelinePanel});
       }));
       for (const slot of ['conversation.composer.dock', 'conversation.input.dock']) {
         workbenchCtx.slots.inject(slot, /** 在插槽提供方作用域内注册对应工作台面板、输入设置或切换按钮，并随依赖卸载释放。 */ () => workbenchCtx.slots.register({
@@ -122,28 +136,23 @@ function createClient(React, defineStore, ui) {
           return h(ProductionEnvironment, {...props, key: props.sessionId, t, hero, component: composer.ProductionComposer});
         }));
       }
-      /** 根据右侧面板当前展开状态切换工作台的显示与隐藏。 */
-      const toggle = () => {
-        const active = sidebar.active();
-        if (active?.kind === WORKBENCH_KIND && sidebar.isExpanded()) sidebar.hide(active.id);
-        else sidebar.openTab(WORKBENCH_KIND);
-      };
-      for (const slot of ['conversation.session.header.utilities', 'conversation.hero.options']) {
-        workbenchCtx.slots.inject(slot, /** 在插槽提供方作用域内注册对应工作台面板、输入设置或切换按钮，并随依赖卸载释放。 */ () => workbenchCtx.slots.register({
-          name: slot, id: 'benchforge-workbench-toggle', order: 10, locale: NS,
-        }, /** 仅在 BenchForge 会话显示具有可访问标签的工作台切换按钮。 */ function WorkbenchToggle({useProjection}) {
+      workbenchCtx.slots.inject('conversation.input.dock', () =>
+        workbenchCtx.slots.register({
+          name: 'conversation.input.dock', id: 'benchforge-timeline-entry', order: 19, locale: NS,
+          inject: (sessionId) => ({
+            openTimeline: () => sidebar.openTabIn(sessionId, WORKBENCH_KIND),
+          }),
+        }, function BenchForgeTimelineEntry({useProjection, openTimeline}) {
           const preset = useProjection('agentPreset');
-          if (preset !== PRESET_ID) return null;
-          return h('button', {
-            type: 'button', onClick: toggle, title: t('toggleWorkbench'),
-            'aria-label': t('toggleWorkbench'), 'data-workbench-toggle': true,
-            style: {padding: '.35rem .65rem', borderRadius: '.5rem', cursor: 'pointer',
-              border: '1px solid var(--dsw-alias-border-l3)', whiteSpace: 'nowrap',
-              background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)',
-              font: 'inherit'},
-          }, t('panel'));
+          const timeline = useProjection('timeline');
+          if (preset !== PRESET_ID || (workbenchCtx.bail('timeline/tree-presentation') && timeline?.trees?.some(tree => tree.id === timeline.activeTreeId))) return null;
+          return h('section', {className: 'timeline-dock', 'aria-label': t('timelineTitle')},
+            h('button', {type: 'button', className: 'timeline-dock-bar bfw-timeline-entry',
+              onClick: openTimeline, 'data-benchforge-timeline-entry': true},
+              h('span', {className: 'timeline-dock-title'}, t('timelineTitle')),
+              h('span', {className: 'bfw-timeline-entry-caption'}, t('timelineEntryHint')),
+              h('span', {className: 'timeline-dock-action', 'aria-hidden': true}, '↗')));
         }));
-      }
     });
   }
 

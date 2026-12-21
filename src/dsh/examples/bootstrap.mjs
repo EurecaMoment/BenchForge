@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
-import {prepareConversation, relocate} from './archive.mjs';
+import {decodeArchive, prepareConversation, relocate} from './archive.mjs';
 
 const relativePath = z.string().min(1).refine(/** 校验清单路径为不含盘符、反斜杠或上级跳转的 POSIX 相对路径。 */ value => !value.includes('\\') &&
   !path.posix.isAbsolute(value) && !value.split('/').some(part => part === '..' || part === '.') && !value.includes(':'));
@@ -80,7 +80,7 @@ async function publishWorkbench(source, workspace, sessionId, roots) {
 
 /** One-time import through DSH services; a durable receipt also preserves user archival/deletion. */
 /** 幂等导入预置示例的资源、会话与工作台投影，使用持久化步骤记录支持启动恢复。 */
-export async function bootstrapExample({sourceDirectory, home, persistence, registry, table, publishSummary, now = Date.now}) {
+export async function bootstrapExample({sourceDirectory, home, persistence, registry, table, publishSummary, bindImportedProject, now = Date.now}) {
   const key = 'spatialforge-v1';
   let record = table.get(key);
   if (record?.state === 'complete') {
@@ -98,6 +98,21 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
       finally {await reader.close();}
       await table.put(key, {...record, summaryVersion: 1});
     }
+    if (bindImportedProject && await persistence.stat(record.sessionId)) {
+      const manifest = Manifest.parse(JSON.parse(await fs.readFile(path.join(sourceDirectory, 'bootstrap.json'), 'utf8')));
+      const receipt = JSON.parse(await fs.readFile(path.join(record.workspace, '.benchforge-example.json'), 'utf8'));
+      if (manifest.sessionId !== record.sessionId || receipt.id !== key)
+        throw new Error('Example import receipt identity changed');
+      const reader = await persistence.open(record.sessionId, 'read');
+      try {
+        if (reader.header.id !== record.sessionId || await fs.realpath(reader.header.cwd) !== await fs.realpath(record.workspace))
+          throw new Error('Example session workspace differs from its import receipt');
+        const archive = await verifyFile(await fs.realpath(sourceDirectory), manifest.conversation);
+        const source = decodeArchive(await fs.readFile(archive));
+        if (source.header.id !== reader.header.id) throw new Error('Example archive identity changed');
+        await bindImportedProject(reader.header, source.events.length);
+      } finally {await reader.close();}
+    }
     return {status: 'existing', sessionId: record.sessionId};
   }
   const source = await fs.realpath(sourceDirectory);
@@ -109,7 +124,7 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
   for (const file of manifest.artifacts) await verifyFile(source, file.path);
   const time = record?.importedAt || now();
   const assetRoot = path.join(workspace, 'example', 'SpatialForge');
-  const {header, events, roots} = await prepareConversation(archive, manifest, workspace, assetRoot, time);
+  const {header, events, roots, archiveEventCount} = await prepareConversation(archive, manifest, workspace, assetRoot, time);
   await installAssets(source, workspace, roots, key);
   await publishWorkbench(source, workspace, header.id, roots);
   for (const file of manifest.artifacts) await verifyFile(assetRoot, file.path);
@@ -127,6 +142,7 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
   await publishSummary(header, events);
   const registered = await registry.create(workspace, 'BenchForge 示例');
   await registered.attachSession(header.id);
+  if (bindImportedProject) await bindImportedProject(header, archiveEventCount);
   await registry.pinSession(header.id);
   await table.put(key, {...record, state: 'complete', summaryVersion: 1, workbenchVersion:1});
   return {status: 'imported', sessionId: header.id, events: events.length, workspace};

@@ -104,6 +104,9 @@ export const workbenchPolish = `
 .bfw-library-controls>.bfw-button{white-space:nowrap;padding-inline:.6rem}
 .bfw-library-policy{margin-block:.55rem .25rem;font-size:.8rem}
 .bfw-scene-projects{grid-template-columns:repeat(auto-fit,minmax(min(100%,27ch),1fr));gap:.7rem}
+.bfw-scene-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:.4rem;padding:.4rem}
+.bfw-reference{margin:0;min-width:0;display:flex;flex-direction:column;gap:.3rem}.bfw-reference figcaption{order:1;font-size:.76rem}.bfw-reference img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:var(--dsw-alias-bg-layer-2)}
+.bfw-preview-dialog>.bfw-reference{max-width:20rem;margin-block:.6rem}
 .bfw-scene-project{max-inline-size:none;border-radius:.45rem}
 .bfw-scene-project .bfw-scene-select{min-block-size:2.5rem;padding:.5rem .65rem;font-size:.75rem}
 .bfw-scene-project .bfw-scene-poster{aspect-ratio:16/9}

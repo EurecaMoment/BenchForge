@@ -26,7 +26,8 @@ export function createWorkspaceMigration({observe, readOperations, access, sessi
     const observation = await observe(sessionId, {signal});
     try {
       const {header} = observation, view = observation.projections?.values[projectionKey];
-      if (header.id !== sessionId || header.agentPreset !== 'benchforge' || !header.cwd || !view)
+      const preset = observation.projections?.values.agentPreset ?? header.agentPreset;
+      if (header.id !== sessionId || preset !== 'benchforge' || !header.cwd || !view)
         throw fail('A BenchForge conversation with its native artifact projection is required');
       const root = await fs.realpath(header.cwd);
       const declaredRoot = path.resolve(header.cwd);

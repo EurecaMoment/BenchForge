@@ -2,12 +2,21 @@ import {toolName} from '../../dsh/tools/benchmark/names.mjs';
 import {stageName} from '../../dsh/production/stages.mjs';
 
 /** 创建工作台通用状态、表单、计划与表格渲染辅助函数。 */
-export function createPrimitives({React, PLAN_FIELDS, PLAN_SECTIONS}) {
+export function createPrimitives({React, PLAN_FIELDS, PLAN_SECTIONS, ui}) {
   const h = React.createElement;
   /** 按业务状态返回带本地化文案的状态徽标。 */
   function status(value, t) { return h('span', {className: 'bfw-pill ' + (value || 'unknown')}, t(value || 'unknown')); }
   /** 生成统一样式和禁用状态的工作台操作按钮。 */
   function button(label, onClick, props = {}) { return h('button', {type: 'button', className: 'bfw-button', onClick, ...props}, label); }
+  /** 文件下载使用原生链接，保留键盘操作与浏览器下载行为。 */
+  function DownloadLink({href, name, label, description, children, primary = false}) {
+    const {IconDownloadOutlineRegular} = ui;
+    return h('a', {className:'bfw-download', href, download:name, 'aria-label':label,
+      'data-primary':primary || undefined},
+      h(IconDownloadOutlineRegular, {size:18, 'aria-hidden':true}),
+      h('span', null, children || label),
+      description && h('small', null, description));
+  }
   /** 把标题与内容包装成统一的工作台卡片区块。 */
   function card(title, children) { return h('section', {className: 'bfw-card'}, h('h2', null, title), h('div', {className: 'bfw-body'}, children)); }
   /** 生成统一的空内容或等待提示。 */
@@ -139,6 +148,6 @@ export function createPrimitives({React, PLAN_FIELDS, PLAN_SECTIONS}) {
     return h('label', {className: 'bfw-label'}, label, h('select', {className: 'bfw-select', 'aria-label': label, value, /** 把原生选择事件转换为选项字符串。 */ onChange: (e) => onChange(e.target.value)},
       options.map(([id, text]) => h('option', {key: id, value: id}, text))));
   }
-  return {status, button, card, empty, json, sceneName, questionText, planValue, planMarkdown,
+  return {status, button, DownloadLink, card, empty, json, sceneName, questionText, planValue, planMarkdown,
     planMarkdownView, planEditInstruction, table, select};
 }

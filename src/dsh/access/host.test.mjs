@@ -30,7 +30,7 @@ async function host(t) {
       registerReadAccess(session, policy) { policies.set(session, policy); return () => policies.set(session, {...policy, epoch: policy.epoch + 1, roots: []}); },
     },
     /** 按服务名解析测试上下文，活动 Agent 列表由夹具单独提供。 */
-    get: name => name === 'agents' ? {/** 返回夹具当前持有的活动 Agent 集合。 */ list: () => active} : ctx[name],
+    get: name => name === 'agents' ? {/** 返回夹具当前持有的活动 Agent 集合。 */ list: () => active, get: id => active.find(agent => agent.id === id), turnBoundaryOf: session => session.boundary} : ctx[name],
     /** 将插件提供的服务写回测试上下文，供后续断言调用。 */
     provide: (name, value) => {ctx[name] = value;},
     /** 为最小宿主夹具提供资源生命周期接口。 */
@@ -48,7 +48,7 @@ async function host(t) {
     active.push(agent);
     return {agent, prepared, disposers};
   };
-  return {ctx, hooks, create, policies, folder};
+  return {ctx, hooks, create, policies, folder, active};
 }
 
 test('native creation assigns isolated roots and all tools receive trusted scope', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：native creation assigns isolated roots and all tools receive trusted scope。 */ async t => {
@@ -100,4 +100,28 @@ test('a registered project is shared by top-level sessions and not inherited by 
   ctx.workspaceRegistry.list = () => [{...project, id: 'rejoined-sidebar-group'}];
   const again = await create('three', undefined, project.path);
   assert.equal(ctx.benchforgeAccess.scope(again.agent.session).workspace_id, project.id);
+});
+
+
+test('switching a blank project member to BenchForge binds the first workbench read and tool', async t => {
+  const {ctx, hooks, active, folder, policies} = await host(t);
+  const cwd = path.join(folder, 'selected');
+  await fs.mkdir(cwd);
+  const project = {id:'project', path:cwd, sessionIds:['member','started']};
+  ctx.workspaceRegistry.list = () => [project];
+  function switched(id, lastTurn = 0) {
+    const session = {header:{id, cwd, agentPreset:'standard'}, boundary:{lastTurn, openTurnStartSeq:null}};
+    const agent = {id, session, ctx:{get:() => ({composedPreset:() => 'benchforge'}), effect() {}}};
+    active.push(agent);
+    return agent;
+  }
+  const member = switched('member');
+  const scope = await ctx.benchforgeAccess.scopeForHeader(member.session.header);
+  assert.equal(scope.workspace_id, project.id);
+  assert.deepEqual(await hooks.get('tools/execute')({agent:member}, () => currentAccessScope()), scope);
+  assert.ok(policies.get(member.session).roots.includes(cwd));
+  for (const agent of [switched('outsider'), switched('started', 1)]) {
+    await assert.rejects(ctx.benchforgeAccess.scopeForHeader(agent.session.header),
+      {code:'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
+  }
 });

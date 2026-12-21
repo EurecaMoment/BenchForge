@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {Readable} from 'node:stream';
+import {fileResponseBody} from '../../host/file_response.mjs';
 import path from 'node:path';
 import {ApiError, inside, readJson} from '../../host/session_scope.mjs';
 import {openOwnedFile} from '../../host/owned_file.mjs';
@@ -123,7 +123,7 @@ export async function openConversationArtifact(id, {evidence, roots, request}) {
     headers.set('content-range', `bytes ${start}-${end}/${stat.size}`); status = 206;
   }
   headers.set('content-length', String(Math.max(0, end - start + 1)));
-  const body = stat.size ? Readable.toWeb(handle.createReadStream({start, end, signal: request.signal})) : null;
+  const body = stat.size ? fileResponseBody(handle, start, end, request.signal) : null;
   if (!stat.size) await handle.close();
   return new Response(body, {status, headers});
   } catch (error) { await handle.close(); throw error; }

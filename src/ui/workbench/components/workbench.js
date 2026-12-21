@@ -10,16 +10,17 @@ export function createWorkbenchComponent({React, helpers, components}) {
   STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, workbenchPolish, dictionaries} = helpers;
   const {TemplateCatalog, RunDetails, executionStage, reportedProgress, progressAmount, ParallelProgress,
     StageProgress, PublicObservation, QuestionDialog, firstImage, sceneProjects, SceneGallery, SceneVideo,
-    SceneLibrary, PreviewDialog, ArtifactGallery, StageReviewPanel, PlanProduct, ReportProduct, Quality} = components;
+    SceneLibrary, PreviewDialog, ArtifactGallery, CaptureGallery, StageReviewPanel, PlanProduct, ReportProduct, Quality} = components;
   /** 管理当前会话的五阶段浏览、场景选择、计划编辑与生产续接，保持查询和原生输入状态一致。 */
-  function Workbench({t, sessionId, useResource, useSessions, useSession, useProjection, useInput, inputActions, canSubmit = false,
+  function Workbench({t, embedded = false, focusedTask, sceneLibraryOnly, timelineRoute, renderTimeline, sessionId, useResource, useSessions, useSession, useProjection, useInput, inputActions, canSubmit = false,
     stopExecution, requestWorkbench, useStore, actions, configureProduction}) {
     /** 为当前组件绑定工作台请求器，复用查询与轮询状态钩子。 */
     const useRecord = (params, revision, interval, active) =>
       useWorkbenchRecord(requestWorkbench, params, revision, interval, active);
     const panelRef = React.useRef(null);
     const visible = usePanelVisible(panelRef);
-    const {route, demand} = useStore((value) => value);
+    const {route: storedRoute, demand} = useStore((value) => value);
+    const route = timelineRoute ? {...storedRoute, ...timelineRoute} : storedRoute;
     const [revision, setRevision] = React.useState(0);
     const [sample, setSample] = React.useState(null);
     const [search, setSearch] = React.useState(route.q);
@@ -73,21 +74,26 @@ export function createWorkbenchComponent({React, helpers, components}) {
     const sourceScene = selectedRunId ? null : scene;
     const run = useRecord(workspacePath && selectedRunId ? {view: 'run', run: selectedRunId, workspace_path: workspacePath, session_id: sessionId} : null, receiptsRevision, 10000, visible);
     const automaticScene = !route.run && !route.production ? sceneForStage('S2', sceneJobs) : null;
-    const artifactScene = sourceScene?.run_id || automaticScene?.run_id || run.value?.scene_ids?.[0];
-    const artifactRunId = sourceScene || automaticScene ? '' : selectedRunId;
+    const acceptedSceneIds = run.value?.id === selectedRunId ? run.value.scene_ids || [] : [];
+    const artifactScene = route.production || acceptedSceneIds[0] || sourceScene?.run_id || automaticScene?.run_id;
+    const artifactRunId = acceptedSceneIds.includes(artifactScene) ? selectedRunId : '';
     const observedScene = sceneJobs.find((row) => row.run_id === artifactScene);
     const activePreview = route.stage === 'S2' && observedScene && !observedScene.terminal;
     const sceneArtifacts = useRecord(workspacePath && artifactScene ?
-      {view: 'stage_artifacts', scene: artifactScene, run: artifactRunId, session_id: sessionId, workspace_path: workspacePath} : null, receiptsRevision, activePreview ? 3000 : 10000, visible);
+      {view: 'stage_artifacts', scene: artifactScene, run: artifactRunId, session_id: sessionId, workspace_path: workspacePath} : null,
+      receiptsRevision, activePreview ? 3000 : 0, visible && Boolean(activePreview));
     const catalog = useRecord(route.stage === 'S1'
       ? {view: 'catalog', q: catalogQuery, capability, page: catalogPage, page_size: 12} : null, revision);
     const dataset = useRecord(workspacePath && ['S4', 'S5'].includes(route.stage) && selectedDataset ?
       {view: 'dataset', dataset: route.dataset, template: route.template, split: route.split, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId} : null, receiptsRevision, 30000, visible);
-    const sceneLibrary = useRecord(workspacePath ? {view: 'scene_library', workspace_path: workspacePath, session_id: sessionId,
+    const sceneLibrary = useRecord(workspacePath && (!renderTimeline || sceneLibraryOnly || route.stage === 'S1') ? {view: 'scene_library', workspace_path: workspacePath, session_id: sessionId,
       q: sceneQuery, origin: sceneOrigin, page: scenePage} : null, receiptsRevision, 30000, visible);
     const planSceneLibrary=useRecord(workspacePath && route.stage==='S1' ? {view:'scene_library',workspace_path:workspacePath,session_id:sessionId,
       origin:'selected',page_size:24} : null,receiptsRevision,30000,visible);
-    const reviewRecord = useRecord(workspacePath ? {view:'stage_review',workspace_path:workspacePath,session_id:sessionId} : null,revision,3000,visible);
+    const reviewRecord = useRecord(workspacePath ?
+      {view:'stage_review',workspace_path:workspacePath,session_id:sessionId} : null, revision, 3000,
+      (record) => visible && (conversationRunning ||
+        ['waiting_user', 'paused', 'needs_input', 'check_failed'].includes(record.value?.state)));
     /** 向当前复核提交操作或指令，携带复核身份并触发界面刷新。 */
     const reviewAction = async (action,instruction='') => {
       const reviewId = reviewRecord.value?.review_id;
@@ -118,6 +124,14 @@ export function createWorkbenchComponent({React, helpers, components}) {
     const sampleId = sample?.row_index;
     const currentSample = sample ? dataset.value?.items.find((row) => row.row_index === sampleId &&
       (row.item_id || row.id) === (sample.item_id || sample.id)) : null;
+    const questionSceneTask = /^scene-v1:(sf_[a-zA-Z0-9_-]+\.scene\d+)$/.exec(currentSample?.scene_group_id || '')?.[1];
+    const questionSceneRun = questionSceneTask?.split('.')[0];
+    const questionRun = selectedDataset?.run_id;
+    const questionReferences = useRecord(route.stage === 'S4' && questionRun && questionSceneRun && !example ?
+      {view:'stage_artifacts', scene:questionSceneRun, run:questionRun, workspace_path:workspacePath, session_id:sessionId} : null, revision);
+    const answer = useRecord(route.stage === 'S4' && renderTimeline && currentSample && !example ?
+      {view:'question_answer', dataset:route.dataset, item:String(currentSample.row_index + 1),
+        item_id:currentSample.item_id || currentSample.id, workspace_path:workspacePath, session_id:sessionId} : null, revision);
     React.useEffect(/** 切换数据集、分页或样本筛选后关闭旧题目，避免展示不属于当前列表的内容。 */ () => { setSample(null); }, [route.dataset, route.page, route.size, route.template, route.split, route.q]);
     React.useEffect(/** 切换运行或来源场景时关闭旧产物预览，独立场景库预览可继续保留。 */ () => {setPreview((current) => current?.library ? current : null);}, [selectedRunId, sourceScene?.run_id]);
     React.useEffect(/** 数据集更新导致总页数减少时，将当前页调整到仍然存在的最后一页。 */ () => {
@@ -142,8 +156,12 @@ export function createWorkbenchComponent({React, helpers, components}) {
       (row) => [row.workspace, row.version, row.run_id, row.state].join(' '));
     const stage = STAGES.find((step) => step.id === route.stage) || STAGES[0];
     const pipeline = pipelines.find((row) => row.id === selectedRunId);
-    const allStageFiles = [...(sourceScene ? [] : run.value?.stage_artifacts || []), ...(sceneArtifacts.value?.items || []),
-      ...(example ? [] : conversationProductItems)];
+    const sceneFiles = sceneArtifacts.value?.items || [];
+    const authoritativeStages = new Set(sceneFiles.map(row => row.stage));
+    const conversationFiles = example ? [] : conversationProductItems.filter(row =>
+      !authoritativeStages.has(row.stage) &&
+      (!route.production || row.run_id === route.production || observedScene?.tasks?.some(task => task.id === row.task_id)));
+    const allStageFiles = [...(sourceScene ? [] : run.value?.stage_artifacts || []), ...sceneFiles, ...conversationFiles];
     const stageFiles = allStageFiles.filter((row) => row.stage === stage.id).map((row) => ({...row,
       image_url: row.stage === 'S3' && row.kind === 'json' ? allStageFiles.find((image) => image.kind === 'image' &&
         image.task_id === row.task_id && image.revision === row.revision && image.file === row.file?.replace(/\.json$/, '.png'))?.url : undefined}));
@@ -256,8 +274,7 @@ export function createWorkbenchComponent({React, helpers, components}) {
     /** 把运行列表转换为含状态、步骤、产物数与时间的可导航表格。 */
     const runTable = (items) => items.length ? table([t('workspace'), t('runs'), t('state'), t('steps'), t('artifacts'), t('updated')],
       items.map((item) => [item.workspace, button(displayRef(item.label), () => openRun(item.id), {title: item.label}), status(item.state, t), item.steps, item.artifact_total ?? '—', item.updated_at])) : empty(t('noRuns'));
-    const conversationPlan = !route.run && summary.value?.plan?.selections?.some((row) => row.template_ids?.length)
-      ? summary.value.plan : null;
+    const conversationPlan = !route.run && summary.value?.plan_source ? summary.value.plan : null;
     const plan = conversationPlan || run.value?.plan || (!selectedRunId ? summary.value?.plan : null);
     const collectionPlan = summary.value?.plan?.assessment?.scenes ? summary.value.plan : plan;
     /** 从当前计划的题型契约中读取可显示的题型名称。 */
@@ -296,20 +313,27 @@ export function createWorkbenchComponent({React, helpers, components}) {
           [row.workspace, h('span', {className: 'bfw-code bfw-version', title: row.version}, displayRef(row.version)), row.report?.accepted ?? '—',
             status(row.state, t), button(t('browse'), () => openDataset(row.id))])) : empty(t('noMatchingVersions'))) : empty(t('noDatasets')));
     const datasetBrowser = h('div', {'data-dataset-browser': true},
-      h('small', {className: 'bfw-hint'}, t('publicNote')),
-      h('form', {className: 'bfw-toolbar', /** 阻止表单页面跳转，应用当前样本搜索词并回到第一页。 */ onSubmit: (e) => {e.preventDefault(); update({q: search, page: 1});}},
-        select(t('template'), route.template, (id) => update({template: id, page: 1}), [['', t('all')], ...(data?.facets.templates || []).map((id) => [id,templateName(id)])]),
-        select(t('split'), route.split, (id) => update({split: id, page: 1}), [['', t('all')], ...(data?.facets.splits || []).map((id) => [id, id])]),
-        h('input', {className: 'bfw-input', 'aria-label': t('search'), placeholder: t('search'), value: search, /** 保存样本搜索输入草稿，等待用户提交筛选。 */ onChange: (e) => setSearch(e.target.value)}),
-        h('button', {className: 'bfw-button', type: 'submit'}, t('apply'))),
-      h('div', {className: 'bfw-toolbar'},
-        select(t('pageSize'), String(route.size), (size) => update({size: Number(size), page: 1}), [24, 48, 96].map((size) => [String(size), String(size)])),
-        h('span', {className: 'bfw-muted'}, t('matches') + ': ' + (data?.total ?? '—') + ' / ' + t('total') + ': ' + (data?.all ?? '—'))),
+      !renderTimeline && h('small', {className: 'bfw-hint'}, t('publicNote')),
+      h('form', {className:'bfw-toolbar bfw-question-filters',
+        onSubmit:event => {event.preventDefault(); update({q:search, page:1});}},
+        select(t('timelineQuestionType'), route.template, id => update({template:id, page:1}),
+          [['', t('timelineAllTemplates')], ...(data?.facets.templates || []).map(id => [id, templateName(id)])]),
+        select(t('split'), route.split, id => update({split:id, page:1}),
+          [['', t('timelineAllSplits')], ...(data?.facets.splits || []).map(id => [id, id])]),
+        h('div', {className:'bfw-question-search'},
+          h('input', {className:'bfw-input', type:'search', 'aria-label':t('search'), placeholder:t('search'),
+            value:search, onChange:event => setSearch(event.target.value)}),
+          h('button', {className:'bfw-button', type:'submit'}, t('apply')))),
+      h('div', {className:'bfw-question-results'},
+        data && h('span', {className:'bfw-muted bfw-question-count'},
+          t('timelineQuestionCount', {count:data.total, total:data.all})),
+        select(t('pageSize'), String(route.size), size => update({size:Number(size), page:1}),
+          [24, 48, 96].map(count => [String(count), t('timelinePerPage', {count})]))),
       dataset.loading ? empty(t('loading')) : dataset.error && !dataset.value ? readFailure() :
         !data?.items.length ? h('div', {className: 'bfw-empty'}, t('noItems'),
           (route.template || route.split || route.q) && button(t('clearFilters'), () => changeDataset(route.dataset))) :
           h('div', {className: 'bfw-items bfw-question-grid','data-question-grid':true}, data.items.map((item) => h('button', {type: 'button', className: 'bfw-item', key: item.row_index,
-            'data-sample-row': String(item.row_index),'aria-label':'查看题目 '+(item.row_index+1),/** 打开当前样本的题目与公开观察预览。 */ onClick: () => openSample(item)},
+            'data-sample-row': String(item.row_index),'aria-label':t('timelineQuestionNumber', {number:item.row_index+1}),/** 打开当前样本的题目与公开观察预览。 */ onClick: () => openSample(item)},
             firstImage(item) ? h(PublicObservation, {src: firstImage(item), compact: true, label:'题目 '+(item.row_index+1),t}) :
               h('div',{className:'bfw-question-placeholder'},'文字题'),
             h('span', {className: 'bfw-muted'},'题目 '+(item.row_index+1)), h('p', {className: 'bfw-question-preview'}, item.question_presentation?.stem || questionText(item.question)),
@@ -318,8 +342,8 @@ export function createWorkbenchComponent({React, helpers, components}) {
         button(t('previous'), () => update({page: route.page - 1}), {disabled: route.page <= 1 || dataset.loading}),
         h('span', null, t('page') + ' ' + route.page + ' / ' + Math.max(1, data?.pages || 1)),
         button(t('nextPage'), () => update({page: route.page + 1}), {disabled: !data || route.page >= data.pages || dataset.loading})),
-      route.stage==='S4' && currentSample && h(QuestionDialog,{key:currentSample.row_index,item:currentSample,/** 关闭当前样本或产物预览，清除对应选择状态。 */ close:()=>setSample(null),t}));
-      const planReceipt = plan ? {id: conversationPlan || !selectedRunId
+      route.stage==='S4' && currentSample && h(QuestionDialog,{key:currentSample.row_index,item:currentSample,referenceTask:questionSceneTask,references:questionReferences,answer:renderTimeline && !example ? answer : null,retryAnswer:()=>setRevision(value=>value+1),templateTitle:templateName(currentSample.template_id),/** 关闭当前样本或产物预览，清除对应选择状态。 */ close:()=>setSample(null),t}));
+      const planReceipt = summary.value?.plan || plan ? {id: conversationPlan || !selectedRunId
         ? summary.value?.plan_source?.operation_id || 'saved-plan' : selectedRunId,
         state: 'completed', label: t('persistedPlan')} : null;
       const separatePlan = conversationPlan && JSON.stringify(conversationPlan) !== JSON.stringify(run.value?.plan);
@@ -332,15 +356,18 @@ export function createWorkbenchComponent({React, helpers, components}) {
         planReceipt, navigationScene(id)?.run_id === artifactScene ? sceneArtifacts.value?.items || [] :
           navigationPipeline(id)?.id === selectedRunId ? allStageFiles : [],
         id === 'S2' && (collectionPlan?.assessment?.scenes || collectionPlan?.inputs?.target_scene_count || progress.value?.current_collection)
-          ? sceneCollectionProgress(collectionPlan, sceneJobs, progress.value?.current_collection) : null, progress.value?.generation);
+          ? sceneCollectionProgress(collectionPlan, sceneJobs, progress.value?.current_collection, navigationPipeline(id)) : null, progress.value?.generation);
       const progressStates = Object.fromEntries(STAGES.map((row) => [row.id, navigationState(row.id)]));
       const progressRunning = conversationRunning || (progress.value?.parallel_tasks || []).some((row) => lifecycle(row.state) === 'running') ||
         currentGeneration(progress.value?.generation)?.state === 'running';
       const liveProgressStage = executionStage(stage, progressStates, conversationRunning, progress.value?.parallel_tasks || [], progress.value?.generation);
       const liveProgressPipeline = liveProgressStage.id === 'execution' ? null : navigationPipeline(liveProgressStage.id);
       const liveProgressScene = liveProgressStage.id === 'execution' ? null : navigationScene(liveProgressStage.id);
-      const finalReport = productFiles.find((row) => row.file === 'release/collection_report.json') ||
-        productFiles.find((row) => !row.file && row.stage === 'S5' && row.step_id);
+      const publishedSteps = new Set((run.value?.steps || []).filter(step => step.state === 'completed' &&
+        run.value?.plan?.steps?.some(spec => spec.id === step.id && spec.uses?.split('.').at(-1) === 'package')).map(step => step.id));
+      const finalReport = productFiles.find(row => row.file === 'release/collection_report.json') ||
+        productFiles.find(row => publishedSteps.has(row.step_id)) ||
+        (!renderTimeline && productFiles.find(row => !row.file && row.stage === 'S5' && row.step_id));
       /** 检查场景的可读名称是否匹配当前计划中登记的设计。 */
       const designMatch=row=>plan?.assessment?.scenes?.designs?.some(design=>sceneName(row.name).startsWith(design.name));
       const planScenes=[...(plan?.assessment?.scenes?.allow_new_scenes ? (sceneLibrary.value?.items || [])
@@ -348,28 +375,59 @@ export function createWorkbenchComponent({React, helpers, components}) {
         ...(planSceneLibrary.value?.items || []).filter(row=>plan?.assessment?.scenes?.selected_scenes?.some(selected=>(selected.task_id || selected.id)===row.id && selected.revision===row.revision))]
         .sort((a,b)=>Number(b.planCurrent || false)-Number(a.planCurrent || false) || Number(designMatch(b))-Number(designMatch(a)));
       const uniqueScenes=planScenes.filter((row,index)=>planScenes.findIndex(other=>sceneName(other.name).split(' · ')[0]===sceneName(row.name).split(' · ')[0])===index);
+      const captureMedia = productFiles.filter(row => row.image_url || row.purpose === 'trajectory' || ['image','video'].includes(row.kind));
+      const captureReceipts = productFiles.filter(row => !captureMedia.includes(row));
+      const captureSceneName = observedScene?.tasks?.find(task => task.name)?.name ||
+        sceneArtifacts.value?.plan?.scenes?.find(brief => brief.name)?.name;
+      const stageReview = reviewRecord.value?.stage === stage.id ? reviewRecord.value : null;
+      const deliveryFailures = (navigationPipeline('S5')?.steps || [])
+        .filter(row => row.stage === 'S5' && row.error && ['failed','blocked','needs_evidence','needs_input'].includes(row.state))
+        .map(row => ({label:row.title || row.uses || row.id, error:row.error}));
       let product;
       if (stage.id === 'S1') product = h(React.Fragment, null,
         h(PlanProduct, {plan, source: conversationPlan || !selectedRunId ? summary.value?.plan_source : run.value?.plan_source,
-          artifacts: productFiles, preview: setPreview, request: example ? undefined : prepare,
+          artifacts: renderTimeline ? [] : productFiles, preview: setPreview, request: example ? undefined : prepare,
           save: example ? undefined : savePlan, applyEdit: example ? undefined : applyPlanEdit,
-          scenes:uniqueScenes,t}),
-        h(TemplateCatalog, {catalog, catalogQuery, setCatalogQuery, catalogPage, setCatalogPage,
-          capability, setCapability, /** 增加读取修订标记，触发失败查询重试。 */ retry: () => setRevision((value) => value + 1), t}),
-        runHistory);
-      else if (!example && stage.id === 'S2' && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading)) product = h(SceneLibrary, {record: sceneLibraryView,
+          scenes:uniqueScenes, compact: Boolean(renderTimeline),t}),
+        !renderTimeline && h(TemplateCatalog, {catalog, catalogQuery, setCatalogQuery, catalogPage, setCatalogPage,
+            capability, setCapability, retry: () => setRevision((value) => value + 1), t}), !renderTimeline && runHistory);
+      else if ((!renderTimeline ? !route.production : sceneLibraryOnly) && !example && stage.id === 'S2' && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading)) product = h(SceneLibrary, {record: sceneLibraryView,
         selection: currentSceneSelection, saving: sceneSaving || sending, error: sceneError, choose: chooseScenes,
         query: sceneQuery, /** 更新场景搜索词并返回场景列表第一页。 */ search: (query) => {setSceneQuery(query); setScenePage(1);}, origin: sceneOrigin,
         /** 更新场景来源筛选并重置分页。 */
         filter: (origin) => {setSceneOrigin(origin); setScenePage(1);}, page: setScenePage,
         /** 触发当前工作台查询重新读取最新快照。 */
         refresh: () => setRevision((value) => value + 1), preview: setPreview, t});
+      else if (renderTimeline && stage.id === 'S3' && (captureMedia.length || captureReceipts.length)) {
+        const collectionReceipt = captureReceipts.find(row => row.file === 'result.json' && row.step_id) ||
+          captureReceipts.find(row => row.title === '采集验收回执');
+        product = h('div', {className:'bfw-capture-overview'},
+          h('div', {className:'bfw-capture-heading'},
+            captureSceneName && h('strong', null, sceneName(captureSceneName)),
+            captureMedia.some(row=>row.purpose !== 'trajectory') && h('span', {className:'bfw-muted'},
+              t('timelineCaptureCount', {count:captureMedia.filter(row=>row.purpose !== 'trajectory').length})),
+            collectionReceipt && button(t('timelineCollectionReceipt'), () => setPreview(collectionReceipt))),
+          captureMedia.length ? h(CaptureGallery, {items:captureMedia.map(row=>({...row,
+              scene_name:row.scene_name || (captureSceneName && sceneName(captureSceneName))})), preview:setPreview, t}) :
+            empty(t('timelineNoCaptureMedia')));
+      }
       else if (['S2', 'S3'].includes(stage.id)) product = h(React.Fragment, null,
-        stage.id === 'S3' && h('small', {className: 'bfw-hint'}, t('annotationNote')),
+        !renderTimeline && stage.id === 'S3' && h('small', {className: 'bfw-hint'}, t('annotationNote')),
         filesError && h('p', {className: 'bfw-error', role: 'alert'}, t('artifactReadFailed') + ' ' + filesError),
-        (sceneArtifacts.loading || run.loading) && empty(t('loading')),
-        (productFiles.length > 0 || !(sceneArtifacts.loading || run.loading || filesError)) &&
-          h(stage.id === 'S2' ? SceneGallery : ArtifactGallery, {items: productFiles, preview: setPreview, t}));
+        (sceneArtifacts.loading || run.loading) && !productFiles.length && empty(t('loading')),
+        (productFiles.length > 0 || !(sceneArtifacts.loading || run.loading || filesError || focusedTask?.status === 'blocked')) &&
+          h(stage.id === 'S2' ? SceneGallery : ArtifactGallery, {items: productFiles.map(row =>
+            row.scene_name ? row : {...row, scene_name: sceneArtifacts.value?.plan?.scenes?.find(brief => brief.task_id === row.task_id)?.name}),
+          preview: setPreview, compact: Boolean(renderTimeline),
+            label: observedScene?.tasks?.find(task => task.name)?.name, t}));
+      else if (stage.id === 'S4' && renderTimeline) product = h('div', {className:'bfw-timeline-questions'},
+        h('div', {className:'bfw-question-source'},
+          datasets.length > 1 && select(t('datasetLabel'), route.dataset, changeDataset, versionOptions),
+          selectedDataset?.report?.accepted != null && h('strong', null, t('timelineDatasetSize', {count:selectedDataset.report.accepted})),
+          selectedDataset?.report?.per_template && h('span', null,
+            t('timelineDatasetTemplates', {count:Object.keys(selectedDataset.report.per_template).length})),
+          selectedDataset?.report?.split && h('span', null, selectedDataset.report.split)),
+        route.dataset ? datasetBrowser : empty(t(summary.loading ? 'loading' : 'datasetNotSelected')));
       else if (stage.id === 'S4') product = h('div', {className: 'bfw-evaluation-grid'},
         h('section', {className: 'bfw-evaluation-config'}, h('h3', null, t('evaluationConfig')),
           select(t('datasetLabel'), route.dataset, changeDataset, versionOptions),
@@ -385,53 +443,55 @@ export function createWorkbenchComponent({React, helpers, components}) {
           route.dataset ? datasetBrowser : h('div', {className: 'bfw-empty bfw-empty-state', 'data-dataset-unselected': true},
             h('strong', null, t('datasetNotSelected')), h('span', null, t('chooseDatasetHint')))));
       else product = h(React.Fragment, null,
-        select(t('datasetLabel'), route.dataset, changeDataset, versionOptions),
+        (!renderTimeline || datasets.length > 1) && select(t('datasetLabel'), route.dataset, changeDataset, versionOptions),
         productResource.status === 'failed' && !productResource.value && h('p', {className: 'bfw-error', role: 'alert'},
           t('artifactReadFailed') + ' ' + (productResource.failure?.message || '')),
-        unavailableProductCount > 0 && h('p', {className: 'bfw-muted bfw-unavailable-products', role: 'status'}, t('unavailableProducts', {count: unavailableProductCount})),
+        !renderTimeline && unavailableProductCount > 0 && h('p', {className: 'bfw-muted bfw-unavailable-products', role: 'status'}, t('unavailableProducts', {count: unavailableProductCount})),
         dataset.error && h('p', {className: 'bfw-error'}, dataset.error),
-        !finalReport && (dataset.value?.report || selectedDataset?.report) && h(Quality, {report: dataset.value?.report || selectedDataset?.report,templateName,t}),
+        !renderTimeline && !finalReport && (dataset.value?.report || selectedDataset?.report) &&
+          h(Quality, {report: dataset.value?.report || selectedDataset?.report,templateName,t}),
         !finalReport && (sceneArtifacts.loading || run.loading) ? empty(t('loading')) :
           !finalReport && filesError ? h('p', {className: 'bfw-error'}, t('artifactReadFailed') + ' ' + filesError) :
-            h(ReportProduct, {item: finalReport, observedAt: sourceScene ? sceneArtifacts.updatedAt : run.updatedAt, t}),
-        productFiles.length > 0 && h('details', null, h('summary', null, t('artifactFiles')),
-          h(ArtifactGallery, {items: productFiles, selected: [], preview: setPreview, t})),
-        unassignedProductItems.length > 0 && h('details', null, h('summary', null, t('artifactFiles')),
-          h(ArtifactGallery, {items: unassignedProductItems, selected: [], preview: setPreview, t})));
+            h(ReportProduct, {item: finalReport, observedAt: sourceScene ? sceneArtifacts.updatedAt : run.updatedAt,
+              compact:Boolean(renderTimeline), files:[...productFiles, ...unassignedProductItems],
+              review:stageReview, failedSteps:deliveryFailures, preview:setPreview, t}),
+        !renderTimeline && (productFiles.length > 0 || unassignedProductItems.length > 0) && h('details', null,
+          h('summary', null, t('artifactFiles')),
+          h(ArtifactGallery, {items: [...productFiles, ...unassignedProductItems], selected: [], preview: setPreview, t})));
       if (!example && stage.id === 'S2' && sceneArtifacts.value?.scene === artifactScene && observedScene &&
           (activePreview || route.production || route.run)) {
         const currentRevision = (row) => observedScene.tasks.some((task) => task.id === row.task_id && task.revision === row.revision);
         const layouts = (sceneArtifacts.value.layouts || []).filter(currentRevision);
-        const media = (sceneArtifacts.value.items || []).filter((row) => currentRevision(row) && ['image', 'video'].includes(row.kind));
-        const showingLibrary = sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading;
+        const media = route.production ? [] : (sceneArtifacts.value.items || []).filter((row) => currentRevision(row) && ['image', 'video'].includes(row.kind));
+        const showingLibrary = (!renderTimeline || sceneLibraryOnly) && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading);
+        const layoutProducts = layouts.map(layout => h(components.SceneLayout, {key: layout.task_id, layout, t}));
         if (layouts.length || (showingLibrary && media.length)) product = h(React.Fragment, null,
-          layouts.map((layout) => h(components.SceneLayout, {key: layout.task_id, layout, t})),
-          showingLibrary && media.length > 0 && h(SceneGallery, {items: media, preview: setPreview, t}), product);
+          renderTimeline && product,
+          renderTimeline && layouts.length ? h('details', null,
+            h('summary', null, t('timelineLayout')), layoutProducts) : layoutProducts,
+          showingLibrary && media.length > 0 && h(SceneGallery, {items: media, preview: setPreview, t}),
+          !renderTimeline && product);
       }
-    const body = h(React.Fragment, null,
-
-        h('section', {className: 'bfw-product', 'data-stage-product': stage.id, 'aria-label': t('keyProduct') + ' · ' + t(stage.key)}, product),
+    const productBody = h('section', {className:'bfw-product','data-stage-product':stage.id,
+      'aria-label':t('keyProduct') + ' · ' + t(stage.key)}, product);
+    const body = h(React.Fragment, null, productBody,
+        focusedTask && route.production && observedScene && h('details', {className: 'bfw-receipt'},
+          h('summary', null, t('timelineReceipt')), h('dl', {className: 'bfw-definition'},
+            h('dt', null, t('timelineJobs')), h('dd', null, observedScene.run_id),
+            h('dt', null, t('state')), h('dd', null, observedScene.state),
+            ...(observedScene.tasks || []).flatMap(job => [
+              h('dt', {key: job.id + '-name'}, job.name || job.id),
+              h('dd', {key: job.id + '-state'}, [job.phase, job.state, job.revision != null && 'r' + job.revision].filter(Boolean).join(' · ')),
+            ]))),
+        focusedTask && route.production && stage.id === 'S2' && productFiles.length > 0 &&
+          h('details', null, h('summary', null, t('artifactFiles') + ' · ' + productFiles.length),
+            h(ArtifactGallery, {items: productFiles, preview: setPreview, selected: [], t})),
         !sourceScene && run.value && h('details', {'data-run-details': true}, h('summary', null, t('runDetails')),
           h(RunDetails, {record: run.value, t})),
-        h('div', {className: 'bfw-stage-footer'},
+        !renderTimeline && !focusedTask && h('div', {className: 'bfw-stage-footer'},
           button(t('requestChange'), prepare, {className: 'bfw-button bfw-action', 'data-request-stage': stage.id}), button(t('previousStep'), () => update({stage: STAGES[STAGES.indexOf(stage) - 1].id}), {disabled: stage.id === 'S1'}),
           button(t('nextStep'), () => update({stage: STAGES[STAGES.indexOf(stage) + 1].id}), {disabled: stage.id === 'S5'})));
-    return h('div', {ref: panelRef, className: 'bfw-root', 'data-benchforge-workbench': 'true', 'data-benchforge-panel': 'true'}, h('style', null, styles), h('style', null, workbenchPolish), h('div', {className: 'bfw-shell'},
-      h('header', {className: 'bfw-header'}, h('div', null,
-        h('div', {className: 'bfw-kicker'}, 'BenchForge'), h('h1', {className: 'bfw-title'}, t('panel'))), button(t('refresh'), () => setRevision((value) => value + 1), {disabled: summary.loading})),
-      h('nav', {className: 'bfw-flow', 'aria-label': t('navigation')}, STAGES.map((step) => h('button', {
-        className: 'bfw-stage', type: 'button', key: step.id, 'data-stage': step.id,
-        'aria-current': stage.id === step.id ? 'step' : undefined,
-        /** 切换到用户选择的生产阶段，并清除上次操作提示。 */
-        onClick: () => {update({stage: step.id}); setNotice('');}},
-        h('span', {className: 'bfw-stage-index', 'aria-hidden': true}, step.id.slice(1).padStart(2, '0')),
-        h('span', {className: 'bfw-stage-copy'}, h('strong', {title: t(step.key)}, t(step.key + 'Nav')),
-        h('span', {className: 'bfw-stage-state', 'data-stage-state': navigationState(step.id)},
-          t(navigationState(step.id) === 'completed' ? 'stageDone' : navigationState(step.id))))))),
-      example ? h('div',{className:'bfw-hint','data-example-summary':true},h('strong',null,example.title),h('p',null,example.description)) : h(StageProgress, {stage: liveProgressStage, pipeline: liveProgressPipeline, scene: liveProgressScene, record: progress,
-        activity:productionActivity, planReceipt, collectionPlan, artifacts: allStageFiles, conversationRunning,
-        completedStages: Object.values(progressStates).filter((state) => state === 'completed').length, t}),
-      h(StageReviewPanel,{value:reviewRecord.value,t,/** 进入原生输入框中的追加需求编辑流程。 */ change:() => prepare(''),/** 处理复核暂停或继续操作；必要时停止执行，或为未被宿主接管的继续动作提交生产指令。 */ act:async (action) => {
+    const reviewPanel = h(StageReviewPanel,{value:reviewRecord.value,t,/** 进入原生输入框中的追加需求编辑流程。 */ change:() => prepare(''),/** 处理复核暂停或继续操作；必要时停止执行，或为未被宿主接管的继续动作提交生产指令。 */ act:async (action) => {
         try {
           const result=await reviewAction(action);
           if (action === 'pause' && conversationRunning) await stopExecution();
@@ -440,11 +500,89 @@ export function createWorkbenchComponent({React, helpers, components}) {
           }
         }
         catch(error) {setNotice(error.message);}
-      }}),
+      }});
+    if (renderTimeline) {
+      const stageState = progressStates[stage.id];
+      const taskNote = focusedTask?.note || focusedTask?.description;
+      const blocked = focusedTask ? focusedTask.status === 'blocked' : ['failed','blocked','needs_evidence','needs_input'].includes(stageState);
+      const stageSteps = (navigationPipeline(stage.id)?.steps || []).filter(row => row.stage === stage.id);
+      const step = stageSteps.find(row => row.error);
+      const issue = taskNote || step?.error || (reviewRecord.value?.stage === stage.id ? reviewRecord.value?.check_failure?.error : null);
+      const missingBinding = (issue?.match(/missing_binding\s+([^\s（)]+)/i) || [])[1];
+      const awaitingSceneAcceptance = stage.id === 'S2' && (
+        (taskNote && /\bneeds_evidence\b.*(?:场景|scene)/i.test(taskNote)) ||
+        (!issue && stageSteps.some(row => row.uses === 'scene.acceptance' && row.state === 'needs_evidence'))
+      );
+      const reviewStage = ['waiting_user','paused','needs_input','check_failed'].includes(reviewRecord.value?.state)
+        ? reviewRecord.value.stage : null;
+      const title = focusedTask?.title.replace(/^S[1-5][\s·：:]+/i, '') ||
+        t(stage.id === 'S5' ? 'timelineDelivery' : stage.key + 'Nav');
+      const showRawIssue = awaitingSceneAcceptance || missingBinding;
+      const receiptRows = [...new Set([taskNote, focusedTask?.description, focusedTask?.details, showRawIssue && issue])]
+        .filter(text => text && (!blocked || showRawIssue || text !== issue));
+      const files = stage.id === 'S5' ? [...productFiles, ...unassignedProductItems] :
+        stage.id === 'S3' ? captureReceipts : productFiles;
+      const diagnostics = Boolean(receiptRows.length || files.length || run.value || observedScene || rows.length > 1) && h('details',
+        {className:'bfw-timeline-diagnostics', key: stage.id + ':' + (focusedTask?.id || '') + ':' + (route.production || '') + ':' + (route.run || '')},
+        h('summary', null, t('timelineDiagnostics')),
+        receiptRows.map(text => h('p', {key:text,className:'bfw-timeline-note'}, text)),
+        observedScene && ['S2','S3'].includes(stage.id) && h('dl', {className:'bfw-definition bfw-receipt'},
+          h('div', null, h('dt',null,t('timelineJobs')), h('dd',null,observedScene.run_id)),
+          (observedScene.tasks || []).map(job => h('div',{key:job.id},
+            h('dt',null,job.name || job.id), h('dd',null,[job.state,job.revision != null && 'r'+job.revision].filter(Boolean).join(' · '))))),
+        files.length > 0 && h('section', {className:'bfw-diagnostic-files'},
+          h('h3', null, t('timelineFiles')),
+          h(ArtifactGallery, {items:files,preview:setPreview,compact:true,t})),
+        run.value && h('details', {'data-raw-run': true},
+          h('summary', null, t('timelineRawRun')), h(RunDetails, {record:run.value,t})),
+        stage.id === 'S1' && rows.length > 1 && runHistory);
+      const blocker = blocked && h('section', {className:'bfw-timeline-blocker', 'data-timeline-blocker':true},
+        h('strong', null, t(missingBinding ? 'timelineMissingBinding' : awaitingSceneAcceptance ? 'timelineSceneAcceptancePending' : 'timelineBlocked')),
+        missingBinding ? h(React.Fragment,null, h('p',null,h('code',null,missingBinding.replace(/^\$assessment\./,''))),
+          h('p',null,t('timelineBlockerAction'))) : h('p', null,
+          awaitingSceneAcceptance ? t('timelineSceneAcceptanceRequired') : issue || t('timelineBlockerPending')),
+        missingBinding && stage.id !== 'S1' && h('button', {type:'button', className:'bfw-button',
+          onClick: () => update({stage:'S1', timelineTask:'@S1', timelineDetail:true, production:'', run:''})}, t('timelineOpenPlan')));
+      const detail = h('div', {className:'bfw-root bfw-timeline-detail', 'data-benchforge-workbench':'true'},
+        h('style', null, styles), h('style', null, workbenchPolish),
+        h('div', {className:'bfw-shell'},
+          !sceneLibraryOnly && h('header', {className:'bfw-timeline-detail-header'},
+            h('h2', null, title),
+            h('button', {type:'button', className:'bfw-button bfw-timeline-refresh',
+              onClick: () => setRevision(value => value + 1)}, t('refresh'))),
+          blocker,
+          !sceneLibraryOnly && reviewStage === stage.id && reviewPanel,
+          demandError && h('p', {className:'bfw-error', role:'alert'}, demandError),
+          notice && h('div', {className:'bfw-notice', role:'status'}, notice),
+          summary.error && !summary.value && h('div', {className:'bfw-error',role:'alert'}, t('readFailed'), ' ',
+            button(t('retry'), () => setRevision(value => value + 1))),
+          productBody,
+          !sceneLibraryOnly && diagnostics,
+          preview && h(PreviewDialog, {key:preview.url || preview.title,item:preview,close:() => setPreview(null),t})));
+      return h('div', {ref: panelRef, className:'bfw-timeline-host'},
+        renderTimeline({detail, states:progressStates, sceneJobs, selectedScene:artifactScene || route.production, acceptedSceneIds, artifactRunId, running:progressRunning, reviewStage}));
+    }
+    return h('div', {ref: panelRef, className: 'bfw-root', 'data-benchforge-workbench': 'true', 'data-benchforge-panel': 'true', 'data-focused-task': focusedTask ? true : undefined}, h('style', null, styles), h('style', null, workbenchPolish), h('div', {className: 'bfw-shell'},
+      h('header', {className: 'bfw-header'}, focusedTask ? h('div', {className: 'bfw-timeline-evidence-title'},
+        h('small', null, stage.id + ' · ' + t(stage.key + 'Nav')), h('strong', null, focusedTask)) : !embedded && h('div', null,
+        h('div', {className: 'bfw-kicker'}, 'BenchForge'), h('h1', {className: 'bfw-title'}, t('panel'))), button(t('refresh'), () => setRevision((value) => value + 1), {disabled: summary.loading})),
+      !focusedTask && h('nav', {className: 'bfw-flow', 'aria-label': t('navigation')}, STAGES.map((step) => h('button', {
+        className: 'bfw-stage', type: 'button', key: step.id, 'data-stage': step.id,
+        'aria-current': stage.id === step.id ? 'step' : undefined,
+        /** 切换到用户选择的生产阶段，并清除上次操作提示。 */
+        onClick: () => {update({stage: step.id}); setNotice('');}},
+        h('span', {className: 'bfw-stage-index', 'aria-hidden': true}, step.id.slice(1).padStart(2, '0')),
+        h('span', {className: 'bfw-stage-copy'}, h('strong', {title: t(step.key)}, t(step.key + 'Nav')),
+        h('span', {className: 'bfw-stage-state', 'data-stage-state': navigationState(step.id)},
+          t(navigationState(step.id) === 'completed' ? 'stageDone' : navigationState(step.id))))))),
+      !focusedTask && (example ? h('div',{className:'bfw-hint','data-example-summary':true},h('strong',null,example.title),h('p',null,example.description)) : h(StageProgress, {stage: liveProgressStage, pipeline: liveProgressPipeline, scene: liveProgressScene, record: progress,
+        activity:productionActivity, planReceipt, collectionPlan, artifacts: allStageFiles, conversationRunning,
+        completedStages: Object.values(progressStates).filter((state) => state === 'completed').length, t})),
+      !focusedTask && reviewPanel,
       demandError && h('p', {className: 'bfw-error', role: 'alert'}, demandError),
       notice && h('div', {className: 'bfw-notice', role: 'status'}, notice),
       [summary.error, run.error, dataset.error].filter(Boolean).map((error, i) => h('div', {className: 'bfw-error', role: 'alert', key: i}, error)),
-      h('section', {id: 'bfw-content-' + sessionId, 'aria-label': t(stage.key)}, body),
+      h('section', {id: 'bfw-content-' + sessionId, 'aria-label': t(stage.key)}, route.production && !sourceScene && !sceneArtifacts.loading && !sceneArtifacts.value?.items?.length && !sceneArtifacts.error && ['S2', 'S3'].includes(stage.id) ? empty(t('timelineMissingScene') + ' · ' + route.production) : body),
       preview && h(PreviewDialog, {key: preview.url || preview.title, item: preview, /** 关闭当前样本或产物预览，清除对应选择状态。 */ close: () => setPreview(null), t})));
   }
   return {Workbench};

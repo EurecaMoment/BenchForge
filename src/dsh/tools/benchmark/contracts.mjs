@@ -1,5 +1,5 @@
 export const definitions = {
-  "isaac_sim": "Native Isaac Sim operations. To render new viewpoints of this conversation's previously captured and retained scene, use action=capture_views with request={task_id, revision, cameras:[{id, position:[x,y,z], target:[x,y,z]}]}. One call renders the entire camera list and publishes one calibrated RGB and annotation ZIP per camera. For a new SceneProgram capture use benchforge_capture with scene_program_path. Discover native operations with action=guide. Submit or invoke once with a stable request_id and unchanged payload, wait on the job and download manifest artifacts. Before annotating a recorded camera trajectory or building S3 candidates, use register_trajectory on its existing native jobs and use the returned episode.id as provenance.native_episode_id.",
+  "isaac_sim": "Native Isaac Sim operations. To render new viewpoints of this conversation's previously captured and retained scene, use action=capture_views with request={task_id, revision, cameras:[{id, position:[x,y,z], target:[x,y,z]}]}. Returns native job IDs immediately when frames are pending. Continue other work and use the returned resume arguments to collect the same jobs and publish one calibrated RGB and annotation ZIP per camera. For a new SceneProgram capture use benchforge_capture with scene_program_path. Discover native operations with action=guide. Submit or invoke once with a stable request_id and unchanged payload, wait on the job and download manifest artifacts. Before annotating a recorded camera trajectory or building S3 candidates, use register_trajectory on its existing native jobs and use the returned episode.id as provenance.native_episode_id.",
   "catalog": "Discover callable production tools and exact request examples. See exact request examples and the V2 task template catalog.",
   "status": "Read persisted operation results and artifact paths. Does not retry operations.",
   "plan": "Save a benchmark brief. Planning and capability choices belong to you; no fixed stage sequence.",
@@ -10,15 +10,15 @@ export const definitions = {
   "evidence": "Import evidence JSONL. provenance.path references one JSON source document; selectors are JSON pointers into it. All relative paths resolve against the input JSONL directory. media contains public images only; assets retains private raw depth, labels and oracle code. Derive JSON oracle outputs from binary simulation inputs in task code.",
   "build": "Build model-visible items/media plus separate authority sources and private assets, deriving answers from source JSON and reporting coverage. Keep raw depth and authority labels in the evidence side of the bundle.",
   "evaluate": "Score saved predictions with exact match; report missing answers. Does not call model APIs.",
-  "pipeline_catalog": "Discover composable production recipes and the user-provided 89 tasks / 267 exact measurement templates. Capability links retrieve candidates; they do not define primary measurement or inherit validation. Read conditions and execution support before selecting.",
-  "pipeline_plan": "Prefer request_path or assessment_path for durable plans. Use validate_only=true to obtain all issues, patch only the existing file, then submit the same path with false. Never retranscribe a large document after an error. Omitted production inputs and equivalent template allocations inherit from the active plan; explicit values are validated as requested. While S2-S5 production is unfinished, replacing its contract returns needs_execution_repair with exact resume arguments; repair scene programs, assets and evidence in that run. new_task cannot bypass unfinished production. Use the workbench for an actual user requirement change, or a separate conversation for an independent task. Ordinary execution repairs reuse the active S1 review and preserve its deadline or release; read review_revision for any material contract changes. Read pipeline_catalog section=plan_template and supply the complete assessment document alongside the executable selections. Create a persistent production plan for one capability or multiple exact task templates. Interpret user intent and supply selections with template_ids/count/reason; plain text without explicit IDs returns candidates for your semantic decomposition. Compose recipes with shared typed artifacts. A user-edited plan blocks older plans: read edit_revision.base_plan and user_markdown. If exactly one assessment-yaml block is explicitly changed, preserve the saved assessment, allocation and production inputs exactly. If the block is absent or unchanged, resolve changed prose into assessment fields and inputs, then pass markdown_resolution entries with the exact schema [{path,before,after,instruction}]: one per changed assessment leaf, path relative to assessment (dot-separated keys and numeric array indices), before/after exact old/new JSON values, instruction an exact quote outside the YAML block from either newly added or modified prose absent from old prose, or old prose actually deleted from new prose. Unchanged quotes and quotes absent from both versions are rejected; quotes must cover actual prose deletions. Keep protected scene_selection and split. Validate assessment, selections and matching inputs; resolve seed through assessment.dataset.seed. Update executable steps or evidence for non-parameter prose changes. Preserve exact user_markdown; pipeline_plan validates and audits the resolution on the applied plan.",
-  "pipeline_run": "Execute or resume a frozen five-stage plan: S1 plan; S2 select or create and accept scenes; S3 collection including trajectories, sensors, states and annotations; S4 questions; S5 quality review and delivery. When run is omitted for a managed production plan, repeated calls resume one stable run tied to its reviewed plan; supply run only to start an intentionally separate run. Reuses completed steps and existing configured services; returns waiting/needs_input/needs_evidence when unfinished. After S2 acceptance and its review, supply protocol-bound collected evidence to S3 collection.validate. This validation does not perform missing collection. Preview pairs and trajectory counts cannot establish S2 scene acceptance or S3 batch completion. State completed concerns production, not benchmark approval.",
+  "pipeline_catalog": "Resolve candidate capabilities to exact admitted template versions, conditions and execution support. Read section=plan_template for the assessment schema. Read contracts_in for the shared execution and question-authoring contracts, or request include_contracts=true to receive them inline.",
+  "pipeline_plan": "Save a durable S1 request with request_path, or use assessment_path with matching selections and inputs. Use saved requirements, exact template and source records, and declared defaults. Register executable composed candidates in inputs.template_candidates and complete independent admission from accepted samples before S4. Record unresolved values instead of guessing IDs, evidence or hard requirements. Validate the current draft with validate_only=true, apply the returned issues together in place and submit the same file with false. Omitted production inputs and equivalent allocations inherit from the active plan. For a user edit, read edit_revision.base_plan and user_markdown and follow applies_edit and markdown_resolution. While S2–S5 is unfinished, needs_execution_repair returns resume arguments for the active run. Repair its inputs and preserve its review. A material contract change follows review_revision; independent production requires a separate authorized request.",
+  "pipeline_run": "Execute or resume the frozen S1–S5 plan. Omit run for the stable managed run, or supply it for an intentionally separate run. Use existing receipts and returned resume arguments. After S2 review, bind collected, annotated evidence to S3 collection.validate; supply any missing evidence before resuming. Read pipeline_status for the current stage and artifact paths.",
   "pipeline_status": "Read the persisted pipeline step states and artifacts without submitting or retrying work.",
   "pipeline_artifacts": "Inspect the typed artifact lineage for a persisted run. This is a read-only manifest of candidates, contracts and parent references; it does not approve a benchmark or retry a step.",
   "pipeline_repair_plan": "Create a deterministic, reviewable repair proposal for one failed artifact. It selects the smallest repair scope from the failure code and never changes GT, templates or remote services.",
-  "pipeline_evaluate": "Score saved answers against the exact imported template protocol: numeric error with units, grouped ordering and IoU/detection sets. Separate per-template metrics; no model API judging or pooled 27-capability claim.",
+  "pipeline_evaluate": "Score saved answers with the template program. For a closed-loop item, use interaction_item and the action prefix to get the current observation and completion status.",
   "adapt_capture": "Convert native Habitat/LIBERO/CARLA capture to compiler evidence. Habitat samples continuous visible surface regions and computes calibrated camera range from raw depth; semantic labels come from the selected source records.",
-  "stage_review": "Inspect or wait for three durable backend self-check rounds, each followed by a 60-second user wait. Status, wait and host timers advance the same persisted ledger; repeated calls never count extra rounds. After all checks and waits pass with no pending instruction, can_continue becomes true and the host resumes the same task. S2 selects or creates and accepts scenes; S3 collection includes annotations. Opening requires the current saved plan or completed runner receipt, never a handwritten summary. Ordinary repairs retain the window; automatic repairs preserve hard requirements; changes require an explicit user edit or a new task. When check_failed, repair the reported artifact issue then retry; expiry cannot release a failed check or a user pause. Only the user's workbench controls continue early or submit instructions. Apply instructions before acknowledge. Reads and draft edits remain available; dependent production, scripts and simulation stay blocked until can_continue.",
+  "stage_review": "Observe the single durable review for a stage. The backend performs three artifact checks, each followed by a 60-second user wait. Open only with the saved plan or current runner receipt. Use the existing review_id. When check_failed, fix the reported issue and retry; when needs_input, apply the user instruction before acknowledge. The workbench owns user pause and early continue. Dependent production requires can_continue.",
   "acquire": "Import local records or download an explicitly selected dataset file, preserving original labels and source fields.",
   "normalize": "Normalize JSONL/JSON/CSV/Parquet/images into reusable evidence records; preserve original source fields.",
   "clean": "Clean selected records and readable media; optional Data-Juicer cleans derived text without overwriting labels.",
@@ -26,7 +26,7 @@ export const definitions = {
   "research_review": "Bind literature claims to exact passages in downloaded text; reject fabricated or absent quotations.",
   "design": "Validate benchmark intent, capability definitions, source/template/metric bindings and emit Q-matrix plus specification.",
   "score": "Score saved predictions with declared deterministic metrics and stratified reports; missing score zero, duplicate/unknown IDs fail.",
-  "model_eval": "Run explicitly configured models on public questions and images only; save responses, usage, failures and scores. No model question review.",
+  "model_eval": "Run configured models on declared public observations, including supported sensors and retained scene actions. Save actual input and outcome receipts.",
   "baselines": "Run first-choice and seeded random-choice controls without reading gold in the responder. Results are proxy diagnostics.",
   "package": "Create public and authority packages with media and questions. Optionally include a caller-provided reproducibility bundle.",
   "report": "Merge real/proxy score files into a model-item matrix and evaluation report, rejecting duplicate responses.",
@@ -35,11 +35,12 @@ export const definitions = {
 
 export const schemas = {
   "isaac_sim": {
-    "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download","capture_views","register_trajectory"],"required":true},
+    "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download","capture_views","open_scene","collect_trajectories","sync_jobs","register_trajectories","register_trajectory"],"required":true},
     "operation":{"type":"string","description":"For guide only: exact live capability name, such as extension.asset.import, to read its full schema and scope."},
     "feature_id":{"type":"string","description":"Catalog feature ID for guide/catalog filtering or invoke. This is not an extension operation name."},
-    "request":{"type":"object","additionalProperties":true,"description":"register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 3–64 ordered samples using original native job IDs. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional size and spp default to the published source quality. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."},
+    "request":{"type":"object","additionalProperties":true,"description":"open_scene takes {task_id,revision} for a formally accepted scene in this conversation. collect_trajectories advances a checkpointed multi-camera plan; submit with {plan_path} and resume with the same request_id alone. register_trajectories accepts {requests:[...]} or {requests_path} for original completed job tuples sharing one import. sync_jobs takes {job_ids} and returns compact native states. register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 3–64 ordered samples using original native job IDs. Batched captures require camera_path; body_path is required only for a measured rigid body. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional render_mode uses the configured renderer by default. Optional size and spp default to the published source quality. Optional channels declares required channels from rgb, depth_m, range_m, normal_world, instance_id, semantic_id and valid. Every ZIP carries the full verified native bundle. A pending response includes resume arguments that preserve the original batch identity. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."},
     "request_id":{"type":"string","description":"Stable identity for this exact native submission. Omit to use the DSH session/tool-call identity."},
+    "compact":{"type":"boolean","description":"Return native job status and keep full receipts on the Host."},
     "job_id":{"type":"string"},
     "operation_id":{"type":"string","description":"For status of a completed capture_views job: optional capture operation_id for direct lookup of older receipts."},
     "source_path":{"type":"string","description":"Existing upload source file in this conversation workspace."},
@@ -90,6 +91,7 @@ export const schemas = {
     }
   },
   "pipeline_catalog": {
+    "include_contracts": {"type":"boolean","description":"Include full shared execution and question-authoring contracts inline; otherwise read contracts_in."},
     "section": {
       "type": "string",
       "enum": [
@@ -123,10 +125,12 @@ export const schemas = {
       "type": "string"
     },
     "offset": {
-      "type": "integer"
+      "type": "integer",
+      "description": "Nonnegative offset; default 0"
     },
     "limit": {
-      "type": "integer"
+      "type": "integer",
+      "description": "Positive page size; default 12"
     }
   },
   "pipeline_plan": {
@@ -145,11 +149,11 @@ export const schemas = {
     "new_task": {
       "type": "boolean",
       "default": false,
-      "description": "True only for a distinct production task, including a deliberate rerun from the same request file. Ordinary repairs keep the active task and its S1 review. Contract changes still require review; never use this to escape a paused review or pending user instruction."
+      "description": "The Host binds independent production to the current user's New production request. Reusing a request file or setting this flag cannot authorize a new round. Ordinary repairs keep the active task and S1."
     },
     "applies_edit": {
       "type": "string",
-      "description": "Path of the active user-edited plan; preserve exact user_markdown. Explicitly changed YAML means retain its assessment/inputs. For prose-only edits, normalize every changed assessment leaf using markdown_resolution and quote the actual added/modified prose or deleted old prose verbatim."
+      "description": "Path of the active user-edited plan. Preserve its exact user_markdown, protected scene_selection and split. For an explicitly changed assessment-yaml block, retain its assessment, selections and inputs exactly. Otherwise resolve changed prose with one markdown_resolution entry per changed assessment leaf. Match any revised seed to assessment.dataset.seed and implement prose changes in the executable steps or evidence."
     },
     "user_markdown": {
       "type": "string",
@@ -283,6 +287,25 @@ export const schemas = {
           "reason": {
             "type": "string",
             "required": true
+          },
+          "instance_quota": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "layouts": {"type": "integer", "required": true},
+              "instances": {"type": "integer", "required": true},
+              "max_items_per_instance": {"type": "integer", "required": true},
+              "conditions": {"type": "object", "additionalProperties": false, "properties": {
+                "multi_view": {"type": "integer"},
+                "native_motion": {"type": "integer"},
+                "interactive": {"type": "integer"}
+              }}
+            }
+          },
+          "difficulty_band": {
+            "type": "string",
+            "enum": ["基础", "进阶", "高级", "挑战"],
+            "description": "Exact executable reasoning band of the admitted template version. Use this for an explicit difficulty quota."
           }
         }
       }
@@ -396,8 +419,30 @@ export const schemas = {
       "required": true
     },
     "predictions": {
-      "type": "string",
-      "required": true
+      "type": "string"
+    },
+    "interaction_item": {
+      "type": "string"
+    },
+    "execution_id": {
+      "type": "string"
+    },
+    "step_index": {
+      "type": "integer",
+      "description": "Positive integer."
+    },
+    "expected_state_version": {
+      "type": "integer",
+      "description": "Positive integer."
+    },
+    "answers": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Long-horizon terminal question IDs mapped to the published typed answers."
+    },
+    "actions": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
     }
   },
   "adapt_capture": {

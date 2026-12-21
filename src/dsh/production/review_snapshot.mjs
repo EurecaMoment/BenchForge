@@ -3,7 +3,7 @@ import {z} from 'zod';
 const reviewStates = ['waiting_user','paused','needs_input','check_failed','elapsed','continued','superseded'];
 export const ReviewSnapshot = z.object({
   review_id:z.number().int().positive(), stage:z.string(), artifact:z.string(),
-  deadline:z.number(), state:z.enum(reviewStates), revision:z.number().int().nonnegative().optional(),
+  deadline:z.number(), state:z.enum(reviewStates), continuation_mode:z.enum(['timed','manual','automatic']).optional(), revision:z.number().int().nonnegative().optional(),
 });
 const pending = new Set(['waiting_user','paused','needs_input','check_failed']);
 const released = new Set(['elapsed','continued']);
@@ -13,9 +13,11 @@ const gateStates = new Set(['planned','running','incomplete',...pending]);
 /** 合并并校验阶段复核快照，只保留已知状态及有效标识和版本字段。 */
 export function reviewSnapshot(receipt, previous) {
   if (!receipt || ![...pending,...released,'superseded'].includes(receipt.state)) return null;
-  const parsed = ReviewSnapshot.safeParse({...previous,...receipt,
+  const candidate = {...previous,...receipt,
     review_id:receipt.review_id ?? previous?.review_id,
-    artifact:receipt.artifact || previous?.artifact, revision:receipt.revision});
+    artifact:receipt.artifact || previous?.artifact};
+  if (receipt.revision === undefined) delete candidate.revision;
+  const parsed = ReviewSnapshot.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 

@@ -59,11 +59,31 @@ async function copyOwnedFile(root, source, destination, signal, version) {
     if (process.platform === 'linux' && !within(root, await fs.realpath('/proc/self/fd/' + handle.fd)))
       throw new AccessError('Migration input changed its owning directory');
     await fs.mkdir(path.dirname(destination), {recursive: true, mode: 0o700});
-    await pipeline(handle.createReadStream({autoClose: false}), createWriteStream(destination, {flags: 'wx', mode: 0o600}), {signal});
+    await pipeline(handle.createReadStream({autoClose: false, ...(before.size>0 ? {end:before.size-1} : {})}), createWriteStream(destination, {flags: 'wx', mode: 0o600}), {signal});
     const after = await handle.stat();
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || (await fs.stat(destination)).size !== before.size)
       throw new AccessError('Migration input changed; freeze its writer and retry');
   } finally { await handle.close(); }
+}
+
+/** Compare legacy handoff bytes without buffering an asset. */
+async function sameFile(left, right) {
+  const mode = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const first = await fs.open(left,mode);
+  try {
+    const second = await fs.open(right,mode);
+    try {
+      const [a,b] = await Promise.all([first.stat(),second.stat()]);
+      if (a.size !== b.size) return false;
+      const one = Buffer.allocUnsafe(1024 * 1024), two = Buffer.allocUnsafe(one.length);
+      for (let offset=0; offset<a.size; offset+=one.length) {
+        const size = Math.min(one.length,a.size-offset);
+        const [x,y] = await Promise.all([first.read(one,0,size,offset),second.read(two,0,size,offset)]);
+        if (x.bytesRead !== size || y.bytesRead !== size || !one.subarray(0,size).equals(two.subarray(0,size))) return false;
+      }
+      return (await second.stat()).mtimeMs === b.mtimeMs;
+    } finally {await second.close();}
+  } finally {await first.close();}
 }
 
 /** Durable Host-owned bindings; no model file or path is an ownership record. */
@@ -130,6 +150,67 @@ export class WorkspaceBindings {
       return copy(row);
     });
   }
+  sceneOwner(parentId, family, designId) {
+    for (const [, row] of this.table.entries()) {
+      const assignment = row.sceneAssignment;
+      if (row.parentSessionId === parentId && assignment?.parent_session_id === parentId &&
+          (assignment.plan_family || assignment.plan_path) === family && assignment.design_id === designId)
+        return copy(row);
+    }
+  }
+  async assignScene(childId, parentId, planPath, designId) {
+    return this.serial(parentId, () => this.serial(childId, async () => {
+      const child = this.get(childId), parent = this.get(parentId);
+      if (child.parentSessionId !== parentId || parent.parentSessionId || parent.state !== 'active' ||
+          path.dirname(path.dirname(planPath)) !== path.join(parent.rootPath, 'operations') ||
+          path.basename(planPath) !== 'plan.json' || await fs.realpath(planPath) !== planPath ||
+          !child.grants.some(grant => grant.source === planPath) || typeof designId !== 'string' || !designId)
+        throw new AccessError('Scene assignment must bind the child to a frozen parent plan and design');
+      const readPlan = async file => JSON.parse((await readOwnedFile(parent.rootPath,file,2*1024*1024)).data);
+      const plan = await readPlan(planPath);
+      const family = plan.stage_review_key || planPath;
+      const validPlanPath = file => path.isAbsolute(file) && path.basename(file) === 'plan.json' &&
+        path.dirname(path.dirname(file)) === path.join(parent.rootPath,'operations');
+      if (!validPlanPath(family) || await fs.realpath(family) !== family)
+        throw new AccessError('Scene assignment has no stable plan family');
+      const assignment = {parent_session_id:parentId, plan_path:planPath, design_id:designId,
+        workspace_id:parent.workspaceId, plan_family:family, revision:1, prior_plan_paths:[]};
+      const prior = child.sceneAssignment;
+      if (prior) {
+        if (prior.plan_path === planPath && prior.design_id === designId) return false;
+        const original = await readPlan(prior.plan_path);
+        if (prior.parent_session_id !== parentId || prior.design_id !== designId ||
+            (prior.plan_family || original.stage_review_key || prior.plan_path) !== family ||
+            prior.workspace_id && prior.workspace_id !== parent.workspaceId)
+          throw new AccessError('A worker already owns a different scene assignment');
+        let next = plan, file = planPath;
+        const visited = new Set([file]);
+        while (file !== prior.plan_path) {
+          const amendment = next.review_revision;
+          file = amendment?.base_plan;
+          if (amendment?.kind !== 'execution_repair' || amendment.review_reused !== true ||
+              amendment.changed_fields?.length || typeof file !== 'string' || !validPlanPath(file) ||
+              visited.has(file) || await fs.realpath(file) !== file)
+            throw new AccessError('The replacement plan is not an authorized equivalent revision');
+          visited.add(file);
+          next = await readPlan(file);
+          if ((next.stage_review_key || file) !== family)
+            throw new AccessError('The replacement plan leaves the assigned plan family');
+        }
+        assignment.revision = (prior.revision || 1)+1;
+        assignment.prior_plan_paths = [...new Set([...(prior.prior_plan_paths || []), prior.plan_path])];
+      }
+      const owner = this.sceneOwner(parentId, family, designId);
+      if (!prior && owner && owner.sessionId !== childId) {
+        const error = new AccessError('This frozen scene already belongs to child ' + owner.sessionId,
+          'BENCHFORGE_SCENE_OWNER_EXISTS');
+        error.ownerSessionId = owner.sessionId;
+        throw error;
+      }
+      await this.table.put(childId, {...child, sceneAssignment: assignment});
+      return true;
+    }));
+  }
   /** 确认工作区真实目录仍匹配持久化身份，拒绝丢失、替换或越界的目录。 */
   async verifyRoot(row) {
     let actual;
@@ -155,57 +236,205 @@ export class WorkspaceBindings {
       return copy(row);
     });
   }
-  /** Freeze one parent-owned input before a child starts; never grant the parent root. */
-  /** 仅在子会话尚未激活时发布父输入的只读快照，并将授权记录绑定到该子会话。 */
-  async snapshotInput(childId, parentId, source) {
-    return this.serial(childId, async () => {
-      const child = this.get(childId), parent = this.get(parentId);
-      const {actual, data} = await readOwnedFile(parent.rootPath, source);
-      if (child.parentSessionId !== parentId) throw new AccessError('Input parent identity differs');
-      const prior = child.grants.find(grant => grant.source === actual);
-      if (prior) return prior.path;
-      if (child.state !== 'reserved') throw new AccessError('New inputs require an inactive child preparation');
-      const destination = path.join(this.resourceRoot, child.workspaceId, randomUUID(), path.basename(actual));
-      await fs.mkdir(path.dirname(destination), {recursive: true, mode: 0o700});
-      await fs.writeFile(destination, data, {flag: 'wx', mode: 0o400});
-      await fs.chmod(destination, 0o444);
-      child.grants.push({path: destination, source: actual, kind: 'input', parentSessionId: parentId});
-      await this.table.put(childId, child);
-      return destination;
+  /** 发布父输入的只读快照；已激活的子会话须显式追加新版本。 */
+  async snapshotInput(childId,parentId,source,{append=false,signal}={}){
+    return this.serial(childId,async()=>{
+      const child=this.get(childId),parent=this.get(parentId),actual=await fs.realpath(source);
+      if(actual===parent.rootPath||!within(parent.rootPath,actual))throw new AccessError('Input leaves its owning workspace');
+      if(child.parentSessionId!==parentId)throw new AccessError('Input parent identity differs');
+      const versions=child.grants.filter(grant=>grant.source===actual);
+      if(!append && versions.length)return versions.at(-1).path;
+      if(!append && child.state!=='reserved')throw new AccessError('Appending live inputs requires an explicit revision');
+      signal?.throwIfAborted();
+      const destination=path.join(this.resourceRoot,child.workspaceId,randomUUID(),path.basename(actual));
+      const stat=await fs.stat(actual);
+      try {
+        if(stat.isFile()){
+          await copyOwnedFile(parent.rootPath,actual,destination,signal,stat);
+          await fs.chmod(destination,0o400);
+        }else if(stat.isDirectory()){
+          let count=0;
+          await fs.mkdir(destination,{recursive:true,mode:0o700});
+          async function copyTree(directory,relative=''){
+            for(const entry of await fs.readdir(directory,{withFileTypes:true})){
+              signal?.throwIfAborted();
+              if(entry.name.startsWith('.')||['node_modules','__pycache__','dist','.cache'].includes(entry.name))continue;
+              const sourcePath=path.join(directory,entry.name),relativePath=path.join(relative,entry.name);
+              if(entry.isDirectory()){await copyTree(sourcePath,relativePath);continue;}
+              if(!entry.isFile())continue;
+              if(++count>512)throw new AccessError('Input directory exceeds its file count budget; split explicit grants');
+              const targetPath=path.join(destination,relativePath);
+              await copyOwnedFile(parent.rootPath,sourcePath,targetPath,signal);
+              await fs.chmod(targetPath,0o400);
+            }
+          }
+          await copyTree(actual);
+        }else throw new AccessError('Input must be a regular file or directory');
+        child.grants.push({path:destination,source:actual,kind:'input',parentSessionId:parentId,
+          revision:(versions.at(-1)?.revision || versions.length)+1});
+        child.grantEpoch=(child.grantEpoch || 0)+1;
+        signal?.throwIfAborted();
+        await this.table.put(childId,child);
+        return destination;
+      } catch (error) {
+        await fs.rm(path.dirname(destination),{recursive:true,force:true});
+        throw error;
+      }
     });
   }
-  /** Publish a bounded text-only preparation handoff after the Host observes child idle. */
+
   /** 校验父子绑定后把准备产物复制到父会话草稿目录，并限制文件类型与复制预算。 */
-  async exportPreparation(childId, parentId, destination) {
-    const child = this.get(childId), parent = this.get(parentId);
-    if (child.parentSessionId !== parentId || child.state !== 'active') throw new AccessError('Unknown preparation child');
-    await Promise.all([this.verifyRoot(child), this.verifyRoot(parent)]);
-    const target = await fs.realpath(destination), source = path.join(child.rootPath, 'tasks', 'preparation');
-    if (target !== destination || !/^(tasks|synthesis)[\\/]/.test(path.relative(parent.rootPath, target)))
-      throw new AccessError('Handoff destination must be a parent draft directory');
-    if (await fs.realpath(source) !== source)
-      throw new AccessError('Preparation source no longer matches its managed draft directory');
-    const files = [];
-    let total = 0;
-    for (const entry of await fs.readdir(source, {withFileTypes: true})) {
-      if (!entry.isFile() || !/\.(?:py|js|mjs|ts|json|jsonl|md|ya?ml|txt)$/i.test(entry.name)) continue;
-      const {data} = await readOwnedFile(source, path.join(source, entry.name), 2 * 1024 * 1024);
-      total += data.length;
-      if (files.length >= 64 || total > 16 * 1024 * 1024) throw new AccessError('Preparation handoff exceeds its text-file budget');
-      files.push({name: entry.name, data});
-    }
-    // Never replace a parent edit or a previously delivered revision.
-    for (const file of files) {
-      const text = file.data.toString('utf8').replaceAll(source, target);
-      const destinationFile = path.join(target, file.name);
-      try { await fs.writeFile(destinationFile, text, {flag: 'wx', mode: 0o600}); }
-      catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        const existing = await readOwnedFile(target, destinationFile, 2 * 1024 * 1024);
-        if (existing.data.toString('utf8') !== text) throw new AccessError('Parent draft already differs; choose a new handoff directory');
+  async exportPreparation(childId, parentId, destination, assignedDirectory, signal) {
+    return this.serial(childId, async () => {
+      const child = this.get(childId), parent = this.get(parentId);
+      signal?.throwIfAborted();
+      if (child.parentSessionId !== parentId || child.state !== 'active') throw new AccessError('Unknown preparation child');
+      await Promise.all([this.verifyRoot(child), this.verifyRoot(parent)]);
+      const target = await fs.realpath(destination), relative = path.relative(parent.rootPath, target);
+      if (target !== destination || !/^(tasks|synthesis)[\\/]/.test(relative))
+        throw new AccessError('Handoff destination must be a parent draft directory');
+      const mirror = path.resolve(child.rootPath, relative);
+      const legacy = path.join(child.rootPath, 'tasks', 'preparation');
+      if (assignedDirectory !== undefined && ![mirror, legacy].includes(assignedDirectory))
+        throw new AccessError('Preparation source differs from its assigned directory');
+
+      const allowed = /\.(?:py|sh|bash|ps1|js|mjs|ts|json|jsonl|md|ya?ml|txt|log|csv|tsv|parquet|html|css|svg|png|jpe?g|webp|tif|tiff|hdr|exr|gltf|bin|glb|obj|mtl|fbx|stl|ply|dae|abc|blend|usd|usda|usdc|usdz|npy|npz|mp4|webm|zip|pdf|zst|mdl|ktx2|woff2?|ttf|otf|dds|wav|ogg|mp3)$/i;
+      const textual = /\.(?:py|sh|bash|ps1|js|mjs|ts|json|jsonl|md|ya?ml|txt|log|csv|tsv|html|css|svg)$/i;
+      const absent = error => { if (error.code !== 'ENOENT') throw error; };
+      const fileVersion = stat => ({size:stat.size, mtimeMs:stat.mtimeMs, ctimeMs:stat.ctimeMs, ino:stat.ino});
+      const versionMatches = (record, stat) => JSON.stringify(record) === JSON.stringify(fileVersion(stat));
+      async function collect(source) {
+        const real = await fs.realpath(source).catch(absent);
+        if (!real) return null;
+        if (!within(child.rootPath, real) || real !== source)
+          throw new AccessError('Preparation source no longer matches its managed draft directory');
+        const files = [], omitted = [];
+        const manifestPath = path.join(source, 'manifest.json');
+        const manifest = await readOwnedFile(source, manifestPath).then(({data, actual}) => {
+          if (actual !== manifestPath) throw new AccessError('Preparation manifest was redirected');
+          try {
+            return JSON.parse(data.toString('utf8'));
+          } catch {
+            omitted.push({file:'manifest.json', reason:'invalid JSON; dependency list unverified'});
+            return null;
+          }
+        }).catch(absent);
+        const declared = manifest?.handoff_files;
+        async function add(name) {
+          signal?.throwIfAborted();
+          if (typeof name !== 'string' || !name || name.includes('\\') || path.isAbsolute(name) ||
+              name.split('/').some(part => ['', '.', '..'].includes(part) || part.startsWith('.')))
+            throw new AccessError('Invalid preparation handoff manifest path');
+          const file = path.join(source, name);
+          const stat = await fs.lstat(file).catch(absent);
+          const regular = stat?.isFile() && await fs.realpath(file) === file;
+          if (!regular || !allowed.test(name)) {
+            omitted.push({file:name,reason:regular ? 'unsupported file type' : 'missing or redirected file'});
+            return;
+          }
+          files.push({name, version:fileVersion(stat)});
+        }
+        async function walk(directory, prefix = '') {
+          const entries = await fs.readdir(directory, {withFileTypes:true});
+          for (const entry of entries) {
+            if (entry.name.startsWith('.')) continue;
+            const name = prefix + entry.name;
+            if (entry.isDirectory()) await walk(path.join(directory,entry.name), name + '/');
+            else await add(name);
+          }
+        }
+        if (declared !== undefined) {
+          if (!Array.isArray(declared) || declared.length > 10000)
+            throw new AccessError('handoff_files must list at most 10000 workspace-relative dependencies');
+          for (const name of new Set(['manifest.json', ...declared])) await add(name);
+        } else await walk(source);
+        files.sort((a,b) => a.name.localeCompare(b.name));
+        return {source, files, omitted};
       }
-    }
-    return {files: files.map(file => path.join(target, file.name)), accepted: false};
+      let draft = await collect(assignedDirectory || mirror);
+      if (assignedDirectory === legacy && legacy !== mirror &&
+          (!draft || draft.files.every(file => file.name === 'manifest.json'))) {
+        const current = await collect(mirror);
+        if (current?.files.length) draft = current;
+      }
+      if (!draft?.files.length) throw new AccessError('No supported drafts found in the assigned output directory');
+      const {source, files, omitted} = draft;
+      const signature = JSON.stringify(files);
+      const key = parentId + ':' + relative;
+      const prior = child.handoffs?.[key];
+      let published = prior?.directory || target;
+      const destinations = [], conflicts = [];
+      if (!prior || prior.signature !== signature) {
+        const revision = (prior?.revision || 0) + 1;
+        const versionRoot = path.join(target, '.handoff-versions');
+        if (prior) {
+          await fs.mkdir(versionRoot,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+          if (await fs.realpath(versionRoot) !== versionRoot) throw new AccessError('Parent handoff directory was redirected');
+          published = path.join(versionRoot, String(revision) + '-' + randomUUID());
+        }
+        const temporary = await fs.mkdtemp(path.join(prior ? versionRoot : target, '.handoff-'));
+        try {
+          for (const file of files) {
+            signal?.throwIfAborted();
+            const input = path.join(source, file.name), staged = path.join(temporary, file.name);
+            if (textual.test(file.name) && file.version.size <= 16 * 1024 * 1024) {
+              const {data, actual} = await readOwnedFile(source, input);
+              if (actual !== input || !versionMatches(file.version,await fs.lstat(input)))
+                throw new AccessError('Preparation changed during handoff; retry after its writer completes');
+              await fs.mkdir(path.dirname(staged),{recursive:true,mode:0o700});
+              await fs.writeFile(staged,data.toString('utf8').replaceAll(source,published),{flag:'wx',mode:0o600});
+            } else await copyOwnedFile(source,input,staged,signal,file.version);
+          }
+          signal?.throwIfAborted();
+          if (!prior) for (const file of files) {
+            const staged = path.join(temporary,file.name);
+            let folder = target;
+            for (const part of file.name.split('/').slice(0,-1)) {
+              folder = path.join(folder,part);
+              await fs.mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+              if (await fs.realpath(folder) !== folder) {
+                conflicts.push({file:file.name,reason:'Parent handoff directory was redirected'});
+                break;
+              }
+            }
+            if (conflicts.some(conflict => conflict.file === file.name)) continue;
+            const output = path.join(target,file.name);
+            try {
+              await fs.link(staged,output);
+            } catch (error) {
+              if (error.code!=='EEXIST') throw error;
+              const existing = await fs.lstat(output);
+              if (!existing.isFile() || !await sameFile(staged,output))
+                conflicts.push({file:file.name,reason:'Parent draft already differs'});
+            }
+            if (!conflicts.some(conflict => conflict.file === file.name)) destinations.push(output);
+          }
+          if (prior) {
+            await fs.rename(temporary,published);
+            for (const file of files) destinations.push(path.join(published,file.name));
+          }
+        } finally {
+          await fs.rm(temporary,{recursive:true,force:true});
+        }
+        child.handoffs = {...child.handoffs,[key]:{signature,directory:published,revision,files:destinations,
+          versions:Object.fromEntries(await Promise.all(destinations.map(async file=>[file,fileVersion(await fs.lstat(file))]))) }};
+        await this.table.put(childId,child);
+      } else {
+        for (const file of prior.files) {
+          const stat = await fs.lstat(file).catch(absent);
+          if (stat?.isFile() && versionMatches(prior.versions[file],stat)) destinations.push(file);
+          else conflicts.push({file:path.relative(published,file),reason:'Parent draft already differs'});
+        }
+        for (const {name} of files) {
+          if (!prior.files.includes(path.join(published,name)))
+            conflicts.push({file:name,reason:'Parent draft already differs'});
+        }
+      }
+      return {files:destinations,directory:published,revision:child.handoffs[key].revision,accepted:false,
+        ...(omitted.length ? {omitted} : {}), ...(conflicts.length ? {conflicts} : {}),
+        ...(omitted.length || conflicts.length ? {partial:true} : {}),
+        ...(source !== assignedDirectory && assignedDirectory ? {sourceDirectory:source} : {})};
+    });
   }
   /** Host-derived manifest, after the owner selected native/PG-proven candidates. */
   /** 只向全新预留工作区迁入已批准且版本一致的文件，并在提交前再次验证源会话。 */
@@ -267,6 +496,7 @@ export class WorkspaceBindings {
       throw new AccessError('Conversation workspace is not active');
     return Object.freeze({host_id: row.hostId, owner_id: row.ownerId, session_id: row.sessionId,
       workspace_id: row.workspaceId, root_path: row.rootPath, root_generation: row.rootGeneration,
-      policy_epoch: row.policyEpoch, ...(row.parentSessionId ? {parent_session_id: row.parentSessionId} : {})});
+      policy_epoch: row.policyEpoch, ...(row.parentSessionId ? {parent_session_id: row.parentSessionId} : {}),
+      ...(row.sceneAssignment ? {scene_assignment: Object.freeze(row.sceneAssignment)} : {})});
   }
 }

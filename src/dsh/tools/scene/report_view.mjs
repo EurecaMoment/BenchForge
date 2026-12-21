@@ -23,12 +23,21 @@ const childPointer=(pointer,key)=>pointer+'/'+String(key).replaceAll('~','~0').r
 /** 仅沿自有属性读取原始报告，缺失字段返回可操作的错误，不猜测另一层包装。 */
 function select(value,pointer) {
   if(!pointer)return value;
+  let parent='';
   for(const part of pointer.slice(1).split('/')) {
     if(/~(?:[^01]|$)/.test(part))throw new Error('Invalid JSON pointer escape');
     const key=part.replaceAll('~1','/').replaceAll('~0','~');
-    if(value===null || typeof value!=='object' || !Object.hasOwn(value,key))
-      throw new Error('JSON pointer does not exist: '+pointer);
+    const array=Array.isArray(value);
+    const object=value!==null && typeof value==='object';
+    if(!object || (array && !/^(0|[1-9][0-9]*)$/.test(key)) || !Object.hasOwn(value,key)) {
+      const location=parent || '(root)';
+      const available=array ? `Array length: ${value.length}`
+        : object ? `Available fields: ${Object.keys(value).slice(0,12).map(k=>childPointer(parent,k)).join(', ') || '(none)'}`
+        : 'This value has no child fields';
+      throw new Error(`JSON pointer does not exist: ${pointer}. Failed at ${location}: ${JSON.stringify(key)}. ${available}`);
+    }
     value=value[key];
+    parent=childPointer(parent,key);
   }
   return value;
 }

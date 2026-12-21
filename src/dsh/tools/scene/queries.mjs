@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
 import path from 'node:path';
 import {executePython} from '../../host/python_process.mjs';
-import {Readable} from 'node:stream';
-import {ApiError, assertSessionDirectory, inside, readJson, resolveToken, scopeOf} from '../../host/session_scope.mjs';
+import {fileResponseBody} from '../../host/file_response.mjs';
+import {readRunSnapshot} from '../../workbench/projections/run_queries.mjs';
+import {ApiError, inside, readJson, resolveToken, scopeOf} from '../../host/session_scope.mjs';
 
 /** 通过可注入的执行器运行场景查询辅助 Python 进程。 */
 const execute = (config, args, options) =>
@@ -121,11 +121,11 @@ export function createSceneQueries({workbenchUrl, pipelineSceneIds}) {
     if (library && run) throw new ApiError('Library scenes use their saved catalog identity', 403);
     if (run) {
       const {root, directory} = await resolveToken(run, roots);
-      await assertSessionDirectory(root, directory, scopeOf(url, config._sessionIds));
-      const state = await readJson(path.join(directory, 'state.json'));
+      const scope = scopeOf(url, config._sessionIds);
+      const {state} = await readRunSnapshot(config, root, scope, directory, signal);
       const sceneIds = pipelineSceneIds(state);
       if (!sceneIds.includes(scene)) throw new ApiError('Scene is not referenced by this pipeline', 403);
-      args.push('--run-ids', JSON.stringify(sceneIds));
+      args.push('--run-ids', JSON.stringify([scene]));
     }
     if (media || library) args.push('--task', url.searchParams.get('task') || '', '--revision', url.searchParams.get('revision') || '');
     if (media) args.push('--file', url.searchParams.get('file') || '');
@@ -166,7 +166,9 @@ export function createSceneQueries({workbenchUrl, pipelineSceneIds}) {
       headers['content-range'] = `bytes ${start}-${end}/${stat.size}`; status = 206;
     }
     headers['content-length'] = String(end - start + 1);
-    return new Response(Readable.toWeb(createReadStream(file.source_path, {start, end, signal: request.signal})), {status, headers});
+    if (!stat.size) return new Response(null, {status, headers});
+    const handle = await fs.open(file.source_path, 'r');
+    return new Response(fileResponseBody(handle, start, end, request.signal), {status, headers});
   }
 
   return {sceneLibrary, sceneArtifacts, sceneMedia, scheduleSceneMovies, associatedCaptures};

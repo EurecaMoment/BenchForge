@@ -11,6 +11,8 @@ const waitForRefresh = (signal, delay) => new Promise((resolve) => {
   if (signal.aborted) finish();
 });
 
+const SESSION_ID = /^(?:session-[A-Za-z0-9-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$/;
+
 /** 将资源读取异常转换为统一的可展示失败结果。 */
 function failure(error) {
   return {ok: false, error: {message: error?.message || 'Conversation products are unavailable'}};
@@ -26,8 +28,10 @@ export function createProductsResource(remote) {
       let query;
       try {
         const url = new URL(address);
-        const [, resource, sessionId] = url.pathname.split('/');
-        if (resource !== 'products' || !/^session-[A-Za-z0-9-]+$/.test(sessionId || '')) {
+        const segments = url.pathname.split('/');
+        const [, resource, sessionId] = segments;
+        if (url.protocol !== 'dsh-resource:' || url.host !== 'benchforge-workbench'
+            || segments.length !== 3 || resource !== 'products' || !SESSION_ID.test(sessionId || '')) {
           yield failure(new Error('Conversation products address is invalid'));
           return;
         }
@@ -50,7 +54,8 @@ export function createProductsResource(remote) {
 
 /** 为有效会话和工作区生成稳定的原生资源地址，缺少归属信息时返回空地址。 */
 export function productsResourceAddress(sessionId, workspacePath) {
-  if (!sessionId || !workspacePath) return '';
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)
+      || typeof workspacePath !== 'string' || !workspacePath) return '';
   const query = new URLSearchParams({workspace_path: workspacePath});
   return `dsh-resource://benchforge-workbench/products/${encodeURIComponent(sessionId)}?${query}`;
 }

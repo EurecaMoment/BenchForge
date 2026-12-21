@@ -65,5 +65,32 @@ export async function prepareConversation(file, manifest, workspace, assetRoot, 
     }))});
   assertContiguous(header.id, events, 0);
   validateStoredEvents(header, events);
-  return {header, events, roots};
+  return {header, events, roots, archiveEventCount: source.events.length};
+}
+
+
+/** Record unavailable archived images through DSH's normal message projection. */
+export async function offloadMissingArchiveImages(session, attachments, archiveEventCount, signal) {
+  const targets = [];
+  for (const seq of session.surface.nodes) {
+    if (seq >= archiveEventCount) continue;
+    const event = session.eventAt(seq);
+    if (event?.type !== 'user/message' && event?.type !== 'tool/result') continue;
+    const images = session.deriveEventMessage(event)?.content.filter(block => block.type === 'image') || [];
+    const imageIndexes = [];
+    for (const [index, block] of images.entries()) {
+      if (block.offloaded) continue;
+      try {
+        await attachments.readImage(block.attachment, signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!attachments.isAttachmentError(error) || error.code !== 'ATTACHMENT_NOT_FOUND') throw error;
+        imageIndexes.push(index);
+      }
+    }
+    if (imageIndexes.length) targets.push({seq, imageIndexes});
+  }
+  signal?.throwIfAborted();
+  if (targets.length) session.append('image/offload', {targets});
+  return targets.length;
 }

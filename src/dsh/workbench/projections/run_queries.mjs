@@ -47,9 +47,13 @@ export async function operationRunEntries(config, root, scope, rows, signal) {
     try {
       entry.directory = await inside(root, row.artifact);
       entry.request = await readJson(path.join(entry.directory, 'request.json')) || {};
-      entry.result = await readJson(path.join(entry.directory, 'result.json')) || {};
+      if (row.tool === 'pipeline_plan' || row.tool === 'plan') {
+        entry.result = await readJson(path.join(entry.directory, 'result.json')) || {};
+      }
       if (!PIPELINE_TOOLS.has(row.tool)) continue;
-      const requested = entry.request.arguments?.run || entry.result.run || path.join(entry.directory, 'pipeline_run');
+      const requested = entry.request.arguments?.run
+        || (await readJson(path.join(entry.directory, 'result.json')))?.run
+        || path.join(entry.directory, 'pipeline_run');
       entry.folder = await inside(root, requested);
       entry.id = token(root, path.relative(root.path, entry.folder));
     } catch (error) {
@@ -90,13 +94,16 @@ export function createRunReader({manifest, tailJsonl, publicPlan, runProducts}) 
   };
 }
 
-/** 递归收集流水线结果中的合法场景运行标识，并限制返回数量。 */
+/** 收集权威流水线结果中的全部合法场景运行标识，用于逐场景授权。 */
 export function pipelineSceneIds(state) {
   const ids = new Set();
-  /** 从嵌套步骤结果中添加唯一场景标识，达到数量预算后停止继续收集。 */
+  /** 从嵌套步骤结果中添加唯一场景标识。 */
   const collect = (result) => {
-    if (!result || ids.size >= 12) return;
+    if (!result) return;
     if (typeof result.run_id === 'string' && /^sf_[a-zA-Z0-9_-]+$/.test(result.run_id)) ids.add(result.run_id);
+    for (const scene of Array.isArray(result.scenes) ? result.scenes : []) {
+      if (typeof scene?.run_id === 'string' && /^sf_[a-zA-Z0-9_-]+$/.test(scene.run_id)) ids.add(scene.run_id);
+    }
     for (const step of Object.values(result.steps || {})) collect(step.result);
   };
   for (const step of Object.values(state?.steps || {})) collect(step.result);

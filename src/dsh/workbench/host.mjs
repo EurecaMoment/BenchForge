@@ -57,7 +57,7 @@ function workbenchUrl(params, workspacePath) {
 
 const taskTemplates = await readTaskTemplates();
 const {publicPlan, publicReport} = createPublicArtifactProjector({pick, taskTemplates});
-const {readDataset, readMedia, mediaReferences} = createDatasetReader({exists, readJson, pick, publicFields: PUBLIC_FIELDS});
+const {readDataset, readQuestionAnswer, readMedia, mediaReferences} = createDatasetReader({exists, readJson, pick, publicFields: PUBLIC_FIELDS});
 const {sceneLibrary, sceneArtifacts, sceneMedia, scheduleSceneMovies, associatedCaptures} =
   createSceneQueries({workbenchUrl, pipelineSceneIds});
 const productionProgress = createProductionProgress({scheduleSceneMovies, workbenchUrl});
@@ -66,7 +66,7 @@ const dispatchWorkbenchRead = createWorkbenchReadRoutes({/** 扫描当前授权�
   /** 聚合当前会话的原生操作、流水线和采集进度，保留来源与快照时间。 */
   productionProgress: (...args) => productionProgress(...args), /** 解析运行标识并校验会话归属，读取流水线状态、产物清单、修复记录和计划。 */ readRun: (...args) => readRun(...args),
   /** 转发场景阶段产物查询，沿用统一会话范围校验。 */
-  sceneArtifacts: (...args) => sceneArtifacts(...args), /** 转发场景媒体读取，保留原始请求的取消与范围信息。 */ sceneMedia: (...args) => sceneMedia(...args), readDataset, readMedia});
+  sceneArtifacts: (...args) => sceneArtifacts(...args), /** 转发场景媒体读取，保留原始请求的取消与范围信息。 */ sceneMedia: (...args) => sceneMedia(...args), readDataset, readQuestionAnswer, readMedia});
 
 /** 核验数据集归属后，为前几个有效样本关联交付场景预览。 */
 async function deliveryScenePreviews(root, dataset, previews, scope, itemCount = Number.MAX_SAFE_INTEGER) {
@@ -311,17 +311,26 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
   return /** 按视图分发工作台请求，解析原生会话族与授权根目录后执行相应读写路径。 */ async (url, request) => {
     const view = url.searchParams.get('view') || 'summary';
     if (view === 'runtime') return {ui_revision: limits.uiRevision || '',
-      preset_id: 'benchforge', preset_name: 'BenchForge'};
+      host_revision: 'workbench-runtime-v3',
+      preset_id: 'benchforge', preset_name: 'BenchForge',
+      session_operations_revision: limits._sessionOperationsRevision?.() || null,
+      stage_release: Boolean(limits._stageRelease && limits._stageReleaseAvailable?.())};
     const parentScope = scopeOf(url);
-    const related = !view.startsWith('execution_') && !parentScope.history && /^session-[a-zA-Z0-9-]+$/.test(parentScope.session_id)
+    const stageView = ['stage_review','stage_release'].includes(view);
+    const related = !stageView && !view.startsWith('execution_') && !parentScope.history && /^session-[a-zA-Z0-9-]+$/.test(parentScope.session_id)
       ? await family(parentScope.session_id, request.signal) : [];
-    const evidence = readEvidence && parentScope.session_id && !parentScope.history
+    const evidence = !stageView && readEvidence && parentScope.session_id && !parentScope.history
       ? await readEvidence(parentScope.session_id, related, request.signal) : [];
     const available = registered([parentScope.session_id, ...related.map(row => row.id)]);
+    const registeredPaths = [...new Set(available.map(root => root.path))];
+    const requestedPath = url.searchParams.get('workspace_path') ||
+      (view === 'stage_release' && registeredPaths.length === 1 ? registeredPaths[0] : '');
+    const sessionWorkspace = ['scene_library', 'scene_selection', 'synthesis_start', 'synthesis_status'].includes(view)
+      ? await workspaceRoots(limits, available, requestedPath) : null;
     // 阶段审核属于当前会话。产物列表可包含子会话根目录，不能据此改变审核归属。
-    const roots = evidence.length && view !== 'stage_review'
-      ? await resolveArtifactRoots(limits, available, url.searchParams.get('workspace_path') || '', evidence)
-      : await workspaceRoots(limits, available, url.searchParams.get('workspace_path') || '');
+    const roots = sessionWorkspace || (evidence.length && !stageView
+      ? await resolveArtifactRoots(limits, available, requestedPath, evidence)
+      : await workspaceRoots(limits, available, requestedPath));
     const sessions = related.map((row) => row.id);
     const scope = scopeOf(url, sessions), scoped = {...limits, _sessionIds: sessions, _family: related};
     const example = await exampleWorkbench({roots, scope, url, request});
@@ -408,6 +417,26 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
       value=JSON.parse((await process).stdout);
       if (value.error) throw new ApiError(value.error,value.status_code || 400);
     }
+    else if (view === 'stage_release') {
+      if (roots.length !== 1 || !scope.session_id || scope.history)
+        throw new ApiError('A current workspace and conversation are required',400);
+      if (request.headers.get('sec-fetch-site') === 'cross-site')
+        throw new ApiError('Cross-site stage release is not allowed',403);
+      if (!limits._stageRelease || limits._stageReleaseAvailable?.()===false) throw new ApiError('Stage release service is unavailable',503);
+      let mode;
+      if (request.method === 'POST') {
+        const body = await request.text();
+        if (body.length > 1024) throw new ApiError('Stage release setting is too large',413);
+        let settings;
+        try {settings = JSON.parse(body);} catch {throw new ApiError('Invalid stage release JSON',400);}
+        if (!settings || Object.keys(settings).length!==1 || !['manual','automatic'].includes(settings.mode))
+          throw new ApiError('Stage release setting must be manual or automatic',400);
+        mode = settings.mode;
+      } else if(request.method !== 'GET') {
+        throw new ApiError('Stage release requires GET or POST',405);
+      }
+      value = await limits._stageRelease(roots[0].path,scope.session_id,mode,request.signal);
+    }
     else if (view === 'stage_review') {
       if (roots.length !== 1 || !scope.session_id || scope.history) throw new ApiError('A current workspace and conversation are required',400);
       if (request.headers.get('sec-fetch-site') === 'cross-site') throw new ApiError('Cross-site stage review is not allowed',403);
@@ -447,7 +476,7 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
         batchKey: url.searchParams.get('batch_key'), childId: url.searchParams.get('child_id'), file: url.searchParams.get('file'),
       }, request.signal);
     }
-    else if (['summary', 'progress', 'run', 'run_product', 'stage_artifacts', 'stage_media', 'dataset', 'media'].includes(view)) {
+    else if (['summary', 'progress', 'run', 'run_product', 'stage_artifacts', 'stage_media', 'dataset', 'question_answer', 'media'].includes(view)) {
       const response = await dispatchWorkbenchRead({view, request, url, roots, limits, scoped, scope, sessions});
       if (response instanceof Response) return response;
       value = response;
@@ -490,13 +519,16 @@ export async function apply(ctx, config) {
   const {associations} = ctx.benchforgeCapture;
   const readEvidence = createArtifactEvidenceReader(ctx.get('sessionQuery'));
   await ctx.sessionProjections.register(artifactProjection);
-  const baseDispatch = createWorkbenchDispatcher({...config, workspacePaths: []},
+  const baseDispatch = createWorkbenchDispatcher({...config, workspacePaths: [],
+    _sessionOperationsRevision: () => ctx.benchforgeSessions.revision,
+    _stageReleaseAvailable: () => Boolean(ctx.benchforgeSessions.stageRelease),
+    _stageRelease: (...args) => ctx.benchforgeSessions.stageRelease(...args)},
     ids => ctx.benchforgeAccess.rootsFor(ids, config.workspacePaths), sessionFamilyReader(ctx),
     preparation, execution, associations, readEvidence);
   /** 执行统一工作台路由，并在阶段复核写入后立即协调生产续接状态。 */
   const dispatch = async (url, request) => {
     const result = await baseDispatch(url, request);
-    if(request.method==='POST'&&url.searchParams.get('view')==='stage_review') {
+    if(request.method==='POST'&&['stage_review','stage_release'].includes(url.searchParams.get('view'))) {
       result.continuation_managed=await ctx.benchforgeSessions.production.refresh(url.searchParams.get('session_id'));
     }
     return result;

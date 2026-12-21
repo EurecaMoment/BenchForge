@@ -45,6 +45,24 @@ async function fixture(t) {
   return {requests, state, tools, tool:tools.get('benchforge_scene_preflight'),evidence:tools.get('benchforge_scene_evidence')};
 }
 
+test('registered layout sends task targets and Qwen routing context to the service', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const layout = tools.get('benchforge_layout');
+  const args = {name:'Connected rooms', description:'Keep the doorway and path visible.',
+    plan_path:'/workspace/operations/s1/plan.json', scene_design_id:'connected_rooms',
+    layout:{mode:'generate', prompt:'Two rooms through one doorway',
+      capability_targets:['Doorway connectivity and path visibility']}};
+  const agent = {session:{id:'layout-session',
+    requestHeader:() => ({config:{provider:'qwen-route', model:'qwen-fixture'}})}};
+  state.reply = {run_id:'sf_layout', state:'accepted', workflow:'layout'};
+  const reply = await layout.execute(args, {signal:new AbortController().signal, agent, callId:'test-call'});
+  assert.equal(reply.run_id, 'sf_layout');
+  assert.deepEqual(requests, [{route:'/layout', body:{...args,
+    request_key:'dsh:layout-session:test-call',
+    context:{review_provider:'qwen-route', review_model:'qwen-fixture'},
+  }}]);
+});
+
 test('registered evidence pages preserve task metadata and strip presentation parameters from HTTP',async t=>{
   const {requests,state,evidence}=await fixture(t);
   state.reply={task_id:'sf_one',state:'FAILED_FINAL',revision:0,data:{issues:Array.from({length:60},(_,i)=>'issue '+i)}};
@@ -171,4 +189,17 @@ test('pending user review permits static preflight while still blocking capture'
   const waiting = {state:'waiting_user', stage:'S1'};
   assert.equal(reviewDenial({name:'benchforge_scene_preflight'}, waiting, '/workspace'), undefined);
   assert.ok(reviewDenial({name:'benchforge_capture'}, waiting, '/workspace'));
+});
+
+test('first-build review keeps both SAM3 receipts and the authored IDs through the service call', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const review = tools.get('benchforge_first_build_review');
+  const args = {
+    design_task_id:'sf_design.scene1', first_build_manifest_path:'/workspace/first_build/manifest.json',
+    reference_sam_task_id:'sf_reference.scene1', render_sam_task_id:'sf_render.scene1',
+    defects:[{object_id:'gauge', reason:'The first render lacks the visible dial recess.'}],
+  };
+  state.reply = {review_id:'review-fixture', approved_refinements:{}};
+  assert.deepEqual(await review.execute(args, {signal:new AbortController().signal}), state.reply);
+  assert.deepEqual(requests, [{route:'/scene/first-build-review',body:args}]);
 });

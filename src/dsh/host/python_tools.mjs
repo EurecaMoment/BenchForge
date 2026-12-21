@@ -48,7 +48,7 @@ export async function invoke(subprocess, python, workspace, configPath, tool, re
     const stderr = handle.collected.stderr.readFrom(0);
     if (outcome.exitCode !== 0) throw new Error(stderr.text || `BenchForge exited ${outcome.exitCode ?? outcome.signal}`);
     if (stdout.lossy) throw new Error(`BenchForge JSON exceeds maxOutputBytes (${options.maxOutputBytes ?? 16 * 1024 * 1024}); increase the plugin limit for this result.`);
-    return JSON.parse(stdout.text);
+    return JSON.parse(stdout.text, (_key, value) => Object.is(value, -0) ? 0 : value);
   } finally {
     // A CLI result is complete only after all of its owned work has stopped.
     // Explicit background jobs transfer to their own service before returning.
@@ -60,6 +60,21 @@ export async function invoke(subprocess, python, workspace, configPath, tool, re
     }
     signal?.throwIfAborted();
   }
+}
+
+/** Keep all tool data available in the persisted result while presenting compact repeatable receipts. */
+export function modelToolReceipt(tool, args, value) {
+  if (tool === 'pipeline_plan' && value?.state === 'planned' && value?.plan && Array.isArray(value.selections)) {
+    return {...value, selections: value.selections.map(({template_ids, count}) => ({template_ids, count})),
+      selection_reasons_in: value.plan};
+  }
+  if (tool === 'pipeline_catalog' && value?.artifact_dir && args.section !== 'plan_template' &&
+      args.include_contracts !== true && (value.execution_contract || value.question_authoring)) {
+    const {execution_contract, question_authoring, ...list} = value;
+    return {...list, contracts_in: path.join(value.artifact_dir, 'result.json'),
+      contract_query: {...args, include_contracts: true}};
+  }
+  return value;
 }
 
 /** 注册 Python 工具定义、可信环境和会话访问凭据，并把取消及进程清理绑定到插件寿命。 */
@@ -87,12 +102,16 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
   });
   const snapshot = launchEnvironmentOf(ctx);
   const environment = Object.fromEntries((config.forwardEnvironment || []).map(key => [key,snapshot.get(key)?.value]).filter(([,value])=>value!==undefined));
+  const isaacCpuPython = snapshot.get('BENCHFORGE_ISAAC_CPU_PYTHON')?.value;
+  if (isaacCpuPython !== undefined) environment.BENCHFORGE_ISAAC_CPU_PYTHON = isaacCpuPython;
   Object.assign(environment,config.environment);
   Object.assign(environment,await databaseEnvironment(config.serviceConfig,snapshot,environment));
+  lifetime.signal.throwIfAborted();
   const accessService = config.serviceConfig ? await loadServiceConfig(config.serviceConfig, {
     /** 优先读取已配置的工具环境，再回退到宿主启动环境快照。 */
     getEnvironmentValue: key => environment[key] ?? snapshot.get(key)?.value,
   }) : null;
+  lifetime.signal.throwIfAborted();
   if (config.serviceConfig) environment.BENCHFORGE_SERVICE_CONFIG = path.resolve(config.serviceConfig);
   const output = {schema:{type:'object',properties:{},additionalProperties:true},
     /** 将工具返回值序列化为模型可读取的文本结果。 */
@@ -102,6 +121,7 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
     presentationMeta:(_args,value)=>({benchforgeReceipt:compactReceipt(value)})};
   const statusOutput = {...output,schema:{type:'object',properties:{operations:{type:'array',required:true,items:{type:'object',properties:{id:{type:'string',required:true},tool:{type:'string',required:true},state:{type:'string',required:true}},additionalProperties:true}}},additionalProperties:true}};
   const registry = await configuredRegistry(config.configPath);
+  lifetime.signal.throwIfAborted();
   const providers = registry.providers || {};
   const annotation = modelRole(providers, 'annotation');
   const configuredModels = registry.models || {};
@@ -117,7 +137,8 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
     if (tool === 'model_eval' && !evaluationModels.length) continue;
     ctx.tools.register(defineTool({name:toolName(tool), description:qualifyToolNames(description),
       parameters:{workspace:{type:'string',required:true,description:'Task workspace bound to the current conversation by the host.'},...qualifyDescriptions(schemas[tool])},
-      output:tool==='catalog'?output:tool==='status'?statusOutput:operationOutput,
+      output:{...(tool==='catalog'?output:tool==='status'?statusOutput:operationOutput),
+        render:(args,value)=>[{type:'text',text:JSON.stringify(modelToolReceipt(tool,args,value))}]},
       /** 校验会话工作区并选择对应服务环境，以当前可信访问作用域调用 Python 工具。 */
       execute:async (args,exec)=>{const {workspace,...request}=args; const signal=exec.signal ? AbortSignal.any([exec.signal,lifetime.signal]) : lifetime.signal;
         if (exec.agent?.session?.header?.cwd && await fs.realpath(workspace) !== await fs.realpath(exec.agent.session.header.cwd)) {
@@ -137,6 +158,10 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
           for (const name of names) scoped = providerEnvironment(scoped, snapshot, configuredModels[name]?.token_env);
         }
         const sessionEnvironment = {...scoped, BENCHFORGE_DSH_SESSION_ID: exec.agent?.session?.id || '', BENCHFORGE_DSH_CALL_ID: exec.callId || ''};
+        if (tool === 'pipeline_plan') {
+          sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ = String(ctx.benchforgeSessions.productionRequestSeq(exec.agent?.session));
+          sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION = ctx.benchforgeSessions.productionRequestAction(exec.agent?.session);
+        }
         const access = currentAccessScope();
         if (access) {
           if (!accessService) throw new Error('Workspace access requires the configured BenchForge service');

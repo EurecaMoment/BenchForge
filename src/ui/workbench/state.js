@@ -43,9 +43,15 @@ export function createWorkbenchState({STAGES, sceneName}) {
   }
   /** 根据新建或追加模式生成生产请求，包含执行模式、数量契约和场景约束。 */
   function productionRequest(demand, selection) {
-    if (demand.mode === 'append') return '请将以下要求应用于当前会话的生产任务，保留已有产物和失败证据，并继续实际执行至完成：\n' + demand.objective.trim() + sceneConstraint(selection);
+    if (demand.mode === 'append') return [
+      '请将以下要求应用于当前会话的生产任务，保留已有产物和失败证据，并继续实际执行至完成。',
+      'production_action=append',
+      'execution_mode=' + (demand.executionMode || 'production') + '；quantity_contract=' + (demand.quantityContract || 'minimum') + '。',
+      demand.objective.trim(),
+    ].join('\n') + sceneConstraint(selection);
     return [
       '请实际执行一次 BenchForge 评测数据集生产任务，完整完成五阶段：' + stageSummary() + '。S3 采集包含标注；不要只写计划。',
+      'production_action=new',
       'execution_mode=' + (demand.executionMode || 'production') + '；quantity_contract=' + (demand.quantityContract || 'minimum') + '。',
       '生产需求：' + demand.objective.trim(),
       'target_items=' + Number(demand.count) + '。这是请求目标；按数量合同处理短缺，不得把执行完成表述为数量达标或质量验收通过。',
@@ -58,7 +64,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
   /** 生成五阶段复核、计划模板和场景使用约束的完整生产上下文。 */
   function productionContext(selection, template) {
     return sceneConstraint(selection) +
-      '\n五阶段：' + stageSummary() + '。S3 采集包含标注。每阶段完成后展示真实产物，后端执行三轮自检，每轮检查通过后等待用户 60 秒。由计划和执行器建立阶段回执，使用 '+toolName('stage_review')+' 读取及等待持久关口；三轮均通过且无待处理指令时自动继续。普通修补保留原轮次与等待，明确暂停或自检失败不得超时放行。审核期间可读资料、看预览和编辑准备稿，不得提前采集依赖该阶段的正式数据或绕过审核另起脚本。\n' +
+      '\n五阶段：' + stageSummary() + '。S3 采集包含标注。每阶段完成后展示真实产物，由后端检查。由计划和执行器建立阶段回执，使用 '+toolName('stage_review')+' 读取阶段状态。需人类确认时等待用户继续，其他生产权限在检查通过后自动继续。修补沿用原阶段回执。审核期间可读资料、看预览和编辑准备稿，不得提前采集依赖该阶段的正式数据或绕过审核另起脚本。\n' +
       '\n制定或修改评测计划时必须遵守以下完整模板；已有完整计划且本次只要求继续执行时，复用已有计划。\n' +
       qualifyToolNames(template.instructions) + '\n' + qualifyToolNames(template.scene_binding) + '\n各章节要求：\n' + JSON.stringify(template.sections, null, 2) +
       (template.native_episode_contract ? '\n连续运动与机器人轨迹验收合同：\n' + JSON.stringify(template.native_episode_contract, null, 2) : '') +
@@ -196,7 +202,15 @@ export function createWorkbenchState({STAGES, sceneName}) {
     return {...value, fresh, state: incomplete || value.state === 'running' && !fresh ? 'incomplete' : value.state};
   }
   /** 优先使用登记后的采集进度，否则从计划目标和最新场景修订推导制作状态。 */
-  function sceneCollectionProgress(plan, scenes = [], current = null) {
+  function sceneCollectionProgress(plan, scenes = [], current = null, pipeline = null) {
+    const quotas = (pipeline?.steps || []).findLast((row) => row.stage === 'S2' && row.scene_quotas)?.scene_quotas;
+    if (plan?.assessment?.scenes?.theme_quotas?.length) {
+      if (!quotas) return {rows: [], total: 0, passed: 0, state: 'waiting', current: true,
+        identityPending: true, notice: 'sceneSnapshotUnavailable'};
+      const total = quotas.themes.reduce((sum, theme) => sum + theme.required_layouts, 0);
+      const passed = quotas.themes.reduce((sum, theme) => sum + Math.min(theme.accepted_layouts, theme.required_layouts), 0);
+      return {rows: [], total, passed, state: quotas.state, current: true, quotas};
+    }
     if (current) return registeredCollectionProgress(plan, current);
     const design = plan?.assessment?.scenes;
     const declared = Number(design?.target_scene_count ?? plan?.inputs?.target_scene_count);
@@ -278,12 +292,20 @@ export function createWorkbenchState({STAGES, sceneName}) {
       image.file === row.file?.replace(/\.json$/, '.png')));
   }
   /** 综合实际生成任务及已登记事实，推断当前阶段的展示状态。 */
-  function stageState(id, pipeline, scene, operations = [], planReceipt = null, artifacts = [], collection = null, generation = null) {
+  function completedPipelineStage(id, pipeline) {
+    if (pipeline?.state !== 'completed') return false;
+    const steps = (pipeline.steps || []).filter(row => row.stage === id);
+    return steps.length > 0 && steps.every(row => row.state === 'completed') &&
+      (id !== 'S3' || steps.some(row => COLLECTION_OPERATIONS.has(row.uses)));
+  }
+  function stageState(id, pipeline, scene, operations = [], planReceipt = null, artifacts = [], collection = null, generation = null, activity = null) {
+    if (completedPipelineStage(id, pipeline)) return 'completed';
     const generated = id === 'S4' ? currentGeneration(generation) : null;
     if (generated?.state === 'running' && generated.fresh) return 'running';
     if (generated?.state === 'failed') return 'failed';
     if (generated?.state === 'incomplete') return 'needs_evidence';
     const recorded = recordedStageState(id, pipeline, scene, operations, planReceipt, artifacts, collection);
+    if (recorded === 'unknown' && activity?.stopReason === 'max-tokens' && activity.stage === id) return 'incomplete';
     if (generated?.state === 'complete' && pipeline?.steps?.some((row) => row.stage === id) && recorded !== 'unknown') return recorded;
     return generated?.state === 'complete' && recorded !== 'completed' ? 'waiting' : recorded;
   }
@@ -321,5 +343,5 @@ export function createWorkbenchState({STAGES, sceneName}) {
   return {initialState, initialDemand, sceneConstraint, productionRequest, productionContext, displayRef, filteredPage,
     lifecycle, backgroundProductionState, productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
     registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts, stageState,
-    recordedStageState};
+    recordedStageState, completedPipelineStage};
 }

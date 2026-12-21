@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {parameterSchemaSpecToJsonSchema} from '@deepseek-ai/dsh-tools';
 import {definitions, schemas} from './contracts.mjs';
 import {qualifyToolNames, qualifyDescriptions, toolName} from './names.mjs';
 import {createWorkbenchState} from '../../../ui/workbench/state.js';
@@ -57,4 +58,10 @@ test('workbench instructions qualify tools without rewriting selected files or u
   const edit = planEditInstruction(path);
   assert.ok(edit.includes(path));
   assert.ok(edit.includes('benchforge_pipeline_plan(request_path='));
+});
+
+test('benchmark tool parameters compile in the running DSH schema dialect', () => {
+  for (const [name, schema] of Object.entries(schemas)) {
+    assert.doesNotThrow(() => parameterSchemaSpecToJsonSchema(qualifyDescriptions(schema)), name);
+  }
 });

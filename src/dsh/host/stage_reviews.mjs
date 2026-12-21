@@ -9,13 +9,13 @@ export function createStageReviewClient(subprocess, config = {}) {
   const productionConfig = config.productionConfig ? path.resolve(config.productionConfig) : '';
   const lifetime = new AbortController(), active = new Set();
   /** 在请求、超时及宿主寿命约束下查询复核状态，并确保子进程退出后才接受结果。 */
-  async function advance(workspace, sessionId, reviewId, _now, callerSignal) {
+  async function request(workspace, sessionId, body, callerSignal) {
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(config.reviewTimeoutMs ?? 15000), ...(callerSignal ? [callerSignal] : [])]);
     const env = pythonHostEnvironment({...config.environment, BENCHFORGE_MANAGED_SUBPROCESS:'1'});
     const python = await subprocess.resolveExecutable(config.python || 'python3', env, signal);
     signal.throwIfAborted();
     const argv = [python, '-B', '-m', 'server.stage_review_cli',
-      '--workspace',workspace,'--session',sessionId,'--request',JSON.stringify({action:'status',review_id:reviewId})];
+      '--workspace',workspace,'--session',sessionId,'--request',JSON.stringify(body)];
     if (productionConfig) argv.push('--config', productionConfig);
     const handle = subprocess.spawn({argv,
     cwd:pythonHostDirectory,env,signal,graceMs:1000,
@@ -38,7 +38,14 @@ export function createStageReviewClient(subprocess, config = {}) {
       signal.throwIfAborted();
     }
   }
-  return {advance, /** 取消阶段复核客户端并回收其仍在运行的全部子进程。 */ async dispose() {
+  return {
+    advance: (workspace, sessionId, reviewId, _now, signal) => request(
+      workspace, sessionId, {action:'status', review_id:reviewId}, signal),
+    continuation: (workspace, sessionId, signal) => request(
+      workspace, sessionId, {action:'read_continuation'}, signal),
+    setContinuation: (workspace, sessionId, {mode, automatic}, signal) => request(
+      workspace, sessionId, {action:'set_continuation', mode, effective_mode:automatic ? 'automatic' : undefined}, signal),
+    /** 取消阶段复核客户端并回收其仍在运行的全部子进程。 */ async dispose() {
     lifetime.abort(new DOMException('Stage review host unloaded', 'AbortError'));
     await releaseProcesses(active, config.cleanupTimeoutMs);
   }};

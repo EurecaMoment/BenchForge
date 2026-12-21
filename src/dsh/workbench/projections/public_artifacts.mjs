@@ -2,12 +2,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
-import {Readable} from 'node:stream';
+import {loadServiceConfig} from '../../tools/scene/service_client.mjs';
+import {answerDerivation} from './answer_derivation.mjs';
 import {ApiError, assertSessionDirectory, inside, resolveToken, scopeOf, scopeParams, token} from '../../host/session_scope.mjs';
 
 export const PUBLIC_FIELDS = ['item_id', 'id', 'task_id', 'template_id', 'protocol_id', 'protocol_version',
   'measurement_variant', 'primary_operation', 'catalog_capability_links', 'provided_information', 'scene_group_id', 'split',
-  'question', 'question_presentation', 'choices', 'media', 'assets', 'output_schema', 'reference_frame', 'history_access_mode'];
+  'question', 'question_presentation', 'choices', 'media', 'assets', 'output_schema', 'reference_frame', 'history_access_mode',
+  'theme_ids', 'layout_id', 'state_id', 'state_key'];
 export const QUALITY_FIELDS = ['requested', 'accepted', 'shortfall', 'per_template', 'requested_per_template', 'split',
   'requested_split', 'preserve_source_splits', 'per_partition', 'per_template_partitions', 'sft_split', 'sft_items',
   'training_bundle_eligible', 'public_asset_count', 'scene_groups', 'rejections', 'source', 'benchmark_approved',
@@ -82,7 +84,18 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
     return number;
   }
   const mediaTypes = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
-    '.svg': 'image/svg+xml', '.gif': 'image/gif', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8', '.npy': 'application/octet-stream'};
+    '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.mov': 'video/quicktime',
+    '.m4v': 'video/mp4', '.avi': 'video/x-msvideo', '.mkv': 'video/x-matroska', '.svg': 'image/svg+xml', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8', '.npy': 'application/octet-stream'};
+  function publicMediaType(reference) {
+    const name = typeof reference === 'string' ? reference.toLowerCase() : '';
+    if (name.endsWith('.npy.zst') || name.endsWith('.npz.zst')) return 'application/octet-stream';
+    return mediaTypes[path.extname(name)];
+  }
+  function fileTypes(references) {
+    return (Array.isArray(references) ? references : []).map(reference => {
+      return publicMediaType(reference) || 'application/octet-stream';
+    });
+  }
   /** 为样本中的公开媒体或资产生成按索引寻址的会话范围链接。 */
   function mediaReferences(row, id, index, workspacePath, scope, field = 'media') {
     return (Array.isArray(row[field]) ? row[field] : []).map((_, media) => {
@@ -106,16 +119,16 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
       if (row.template_id) templates.add(row.template_id);
       if (row.split) splits.add(row.split);
       if (template && row.template_id !== template || split && row.split !== split) continue;
-      if (query && ![row.item_id, row.id, row.question, row.task_id, row.template_id].some((value) => String(value || '').toLocaleLowerCase().includes(query))) continue;
+      if (query && ![row.item_id, row.id, row.question, row.task_id, row.template_id, row.layout_id, row.state_key,
+        ...(Array.isArray(row.theme_ids) ? row.theme_ids : [])].some((value) => String(value || '').toLocaleLowerCase().includes(query))) continue;
       if (total >= (page - 1) * pageSize && items.length < pageSize) {
         const projected = pick(row, publicFields);
         if (projected.question_presentation) projected.question_presentation = pick(projected.question_presentation,
-          ['schema', 'stem', 'context', 'conditions', 'options', 'response', 'media_labels']);
+          ['schema', 'stem', 'context', 'conditions', 'options', 'response', 'media_labels', 'image_display', 'observation_inputs']);
         items.push({...projected, row_index: index, media: mediaReferences(row, id, index, workspacePath, scope),
           assets: mediaReferences(row, id, index, workspacePath, scope, 'assets'),
           asset_names: (Array.isArray(row.assets) ? row.assets : []).map((reference) => typeof reference === 'string' ? path.basename(reference) : ''),
-          media_types: (Array.isArray(row.media) ? row.media : []).map((reference) => typeof reference === 'string'
-            ? mediaTypes[path.extname(reference).toLowerCase()] || 'application/octet-stream' : 'application/octet-stream')});
+          media_types: fileTypes(row.media), asset_types: fileTypes(row.assets)});
       }
       total++;
     }
@@ -123,6 +136,35 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
     return {id, items, total, all, page, page_size: pageSize, pages: Math.ceil(total / pageSize),
       facets: {templates: [...templates].sort(), splits: [...splits].sort()}, report: report ? pick(report, QUALITY_FIELDS) : null,
       authority_exposed: false};
+  }
+
+  async function readQuestionAnswer(url, roots, signal, sessions = [], config = {}) {
+    const scope = scopeOf(url, sessions);
+    if (!scope.session_id || scope.history) throw new ApiError('Question evidence requires the original conversation', 403);
+    const {root, directory, questions} = await datasetFiles(url.searchParams.get('dataset'), roots, scope, exists);
+    const index = integer(url.searchParams.get('item'), 0, 100000000) - 1;
+    if (index < 0) throw new ApiError('Question item is required');
+    let question;
+    for await (const record of jsonLines(questions, signal)) {
+      if (record.index === index) {question = record.row; break;}
+    }
+    if (!question || (question.item_id || question.id) !== url.searchParams.get('item_id'))
+      throw new ApiError('Question identity changed', 404);
+    const authorityPath = path.join(directory,'authority.jsonl');
+    if (!await exists(authorityPath)) return {available:false};
+    const authorityFile = await inside(root,authorityPath);
+    if (authorityFile !== authorityPath) throw new ApiError('Invalid authority manifest location', 403);
+    const production = config.productionConfig && (await loadServiceConfig(config.productionConfig, {
+      requireOperatorToken: false,
+      getEnvironmentValue: config.getEnvironmentValue
+    })).config;
+    for await (const {row} of jsonLines(authorityFile,signal)) {
+      if ((row.item_id || row.id) !== (question.item_id || question.id) || row.template_id !== question.template_id) continue;
+      if (!Object.hasOwn(row,'answer')) return {available:false};
+      const derivation = await answerDerivation({authority:row,directory,root,jsonLines,artifacts:production?.artifacts,signal});
+      return {available:true,...derivation};
+    }
+    return {available:false};
   }
 
   /** 按样本和媒体索引定位公开资源，校验真实路径、文件类型及访问归属。 */
@@ -141,10 +183,10 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
     const file = await inside(root, path.resolve(publicRoot, reference));
     const mediaRoot = await fs.realpath(path.join(publicRoot, prefix)), relative = path.relative(mediaRoot, file);
     if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) throw new ApiError('Media escapes public media directory', 403);
-    const type = mediaTypes[path.extname(file).toLowerCase()];
-    if (!type) throw new ApiError('Preview supports declared public images and JSON only', 415);
+    const type = publicMediaType(file);
+    if (!type) throw new ApiError('Unsupported declared public media type', 415);
     return new Response(await fs.readFile(file, {signal}), {headers: {'content-type': type, 'cache-control': 'private, max-age=60',
       'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'x-content-type-options': 'nosniff'}});
   }
-  return {readDataset, readMedia, mediaReferences};
+  return {readDataset, readQuestionAnswer, readMedia, mediaReferences};
 }

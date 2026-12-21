@@ -6,7 +6,7 @@ export function createProgressComponents({React, helpers}) {
   productionRequest, displayRef, filteredPage, useRecord, usePanelVisible, lifecycle,
   productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
   registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState,
+  stageState, recordedStageState, completedPipelineStage,
   STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
   /** 展示带搜索、能力筛选和分页的任务模板参考目录。 */
   function TemplateCatalog({catalog, catalogQuery, setCatalogQuery, catalogPage, setCatalogPage,
@@ -63,6 +63,7 @@ export function createProgressComponents({React, helpers}) {
   }
   /** 综合当前生成任务和并行活动任务，确定界面应强调的实际执行阶段。 */
   function executionStage(viewed, states, running, parallelTasks = [], generation = null) {
+    if (STAGES.every(stage => states[stage.id] === 'completed')) return viewed;
     const generated = currentGeneration(generation);
     if (generated?.state === 'running' && generated.fresh) return STAGES.find((row) => row.id === 'S4');
     const active = parallelTasks.filter((row) => lifecycle(row.state) === 'running');
@@ -154,10 +155,11 @@ export function createProgressComponents({React, helpers}) {
   }
   /** 展示五阶段导航、各阶段状态及当前执行位置。 */
   function StageProgress({stage, pipeline, scene, record, activity, planReceipt, collectionPlan, artifacts = [], conversationRunning = false, completedStages = 0, t}) {
-    const collection = stage.id === 'S2' && (collectionPlan?.assessment?.scenes || collectionPlan?.inputs?.target_scene_count || record.value?.current_collection)
-      ? sceneCollectionProgress(collectionPlan, record.value?.scenes?.runs || [], record.value?.current_collection) : null;
-    const generation = stage.id === 'S4' ? currentGeneration(record.value?.generation) : null;
-    scene = progressSceneForStage(stage.id, scene, record.value?.scenes?.runs || []);
+    const finished = completedPipelineStage(stage.id, pipeline);
+    const collection = !finished && stage.id === 'S2' && (collectionPlan?.assessment?.scenes || collectionPlan?.inputs?.target_scene_count || record.value?.current_collection)
+      ? sceneCollectionProgress(collectionPlan, record.value?.scenes?.runs || [], record.value?.current_collection, pipeline) : null;
+    const generation = !finished && stage.id === 'S4' ? currentGeneration(record.value?.generation) : null;
+    scene = finished ? null : progressSceneForStage(stage.id, scene, record.value?.scenes?.runs || []);
     const tasks = (scene?.tasks || []).filter((row) => sceneStage(row) === stage.id);
     const pipelineSteps = (pipeline?.steps || []).filter((row) => row.stage === stage.id);
     const collected = stage.id === 'S3' ? pipelineSteps.findLast(row => row.collection)?.collection : null;
@@ -179,8 +181,8 @@ export function createProgressComponents({React, helpers}) {
     const completed = steps.filter((row) => row.state === 'completed').length;
     const current = steps.find((row) => ['running', 'waiting', 'needs_evidence', 'failed'].includes(row.state)) ||
       steps.find((row) => row.state !== 'completed');
-    const recordedState = stageState(stage.id, pipeline, scene, operations, planReceipt, artifacts, collection, generation);
-    const currentChildren = (record.value?.parallel_tasks || []).filter((row) => lifecycle(row.state) === 'running' &&
+    const recordedState = stageState(stage.id, pipeline, scene, operations, planReceipt, artifacts, collection, generation, activity);
+    const currentChildren = (finished ? [] : record.value?.parallel_tasks || []).filter((row) => lifecycle(row.state) === 'running' &&
       (stage.id === 'execution' || row.stage === stage.id));
     const state = recordedState === 'unknown' && (conversationRunning || currentChildren.length) ||
       recordedState === 'completed' && currentChildren.length ? 'running' : recordedState;
@@ -211,9 +213,10 @@ export function createProgressComponents({React, helpers}) {
     const measured = total > 0;
     const percent = measured ? Math.min(100, Math.round(done / total * 100)) : null;
     const moving = state === 'running';
-    const metric = state === 'completed' ? t('stageDone') : measured ? (generation ? t(detail.label) + ' ' : '') + percent + '%' : t(moving ? 'progressPending' :
-      ['failed', 'canceled'].includes(state) ? 'progressPaused' : 'progressWaiting');
-    const unit = t(collection ? 'scenePassed' : detail?.label || (products.length ? 'progressProducts' : scene ? 'progressTasks' : 'progressSteps'));
+    const metric = state === 'completed' ? t('stageDone') : state === 'incomplete' ? t('productionOutputIncomplete') :
+      measured ? (generation ? t(detail.label) + ' ' : '') + percent + '%' : t(moving ? 'progressPending' :
+        ['failed', 'canceled'].includes(state) ? 'progressPaused' : 'progressWaiting');
+    const unit = t(collection?.quotas ? 'sceneLayoutQuotas' : collection ? 'scenePassed' : detail?.label || (products.length ? 'progressProducts' : scene ? 'progressTasks' : 'progressSteps'));
     const amount = detail?.bytes ? (done / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB' : done + ' / ' + total;
     return h('section', {className: 'bfw-stage-progress', 'data-stage-progress': stage.id,
       'data-progress-state': stale ? 'stale' : state, 'aria-label': t('stageProgress')},
@@ -258,7 +261,16 @@ export function createProgressComponents({React, helpers}) {
             'aria-label': t('generationRepairVerified')})),
       generation?.state === 'complete' && state !== 'completed' && h('small', {className: 'bfw-hint'}, t('generationAwaitingAdmission')),
       generation?.reported_state === 'running' && generation.state !== 'running' && h('small', {className: 'bfw-hint'}, t('generationInterrupted')),
-      collection && h('div', {className: 'bfw-scene-summary', 'data-collection-scenes': true}, collection.rows.map((row) =>
+      collection?.quotas && h('div', {className: 'bfw-scene-summary', 'data-scene-quotas': true},
+        h('p', {className: 'bfw-muted'}, t('sceneLayouts') + ' ' + collection.quotas.layout_count + ' · ' +
+          t('sceneStates') + ' ' + collection.quotas.state_count),
+        collection.quotas.themes.map((theme) => h('details', {key: theme.theme_id},
+          h('summary', null, theme.theme_name + ' · ' + t('sceneLayoutQuotas') + ' ' +
+            theme.accepted_layouts + ' / ' + theme.required_layouts),
+          h('p', {className: 'bfw-muted'}, t('sceneRequiredStates') + ' ' + theme.required_states.join(' · ')),
+          h('ul', null, theme.layouts.map((layout, index) => h('li', {key: layout.layout_id, title: layout.layout_id},
+            t('sceneQuotaLayout') + ' ' + (index + 1) + ' · ' + layout.accepted_state_keys.join(' · '))))))),
+      collection?.rows.length > 0 && h('div', {className: 'bfw-scene-summary', 'data-collection-scenes': true}, collection.rows.map((row) =>
         h('span', {className: 'bfw-scene-summary-row', key: row.id, 'data-scene-id': row.scene_id},
           h('strong', {title: row.scene_id || row.run_id}, row.name),
           h('span', {className: 'bfw-pill ' + row.state}, t(row.statusLabel))))),
