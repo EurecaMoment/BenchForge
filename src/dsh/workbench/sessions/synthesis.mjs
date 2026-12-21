@@ -32,9 +32,11 @@ function childAssignment(task, root) {
   for (const {source, path: snapshot} of task.inputSnapshots) {
     paths.set(source, snapshot);
     paths.set(path.relative(root, source), snapshot);
+    paths.set(path.relative(root, source).split(path.sep).join("/"), snapshot);
   }
   paths.set(task.outputDirectory, task.childOutputDirectory);
   paths.set(path.relative(root, task.outputDirectory), task.childOutputDirectory);
+  paths.set(path.relative(root, task.outputDirectory).split(path.sep).join("/"), task.childOutputDirectory);
   const names = [...paths.keys()].sort((a, b) => b.length - a.length)
     .map(name => name.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&'));
   const pattern = new RegExp('(?<![\\w./-])(?:\\./)?(' + names.join('|') + ')(?![\\w.-])', 'g');
