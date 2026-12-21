@@ -41,7 +41,7 @@ def evaluate(args,directory,config=None):
                     response=env.step(action)
                     if response['done']:break
                 measured={'success':env.success(),'score':float(env.success()),'parse_ok':True,'error':None if env.success() else 'environment_goal_incomplete','environment_steps':len(env.trace)}
-            except (KeyError,ValueError,TypeError):measured={'success':False,'score':0,'parse_ok':False,'error':'invalid_action'}
+            except (KeyError,ValueError,TypeError,StopIteration):measured={'success':False,'score':0,'parse_ok':False,'error':'invalid_action'}
         else:measured=score(truth,answer)
         results.append({**{k:q[k] for k in ['id','template_id','capabilities','scene_group','partition','input_mode','difficulty','condition']},**measured})
     by_cap=defaultdict(list)

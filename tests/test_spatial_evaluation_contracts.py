@@ -88,6 +88,28 @@ class SpatialEvaluationTests(unittest.TestCase):
         self.assertEqual(read(result['report'])['macro_success'], 1.)
         self.assertTrue(rows(result['feedback'])[0]['success'])
 
+    def test_invalid_sensor_action_cannot_abort_a_valid_interactive_peer(self):
+        from capabilities.dataset_authoring.spatial.generation import make_item
+        from capabilities.task_catalog.spatial import templates
+
+        template = next(row for row in templates()
+                        if row['id'] == 'N26.budget_query.delayed_feedback.v1')
+        question, authority = make_item(template, 33001, 2, 'scene')
+        self.questions = [{**question, 'id': key, 'partition': 'curriculum_dev'}
+                          for key in ('bad', 'valid')]
+        self.authority = [{**authority, 'id': key} for key in ('bad', 'valid')]
+        demonstration = [step['action'] for step in authority['demonstration']['trajectory']]
+        for sensor in ('absent', [], {}, 42, None):
+            with self.subTest(sensor=sensor):
+                result = self.evaluate([
+                    {'id': 'bad', 'prediction': [{'action': 'observe', 'sensor_id': sensor}]},
+                    {'id': 'valid', 'prediction': demonstration},
+                ])
+                feedback = rows(result['feedback'])
+                self.assertEqual([row['success'] for row in feedback], [False, True])
+                self.assertEqual(feedback[0]['error'], 'invalid_action')
+                self.assertEqual(read(result['report'])['macro_success'], .5)
+
     def test_numeric_ids_are_compared_using_the_shared_identity_rule(self):
         self.questions = [{**self.question, 'id': 1}]
         self.authority = [{**self.truth, 'id': 1}]

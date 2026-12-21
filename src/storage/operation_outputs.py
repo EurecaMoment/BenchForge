@@ -126,6 +126,38 @@ class OperationOutputs:
         except (OSError, PermissionError):
             return None
 
+    @contextmanager
+    def projection_source(self, relative, info):
+        """Use the same path translation for comparison and publication."""
+        with open_read(self.directory, relative) as source:
+            if relative.suffix.lower() in _TEXT_SUFFIXES and info.st_size <= 64 * 1024 * 1024:
+                from io import BytesIO
+                raw = source.read()
+                for output in _outputs():
+                    raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
+                    raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
+                                      json.dumps(str(output.destination))[1:-1].encode())
+                yield BytesIO(raw), len(raw)
+            else:
+                yield source, info.st_size
+
+    def matches_projection(self, relative, info):
+        """Metadata can collide for consecutive equal-length writes."""
+        try:
+            with self.projection_source(relative, info) as (source, limit), \
+                    open_read(self.descriptor, relative) as destination:
+                remaining = limit
+                while True:
+                    block_size = min(1024 * 1024, remaining + 1)
+                    left, right = source.read(block_size), destination.read(block_size)
+                    if left != right or len(left) > remaining:
+                        return False
+                    if not left:
+                        return True
+                    remaining -= len(left)
+        except (OSError, PermissionError):
+            return False
+
     def save_index(self):
         if self.publication_index is None:
             return
@@ -180,19 +212,11 @@ class OperationOutputs:
                     version = self.version(info)
                     previous = self.published.get(relative.as_posix())
                     if (previous and previous[0] == version and previous[1] is not None
-                            and self.projected_version(relative) == previous[1]):
+                            and self.projected_version(relative) == previous[1]
+                            and self.matches_projection(relative, info)):
                         continue
-                    with open_read(self.directory, relative) as source:
-                        if path.suffix.lower() in _TEXT_SUFFIXES and info.st_size <= 64 * 1024 * 1024:
-                            from io import BytesIO
-                            raw = source.read()
-                            for output in _outputs():
-                                raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
-                                raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
-                                                  json.dumps(str(output.destination))[1:-1].encode())
-                            copy_output(self.descriptor, BytesIO(raw), relative, limit=len(raw))
-                        else:
-                            copy_output(self.descriptor, source, relative, limit=info.st_size)
+                    with self.projection_source(relative, info) as (source, limit):
+                        copy_output(self.descriptor, source, relative, limit=limit)
                     projected = self.projected_version(relative)
                     if projected is None:
                         raise ValueError('Published artifact is no longer readable: ' + str(relative))

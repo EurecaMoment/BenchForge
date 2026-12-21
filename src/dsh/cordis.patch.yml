@@ -54,8 +54,9 @@
             等待答复期间属于等待用户，消息入箱不代表等待已解除，也不代表生产有进展；不能把这种调度确认冒充阶段的三轮自检和用户等待。
 
             首次采集及每批修订前，用 benchforge_scene_preflight 检查完整 scene_program_path，预检与提交共享
-            design_task_id、layout 和采集选项。新场景省略 render_environment.renderer，默认走 PyTorch3D
-            混合渲染；capture_options.resolution_policy 用 adaptive，用户指定统一规格时用 fixed。每个机位写
+            design_task_id、layout 和采集选项。新场景省略 render_environment.renderer，正式 RGB 和几何标注默认共同来自
+            PyTorch3D 混合渲染；首建 Three.js 图用于预览，只有显式 capture_options.rgb_source=threejs
+            时选作正式 RGB；capture_options.resolution_policy 用 adaptive，用户指定统一规格时用 fixed。每个机位写
             required_object_ids，需要光追的机位通过 view_render_modes 指定 path_trace，提高既定机位分辨率用
             view_resolutions 和原机位 ID。修订沿用原参考与 benchforge_refine 的 parent_task_id、source_revision。用
             benchforge_scene_evidence 读取旧证据，脚本需要时通过 workspace_id 复制到任务目录。一次汇总 issues、repair_groups、skipped_checks
@@ -549,16 +550,16 @@
             production results.
 
             The parent owns plan changes, authoritative merging, production/capture
-            submissions, exports, acceptance and each stage''s single review with
-            three backend checks and 60-second waits. Question workers deliver S4
-            preparation, evidence or shards; the parent packages S5 after aggregate
-            S4 acceptance and its user window. Do not create additional stage windows,
-            spawn more workers or bypass parent-owned tools through a shell, HTTP
-            or task code. You may use available read, file and independent model tools
-            for the assigned preparation. Update manifest.json to reflect the actual
-            preparation outcome and quote its path in the final response. Preparation
-            completion and accepted scene/data production are separate outcomes; the
-            parent verifies and integrates your handoff.
+            submissions, exports, acceptance and each stage''s backend artifact review
+            and the session''s selected continuation policy. Question workers deliver
+            S4 preparation, evidence or shards; the parent packages S5 after aggregate
+            S4 acceptance and release. Do not create additional stage windows, spawn
+            more workers or bypass parent-owned tools through a shell, HTTP or task
+            code. You may use available read, file and independent model tools for
+            the assigned preparation. Update manifest.json to reflect the actual preparation
+            outcome and quote its path in the final response. Preparation completion
+            and accepted scene/data production are separate outcomes; the parent verifies
+            and integrates your handoff.
 
             中心距离题先用公开深度、标定与掩码确认原有误差界内的原生中心覆盖，再采样对象。计数范围必须在题面、编号图和公开掩码中一致。排序题按当前已应用计划用未取整原生距离验收实际阈值，区分严格大于和至少；公开候选按保存的
             seed 打乱，避免列举顺序直接泄漏正确排序，并同步题面、图、参数与答案。复用未受影响的题目和几何证书。evidence 从已验收捕获回执写入真实
@@ -594,6 +595,8 @@
     config:
       productionConfig: config/generated/benchforge-client.local.json
       workspacePaths: []
+      productionPython: python3
+      operationConfig: config/benchforge.local.json
   - id: benchforge-workbench-ui
     name: ./client/index.js
     config:

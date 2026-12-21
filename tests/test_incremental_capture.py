@@ -46,6 +46,43 @@ class IncrementalCaptureTests(unittest.TestCase):
         self.assertEqual(delta['affected_relations'], [1])
         self.assertEqual(delta['affected_views'], [0, 1])
 
+    def test_deep_support_chain_has_linear_dependency_reads(self):
+        reads = []
+
+        class ObjectRecord(dict):
+            def get(self, key, default=None):
+                if key == 'support':
+                    reads.append(self['id'])
+                return super().get(key, default)
+
+        count = 512
+        objects = [ObjectRecord(id=f'node-{i}', kind='box', dynamic=False,
+                                support=f'node-{i - 1}' if i else 'ground') for i in range(count)]
+        objects.append(ObjectRecord(id='independent', kind='box', dynamic=False, support='ground'))
+        previous = {'objects': objects, 'cameras': []}
+        current = deepcopy(previous)
+        current['objects'][0]['xy'] = [1., 0.]
+        delta = revision_changes(previous, current)
+        self.assertEqual(delta['changed_objects'], ['node-0'])
+        self.assertEqual(set(delta['affected_objects']), {f'node-{i}' for i in range(count)})
+        self.assertLessEqual(len(reads), 4 * len(objects))
+
+    def test_support_removal_mount_retarget_and_cycles_invalidate_dependents(self):
+        previous = {'objects': [
+            {'id': 'base', 'kind': 'box', 'support': 'ground'},
+            {'id': 'top', 'kind': 'box', 'support': 'base'},
+            {'id': 'lamp', 'kind': 'box', 'support': 'ground',
+             'metadata': {'spatial_attachment': {'target': 'top'}}},
+            {'id': 'independent', 'kind': 'box', 'support': 'ground'},
+        ], 'cameras': []}
+        current = deepcopy(previous)
+        current['objects'] = current['objects'][1:]
+        current['objects'][0]['support'] = 'ground'
+        self.assertEqual(set(revision_changes(previous, current)['affected_objects']), {'base', 'top', 'lamp'})
+        cycle = deepcopy(previous)
+        cycle['objects'][0]['support'] = 'lamp'
+        self.assertEqual(set(revision_changes(previous, cycle)['affected_objects']), {'base', 'top', 'lamp'})
+
     def test_formal_camera_bundle_reuse_requires_complete_frozen_artifacts(self):
         frames = [{'frame_id': f'view_{i}', 'quality': {'passed': True},
                    'render_settings': {'resolution': [1024, 1024], 'samples_per_pixel': 1024,

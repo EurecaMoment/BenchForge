@@ -7,7 +7,9 @@ import json
 import re
 
 from capabilities.dataset_authoring import multi_room_control, retained_control
-from capabilities.dataset_authoring.retained_control import IllegalInteractionAction, number as _number
+from capabilities.dataset_authoring.retained_control import (
+    IllegalInteractionAction, number as _number, joint_observation as _joint_observation,
+)
 from capabilities.dataset_authoring.retained_records import read_record as _read, freeze_record as _freeze
 from service_access.access_scope import current_access
 from storage.execution_lock import exclusive_run
@@ -418,23 +420,6 @@ class RetainedEpisode:
                     client.close()
             return _summary(self.execution_id, latest)
 
-
-def _joint_observation(result, declaration, args, previous, *, require_initial_change=True):
-    joint = result['joint']
-    if (joint['unit'] != declaration['unit']
-            or declaration['limits'][0] < joint['limits'][0] - 1e-7
-            or declaration['limits'][1] > joint['limits'][1] + 1e-7
-            or len(result['joint_samples']) != args['physics_steps']):
-        raise ValueError('Native interaction receipt violates the frozen joint limits')
-    goal = declaration['goal']
-    lo, hi = goal['position_interval']
-    hold = previous['hold'] if previous else 0
-    for position, velocity in result['joint_samples']:
-        hold = hold + 1 if lo <= position <= hi and abs(velocity) <= goal['max_abs_velocity'] else 0
-    if require_initial_change and previous is None and lo <= joint['position'] <= hi:
-        raise ValueError('Retained interaction initial position already satisfies the goal')
-    return {'hold': hold, 'success': hold >= goal['hold_ticks'],
-            'position': joint['position'], 'velocity': joint['velocity']}
 
 
 def _latest(root, budget):

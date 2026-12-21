@@ -280,8 +280,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             value['assessment'] = validate_assessment(args['assessment'], selections, inputs)
             value['assessment'] = assessment_with_current_schema(value['assessment'])
             annotation_requirements(objective, value['assessment'].setdefault('annotations', {}))
+            # Normalize the derived quantity on both initial plans and revisions.
+            # Missing redundant inputs must not change the review identity.
+            inputs.setdefault('target_items', value['assessment']['dataset']['target_items'])
             if not previous or new_user_round:
-                inputs.setdefault('target_items', value['assessment']['dataset']['target_items'])
                 from capabilities.dataset_authoring.quantity import validate_quantity_contract
 
                 inputs.setdefault('quantity_contract', 'exact')

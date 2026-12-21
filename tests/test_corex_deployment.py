@@ -5,6 +5,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import sys
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("Tianshu deployment requires Linux system calls", allow_module_level=True)
+
 from server.deploy.corex_capacity import active_card_assignments, inspect_worker, unit_properties
 from server.deploy.corex_resources import Snapshot, idle_cards, recent_snapshots
 from server.deploy.isaac_fleet import Router, pb

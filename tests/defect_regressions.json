@@ -1,0 +1,162 @@
+{
+  "ADV-SC-PERF01": [
+    "tests/test_incremental_capture.py::IncrementalCaptureTests::test_deep_support_chain_has_linear_dependency_reads",
+    "tests/test_incremental_capture.py::IncrementalCaptureTests::test_support_removal_mount_retarget_and_cycles_invalidate_dependents"
+  ],
+  "ADV-SC01": [
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_crossing_and_vertical_separation",
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_relative_motion_matches_analytic_distance_after_world_transform",
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_camera_hits_other_tracked_body"
+  ],
+  "ADV-SC02": [
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_frozen_parked_box_radius_covers_its_corners"
+  ],
+  "ADV-SC03": [
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_rotation_collision_between_safe_endpoints",
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_oriented_narrow_gap_uses_box_not_circumsphere"
+  ],
+  "ADV-SC04": [
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_invalid_orientation_rejected",
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_signed_quaternion_and_roundoff_allowed"
+  ],
+  "ADV-SC05": [
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_rotated_world_to_body_velocity",
+    "tests/test_trajectory_motion_validation.py::TrajectoryMotionValidationTests::test_noisy_sensor_model_keeps_its_own_contract"
+  ],
+  "BM-D01": [
+    "tests/test_spatial_evaluation_contracts.py::SpatialOrderingTests::test_duplicate_missing_extra_and_reversed_elements_fail",
+    "tests/test_spatial_evaluation_contracts.py::SpatialOrderingTests::test_equivalent_orders_obey_the_same_partial_order"
+  ],
+  "BM-D02": [
+    "tests/test_spatial_evaluation_contracts.py::SpatialEvaluationTests::test_duplicate_and_unknown_prediction_ids_reject_before_outputs",
+    "tests/test_spatial_evaluation_contracts.py::SpatialEvaluationTests::test_missing_prediction_is_recorded_as_wrong"
+  ],
+  "BM-D03": [
+    "tests/test_spatial_learning_contracts.py::CurriculumInputTests::test_invalid_feedback_rejects_before_state_changes",
+    "tests/test_spatial_learning_contracts.py::CurriculumInputTests::test_success_endpoints_and_numeric_rates_are_valid"
+  ],
+  "BM-D04": [
+    "tests/test_spatial_learning_contracts.py::CurriculumInputTests::test_budget_is_a_nonnegative_integer_and_total_is_exact",
+    "tests/test_spatial_learning_contracts.py::CurriculumInputTests::test_public_invalid_budget_preserves_feedback_checkpoint"
+  ],
+  "BM-D05": [
+    "tests/test_spatial_learning_contracts.py::CurriculumInputTests::test_unknown_condition_stage_and_category_reject",
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_invalid_condition_and_stages_fail_before_initialization"
+  ],
+  "BM-D06": [
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_invalid_execution_counts_reject_before_loading_or_writing"
+  ],
+  "BM-D07": [
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_zero_windows_writes_the_baseline_state_without_updates",
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_valid_training_and_finished_resume_keep_state_receipts"
+  ],
+  "BM-D08": [
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_empty_seeds_persists_a_truthful_empty_comparison",
+    "tests/test_spatial_learning_contracts.py::TrainingBoundaryTests::test_invalid_or_duplicate_seeds_do_not_start_an_arm"
+  ],
+  "DSH-A01": [
+    "src/dsh/host/output_limit_recovery_retry.test.mjs::failed message creation and failed delivery remain retryable without duplicate successful followups"
+  ],
+  "DSH-A02": [
+    "src/dsh/production/work_progress.test.mjs::middle-only source edits and late batch updates advance bounded progress identities"
+  ],
+  "DSH-A03": [
+    "src/dsh/production/work_progress.test.mjs::middle-only source edits and late batch updates advance bounded progress identities"
+  ],
+  "DSH-A04": [
+    "src/dsh/production/work_progress.test.mjs::middle-only source edits and late batch updates advance bounded progress identities"
+  ],
+  "DSH-A05": [
+    "src/dsh/production/work_progress.test.mjs::native checkpoint progress uses validated high-water counters and canonical metadata"
+  ],
+  "DSH-A06": [
+    "src/dsh/host/python_process_tree.test.mjs::process tree cleanup preserves independent scopes on Host disposal",
+    "src/dsh/host/python_process_tree.test.mjs::process tree cleanup preserves independent scopes on caller cancellation"
+  ],
+  "DSH-F01": [
+    "src/ui/workbench/products-resource.test.mjs::product resources round trip the registered session 123e4567-e89b-12d3-a456-426614174000"
+  ],
+  "DSH-F02": [
+    "tests/test_workbench_runs.py::test_scene_progress_compares_frozen_designs_across_chunked_plan_revisions",
+    "tests/test_production_contract.py::test_equivalent_scene_metadata_is_shared_by_formal_acceptance_and_progress"
+  ],
+  "DSH-PERF": [
+    "src/dsh/tools/scene/capture/continuation_state.test.mjs::native session history reads only new events and skips unchanged snapshots"
+  ],
+  "PF-01": [
+    "tests/test_database_access_documents_postgres.py::PipelineDocumentsTests::test_malformed_document_is_never_created_and_legacy_record_can_be_repaired"
+  ],
+  "PF-02": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_json_pointer_preserves_object_keys_and_rejects_invalid_array_indices"
+  ],
+  "PF-03": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_unique_rejects_missing_ids_but_supports_legacy_numeric_ids"
+  ],
+  "PF-04": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_service_json_rejects_duplicate_and_nonfinite_numbers"
+  ],
+  "PF-05": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_record_limit_validation_preserves_zero_unlimited_and_numeric_ids"
+  ],
+  "PF-06": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_catalog_page_always_advances_or_finishes"
+  ],
+  "PF-07": [
+    "tests/test_platform_input_contracts.py::PlatformInputTests::test_numeric_scoring_rejects_boolean_and_preserves_legacy_numeric_text"
+  ],
+  "PF-08": [
+    "tests/test_source_boundaries.py::SourceBoundaryTests::test_modules_follow_layering_without_import_cycles"
+  ],
+  "PL-01": [
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_pl01_private_groups_keep_session_ownership_while_scene_evidence_is_shared",
+    "tests/test_production_evidence_regressions.py::RetainedGroupOwnershipRegressionTests::test_pl01_formal_capture_entry_rejects_a_foreign_question_group"
+  ],
+  "PL-02": [
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_pl02_reclaimed_lease_rejects_both_versioned_and_unfenced_late_receipts",
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_pl02_native_batch_identity_fences_late_provider_completion"
+  ],
+  "PL-03": [
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_pl03_delivered_evidence_cannot_be_replaced_or_invalidated_in_place"
+  ],
+  "PL-04": [
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_pl04_cancelled_attempt_cannot_be_revived_by_late_completion",
+    "tests/test_production_evidence_regressions.py::ProductionEvidenceRegressionTests::test_seeded_subscription_lifecycle_matches_independent_consumer_model"
+  ],
+  "PL-05": [
+    "tests/test_pipeline_document_snapshots.py::PipelineDocumentSnapshotTests::test_pl05_same_size_replacement_cannot_mix_header_and_chunks",
+    "tests/test_pipeline_document_snapshots.py::PipelineDocumentSnapshotTests::test_pl05_shrinking_document_cannot_delete_the_readers_snapshot"
+  ],
+  "PL-06": [
+    "tests/test_pipeline_shard_recovery.py::PipelineShardRecoveryTests::test_pl06_independent_shards_deliver_and_remain_reusable_after_collection_failures"
+  ],
+  "PL-07": [
+    "tests/test_publication_bounds.py::ProductionPublicationTests::test_staged_copy_stops_if_source_grows_after_size_check"
+  ],
+  "PL-08": [
+    "tests/test_provider_origin_regressions.py::ProviderOriginRegressionTests::test_pl08_foreign_redirect_is_rejected_before_contacting_its_origin",
+    "tests/test_provider_origin_regressions.py::ProviderOriginRegressionTests::test_pl08_same_origin_redirect_preserves_authentication_and_result"
+  ],
+  "PL-09": [
+    "tests/test_publication_bounds.py::ProductionPublicationTests::test_review_projection_visits_only_the_requested_step_tree",
+    "tests/test_publication_bounds.py::ProductionPublicationTests::test_pl09_targeted_publication_reuses_unchanged_files_and_recovers_disk_failure"
+  ],
+  "PL-10": [
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_allocation_keeps_frozen_coverage_and_required_slots",
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_large_allocation_visits_each_candidate_a_bounded_number_of_times"
+  ],
+  "TR-01": [
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_decimal_absolute_boundaries_and_neighboring_rejections",
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_relative_decimal_boundary_and_zero_tolerance"
+  ],
+  "TR-02": [
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_admission_requires_managed_review_identity",
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_review_identity_survives_existing_access_ticket",
+    "src/dsh/tools/benchmark/template_review.test.mjs::candidate admission rejects a reused native reviewer",
+    "src/dsh/tools/benchmark/template_review.test.mjs::unanswerable public evidence finding prevents candidate admission",
+    "src/dsh/tools/benchmark/template_review.test.mjs::changed public bytes invalidate the completed blind review"
+  ],
+  "TR-03": [
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_delayed_inquiry_replays_every_hidden_hypothesis_within_budget",
+    "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_inquiry_reuses_a_paid_unconfirmed_observation_within_tighter_budget"
+  ]
+}

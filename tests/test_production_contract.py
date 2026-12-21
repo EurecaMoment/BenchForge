@@ -112,7 +112,8 @@ class ProductionContractTests(unittest.TestCase):
         args = {'objective': '生产100条机器狗在室内探索的轨迹数据',
                 '_dsh_context': {'session_id': 'test-first-plan'},
                 'selections': [{'template_ids': ['C43-T01'], 'count': 1, 'reason': 'controlled test'}],
-                'assessment': {'annotations': {'require_native_episode': False, 'require_robot_locomotion': False}}}
+                'assessment': {'dataset': {'target_items': 1}, 'scenes': {},
+                               'annotations': {'require_native_episode': False, 'require_robot_locomotion': False}}}
         with patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value), \
              patch('pipelines.benchmark.design.planner.assessment_with_current_schema', side_effect=lambda value: value):
             result = plan(args, directory)
@@ -130,7 +131,7 @@ class ProductionContractTests(unittest.TestCase):
                 '_dsh_context': {'session_id': 'test-mixed-plan'},
                 'selections': [{'template_ids': ['C02-T01', 'C15-T01'], 'count': 2,
                                 'reason': 'Measure static and trajectory relations.'}],
-                'assessment': {'annotations': {}}}
+                'assessment': {'dataset': {'target_items': 2}, 'scenes': {}, 'annotations': {}}}
         with (
             patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value),
             patch('pipelines.benchmark.design.planner.assessment_with_current_schema', side_effect=lambda value: value),

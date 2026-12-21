@@ -189,12 +189,13 @@ def score(
         if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
             raise ValueError('Absolute tolerance must be finite and nonnegative')
         if scorer == 'angle_tolerance':
-            error = abs((prediction['degrees'] - truth['degrees'] + 180) % 360 - 180)
+            error = abs((prediction['degrees'] % 360 - truth['degrees'] % 360 + 180) % 360 - 180)
         else:
             if any(prediction[key] != truth[key] for key in ('unit', 'frame')):
                 return {'success': False, 'metric': scorer, 'format_error': True}
             error = math.dist(prediction['vector'], truth['vector'])
-        return {'success': error <= tolerance, 'metric': scorer, 'absolute_error': error}
+        return {'success': error <= tolerance, 'metric': scorer,
+                'absolute_error': error if math.isfinite(error) else str(error)}
 
     if scorer in {'exact_location', 'exact_action_and_stop', 'exact_action_sequence'}:
         return {'success': prediction == truth, 'metric': scorer}
@@ -222,8 +223,10 @@ def score(
             error = abs(actual - expected)
             threshold = max(Decimal(str(absolute)), Decimal(str(relative)) * abs(expected))
             success = error <= threshold
+        reported_error = float(error)
         return {'success': success, 'metric': scorer,
-                'absolute_error': float(error), 'unit': truth['unit']}
+                'absolute_error': reported_error if math.isfinite(reported_error) else str(error),
+                'unit': truth['unit']}
 
     if scorer == 'box_iou':
         overlap = iou(prediction['box'], truth['box'])

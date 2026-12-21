@@ -1,0 +1,30 @@
+name: Workbench browser integration
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/dsh/package-lock.json
+      - run: npm ci --prefix src/dsh
+      - name: Install isolated browser fixture dependencies
+        run: npm install --prefix "$RUNNER_TEMP/benchforge-browser" --no-package-lock react@18.3.1 react-dom@18.3.1 puppeteer-core@23.11.1
+      - name: Run actual workbench in headless Chrome
+        run: |
+          export BENCHFORGE_BROWSER_MODULES="$RUNNER_TEMP/benchforge-browser/node_modules"
+          export BENCHFORGE_BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)"
+          node tests/browser/build.mjs
+          node tests/browser/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workbench-browser-results
+          path: |
+            logs/browser-results.json
+            logs/browser-results.png
+            logs/browser-document.html

@@ -119,9 +119,13 @@ test('restrictions and conditional step admission remain authoritative', /** 验
   const {ctx, register, call, invocations, agent} = await runtime(t);
   register('benchforge_pipeline_catalog');
   let scope;
-  await ctx.plugin(Object.assign(inner => {scope = createScope(inner, agent);}, {inject: ['tools', 'systemPrompt']}));
-  t.after(() => scope.dispose());
+  const owner = ctx.plugin(Object.assign(inner => {
+    scope = createScope(inner, agent);
+  }, {inject: ['tools', 'systemPrompt']}));
+  await owner;
+  t.after(async () => {await scope.dispose(); await owner.dispose();});
   scope.ctx.tools.restrict({deny: ['benchforge_pipeline_catalog']});
+  assert.equal(ctx.tools.get('benchforge_pipeline_catalog', agent), undefined);
   const restricted = await call('benchmarkforge_pipeline_catalog');
   assert.equal(restricted.results[0].result.error.info.code, 'UNKNOWN_TOOL');
   register('benchforge_pipeline_status', {/** 声明测试工具在当前条件下不可见，验证执行器遵守原生可见性。 */ when: () => false});

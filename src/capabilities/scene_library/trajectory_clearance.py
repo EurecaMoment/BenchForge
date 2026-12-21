@@ -209,10 +209,13 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
     body_geometry = body_geometry or {}
     conflicts = set()
 
-    def position(path, point):
+    def position(path, pose):
         geometry = body_geometry.get(path)
+        point = pose['translation']
         if geometry is None:
             return point
+        if geometry.get('oriented'):
+            return pose_box(geometry['oriented'], pose)['center']
         return [point[0], point[1], point[2] + geometry['center_offset_z']]
 
     def obstacle_for(path, obstacle, start, end):
@@ -254,11 +257,11 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
                 raise ValueError(f"clearance sample {sample_index + 1} must position its camera and any tracked body")
             if any(path not in by_path for path in parked_paths):
                 raise ValueError(f"clearance sample {sample_index + 1} is missing a parked body transform")
-            parked_points = [(row["path"], position(row["path"], by_path[row["path"]]), row["radius_m"])
+            parked_points = [(row["path"], position(row["path"], sample_poses[row["path"]]), row["radius_m"])
                              for row in parked]
             moving = [("camera", by_path[camera_path], camera_radius)] if camera_path else []
             if body_path is not None and body_path not in rotating:
-                moving.append(("body", position(body_path, by_path[body_path]), body_radius))
+                moving.append(("body", position(body_path, sample_poses[body_path]), body_radius))
             for name, point, radius in moving:
                 if not _inside_bounds(point, bounds, radius + margin):
                     conflict(f"clearance {name} corridor leaves audited bounds at sample {sample_index + 1} "

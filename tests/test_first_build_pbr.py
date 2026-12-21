@@ -62,6 +62,25 @@ class FirstBuildPbrTests(unittest.TestCase):
             covered_ground = outside.render_first_build(root / "extended", width=32, height=24, samples=1)["coverage"]
             self.assertTrue(covered_ground["passed"], covered_ground["issues"])
 
+    def test_coverage_reports_malformed_portal_before_tracing(self):
+        from capabilities.scene_authoring.task_scene_coverage import inspect_coverage
+
+        builder = load_builder()("portal_geometry", "Portal geometry")
+        builder.add_room("room", "Room", center=[0, 0, 1.5], size=[4, 4, 3], enclosure="open")
+        builder.add_camera(camera_id="front", position=[0, 0, 1.5], target=[0, 2, 1.5])
+        program = builder.to_program()
+        program["portals"] = [{"id": "door", "kind": "doorway", "from_room": "room",
+                               "position": [0, 2, 1], "size": [.95, 2.1]}]
+
+        def unexpected_trace(*args):
+            self.fail("invalid portal geometry reached ray tracing")
+
+        coverage = inspect_coverage(program, unexpected_trace, unexpected_trace, 32, 24)
+        self.assertFalse(coverage["passed"])
+        self.assertEqual(coverage["views"], [])
+        self.assertEqual([(row["code"], row["field"]) for row in coverage["issues"]],
+                         [("invalid_portal_geometry", "/portals/0/size")])
+
     def test_portal_to_zone_cannot_open_an_enclosure(self):
         from capabilities.scene_authoring.task_scene_coverage import boundary_issues
 

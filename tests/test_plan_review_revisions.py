@@ -61,6 +61,18 @@ class PlanReviewRevisionTests(unittest.TestCase):
                      '_dsh_context': {'session_id': session or self.session}},
                     self.root / 'operations' / str(self.index))
 
+    def test_implicit_quantity_is_stable_on_repair_and_explicit_change_is_reviewed(self):
+        first = self.save()
+        repaired = self.save()
+        self.assertEqual(repaired['stage_review']['review_id'], first['stage_review']['review_id'])
+        self.assertEqual(repaired['review_revision']['changed_fields'], [])
+        changed = deepcopy(self.args)
+        changed['assessment']['dataset']['target_items'] = 12
+        changed['selections'][0]['count'] = 12
+        updated = self.save(changed)
+        self.assertIn('inputs.target_items', updated['review_revision']['changed_fields'])
+        self.assertNotEqual(updated['stage_review']['review_id'], first['stage_review']['review_id'])
+
     # 验证等价计划重复保存保留原评审时间窗，并展示最新产物。
     def test_repeated_saves_keep_the_original_window_and_publish_the_latest_artifact(self):
         first = self.save()

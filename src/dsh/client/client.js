@@ -3680,11 +3680,13 @@ var benchforgeClient = (() => {
           onError: () => setRecord({ loading: false, data: null, error: t("readFailed") })
         }) : type.startsWith("video/") ? h("video", {
           className: "bfw-observation",
+          key: attempt,
           src,
           controls: true,
           playsInline: true,
           preload: "metadata",
-          "aria-label": label
+          "aria-label": label,
+          onError: () => setRecord({ loading: false, data: null, error: t("readFailed") })
         }) : h("p", { className: "bfw-muted" }, t("unsupportedObservation"))
       );
     }

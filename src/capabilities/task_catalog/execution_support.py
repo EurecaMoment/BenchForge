@@ -319,7 +319,7 @@ def episode_requirements(template, annotations):
     event = event_requirement(template)
     requirements = template.get('observation_requirements') or {}
     channels = requirements.get('channels', ())
-    from capabilities.dataset_authoring.observation_inputs import sensor_channels
+    from capabilities.task_catalog.observation_contracts import sensor_channels
 
     sensors = sensor_channels(channels)
     return {

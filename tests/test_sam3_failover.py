@@ -14,6 +14,12 @@ import numpy as np
 from PIL import Image
 from pycocotools import mask as coco_mask
 
+import sys
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("Tianshu deployment requires Linux system calls", allow_module_level=True)
+
 from server.deploy import model_pool
 from server.deploy.sam_failover import SEGMENT_REVISION, SEGMENT_STREAM
 from service_access.http_tools import ModelClient, ResourceWait

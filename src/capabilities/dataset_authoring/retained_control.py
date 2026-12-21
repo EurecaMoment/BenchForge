@@ -245,14 +245,30 @@ def observe(result, declaration, arguments, previous):
     result_state = {'observation': public, 'hold': hold, 'success': hold >= goal['hold_ticks'],
                     **({'grasped': grasped} if gripper else {})}
     if control['kind'] == 'gripper_joint':
-        from capabilities.dataset_authoring.retained_interaction import _joint_observation
-
         joint_declaration = {**control['joint'], 'goal': goal['joint']}
         joint_previous = {'hold': previous['joint_hold']} if previous else None
-        joint_state = _joint_observation(result, joint_declaration, arguments, joint_previous,
+        joint_state = joint_observation(result, joint_declaration, arguments, joint_previous,
                                          require_initial_change=False)
         result_state['joint_hold'] = joint_state['hold']
         result_state['success'] = result_state['success'] and joint_state['success']
         public['joint'] = {key: control['joint'][key] for key in ('object_id', 'joint_id', 'unit')}
         public['joint'].update(position=joint_state['position'], velocity=joint_state['velocity'])
     return result_state
+
+
+def joint_observation(result, declaration, args, previous, *, require_initial_change=True):
+    joint = result['joint']
+    if (joint['unit'] != declaration['unit']
+            or declaration['limits'][0] < joint['limits'][0] - 1e-7
+            or declaration['limits'][1] > joint['limits'][1] + 1e-7
+            or len(result['joint_samples']) != args['physics_steps']):
+        raise ValueError('Native interaction receipt violates the frozen joint limits')
+    goal = declaration['goal']
+    lo, hi = goal['position_interval']
+    hold = previous['hold'] if previous else 0
+    for position, velocity in result['joint_samples']:
+        hold = hold + 1 if lo <= position <= hi and abs(velocity) <= goal['max_abs_velocity'] else 0
+    if require_initial_change and previous is None and lo <= joint['position'] <= hi:
+        raise ValueError('Retained interaction initial position already satisfies the goal')
+    return {'hold': hold, 'success': hold >= goal['hold_ticks'],
+            'position': joint['position'], 'velocity': joint['velocity']}

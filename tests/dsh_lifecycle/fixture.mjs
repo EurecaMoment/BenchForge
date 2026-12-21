@@ -6,6 +6,7 @@ import path from 'node:path';
 import {setTimeout as delay,setImmediate as nextTick} from 'node:timers/promises';
 import {createServer} from 'node:http';
 import * as reviewPolicy from '../../src/dsh/production/review_policy.mjs';
+import * as accessHost from '../../src/dsh/access/host.mjs';
 import * as examples from '../../src/dsh/examples/host.mjs';
 import {createWorkbenchHandler} from '../../src/dsh/dist/workbench.mjs';
 import {invoke} from '../../src/dsh/host/python_tools.mjs';
@@ -48,7 +49,7 @@ class Adapter extends LlmAdapter {
 }
 
 export const name='benchforge-lifecycle-smoke';
-export const inject=['llm','agents','tools','subprocess','sessionQuery','sessionController','sessionProjections','sessionProjectionCache','benchforgeSessions','workspaceRegistry','sessionPersistence','storageDomain','appReady','appExit'];
+export const inject=['llm','agents','tools','subprocess','sessionQuery','sessionController','sessionProjections','sessionProjectionCache','benchforgeSessions','workspaceRegistry','sessionPersistence','storageDomain','sandboxPolicy','appReady','appExit'];
 
 /** 装配生命周期烟雾测试的模型、服务、等待工具和可选示例资源。 */
 export async function apply(ctx){
@@ -68,6 +69,8 @@ export async function apply(ctx){
   await writeFile(configFile,JSON.stringify({execution_mode:'exploration',operator_token:'fixture-only',
     service_url:`http://127.0.0.1:${server.address().port}`}));
   ctx.effect(()=>()=>{server.closeAllConnections();server.close();});
+  await ctx.plugin(accessHost,{workspaceRoot:path.join(process.cwd(),'workspaces'),
+    resourceRoot:path.join(process.cwd(),'resources')});
   await ctx.plugin(reviewPolicy,{productionConfig:configFile});
   const adapter=new Adapter();
   ctx.llm.registerAdapter(['lifecycle-fixture'],adapter);
@@ -162,13 +165,13 @@ async function run(ctx,adapter,active,ready,reviewCalls,reviewEntered,reviewStat
 
     const empty=await create('empty'),before=adapter.calls;send(empty,request);await idle(empty);
     assert.equal(ending(empty)?.kind,'error');
-    assert.match(ending(empty).error.message,/任务尚未完成/);
-    assert.equal(adapter.calls-before,3);
+    assert.match(ending(empty).error.message,/已保留任务和产物/);
+    assert.equal(adapter.calls-before,5);
     let projected=productionProjection.init(empty.session.header);
     for(const event of empty.session.snapshotEvents())projected=productionProjection.apply(projected,event);
     assert.equal(projected.view.state,'incomplete');
-    assert.equal(projected.notices.filter(key=>key.includes(':recovery:')).length,2);
-    result.emptyResponse={requests:3,state:projected.view.state,ending:ending(empty).kind};
+    assert.equal(projected.notices.filter(key=>key.includes(':recovery:')).length,4);
+    result.emptyResponse={requests:adapter.calls-before,state:projected.view.state,ending:ending(empty).kind};
 
     const cancel=await create('cancel');send(cancel,request);
     const deadline=AbortSignal.timeout(10000);let backend;

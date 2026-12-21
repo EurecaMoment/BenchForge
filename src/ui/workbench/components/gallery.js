@@ -32,8 +32,8 @@ export function createGalleryComponents({React, helpers, evidence}) {
           h('img', {className: 'bfw-observation', key: attempt, src, alt: label, loading: compact ? 'lazy' : undefined,
             /** 将媒体加载失败转换为当前观察组件的可读错误状态。 */
             onError: () => setRecord({loading: false, data: null, error: t('readFailed')})}) :
-          type.startsWith('video/') ? h('video',{className:'bfw-observation',src,controls:true,playsInline:true,preload:'metadata',
-            'aria-label':label}) : h('p', {className: 'bfw-muted'}, t('unsupportedObservation')));
+          type.startsWith('video/') ? h('video',{className:'bfw-observation',key:attempt,src,controls:true,playsInline:true,preload:'metadata',
+            'aria-label':label,onError:()=>setRecord({loading:false,data:null,error:t('readFailed')})}) : h('p', {className: 'bfw-muted'}, t('unsupportedObservation')));
   }
   /** 优先选择样本媒体列表中的首张图片，兼容没有类型清单的旧数据。 */
   function firstImage(item) {

@@ -2,6 +2,7 @@
 import copy
 from dataclasses import replace
 from decimal import Decimal
+import json
 import random
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -47,6 +48,79 @@ class AdvancedTruthRegressions(TestCase):
                 'tolerance': {'absolute': 1e308, 'relative': 0}}
         self.assertFalse(score(gold, {'value': 1e308, 'unit': 'm'}, template)['success'])
 
+    def test_finite_extreme_numeric_answers_publish_strict_json(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        gold = {'answer': {'value': -1e308, 'unit': 'm'},
+                'tolerance': {'absolute': .1, 'relative': 0}}
+        result = score(gold, {'value': 1e308, 'unit': 'm'}, template)
+        self.assertFalse(result['success'])
+        published = json.loads(json.dumps(result, allow_nan=False))
+        self.assertEqual(Decimal(str(published['absolute_error'])), Decimal('2e308'))
+
+    def test_extreme_angles_keep_periodic_equivalence_and_finite_diagnostics(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C17-T01')
+        gold = {'answer': {'degrees': 1e308}, 'tolerance': {'absolute': .02}}
+        equivalent = {'degrees': 1e308 % 360}
+        self.assertTrue(score(gold, equivalent, template)['success'])
+        actual = score(gold, {'degrees': -1e308}, template)
+        self.assertFalse(actual['success'])
+        self.assertEqual(actual['absolute_error'], 128.)
+        json.dumps(actual, allow_nan=False)
+
+    def test_extreme_vector_error_keeps_wrong_answer_and_serializable_diagnostic(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C60-T01')
+        gold = {'answer': {'vector': [-1e308, 0, 0], 'unit': 'm', 'frame': 'worldXYZ'},
+                'tolerance': {'absolute': .02}}
+        result = score(gold, {'vector': [1e308, 0, 0], 'unit': 'm', 'frame': 'worldXYZ'}, template)
+        self.assertFalse(result['success'])
+        json.dumps(result, allow_nan=False)
+
+    def test_extreme_numeric_prediction_does_not_abort_normal_batch_scoring(self):
+        from pathlib import Path
+        from capabilities.dataset_authoring.answer_contracts import scorer_for
+        from capabilities.evaluation.benchmark.protocol_scores import evaluate
+        from storage.artifacts import jsonl, rows
+
+        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        common = {key: template[key] for key in
+                  ('protocol_id', 'output_kind', 'output_schema')}
+        common.update(template_id=template['id'], scorer_id=scorer_for(template['output_kind']),
+                      tolerance={'absolute': .1, 'relative': 0})
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jsonl(root / 'authority.jsonl', [
+                {**common, 'item_id': 'overflow', 'answer': {'value': -1e308, 'unit': 'm'}},
+                {**common, 'item_id': 'normal', 'answer': {'value': .7, 'unit': 'm'}},
+            ])
+            jsonl(root / 'predictions.jsonl', [
+                {'item_id': 'overflow', 'answer': {'value': 1e308, 'unit': 'm'}},
+                {'item_id': 'normal', 'answer': {'value': .8, 'unit': 'm'}},
+            ])
+            result = evaluate({'dataset': str(root), 'predictions': str(root / 'predictions.jsonl')},
+                              root / 'scores')
+            self.assertEqual(result['per_template'][template['id']]['success_rate'], .5)
+            scored = rows(root / 'scores' / 'scores.jsonl')
+            self.assertEqual([row['success'] for row in scored], [False, True])
+
+    def test_large_allocation_visits_each_candidate_a_bounded_number_of_times(self):
+        class CountedObservations(list):
+            visits = 0
+
+            def __getitem__(self, index):
+                self.visits += 1
+                return super().__getitem__(index)
+
+        size = 400
+        observations = CountedObservations(
+            {'layout': str(index), 'instance': str(index), 'conditions': []}
+            for index in range(size))
+        quota = {'items': size, 'layouts': size, 'instances': size,
+                 'max_items_per_instance': 1, 'conditions': {}}
+        selected = match_instances(quota, observations)
+        self.assertEqual(selected, list(range(size)))
+        # A repeated full scan performs over 80,000 indexed visits on this input.
+        self.assertLess(observations.visits, size * 12)
+
     def test_delayed_inquiry_replays_every_hidden_hypothesis_within_budget(self):
         template = next(row for row in templates() if row['id'] == 'N26.budget_query.delayed_feedback.v1')
         public, authority = make_item(template, 33001, 2, 'regression')
@@ -61,6 +135,23 @@ class AdvancedTruthRegressions(TestCase):
             self.assertTrue(env.success(), (hidden, env.spent))
             self.assertLessEqual(env.spent, env.budget)
         self.assertTrue(all(action == actions[0] for action in actions))
+
+    def test_inquiry_reuses_a_paid_unconfirmed_observation_within_tighter_budget(self):
+        template = next(row for row in templates()
+                        if row['id'] == 'N26.budget_query.delayed_feedback.v1')
+        _, authority = make_item(template, 0, 3, 'regression')
+        costs = []
+        for hidden in range(6):
+            env = environment(copy.deepcopy(authority['scene']), 'N26', 'budget_query')
+            env.hidden, env.budget = hidden, 10
+            env.step({'action': 'observe', 'sensor_id': 'axis_1_below_5'})
+            while not env.done:
+                env.step(env.expert_action())
+            costs.append(env.spent)
+            with self.subTest(hidden=hidden):
+                self.assertTrue(env.success())
+                self.assertLessEqual(env.spent, 10)
+        self.assertEqual(max(costs), 10)
 
     def test_inquiry_policy_respects_reveal_and_confirmation_cost(self):
         candidates = [row for row in templates() if row['id'].startswith('N26.')

@@ -159,7 +159,7 @@ describe.skipIf(process.platform !== 'linux')('BenchForge with native DSH Host s
 
     const catalog = await ctx.skills.list({cwd: aRoot, scope: a})
     expect(catalog.map(row => row.name).sort()).toEqual([
-      'dspark', 'fast-da3', 'fast-flux', 'fast-qwen', 'fast-sam3', 'fast-trellis', 'isaac-sim',
+      'fast-da3', 'fast-flux', 'fast-qwen', 'fast-sam3', 'fast-trellis', 'isaac-sim',
     ])
     const skill = await call(a, 'skill', {name: 'isaac-sim'})
     expect(skill.isError, text(skill)).toBe(false)

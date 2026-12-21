@@ -29,7 +29,7 @@ filesystem, policy, persistence or process execution. No model turn is started.
 
 Assertions cover concurrent native Session creation with independent bound
 roots, native session observation/resume lookup, owned read/write, sibling and
-symlink denial, seven packaged skills and actual skill loading, trusted scope
+symlink denial, six packaged skills and actual skill loading, trusted scope
 under simultaneous tool calls despite forged arguments, and real Bash output
 with no sibling file visibility. Both sessions pass the native
 `ctx.sessions.flush(session)` checkpoint, and the saved revision must not be an

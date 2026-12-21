@@ -1,6 +1,10 @@
 """Continuous collision and same-tick sensor regressions with valid neighbors."""
 from copy import deepcopy
 import math
+import json
+from pathlib import Path
+import random
+from tempfile import TemporaryDirectory
 import unittest
 
 from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
@@ -30,6 +34,74 @@ class TrajectoryMotionValidationTests(unittest.TestCase):
             changes[1]['translation'][2] = 2.
         self.assertGreater(audit_trajectory_clearance(plan)['minimum_moving_clearance_m'], .4)
 
+    def test_relative_motion_matches_analytic_distance_after_world_transform(self):
+        generator = random.Random(20261221)
+        for index in range(100):
+            left = [[generator.uniform(-2., 2.) for _ in range(3)] for _ in range(2)]
+            right = [[generator.uniform(-2., 2.) for _ in range(3)] for _ in range(2)]
+            start = [a - b for a, b in zip(left[0], right[0])]
+            delta = [(a - b) - c for a, b, c in zip(left[1], right[1], start)]
+            length = sum(value * value for value in delta)
+            time = max(0., min(1., -sum(a * b for a, b in zip(start, delta)) / length)) if length else 0.
+            distance = math.sqrt(sum((a + time * b) ** 2 for a, b in zip(start, delta)))
+            expected_collision = distance <= .5
+            angle = generator.uniform(-math.pi, math.pi)
+            cosine, sine = math.cos(angle), math.sin(angle)
+            offset = [generator.uniform(-5., 5.) for _ in range(3)]
+            for transformed in (False, True):
+                plan = self.plan()
+                plan['clearance']['bounds'] = {'x': [-20., 20.], 'y': [-20., 20.]}
+                for sample, positions in zip(plan['samples'], zip(left, right)):
+                    for change, point in zip(sample, positions):
+                        if transformed:
+                            point = [cosine * point[0] - sine * point[1] + offset[0],
+                                     sine * point[0] + cosine * point[1] + offset[1], point[2] + offset[2]]
+                        change['translation'] = point
+                with self.subTest(index=index, transformed=transformed):
+                    if expected_collision:
+                        with self.assertRaisesRegex(ValueError, 'moving bodies'):
+                            audit_trajectory_clearance(plan)
+                    else:
+                        self.assertGreater(audit_trajectory_clearance(plan)['minimum_moving_clearance_m'], 0.)
+
+    def test_frozen_parked_box_radius_covers_its_corners(self):
+        from capabilities.scene_library.trajectory_collection import _frozen_native_clearance
+
+        moving, parked = '/World/Scene/Objects/a', '/World/Scene/Objects/b'
+        objects = [('a', [.44, .44, .1], [.1, .1, .1], True),
+                   ('b', [0., 0., .1], [.8, .8, .2], True),
+                   ('floor', [0., 0., -.05], [9., 9., .1], False)]
+        entities = {}
+        program = {'objects': []}
+        for identity, center, size, dynamic in objects:
+            transform = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [*center, 1.]]
+            entities[identity] = {
+                'world_aabb': {'min': [a - b / 2 for a, b in zip(center, size)],
+                               'max': [a + b / 2 for a, b in zip(center, size)]},
+                'world_transform': transform, 'world_transform_convention': 'USD row-vector',
+                'current_center': center,
+            }
+            program['objects'].append({'id': identity, 'dynamic': dynamic, 'support': 'ground'})
+        plan = self.plan()
+        plan['tracks'] = [{'body_path': moving}]
+        plan['samples'] = [[{'path': moving, 'translation': [.44, .44, .1]}] for _ in range(2)]
+        plan['clearance'].update(margin_m=.01, body_radius_m=.08,
+                                 parked_paths=[{'path': parked, 'radius_m': .4}])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'capture').mkdir()
+            (root / 'program.json').write_text(json.dumps(program))
+            (root / 'capture/evidence.json').write_text(json.dumps({'entities': entities, 'frames': []}))
+            scene = {'source_directory': str(root)}
+            with self.assertRaisesRegex(ValueError, 'Parked body radius understates'):
+                _frozen_native_clearance(scene, plan, '/World/Scene')
+            plan['clearance']['parked_paths'][0]['radius_m'] = math.hypot(.4, .4)
+            with self.assertRaisesRegex(ValueError, 'hits parked body'):
+                _frozen_native_clearance(scene, plan, '/World/Scene')
+            for changes in plan['samples']:
+                changes[0]['translation'] = [1.5, 1.5, .1]
+            self.assertEqual(_frozen_native_clearance(scene, plan, '/World/Scene')['authority'], 'accepted-native-world-bounds')
+
     def test_same_body_multi_camera_and_attached_camera_are_valid(self):
         plan = self.plan()
         plan['tracks'] = [{'body_path': '/World/A', 'camera_path': '/World/C1'},
@@ -54,6 +126,46 @@ class TrajectoryMotionValidationTests(unittest.TestCase):
 
     def pose(self, xyz, angles=(0., 0., 0.)):
         return {'translation': list(xyz), 'rotation_deg': list(angles)}
+
+    def test_static_checks_use_measured_center_for_an_offset_object_pivot(self):
+        path = '/World/A'
+        plan = self.plan()
+        plan['tracks'] = [{'body_path': path}]
+        plan['samples'] = [[{'path': path, 'translation': [0., 0., 1.]}],
+                           [{'path': path, 'translation': [.1, 0., 1.]}]]
+        plan['clearance']['margin_m'] = .01
+        plan['clearance']['static_obstacles'] = [
+            {'id': 'wall', 'center': [2., 0., 1.], 'half_extents': [.02, .02, .02]}]
+        oriented = native_geometry({'center': [2., 0., 1.], 'half_extents': [.1, .1, .1]},
+                                   [0., 0., 1.], IDENTITY)
+        geometry = {path: {'oriented': oriented, 'half_height': .1, 'center_offset_z': 0.,
+                           'support': 'ground', 'object_id': 'subject'}}
+        with self.assertRaisesRegex(ValueError, 'static obstacle wall'):
+            audit_trajectory_clearance(plan, body_geometry=geometry)
+        plan['clearance']['static_obstacles'][0]['center'][1] = 1.
+        self.assertGreater(audit_trajectory_clearance(plan, body_geometry=geometry)['minimum_static_clearance_m'], 0.)
+        plan['clearance']['static_obstacles'] = []
+        plan['clearance']['bounds']['x'] = [-1., 1.]
+        with self.assertRaisesRegex(ValueError, 'outside|bounds'):
+            audit_trajectory_clearance(plan, body_geometry=geometry)
+
+    def test_parked_center_uses_its_frozen_object_pivot_offset(self):
+        moving, parked = '/World/A', '/World/Parked'
+        plan = self.plan()
+        plan['tracks'] = [{'body_path': moving}]
+        plan['samples'] = [[{'path': moving, 'translation': [2., 0., 1.]}] for _ in range(2)]
+        plan['clearance']['margin_m'] = .01
+        plan['clearance']['parked_paths'] = [{'path': parked, 'radius_m': .2}]
+        geometry = {parked: {'oriented': native_geometry(
+            {'center': [2., 0., 1.], 'half_extents': [.1, .1, .1]}, [0., 0., 1.], IDENTITY),
+            'half_height': .1, 'center_offset_z': 0., 'support': 'ground', 'object_id': 'parked'}}
+        initial = {parked: [0., 0., 1.]}
+        with self.assertRaisesRegex(ValueError, 'hits parked body'):
+            audit_trajectory_clearance(plan, body_geometry=geometry, initial_poses=initial)
+        for changes in plan['samples']:
+            changes[0]['translation'][1] = 1.
+        self.assertGreater(audit_trajectory_clearance(
+            plan, body_geometry=geometry, initial_poses=initial)['minimum_body_to_parked_clearance_m'], 0.)
 
     def test_rotation_collision_between_safe_endpoints(self):
         bar = self.geometry([1., .02, .02])
