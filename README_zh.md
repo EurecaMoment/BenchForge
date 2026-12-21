@@ -1,8 +1,18 @@
-[English](README.md)
+<div align="center">
+  <h1>BenchForge</h1>
+  <p><strong>面向具身评测集构建的闭环智能体工作流</strong></p>
+  <p>
+    <a href="https://eurecamoment.github.io/BenchForge/"><img src="https://img.shields.io/badge/%E9%A1%B9%E7%9B%AE%E4%B8%BB%E9%A1%B5-254B76?style=for-the-badge" alt="项目主页"></a>
+    <a href="https://arxiv.org/abs/2609.13082"><img src="https://img.shields.io/badge/%E4%B8%BB%E8%AE%BA%E6%96%87-9D2940?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="主论文 arXiv 页面"></a>
+    <a href="https://arxiv.org/pdf/2606.12207"><img src="https://img.shields.io/badge/%E7%BB%BC%E8%BF%B0%E8%AE%BA%E6%96%87%20PDF-75435A?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="综述论文 PDF"></a>
+    <a href="https://huggingface.co/datasets/benchforge"><img src="https://img.shields.io/badge/%E8%AF%84%E6%B5%8B%E9%9B%86-F5C451?style=for-the-badge&amp;logo=huggingface&amp;logoColor=2F250E" alt="Hugging Face 评测集"></a>
+  </p>
+  <p><a href="README.md">English</a></p>
+  <a href="https://eurecamoment.github.io/BenchForge/"><img src="website/assets/images/overview.webp" alt="BenchForge 通过正向合成构建评测产物，并通过反向验证和溯源修复处理缺陷。" width="880"></a>
+  <p><strong>离线具身问答</strong> · 60,000 道题 &nbsp; | &nbsp; <strong>交互式具身评测</strong> · 220 项可执行任务</p>
+</div>
 
-# BenchForge
-
-[项目主页](https://eurecamoment.github.io/BenchForge/) · [主论文](https://arxiv.org/abs/2609.13082) · [综述论文（PDF）](https://arxiv.org/pdf/2606.12207) · [Hugging Face 评测集](https://huggingface.co/datasets/benchforge)
+---
 
 BenchForge 将可复用能力组合成场景生产、评测开发和空间学习三条内置流程。命令行与 HTTP 服务提供完整流程和独立能力的入口。DSH 插件提供统一 BenchForge 智能体预设以及可展开的评测工作台，锁定版本的 DSH 由 `deepseek-harness4BenchForge` 子模块提供。
 

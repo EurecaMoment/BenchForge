@@ -1,8 +1,18 @@
-[Chinese translation](README_zh.md)
+<div align="center">
+  <h1>BenchForge</h1>
+  <p><strong>A Closed-Loop Agentic Workflow for Embodied Benchmark Construction</strong></p>
+  <p>
+    <a href="https://eurecamoment.github.io/BenchForge/"><img src="https://img.shields.io/badge/Project%20Page-254B76?style=for-the-badge" alt="Project page"></a>
+    <a href="https://arxiv.org/abs/2609.13082"><img src="https://img.shields.io/badge/Research%20Paper-9D2940?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="Research paper on arXiv"></a>
+    <a href="https://arxiv.org/pdf/2606.12207"><img src="https://img.shields.io/badge/Survey%20PDF-75435A?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="Survey paper PDF"></a>
+    <a href="https://huggingface.co/datasets/benchforge"><img src="https://img.shields.io/badge/Benchmarks-F5C451?style=for-the-badge&amp;logo=huggingface&amp;logoColor=2F250E" alt="BenchForge datasets on Hugging Face"></a>
+  </p>
+  <p><a href="README_zh.md">Chinese translation</a></p>
+  <a href="https://eurecamoment.github.io/BenchForge/"><img src="website/assets/images/overview.webp" alt="The BenchForge workflow builds benchmark artifacts, verifies them, and uses provenance to repair failures." width="880"></a>
+  <p><strong>Offline EQA</strong> · 60,000 questions &nbsp; | &nbsp; <strong>Interactive Embodied</strong> · 220 executable tasks</p>
+</div>
 
-# BenchForge
-
-[Project website](https://eurecamoment.github.io/BenchForge/) · [Research paper](https://arxiv.org/abs/2609.13082) · [Survey paper (PDF)](https://arxiv.org/pdf/2606.12207) · [Benchmarks on Hugging Face](https://huggingface.co/datasets/benchforge)
+---
 
 BenchForge composes reusable capabilities into three built-in pipelines for scene production, benchmark development, and spatial learning. The command line and HTTP service expose both workflows and individual capabilities. The DSH plugin adds one BenchForge preset with an expandable workbench. DSH is supplied by the pinned `deepseek-harness4BenchForge` submodule.
 
