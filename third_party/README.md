@@ -2,7 +2,7 @@
 
 # Third party reliance
 
-The following eight warehouses were introduced in the **Git sub-module**, retaining their source code, licenses and version history.
+The following nine warehouses were introduced in the **Git sub-module**, retaining their source code, licenses and version history.
 Submission of BenchForge to fix the specific version of each sub-module; warehouse addresses in the root directory
 [`.gitmodules`](../.gitmodules) maintained and used in
 [`dependencies.json`](dependencies.json) is registered in the .
@@ -16,10 +16,11 @@ Submission of BenchForge to fix the specific version of each sub-module; warehou
 | `FastFLUX2Klein/` | [EurecaMoment/FastFLUX2Klein](https://github.com/EurecaMoment/FastFLUX2Klein) | FLUX.2 Klein image creation and editing |
 | `FastDA3/` | [EurecaMoment/FastDA3](https://github.com/EurecaMoment/FastDA3) | Depth Anything 3 meters depth, camera position and long video geometry |
 | `FastQwen/` | [EurecaMoment/FastQwen](https://github.com/EurecaMoment/FastQwen) | Qwen model reasoning and deployment of source code |
+| `vllm4tianshu/` | [EurecaMoment/vllm4tianshu](https://github.com/EurecaMoment/vllm4tianshu/tree/qwen4-35b-a3b) | Qwen4-35B-A3B BF16 inference and serving on Tianshu CoreX 4.3 |
 | `deepseek-harness4BenchForge/` | [EurecaMoment/deepseek-harness4BenchForge](https://github.com/EurecaMoment/deepseek-harness4BenchForge) | DSH Agent and Web running |
 
 Providers of `dependencies.json` in the `provider_submodules` configuration correspond to BenchForge.
-FastQwen is registered as an independent deployment source code at `optional_submodules`.
+FastQwen and vllm4tianshu are registered as independent deployment sources in `optional_submodules`.
 
 ## Downloaded
 
@@ -61,3 +62,5 @@ Source and build requirements see [`config/benchforge.example.json`](../config/b
 Upgrade the fork while updating the sub-module pointers and configuration versions, and run the `dsh-setup` again.
 
 The repository also contains a source-only Hunyuan3D-2 geometry subset in `Hunyuan3D-2/`, with its upstream revision and license. It is used by the optional Hunyuan shape provider in FastTrellis2.
+
+The Tianshu vLLM uses the `qwen4-35b-a3b` branch. See the [runtime integration guide](vllm4tianshu/tianshu/README.md) for building and serving.

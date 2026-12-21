@@ -2,7 +2,7 @@
 
 # 第三方依赖
 
-以下八个仓库以 **Git 子模块** 引入，保留各自的源码、许可证和版本历史。
+以下九个仓库以 **Git 子模块** 引入，保留各自的源码、许可证和版本历史。
 BenchForge 的提交固定每个子模块的具体版本；仓库地址在根目录
 [`.gitmodules`](../.gitmodules) 中维护，用途在
 [`dependencies.json`](dependencies.json) 中登记。
@@ -16,10 +16,11 @@ BenchForge 的提交固定每个子模块的具体版本；仓库地址在根目
 | `FastFLUX2Klein/` | [EurecaMoment/FastFLUX2Klein](https://github.com/EurecaMoment/FastFLUX2Klein) | 图像生成与编辑 |
 | `FastDA3/` | [EurecaMoment/FastDA3](https://github.com/EurecaMoment/FastDA3) | 深度任何东西 3 米制深度、相机位姿和长视频几何推理 |
 | `FastQwen/` | [EurecaMoment/FastQwen](https://github.com/EurecaMoment/FastQwen) | Qwen 模型推理与部署源码 |
+| `vllm4tianshu/` | [EurecaMoment/vllm4tianshu](https://github.com/EurecaMoment/vllm4tianshu/tree/qwen4-35b-a3b) | 天数 CoreX 4.3 的 Qwen4-35B-A3B BF16 推理与服务 |
 | `deepseek-harness4BenchForge/` | [EurecaMoment/deepseek-harness4BenchForge](https://github.com/EurecaMoment/deepseek-harness4BenchForge) | DSH 经纪人和网页运行时 |
 
 `dependencies.json` 的 `provider_submodules` 对应 BenchForge 配置中的提供方。
-FastQwen 作为独立部署源码登记在 `optional_submodules`。
+FastQwen 与 vllm4tianshu 作为独立部署源码登记在 `optional_submodules`。
 
 ## 下载
 
@@ -61,3 +62,5 @@ git submodule update --init --recursive --depth 1 -- third_party/FastSAM3
 升级叉 时同时更新子模块指针与配置版本,并重新运行`dsh-setup`──
 
 存储库还包含一个仅为源源的Hunyuan3D-2几何子集. `Hunyuan3D-2/` 作为选项,它被选用于Hunyuan形状提供商在 FastTrellis2 现在,我们要去.
+
+天数 vLLM 使用 `qwen4-35b-a3b` 分支，具体构建与启动见 [适配说明](vllm4tianshu/tianshu/README.md)。

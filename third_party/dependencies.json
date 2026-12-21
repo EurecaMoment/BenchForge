@@ -29,6 +29,11 @@
     "FastQwen": {
       "path": "third_party/FastQwen",
       "usage": "Qwen model inference and serving"
+    },
+    "vllm4tianshu": {
+      "path": "third_party/vllm4tianshu",
+      "usage": "Qwen4-35B-A3B BF16 inference and serving on Tianshu CoreX 4.3",
+      "branch": "qwen4-35b-a3b"
     }
   }
 }
