@@ -8,9 +8,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
 
-from service_access.http_tools import (
-    CapacityRejected, GatewayUnavailable, ModelClient, ResourceWait,
-)
+from capabilities.asset_generation.model_client import ModelClient
+from service_access.provider_errors import CapacityRejected, GatewayUnavailable, ResourceWait
 
 
 class ProviderHandler(BaseHTTPRequestHandler):

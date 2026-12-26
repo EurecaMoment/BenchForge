@@ -1,6 +1,7 @@
-/** 创建原生工作台请求适配器，优先调用有类型的远程接口并统一读取、写入与错误处理。 */
+import {sameSnapshot} from './record-snapshot.js';
+/** Create native workbench request adapters, prioritizing typed remote interfaces and unifying read, write, and error handling. */
 export function createWorkbenchRequest(remote) {
-  return /** 按视图选用有类型的原生远程读取接口；写入统一使用工作台写方法并传播取消。 */ async (params, {body, signal} = {}) => {
+  return /** Select typed native remote read interfaces per view; use unified workbench write methods for writes and propagate cancellations. */ async (params, {body, signal} = {}) => {
     const query = Object.fromEntries(new URLSearchParams(params));
     const methods = {stage_review: 'stageReview', progress: 'progress', stage_artifacts: 'sceneArtifacts'};
     const method = methods[query.view];
@@ -27,17 +28,9 @@ export function createWorkbenchRequest(remote) {
   };
 }
 
-/** 创建工作台查询与可见性钩子，统一轮询、取消、页面恢复和结果状态管理。 */
+/** Create workbench queries and visibility hooks, unifying polling, cancellation, page recovery, and result state management. */
 export function createApiHooks({React}) {
-  /** 比较接口快照，跳过内容未变的成功响应。 */
-  const sameSnapshot = (left, right) => {
-    if (Object.is(left, right)) return true;
-    if (left == null || right == null) return false;
-    try { return JSON.stringify(left) === JSON.stringify(right); }
-    catch { return false; }
-  };
-
-  /** 按查询键管理请求数据和刷新状态；仅在数据或错误状态变化时更新视图。 */
+  /** Manage request data and refresh state by query key; update views only when data or error states change. */
   function useRecord(requestWorkbench, params, revision, interval = 0, active = true) {
     const key = params ? new URLSearchParams(params).toString() : '';
     const [record, setRecord] = React.useState({key: '', value: null, error: null, loading: false});
@@ -47,7 +40,7 @@ export function createApiHooks({React}) {
     const timerRef = React.useRef(null);
     const loadRef = React.useRef(null);
 
-    React.useEffect(/** 管理单次读取和定时刷新；卸载或查询变化时取消旧请求。 */ () => {
+    React.useEffect(/** Manage single reads and periodic refreshes; cancel old requests on unmount or query changes. */ () => {
       if (!key) return;
       let stopped = false, controller, inFlight = false;
       const clearTimer = () => {
@@ -74,7 +67,9 @@ export function createApiHooks({React}) {
             if (response.scenes && old.key === key && old.value?.scenes) {
               const prior = old.value.scenes.runs || [];
               const runs = response.scenes.status === 'unavailable' ? prior : (response.scenes.runs || []).map((row) => row.error
-                ? {...(prior.find((previous) => previous.run_id === row.run_id) || row), error: row.error} : row);
+                ? {...(prior.find((previous) => previous.run_id === row.run_id) || row),
+                    ...Object.fromEntries(['error', 'diagnostic_id', 'code', 'error_type', 'status', 'partial', 'stale']
+                      .filter((field) => field in row).map((field) => [field, row[field]]))} : row);
               value = {...response, scenes: {...response.scenes, runs}};
             }
             const unchanged = old.key === key && sameSnapshot(old.value, value);
@@ -86,7 +81,7 @@ export function createApiHooks({React}) {
           if (!stopped) setRecord((old) => {
             const timedOut = controller.signal.aborted;
             const next = {...old, key, delayed: timedOut && Boolean(interval),
-              error: timedOut ? (interval ? null : '请求超时，请重试。') : error.message,
+              error: timedOut ? (interval ? null : 'Request timed out, please retry.') : error.message,
               loading: timedOut && Boolean(interval) && !old.value, refreshing: false};
             return old.key === next.key && old.error === next.error && old.delayed === next.delayed &&
               old.loading === next.loading && old.refreshing === next.refreshing ? old : next;
@@ -124,7 +119,7 @@ export function createApiHooks({React}) {
 
     return record.key === key ? record : {value: null, error: null, loading: Boolean(key)};
   }
-  /** 使用交叉观察器跟踪面板是否可见，卸载时解除观察。 */
+  /** Use IntersectionObserver to track panel visibility, disconnecting on unmount. */
   function usePanelVisible(ref) {
     const [visible, setVisible] = React.useState(false);
     React.useEffect(() => {

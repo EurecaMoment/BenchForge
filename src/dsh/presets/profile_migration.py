@@ -1,6 +1,8 @@
 """Install the generated BenchForge declarations in a DSH profile."""
 from copy import deepcopy
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+import json
 
 if __package__:
     from dsh.presets import build_preset as base
@@ -10,11 +12,26 @@ else:
     import preset_definition as definition
 
 
-HOST_IDS = {base.WORKBENCH_PLUGIN_ID, base.CAPTURE_PLUGIN_ID, base.SESSION_OPERATIONS_PLUGIN_ID,
-            base.EXAMPLES_PLUGIN_ID, base.SESSION_QUERY_PLUGIN_ID, 'benchforge-access'}
+RELEASE_COMPONENTS = json.loads((Path(__file__).parents[1] / 'production/release-components.json').read_text())
+HOST_IDS = {row['id'] for row in RELEASE_COMPONENTS['host']}
 
 
-# 为已安装的自有预设补齐缺失的访问、示例、工作台及会话宿主服务。
+def managed_bundle_root(value):
+    """Recognize checkout-owned build roots, preserving other HMR watches."""
+    if not isinstance(value, str):
+        return False
+    file = Path(unquote(urlparse(value).path) if value.startswith('file:') else value)
+    if (file.name == 'index.js' and file.parent.name.startswith('client-') and
+            file.parent.parent.name == 'dist' and file.parent.parent.parent.name == 'dsh'):
+        return True
+    if file.parent.name != 'dist' or file.parent.parent.name != 'dsh':
+        return False
+    bundles = [row['bundle'] for group in ('host', 'preset') for row in RELEASE_COMPONENTS.get(group, [])]
+    return any(file.name == bundle + '.mjs' or
+               file.name.startswith(bundle + '-') and file.suffix == '.mjs' for bundle in bundles)
+
+
+# Supplement missing access, example, workbench, and session host services for installed proprietary presets.
 def insert_host_dependencies(profile):
     """Attach the Host services used by generated presets."""
     rows = [row for patch in profile for row in patch.get('insert', [])]
@@ -41,14 +58,14 @@ def insert_host_dependencies(profile):
         profile.append({'insert': entries})
 
 
-# 合并对象形式的旧新配置，非对象配置直接采用新声明。
+# Merge old and new configurations in object form; directly adopt new declarations for non-object configurations.
 def _merge_configuration(old, new):
     if isinstance(old, dict) and isinstance(new, dict):
         return {**old, **new}
     return new
 
 
-# 更新预设插件同时保留允许的用户选项与自定义附加插件。
+# Update preset plugins while preserving allowed user options and custom additional plugins.
 def _merge_preset(row, previous):
     incoming = row['config']
     prior = previous.get('config', {})
@@ -78,7 +95,7 @@ def _merge_preset(row, previous):
             'config': {**prior, **incoming, 'plugins': plugins}}
 
 
-# 把生成预设及宿主选项合并进既有 profile，迁移旧身份并保持声明唯一。
+# Merge generated presets and host options into the existing profile, migrating old identities while maintaining declaration uniqueness.
 def migrate_profile(profile, generated, revision=None):
     """Merge the generated presets and Host options into an existing profile."""
     profile = deepcopy(profile or [])
@@ -86,7 +103,7 @@ def migrate_profile(profile, generated, revision=None):
     base.refresh_preset_identity(profile)
     entries = next(patch['insert'] for patch in generated if 'insert' in patch)
 
-    # 对共享宿主入口采用 Loader 编号，对预设采用稳定预设身份进行匹配。
+    # Use Loader IDs for shared host entry points and stable preset identities for matching presets.
     def identity(row):
         return row['id'] if row.get('id') in HOST_IDS else base.preset_id(row)
 
@@ -134,10 +151,15 @@ def migrate_profile(profile, generated, revision=None):
     sessions = next(row for row in rows if row.get('id') == base.SESSION_OPERATIONS_PLUGIN_ID)
     sessions['config']['productionConfig'] = workbench['config'].get('productionConfig', '')
     next(row for row in rows if row.get('id') == base.SESSION_QUERY_PLUGIN_ID)['config']['productionConfig'] = workbench['config'].get('productionConfig', '')
+    for component in RELEASE_COMPONENTS['host']:
+        field = component.get('revision_field')
+        row = next(row for row in rows if row.get('id') == component['id'])
+        if field and isinstance(row.get('config', {}).get(field), (int, float)):
+            row['config'][field] = str(row['config'][field])
     if revision is not None:
-        workbench['config']['uiRevision'] = revision
-        capture['config']['revision'] = revision
-        next(row for row in rows if row.get('id') == base.SESSION_OPERATIONS_PLUGIN_ID)['config']['revision'] = revision
+        for component in RELEASE_COMPONENTS['host']:
+            if field := component.get('revision_field'):
+                next(row for row in rows if row.get('id') == component['id']).setdefault('config', {})[field] = revision
         for row in rows:
             if base.preset_id(row) in base.PRESETS:
                 row['config']['description'] += ', runtime revision ' + revision
@@ -153,6 +175,10 @@ def migrate_profile(profile, generated, revision=None):
             profile.append(hmr)
         elif not installed_hmr.get('disabled'):
             config = installed_hmr.setdefault('config', {})
-            config['root'] = list(dict.fromkeys([*config.get('root', ()), *hmr['config']['root']]))
+            roots = config.get('root', ())
+            if isinstance(roots, str):
+                roots = [roots]
+            config['root'] = list(dict.fromkeys([
+                *(root for root in roots if not managed_bundle_root(root)), *hmr['config']['root']]))
     base.refresh_host_models(profile, [patch for patch in overrides if 'config' in patch and patch.get('id') != 'hmr'])
     return profile

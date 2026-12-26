@@ -1,4 +1,6 @@
-/** 创建公开观察、场景库、产物画廊和预览对话框组件。 */
+import {historic} from '../../../dsh/production/legacy_input.mjs';
+
+/** Create public observation, scene library, artifact gallery, and preview dialog components. */
 export function createGalleryComponents({React, helpers, evidence}) {
   const h = React.createElement;
   const {CaptureFields, CaptureLayers, DataTree, TrajectoryDetails, captureTime} = evidence;
@@ -9,11 +11,11 @@ export function createGalleryComponents({React, helpers, evidence}) {
   registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
   stageState, recordedStageState,
   STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
-  /** 按媒体类型展示公开观察；JSON 异步读取，图片与视频保留加载错误和重试状态。 */
+  /** Display public observations by media type; read JSON asynchronously, and retain loading errors and retry states for images and videos. */
   function PublicObservation({src, type = 'image/*', label, compact = false, t}) {
     const [record, setRecord] = React.useState({loading: type === 'application/json', data: null, error: ''});
     const [attempt, setAttempt] = React.useState(0);
-    React.useEffect(/** 在公开观察地址或类型变化时重置内容，按需读取 JSON，并在卸载时取消旧请求。 */ () => {
+    React.useEffect(/** Reset content when public observation addresses or types change, read JSON on demand, and cancel old requests on unmount. */ () => {
       setRecord({loading: type === 'application/json', data: null, error: ''});
       if (type !== 'application/json') return;
       const controller = new AbortController();
@@ -30,12 +32,12 @@ export function createGalleryComponents({React, helpers, evidence}) {
         button(t('retry'), () => setAttempt((value) => value + 1))) : type === 'application/json' ?
         record.loading ? empty(t('loading')) : h(DataTree,{value:record.data,t}) : type.startsWith('image/') ?
           h('img', {className: 'bfw-observation', key: attempt, src, alt: label, loading: compact ? 'lazy' : undefined,
-            /** 将媒体加载失败转换为当前观察组件的可读错误状态。 */
+            /** Convert media loading failures into readable error states for the current observer component. */
             onError: () => setRecord({loading: false, data: null, error: t('readFailed')})}) :
           type.startsWith('video/') ? h('video',{className:'bfw-observation',key:attempt,src,controls:true,playsInline:true,preload:'metadata',
             'aria-label':label,onError:()=>setRecord({loading:false,data:null,error:t('readFailed')})}) : h('p', {className: 'bfw-muted'}, t('unsupportedObservation')));
   }
-  /** 优先选择样本媒体列表中的首张图片，兼容没有类型清单的旧数据。 */
+  /** Prefer the first image in the sample media list, maintaining compatibility with legacy data lacking type manifests. */
   function firstImage(item) {
     const index = item.media_types ? item.media_types.findIndex((type) => type.startsWith('image/')) : 0;
     return item.media?.[index];
@@ -78,7 +80,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
             }).filter(([,value])=>value != null))}))));
   }
 
-  /** 旧题可能把作答标记图存为附件，把对应底图存为媒体。 */
+  /** Legacy questions may store answer marking maps as attachments and corresponding base maps as media. */
   function questionMedia(item, t) {
     const presentation = item.question_presentation;
     const stem = presentation?.stem || questionText(item.question);
@@ -115,19 +117,19 @@ export function createGalleryComponents({React, helpers, evidence}) {
       return {evaluation, related, assets:[...media,...assets].filter(file=>!used.has(file))};
     }
 
-    if (!/标记图|编号图|标注附件|annotated (?:image|view)|(?:marked|numbered) (?:image|view)/iu.test(stem)) {
+    if (!new RegExp(String.raw`${historic.markedImage}|${historic.numberedImage}|${historic.annotatedAttachment}|annotated (?:image|view)|(?:marked|numbered) (?:image|view)`, 'iu').test(stem)) {
       return {evaluation:media, related:[], assets};
     }
 
     const images = assets.filter(({label}) => /\.(?:png|jpe?g|webp)$/i.test(label) &&
       !/(?:^|[_.-])(?:depth|range|normal|mask|valid|semantic|instance)(?:[_.-]|$)/i.test(label));
     const named = images.filter(({label}) => /(?:^|[_.-])(?:numbered|annotated|marked|overlay)(?:[_.-]|$)/i.test(label));
-    const originalLabel = /实拍原图|原始\s*RGB|原始采集图|(?:original|unannotated|raw) (?:rgb|image|capture)/iu;
+    const originalLabel = new RegExp(String.raw`${historic.originalImage}|${historic.original}\s*RGB|${historic.rawCapture}|(?:original|unannotated|raw) (?:rgb|image|capture)`, 'iu');
     const originals = media.filter(row => row.type.startsWith('image/') && originalLabel.test(row.label));
     const marked = named.length ? named :
       originals.length > 0 && images.length === originals.length ? images : [];
     const replaceOriginals = marked.length > 0 && marked.length === originals.length &&
-      /实拍原图|original (?:rgb|image|capture)/iu.test(stem);
+      new RegExp(String.raw`${historic.originalImage}|original (?:rgb|image|capture)`, 'iu').test(stem);
     return {
       evaluation: [
         ...marked.map(({src}, index) => ({src, type:'image/*',
@@ -139,7 +141,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
     };
   }
 
-  /** 展示题意、用于作答的公开观测和当前会话的正式答案证据。 */
+  /** Display problem statements, public observations for answering, and formal answer evidence for the current session. */
   function QuestionDialog({item,referenceTask,references,answer,retryAnswer,templateTitle,close,t}) {
     const ref=React.useRef(null);
     const [page,setPage]=React.useState('question');
@@ -189,7 +191,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
           presentation?.response && h('div',{className:'bfw-question-response'},h('strong',null,t('questionResponse')),h('p',null,presentation.response)))) :
       h('div',{className:'bfw-question-layout'},h(AnswerEvidence,{record:answer,retry:retryAnswer,t})));
   }
-  /** 按任务或场景把图片、视频归组为一个预览项目，补充适合展示的场景名。 */
+  /** Group images and videos into a single preview item by task or scenario, adding display-appropriate scenario names. */
   function sceneProjects(items) {
     const groups = new Map();
     for (const item of items.filter((row) => ['image', 'video'].includes(row.kind))) {
@@ -271,7 +273,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
         h(SceneMedia,{project,preview,t}));
     }));
   }
-  /** 展示场景巡览视频及逐帧回退预览，切换项目时重置视图和错误状态。 */
+  /** Display scene walkthrough videos and frame-by-frame fallback previews, resetting view and error states when switching projects. */
   function SceneVideo({project, t}) {
     const [view, setView] = React.useState(0);
     const [error, setError] = React.useState('');
@@ -283,7 +285,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
       project.description && h('section',{className:'bfw-scene-library-summary'},
         h('h3',null,t('sceneSummary')),h('p',null,project.description)),
       project.scene_style==='simplified_geometry' && h('p',{className:'bfw-muted'},
-        '简化几何实验 · '+(project.geometry_purpose||'按计划测量')),
+        'Simplified geometry experiment ·'+(project.geometry_purpose||'Measure as planned')),
       project.diffusion_reference?.url && h('section',{className:'bfw-scene-library-reference'},
         h('h3',null,t('diffusionReference')),
         h('img',{src:project.diffusion_reference.url,alt:t('diffusionReference'),loading:'lazy'})),
@@ -298,7 +300,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
             h('figcaption',null,t('workbenchViewNumber',{number:index+1})))))),
       h('details',{className:'bfw-scene-library-technical'},
         h('summary',null,t('technicalDetails')),
-        h('p',{className:'bfw-code'},project.id+' · 采集版本 '+project.revision)));
+        h('p',{className:'bfw-code'},project.id+'· Acquisition version'+project.revision)));
     const frameViews=project.frames.length ? h(React.Fragment, null,
       h('img', {src: project.frames[view]?.url, alt: project.title}),
       h('div', {className: 'bfw-pagination'}, button(t('previous'), () => setView((index) => index - 1), {disabled: view === 0}),
@@ -307,25 +309,28 @@ export function createGalleryComponents({React, helpers, evidence}) {
     return h('div', {className: 'bfw-scene-video'},
       error && h('div', {className: 'bfw-error', role: 'alert'},
         t('sceneVideoFailed'), ' ' + error, button(t('retry'), () => {setError(''); setAttempt((value) => value + 1);}),
-        project.frames.length > 0 && h('span', {className: 'bfw-muted'}, ' · 已切换到实拍视角')),
+        project.frames.length > 0 && h('span', {className: 'bfw-muted'}, '· Switched to real-world perspective')),
       hasVideo ? h('video', {key: videoUrl + ':' + attempt, src: videoUrl, poster: project.frames[0]?.url, preload: 'auto',
         controls: true, autoPlay: true, loop: true, muted: true, playsInline: true,
-        'aria-label': t('sceneTour'), /** 视频成功加载后清除旧的媒体错误。 */ onLoadedData: () => setError(''), /** 记录巡览加载失败，使组件展示可用帧及重试入口。 */ onError: () => setError(t('artifactReadFailed'))}) : frameViews,
-      h('p', {className: 'bfw-muted'}, project.interactivePreview ? '交互预览 · 仅供查看' : t(project.video ? 'sceneTour' : 'sceneViews') + ' · ' + t('recordedViews') + ': ' + project.frames.length));
+        'aria-label': t('sceneTour'), /** Clear old media errors after successful video loading. */ onLoadedData: () => setError(''), /** Record tour loading failures so the component displays available frames and retry entry points. */ onError: () => setError(t('artifactReadFailed'))}) : frameViews,
+      h('p', {className: 'bfw-muted'}, project.interactivePreview ? 'Interactive Preview · View Only' : t(project.video ? 'sceneTour' : 'sceneViews') + ' · ' + t('recordedViews') + ': ' + project.frames.length));
   }
-  /** 展示可筛选分页的场景库，管理已选场景修订和是否允许新增场景。 */
-  function SceneLibrary({record, selection, saving, error, choose, query, search, origin, filter, page, refresh, preview, t}) {
+  /** Display a filterable, paginated scenario library, managing selected scenario revisions and permissions for adding new scenarios. */
+  function SceneLibrary({record, selection, saving, submitting, error, choose, query, search, origin, filter, page, refresh, preview, t}) {
     const data = record.value;
     if (!data) return h('div', null, record.error ? h('p', {className: 'bfw-error', role: 'alert'}, record.error) : empty(t('loading')),
       button(t('retry'), refresh));
     const selected = selection?.selected || [];
-    const busy = saving || record.loading;
-    /** 只增删当前页符合生产条件的场景，保留其他页已有选择。 */
+    const busy = submitting || !selection;
+    /** Add or remove only scenarios on the current page that meet production conditions, preserving selections on other pages. */
     const changePage = (checked) => {
       const ids = new Set(data.items.map((row) => row.id));
-      const kept = selected.filter((row) => !ids.has(row.id));
-      choose(checked ? [...kept, ...data.items.filter((row) => row.available && row.production_eligible!==false).map((row) => ({id: row.id, revision: row.revision}))] : kept,
-        selection.allow_new_scenes);
+      choose((choice) => {
+        const kept = choice.selected.filter((row) => !ids.has(row.id));
+        const added = data.items.filter((row) => row.available && row.production_eligible === true)
+          .map(({id, revision}) => ({id, revision}));
+        return {...choice, selected: checked ? [...kept, ...added] : kept};
+      });
     };
     return h('section', {'data-scene-library': true},
       h('div', {className: 'bfw-toolbar'}, h('h3', null, t('sceneLibrary')),
@@ -334,13 +339,16 @@ export function createGalleryComponents({React, helpers, evidence}) {
 
       h('div', {className: 'bfw-toolbar bfw-library-controls'},
         h('input', {className: 'bfw-input', type: 'search', 'aria-label': t('sceneSearch'), placeholder: t('sceneSearch'), value: query,
-          /** 把场景库控件的当前值传给对应的查询或选择操作。 */
+          /** Pass current values of scene library controls to corresponding query or selection operations. */
           onChange: (event) => search(event.target.value)}),
         select(t('sceneOrigin'), origin, filter, [['all', t('all')], ['current', t('currentScenes')], ['history', t('historyScenes')]]),
         button(t('selectScenePage'), () => changePage(true), {disabled: busy || !data.items.some((row) => row.available)}),
         button(t('clearScenePage'), () => changePage(false), {disabled: busy || !selected.length})),
       h('label', {className: 'bfw-consent bfw-library-policy'}, h('input', {type: 'checkbox', checked: !!selection?.allow_new_scenes,
-        disabled: busy, /** 把场景库控件的当前值传给对应的查询或选择操作。 */ onChange: (event) => choose(selected, event.target.checked)}), t('allowNewScenes')),
+        disabled: busy, /** Pass the current value of scene library controls to the corresponding query or selection operation. */ onChange: (event) => {
+          const allow_new_scenes = event.target.checked;
+          choose((choice) => ({...choice, allow_new_scenes}));
+        }}), t('allowNewScenes')),
       h('small', {className: 'bfw-hint'}, t('sceneSelectionHelp')),
       selection?.notice && h('small', {className: 'bfw-hint', role: 'status'}, selection.notice),
       error && h('p', {className: 'bfw-error', role: 'alert'}, error),
@@ -351,9 +359,13 @@ export function createGalleryComponents({React, helpers, evidence}) {
         return h('article', {className: 'bfw-preview-card bfw-scene-project' + (checked ? ' bfw-scene-selected' : ''), key: row.id,
           'data-scene-project': row.id, 'data-scene-selected': String(checked)},
           h('label', {className: 'bfw-scene-select'}, h('input', {type: 'checkbox', checked, disabled: busy || !row.available || row.production_eligible===false,
-            'aria-label': t('useScene') + ' ' + name, /** 按当前行和修订号更新场景选择，避免同一场景重复登记。 */ onChange: (event) => choose(event.target.checked
-              ? [...selected.filter((reference) => reference.id !== row.id), {id: row.id, revision: row.revision}]
-              : selected.filter((reference) => reference.id !== row.id), selection.allow_new_scenes)}), row.production_eligible===false ? '待物理与生活合理性验收' : t('useScene')),
+            'aria-label': t('useScene') + ' ' + name, /** Update scene selection by current row and revision number to avoid duplicate registration of the same scene. */ onChange: (event) => {
+              const checked = event.target.checked;
+              choose((choice) => {
+                const remaining = choice.selected.filter((reference) => reference.id !== row.id);
+                return {...choice, selected: checked ? [...remaining, {id: row.id, revision: row.revision}] : remaining};
+              });
+            }}), row.production_eligible===false ? 'Pending Physics and Realism Acceptance' : t('useScene')),
           h('header',{className:'bfw-scene-title'},h('strong',null,name),
             h('small',null,t(row.origin_session === selection?.session_id ? 'currentScenes' : 'historyScenes'))),
           row.available ? h('button',{type:'button',className:'bfw-scene-library-open',
@@ -371,19 +383,19 @@ export function createGalleryComponents({React, helpers, evidence}) {
       h('details', {className: 'bfw-library-location'}, h('summary', null, t('sceneStorage')),
         h('p', {className: 'bfw-code'}, data.catalog_path), h('p', {className: 'bfw-code'}, selection?.selection_path)));
   }
-  /** 根据产物类型显示媒体或结构化内容，管理异步加载并恢复触发元素焦点。 */
+  /** Display media or structured content based on artifact type, managing async loading and restoring trigger element focus. */
   function PreviewDialog({item, close, t}) {
     const ref = React.useRef(null);
     const [content, setContent] = React.useState(null);
     const [error, setError] = React.useState('');
     const isSnapshot = item.kind === 'json' && /^capture\/view_\d+\.json$/.test(item.file || '');
-    React.useEffect(/** 按预览内容设置模态焦点及可取消读取；清理时关闭对话框或结束旧请求。 */ () => {
+    React.useEffect(/** Set modal focus and cancelable reading based on preview content; close dialogs or end old requests during cleanup. */ () => {
       const dialog = ref.current;
       const trigger = document.activeElement;
       dialog.showModal();
       return () => {dialog.close(); trigger?.focus();};
     }, []);
-    React.useEffect(/** 按预览内容设置模态焦点及可取消读取；清理时关闭对话框或结束旧请求。 */ () => {
+    React.useEffect(/** Set modal focus and cancelable reading based on preview content; close dialogs or end old requests during cleanup. */ () => {
       if ((item.data && !isSnapshot) || !item.url || ['image', 'video', 'file'].includes(item.kind)) return;
       const controller = new AbortController();
       fetch(item.url, {signal: controller.signal}).then(async (response) => {
@@ -399,8 +411,8 @@ export function createGalleryComponents({React, helpers, evidence}) {
     const viewType = ['image','video'].includes(item.kind) ? 'media' :
       isCapture || isTrajectory ? 'annotation' : 'document';
     return h('dialog', {ref, className: 'bfw-preview-dialog bfw-asset-dialog'+(item.library?' bfw-scene-library-dialog':''), 'data-preview-type':viewType, 'aria-label': t('preview') + ' · ' + item.title,
-      /** 使用组件关闭流程响应预览对话框的取消操作。 */
-      onCancel: (event) => {event.preventDefault(); close();}, /** 仅在点击预览背景时关闭对话框。 */ onClick: (event) => {if (event.target === ref.current) close();}},
+      /** Use component shutdown flow to respond to preview dialog cancellation. */
+      onCancel: (event) => {event.preventDefault(); close();}, /** Close the dialog only when clicking the preview background. */ onClick: (event) => {if (event.target === ref.current) close();}},
       h('div', {className:'bfw-preview-header'},
         h('div',null,h('h2',null,item.title),isCapture && data &&
           h('small',{className:'bfw-muted'},captureTime(data,t))),
@@ -425,19 +437,19 @@ export function createGalleryComponents({React, helpers, evidence}) {
               [item.scene_name,item.revision == null ? null : 'r'+item.revision].filter(Boolean).join(' · ') || data.scene_revision}}) :
               h(DataTree,{value:data,t}));
   }
-  /** 将阶段图片、视频和结构化产物整理为带可读标题的预览卡片。 */
+  /** Organize stage images, videos, and structured artifacts into preview cards with readable titles. */
   function ArtifactGallery({items, preview, compact, t}) {
     if (!items.length) return empty(t('artifactPending'));
     return h('div', {className: 'bfw-gallery'}, items.map((saved,index) => {
       const view=(saved.file || saved.title || '').match(/view[_-](\d+)/);
-      const kind=saved.image_url ? '标注' : saved.kind==='image' ? '场景图' : saved.kind==='video' ? '场景巡览' : '产物';
-      const item={...saved,title:(view ? '视角 '+(Number(view[1])+1)+' · '+kind : saved.title || kind+' '+(index+1))};
+      const kind=saved.image_url ? 'Annotation' : saved.kind==='image' ? 'Scene Graph' : saved.kind==='video' ? 'Scene Walkthrough' : 'Artifact';
+      const item={...saved,title:(view ? 'Viewpoint'+(Number(view[1])+1)+' · '+kind : saved.title || kind+' '+(index+1))};
       if (compact && !['image','video'].includes(item.kind) && !item.image_url) return h('button',
         {type:'button', className:'bfw-artifact-row', key:item.url || item.title, onClick:()=>preview(item)},
         h('span',null,item.title), h('small',null,item.kind?.toUpperCase() || t('preview')));
       return h('article', {className: 'bfw-preview-card' + (compact ? ' bfw-capture-card' : ''), key: item.url || item.title,
       'data-preview-kind': item.kind},
-      h('button', {type: 'button', className: 'bfw-preview-open', /** 打开当前产物卡片对应的详细预览。 */ onClick: () => preview(item), 'aria-label': t('preview') + ' ' + item.title},
+      h('button', {type: 'button', className: 'bfw-preview-open', /** Open the detailed preview for the current artifact card. */ onClick: () => preview(item), 'aria-label': t('preview') + ' ' + item.title},
         item.kind === 'image' || item.image_url ? h('img', {src: item.image_url || item.url, loading: 'lazy', alt: item.title}) : item.kind === 'video' ?
           h('video', {src: item.url, preload: 'metadata', muted: true, 'aria-label': item.title}) :
           h('div', {className: 'bfw-document-thumb'}, h('span', null, item.kind === 'json' ? '{ }' : '≡'), h('span', null, item.title)),

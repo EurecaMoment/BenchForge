@@ -37,12 +37,12 @@ The entry that supports viewing the chart states `image` in `input`, and the key
 The `roles.scene` of the explicitly configurable host provider. The model in the service configuration for independent service calls.
 Interactive output and re-testing limits are available separately for `dsh_max_tokens` and `dsh_retries`.
 `benchforge_model_eval` excludes models with HTTP endpoints from the default call list. `evaluation: false` can exclude models for dialogue only.
-The existing CPU PhysX interaction template can be used by `server.isaac_cpu_python` to point to the interpreters of OVPhysX、OVStage and OpenUSD that are installed in the deployment. This configuration is executed for the server end without installation in the workspace.
+The existing CPU PhysX interaction template can be used by `server.isaac_cpu_python` to point to the interpreters of OVPhysX, OVStage and OpenUSD that are installed in the deployment. This configuration is executed for the server end without installation in the workspace.
 Models that require open sensor input can declare the path `observation_adapters.sensor_table` or `observation_adapters.sensor_files` is supported in the `models` configuration. The numerical table can configure `max_sensor_table_cells`; the file represents only the Response endpoints that actually support this format.
 
 `api` can be used to select Chat Completions or Responses. Input is limited to open topics and media, and standard answers are left to the raters.
 
-In `dsh.env`, `TMPDIR` , `TMP` and `TEMP` refer to writeable directories outside the task workspace. DSH launcher will pass these configurations to the tool process, allowing limited operations to create private temporary directories; do not cover them again in systemd environment.
+In `dsh.env`, `TMPDIR`, `TMP` and `TEMP` refer to writeable directories outside the task workspace. DSH launcher will pass these configurations to the tool process, allowing limited operations to create private temporary directories; do not cover them again in systemd environment.
 
 DSH bundle required `src/dsh/cordis.patch.yml` belongs to the plug-in declaration; the configuration, protocol schema, production formula and test samples are maintained in their respective modules, not mixed with deployment settings.
 
@@ -52,7 +52,7 @@ In the main model, the context responds to the upper limit and the reasoning int
 Native `modelPolicies`, which is explicitly configured by the operator, is preferred and will not be silently covered by the generator.
 `benchforge-summary-policy.targetTokens` defaulted to 4000, only instructing checkpoints to be correct, without interrupting normal responses or required user constraints.
 The workstation shows production progress in real time. Audit releases, new failures diagnostics and collection of results are notified by the production meeting through their respective business events.
-The `reportMaxChars=6000` of the Scenario Tool cuts the reservation space for the native result, supporting `json_pointer`, `offset`、 `limit` and `detail=true`;
+The `reportMaxChars=6000` of the Scenario Tool cuts the reservation space for the native result, supporting `json_pointer`, `offset`, `limit` and `detail=true`;
 The original evidence is always preserved in its entirety, and both the overview and the split page clearly mark the unread portion and cannot be used as a basis for acceptance.
 
 ### Isaac Sim collected simultaneously

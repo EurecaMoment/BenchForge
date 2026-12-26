@@ -3,22 +3,22 @@
   "visual_quality": 4,
   "semantic_fidelity": 5,
   "issues": [
-    "view_0.png: 地板纹理呈现明显的矩形拼接块，与墙面踢脚线处的过渡略显生硬，缺乏自然延伸感。",
-    "view_1.png: 窗外背景为简单的灰墙，缺乏天空或远景细节，略微影响采光真实感。"
+    "view_0.png: Floor texture shows obvious rectangular tiling blocks, transition at wall baseboard appears stiff, lacking natural extension.",
+    "view_1.png: The background outside the window is a simple gray wall, lacking sky or distant details, slightly affecting lighting realism."
   ],
   "repair_suggestions": [
-    "调整地板材质的 UV 映射或平铺参数，消除明显的矩形接缝感。",
-    "若需更高真实感，可替换窗外背景板为带有天空或城市远景的 HDRI 贴图。"
+    "Adjust the UV mapping or tiling parameters of the floor material to eliminate obvious rectangular seam artifacts.",
+    "For higher realism, replace the window background board with an HDRI map featuring sky or city distant views."
   ],
   "visual_realism": {
     "status": "visually_plausible",
     "issues": [
-      "view_0.png: 地板纹理的矩形边界清晰可见，与周围区域形成色差。",
-      "view_1.png: 窗外区域为纯色平面，缺乏环境反射或景深。"
+      "view_0.png: The rectangular boundary of the floor texture is clearly visible, forming a color difference with surrounding areas.",
+      "view_1.png: The area outside the window is a solid color plane, lacking environmental reflection or depth of field."
     ],
     "prioritized_repairs": [
-      "优化地板材质平铺。",
-      "丰富窗外环境贴图。"
+      "Optimize floor material tiling.",
+      "Enrich the window environment map."
     ],
     "basis": "rendered_views_only"
   },
@@ -30,7 +30,7 @@
         "evidence": [
           {
             "view": "view_2.png",
-            "observation": "显示器、台灯、马克杯和书籍的几何特征清晰，可明确辨识为办公资产。"
+            "observation": "The geometric features of the monitor, desk lamp, mug, and books are clear and clearly identifiable as office assets."
           }
         ]
       },
@@ -40,7 +40,7 @@
         "evidence": [
           {
             "view": "view_0.png",
-            "observation": "办公椅与桌面的高度比例符合人体工学，显示器大小适中。"
+            "observation": "The height ratio between the office chair and the desk meets ergonomic standards, and the monitor size is appropriate."
           }
         ]
       },
@@ -50,7 +50,7 @@
         "evidence": [
           {
             "view": "view_2.png",
-            "observation": "显示器底座、台灯和马克杯均平稳放置在桌面上，无悬空或穿透现象。"
+            "observation": "The monitor base, lamp, and mug are stably placed on the desk, with no floating or penetration phenomena."
           }
         ]
       },
@@ -60,7 +60,7 @@
         "evidence": [
           {
             "view": "view_1.png",
-            "observation": "文件柜、盆栽和窗户布局合理，未阻挡主要通道，符合办公区设定。"
+            "observation": "The layout of file cabinets, potted plants, and windows is reasonable, does not block main pathways, and conforms to office area settings."
           }
         ]
       },
@@ -70,7 +70,7 @@
         "evidence": [
           {
             "view": "view_0.png",
-            "observation": "椅子后方留有足够空间，桌旁收纳箱位置不阻碍腿部活动。"
+            "observation": "Sufficient space is left behind the chair, and the storage box beside the desk does not obstruct leg movement."
           }
         ]
       },
@@ -80,7 +80,7 @@
         "evidence": [
           {
             "view": "view_3.png",
-            "observation": "书柜木纹材质清晰，光照在层板间形成自然的阴影层次。"
+            "observation": "Bookshelf wood grain texture is clear, lighting forms natural shadow layers between shelves."
           }
         ]
       }
@@ -92,25 +92,25 @@
     "observations": [
       {
         "view": "view_0.png",
-        "observation": "办公桌居中靠北墙，椅子正对显示器，桌面物品摆放符合摘要描述。"
+        "observation": "The desk is centered against the north wall, the chair faces the monitor, and items on the desk are arranged according to the summary description."
       },
       {
         "view": "view_1.png",
-        "observation": "东侧文件柜与东南角饮水机位置准确，南窗采光方向正确。"
+        "observation": "The east-side filing cabinet and southeast-corner water dispenser are accurately positioned; the south window's lighting direction is correct."
       },
       {
         "view": "view_2.png",
-        "observation": "桌面特写显示显示器、书籍和台灯细节清晰，支撑关系稳固。"
+        "observation": "Desktop close-up shows clear details of the monitor, books, and desk lamp, with stable support relationships."
       },
       {
         "view": "view_3.png",
-        "observation": "西侧书柜格内留空，符合摘要中“如实反映可验证支撑面”的要求。"
+        "observation": "The west-side bookshelf compartment is left empty, consistent with the summary's requirement to 'faithfully reflect verifiable support surfaces'."
       }
     ],
     "unresolved": [],
     "proposed_summary_revision": {
-      "reason": "无",
-      "summary": "无",
+      "reason": "mu",
+      "summary": "mu",
       "changes": []
     },
     "requirement_checks": [
@@ -118,25 +118,25 @@
         "index": 0,
         "passed": true,
         "view": "view_0.png",
-        "observation": "场景为封闭室内，家具均为真实资产模型，无几何盒替代。"
+        "observation": "Scene is enclosed indoor, all furniture are realistic asset models, no geometric box replacements."
       },
       {
         "index": 1,
         "passed": true,
         "view": "view_0.png",
-        "observation": "场景包含丰富的可交互物体（杯、书、显示器），支持生成大量题目。"
+        "observation": "The scene contains rich interactive objects (cups, books, monitors), supporting the generation of numerous questions."
       },
       {
         "index": 2,
         "passed": true,
         "view": "view_2.png",
-        "observation": "物体位置与执行记录一致，几何结构清晰，符合仿真采集标准。"
+        "observation": "Object positions match execution records, geometric structures are clear, and conform to simulation capture standards."
       },
       {
         "index": 3,
         "passed": true,
         "view": "view_0.png",
-        "observation": "场景提供了清晰的透视关系和物体遮挡，适合进行空间推理。"
+        "observation": "The scene provides clear perspective relationships and object occlusion, suitable for spatial reasoning."
       }
     ],
     "relation_checks": [
@@ -144,25 +144,25 @@
         "index": 1,
         "passed": true,
         "view": "view_0.png",
-        "observation": "椅子位于桌前，椅背朝向镜头，正面朝向显示器，留有腿部空间。"
+        "observation": "The chair is positioned in front of the desk, with its backrest facing the camera and its front facing the monitor, leaving legroom."
       },
       {
         "index": 10,
         "passed": true,
         "view": "view_1.png",
-        "observation": "文件柜紧贴东墙放置，柜门朝向室内，未与椅子位置冲突。"
+        "observation": "The filing cabinet is placed flush against the east wall, with doors facing indoors, avoiding conflict with the chair position."
       },
       {
         "index": 11,
         "passed": true,
         "view": "view_1.png",
-        "observation": "饮水机位于东南角，未遮挡南窗，取用位置合理。"
+        "observation": "The water dispenser is located in the southeast corner, not blocking the south window, with a reasonable access position."
       },
       {
         "index": 13,
         "passed": true,
         "view": "view_0.png",
-        "observation": "收纳箱位于办公桌右侧地面，距离适中，方便取用。"
+        "observation": "Storage box on the floor to the right of the office desk, at a moderate distance for easy access."
       }
     ]
   },
@@ -423,104 +423,104 @@
     "geometry_exception": null,
     "scene_brief": {
       "id": "design-office-work",
-      "name": "办公室工作区（sf_office_work_area）",
-      "purpose": "承担办公场景下的距离、尺寸、相机参照系与计数测量；一项目一场景，供 C01/C03/C04/C05/C07/C09/C11 的 train 分区题目。",
-      "layout": "6.0×5.0×2.8 m 矩形房间，实体墙面四片+地板+吊顶，南墙内嵌 3 m 模块化窗提供天光方向感；办公桌靠北墙居中，办公椅面向桌面留出腿部空间；书柜贴西墙，文件柜靠东墙，饮水机置于东南角，盆栽立于窗侧墙角，垃圾桶在桌侧可取用处。动线：从东侧通行带到桌前通道 ≥0.9 m。",
-      "objects": "office_desk、office_chair、office_monitor、office_bookcase、office_file_cabinet、office_lamp、office_plant、office_water_cooler、office_book×3、mug×2、bin，加 authored 墙体/地板/天花 composite 与 office_window；小物件（马克杯、书本、笔筒类 bin）置于桌面/柜顶支撑面上，动态质量与摩擦按合成先验声明。",
-      "cameras": "view_0 全景对角机位（覆盖 ≥12 个对象）、view_1 侧向机位（与 view_0 形成基线，供多视图尺度恢复）、view_2 桌面特写（monitor/mug/books 近景）、view_3 书柜-文件柜侧近景；均为标定相机，水平视角由 focal/aperture 记录于采集回执。",
-      "variation": "与其余两场景变化维度：家具品类组合（办公类）、对象数 16、锚点候选（桌、柜、机位）；对象间距与角度按 15 度以上 yaw 散布以避免轴向捷径。",
-      "artifact": "scenes/sf_office_work_area.scene_program.json → captures/sf_office_work_area/（实拍 view_*.png、evidence.json、scene_admission.json、scene_acceptance.json、USD 导出）",
-      "summary": "这是一间供单人日常办公的仿真房间，用于测量模型在办公环境中的距离、尺寸与计数能力。房间 6.0×5.0 米、高 2.8 米，木地板（wood_laminate 纹理）、四片实体墙与吊顶围合成封闭室内，南墙内嵌 3 米模块窗给出一侧天光方向，配合顶部面光使全部家具在实拍中可辨识。办公桌贴北墙居中摆放，桌面上依次放显示器（居中朝椅）与两只马克杯（左侧、前缘），显示器由桌面真实支撑；官方笔记本资产在实拍中呈 1.9cm 薄板不可辨识，已从软设计移除（非用户硬要求）；办公椅在桌前就坐区，正面朝向显示器屏幕并保留腿部空间；屏幕朝向对应办公椅，功能朝向按已校准的原生资产正面和目标位置计算。西墙立书柜（柜格留空以如实反映可验证支撑面），三件书类分别竖放在办公桌左角、桌面前缘与文件柜顶；东墙放文件柜，柜顶居中竖放书组；台灯移至办公桌右端桌面作为读写照明；东南角饮水机靠墙，取其不遮窗；窗前角落放盆栽；桌旁地面放收纳 bin。从东侧通行带到桌前形成连续通路，净宽不小于 0.9 米，柜门开启方向不与椅位冲突。所有大件静态、小件带质量与摩擦先验，沉降后中心由仿真回执提供，作为公开媒体标记与真值的双重来源。",
+      "name": "Office work area (sf_office_work_area)",
+      "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing train split questions for C01/C03/C04/C05/C07/C09/C11.",
+      "layout": "6.0×5.0×2.8 m rectangular room with four solid walls, floor, and ceiling; a 3 m modular window embedded in the south wall provides a sense of skylight direction; office desk centered against the north wall, office chair facing the desk with legroom; bookcase against the west wall, filing cabinet against the east wall, water dispenser in the southeast corner, potted plant in the corner by the window, and trash bin within reach beside the desk. Circulation: ≥0.9 m passage from the east circulation band to the desk front.",
+      "objects": "office_desk, office_chair, office_monitor, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_water_cooler, office_book×3, mug×2, bin, plus authored wall/floor/ceiling composite and office_window; small objects (mugs, books, pen holders/bins) placed on desk/cabinet top support surfaces, with dynamic mass and friction declared per synthetic priors.",
+      "cameras": "view_0 panoramic diagonal camera (covering ≥12 objects), view_1 lateral camera (forming a baseline with view_0 for multi-view scale recovery), view_2 desk close-up (monitor/mug/books), view_3 bookshelf-filing cabinet side close-up; all are calibrated cameras, with horizontal FOV recorded via focal/aperture in the capture receipt.",
+      "variation": "Variation dimensions relative to the other two scenes: furniture category combination (office type), object count 16, anchor candidates (desk, cabinet, camera position); object spacing and angles use yaw distribution of 15 degrees or more to avoid axial shortcuts.",
+      "artifact": "scenes/sf_office_work_area.scene_program.json → captures/sf_office_work_area/ (real captures view_*.png, evidence.json, scene_admission.json, scene_acceptance.json, USD export)",
+      "summary": "This is a simulated room for single-person daily office use, designed to measure model capabilities in distance, size, and counting within an office environment. The room measures 6.0×5.0 meters with a height of 2.8 meters, enclosed by wood flooring (wood_laminate texture), four solid walls, and a ceiling. A 3-meter modular window embedded in the south wall provides directional daylight, combined with top area lighting to ensure all furniture is identifiable in real captures. An office desk is centered against the north wall, with a monitor (centered, facing the chair) and two mugs (left side, front edge) placed on the surface; the monitor is realistically supported by the desk. The official laptop asset appears as a 1.9 cm thin plate in real captures and is indistinguishable, so it has been removed from the soft design (not a hard user requirement). An office chair is positioned in the seating area in front of the desk, facing the monitor screen with legroom preserved; screen orientation corresponds to the office chair, with functional orientations calculated based on the calibrated front of native assets and target positions. A bookshelf stands against the west wall (shelves left empty to accurately reflect verifiable support surfaces); three book items are placed vertically on the left corner of the desk, the front edge of the desk, and the top of the filing cabinet. A filing cabinet is placed on the east wall, with a group of books placed vertically in the center of its top. A desk lamp is moved to the right end of the desk surface for reading and writing illumination. A water dispenser is placed against the wall in the southeast corner, positioned to avoid blocking the window. A potted plant is placed in the corner by the window. A storage bin is placed on the floor beside the desk. A continuous pathway is formed from the east-side circulation band to the front of the desk, with a minimum clear width of 0.9 meters; cabinet door opening directions do not conflict with chair positions. All large items are static; small items have mass and friction priors. Post-settling centers are provided by the simulation receipt, serving as the dual source for public media markers and ground truth.",
       "hard_requirements": [
-        "室内场景，真实可辨识资产，禁止立方体/几何盒替代家具（scene-library policy.json 删除清单）",
-        "目标题量 100 条，本场景承担 train 分区约 34 题",
-        "GT 仅来自官方资产测量、SceneProgram authored 几何与 Isaac 仿真采集回执；模型预测不得充当 GT",
-        "公开题目不泄露答案；单张无尺度 RGB 不出绝对距离题"
+        "Indoor scenes with realistic, recognizable assets; replacing furniture with cubes/geometric boxes is prohibited (see deletion list in scene-library policy.json).",
+        "Target question count: 100; this scenario accounts for approximately 34 questions in the train partition",
+        "GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation capture receipts; model predictions must not serve as GT",
+        "Public problems do not leak answers; single scale-less RGB images do not generate absolute distance questions"
       ],
       "object_roles": [
         {
           "object_id": "floor_a",
-          "role": "房间地面，支撑全部家具，world Z=0 起算面"
+          "role": "Room floor, supports all furniture, world Z=0 reference plane"
         },
         {
           "object_id": "wall_n_a",
-          "role": "北墙，办公桌贴靠的边界"
+          "role": "North wall, boundary against which the office desk is placed"
         },
         {
           "object_id": "wall_s_a",
-          "role": "南墙，内嵌模块窗，界定天光方向"
+          "role": "South wall, embedded modular window, defines daylight direction"
         },
         {
           "object_id": "wall_w_a",
-          "role": "西墙，书柜贴靠"
+          "role": "West wall, bookcase against"
         },
         {
           "object_id": "wall_e_a",
-          "role": "东墙，文件柜贴靠，留出入口通道"
+          "role": "East wall, filing cabinet against it, leaving an entry passage"
         },
         {
           "object_id": "ceiling_a",
-          "role": "吊顶，封闭室内体积"
+          "role": "Ceiling, enclosed indoor volume"
         },
         {
           "object_id": "window_s_a",
-          "role": "南窗，真实窗资产，提供尺度与方向线索"
+          "role": "South window, real window asset, provides scale and orientation cues"
         },
         {
           "object_id": "desk_a",
-          "role": "办公桌主体，北墙居中，桌面高约 0.76 m，承载显示器/书组/两只马克杯"
+          "role": "Main office desk, centered on the north wall, desktop height approx. 0.76 m, supporting the monitor/book group/two mugs"
         },
         {
           "object_id": "chair_a",
-          "role": "桌前就坐区的办公椅，正面朝向显示器并留出腿部空间，功能朝向由新采集核对。"
+          "role": "Office chair in the seating area in front of the desk, facing the monitor with legroom; functional orientation verified by new collection."
         },
         {
           "object_id": "monitor_a",
-          "role": "显示器，桌面居中朝椅"
+          "role": "Monitor, centered on the desk facing the chair"
         },
         {
           "object_id": "mug_a1",
-          "role": "马克杯，桌面左侧可取用处"
+          "role": "Mug, accessible on left side of desk"
         },
         {
           "object_id": "mug_a2",
-          "role": "马克杯，桌面前缘靠通道侧"
+          "role": "Mug, near the aisle side of the table edge"
         },
         {
           "object_id": "bookcase_a",
-          "role": "书柜，贴西墙，格内放书"
+          "role": "Bookshelf, against the west wall, books inside compartments"
         },
         {
           "object_id": "books_a1",
-          "role": "书组，办公桌左角竖放"
+          "role": "Book group, vertically placed at the left corner of the desk"
         },
         {
           "object_id": "books_a2",
-          "role": "书组，文件柜顶竖放居中"
+          "role": "Book group, vertically centered on top of file cabinet"
         },
         {
           "object_id": "books_a3",
-          "role": "单本书，桌面前缘竖放，验证厚度方向"
+          "role": "Single book, vertically placed at desk front edge, verify thickness direction"
         },
         {
           "object_id": "filecab_a",
-          "role": "文件柜，靠东墙，柜顶放书组"
+          "role": "File cabinet, against east wall, book group on top"
         },
         {
           "object_id": "lamp_a",
-          "role": "台灯，办公桌右端桌面，读写照明"
+          "role": "Desk lamp, right end of desk surface, reading and writing illumination"
         },
         {
           "object_id": "cooler_a",
-          "role": "饮水机，东南角不遮窗"
+          "role": "Water dispenser, southeast corner without blocking window"
         },
         {
           "object_id": "plant_a",
-          "role": "盆栽，窗侧墙角，界定软分区"
+          "role": "Potted plant, window-side corner, defines soft zone"
         },
         {
           "object_id": "bin_a",
-          "role": "收纳 bin，桌旁地面，可取用位置"
+          "role": "Storage bin, on the floor beside the desk, within reach"
         }
       ],
       "relations": [
@@ -528,98 +528,98 @@
           "source": "desk_a",
           "type": "supported_by",
           "target": "floor_a",
-          "description": "四脚落地贴北墙，工作主面"
+          "description": "Four legs on the floor against the north wall, main working surface."
         },
         {
           "source": "chair_a",
           "type": "facing",
           "target": "desk_a",
-          "description": "在对应桌前就坐，正面朝向显示器并保留腿部净空，由新采集核对可正常使用。"
+          "description": "Sit at the corresponding desk, facing the monitor directly while maintaining leg clearance, verified as usable via new collection checks."
         },
         {
           "source": "monitor_a",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "底座落在桌面，朝向椅位"
+          "description": "Base rests on desktop, oriented towards chair position"
         },
         {
           "source": "mug_a1",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "动态小件，沉降由仿真回执确认接触"
+          "description": "Dynamic small items; settling confirmed by simulation receipt contact"
         },
         {
           "source": "mug_a2",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "同上，位置与 mug_a1 拉开便于计数与排序"
+          "description": "Same as above, position separated from mug_a1 to facilitate counting and sorting"
         },
         {
           "source": "books_a3",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "平放叠置，验证厚度方向"
+          "description": "Flat stacking, verify thickness direction."
         },
         {
           "source": "bookcase_a",
           "type": "supported_by",
           "target": "floor_a",
-          "description": "贴西墙落地，柜格真实层板"
+          "description": "Placed against the west wall, with real shelf boards in the cabinet"
         },
         {
           "source": "books_a1",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "书组竖放于办公桌左角，由桌面真实支撑"
+          "description": "Book group placed vertically at the left corner of Desk 1, supported by the desk surface"
         },
         {
           "source": "books_a2",
           "type": "supported_by",
           "target": "filecab_a",
-          "description": "书组竖放文件柜顶面中央，比例与柜体协调"
+          "description": "Book group placed vertically on the center of the filing cabinet top, proportions coordinated with the cabinet"
         },
         {
           "source": "lamp_a",
           "type": "supported_by",
           "target": "desk_a",
-          "description": "台灯底座落在办公桌右端桌面，高度与显示器齐平"
+          "description": "The desk lamp base rests on the right end of the office desk surface, with its height aligned with the monitor"
         },
         {
           "source": "filecab_a",
           "type": "near",
           "target": "wall_e_a",
-          "description": "靠东墙，开门方向避开椅位"
+          "description": "Against the east wall, door opening direction avoids chair position."
         },
         {
           "source": "cooler_a",
           "type": "near",
           "target": "wall_e_a",
-          "description": "东南角取用点，不遮挡窗"
+          "description": "Southeast corner pickup point, not blocking the window"
         },
         {
           "source": "plant_a",
           "type": "supported_by",
           "target": "floor_a",
-          "description": "窗侧墙角，界定动线"
+          "description": "Window-side corner, defines traffic flow"
         },
         {
           "source": "bin_a",
           "type": "near",
           "target": "desk_a",
-          "description": "桌旁 0.5 m 地面，取用方便"
+          "description": "0.5 m from the table on the floor, for easy access"
         },
         {
           "source": "window_s_a",
           "type": "mounted_to",
           "target": "wall_s_a",
-          "description": "内嵌于南墙开口平面"
+          "description": "Embedded in the south wall opening plane"
         }
       ],
       "physical_assumptions": [
-        "家具静态件 mass_kg=0（static），其位置即 authored 位姿，碰撞体由原生 USD 几何提供",
-        "马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。",
-        "台灯为办公桌右端桌面静态摆件，底座由桌面支撑；不测倾覆动力学。",
-        "墙体/地板/天花为显式 authored 几何，support=ground 仅相对 Z=0 定位，地面由 floor_a 实体提供"
+        "Static furniture parts mass_kg=0 (static), their position is the authored pose, collision bodies provided by native USD geometry",
+        "Mug 0.35 kg, single book 0.4 kg, book set 2.0 kg, storage box 0.5 kg; static friction 0.45 and kinetic friction 0.38 are synthetic priors; contact and settling are based on this native collection receipt, with no claim of real-world measurement.",
+        "The desk lamp is a static ornament on the right end of the office desk surface, supported by the desk; tipping dynamics are not tested.",
+        "Walls/floor/ceiling are explicit authored geometry, support=ground is positioned only relative to Z=0, ground is provided by the floor_a entity"
       ],
       "plan_path": "/home/maqiang/GitHub/SpatialForge/operations/47803d26fc3e49d7/plan.json",
       "plan_version": [

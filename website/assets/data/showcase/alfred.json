@@ -9,13 +9,13 @@
       "question_type": "marked_object_choice",
       "question_type_en": "Marked-object choice",
       "difficulty": "medium",
-      "question_original": "观察 A、B、C、D 的标记位置，哪一个最靠画面右边？",
+      "question_original": "Looking at the marked positions A–D, which one lies farthest to the right in the image?",
       "question_en": "Looking at the marked positions A–D, which one lies farthest to the right in the image?",
       "choices_original": [
-        "A. 标注物体 A",
-        "B. 标注物体 B",
-        "C. 标注物体 C",
-        "D. 标注物体 D"
+        "A. Marked object A",
+        "B. Marked object B",
+        "C. Marked object C",
+        "D. Marked object D"
       ],
       "choices_en": [
         "A. Marked object A",
@@ -24,7 +24,7 @@
         "D. Marked object D"
       ],
       "answer_raw": "D",
-      "answer_display_original": "D. 标注物体 D",
+      "answer_display_original": "D. Marked object D",
       "answer_display_en": "D. Marked object D",
       "images": [
         {
@@ -49,7 +49,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C03_IMAGE_PLANE_SPATIAL",
-      "capability": "图像平面空间关系"
+      "capability": "Image-plane spatial relations"
     },
     {
       "id": "ALFRED_GT_OBJECTIVE_004018",
@@ -57,15 +57,15 @@
       "question_type": "interval_choice",
       "question_type_en": "Interval choice",
       "difficulty": "medium",
-      "question_original": "画面中的生菜可见实例数落在哪个范围？",
+      "question_original": "How many visible lettuce instances are in the image?",
       "question_en": "How many visible lettuce instances are in the image?",
       "choices_original": [
-        "A. 0 个",
-        "B. 1 个",
-        "C. 2 个",
-        "D. 3-4 个",
-        "E. 5-8 个",
-        "F. 9 个及以上"
+        "A. 0",
+        "B. 1",
+        "C. 2",
+        "D. 3–4",
+        "E. 5–8",
+        "F. 9 or more"
       ],
       "choices_en": [
         "A. 0",
@@ -76,7 +76,7 @@
         "F. 9 or more"
       ],
       "answer_raw": "C",
-      "answer_display_original": "C. 2 个",
+      "answer_display_original": "C. 2",
       "answer_display_en": "C. 2",
       "images": [
         {
@@ -94,7 +94,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C02_COUNTING_SET_SIZE",
-      "capability": "实例计数与集合大小"
+      "capability": "Counting and set size"
     },
     {
       "id": "ALFRED_GT_OBJECTIVE_006098",
@@ -102,13 +102,13 @@
       "question_type": "multi_choice",
       "question_type_en": "Multiple choice",
       "difficulty": "hard",
-      "question_original": "请多选当前放在 R 上或 R 里面的标注物体。",
+      "question_original": "Select all marked objects that are currently on or inside R.",
       "question_en": "Select all marked objects that are currently on or inside R.",
       "choices_original": [
-        "A. 标注物体 A",
-        "B. 标注物体 B",
-        "C. 标注物体 C",
-        "D. 标注物体 D"
+        "A. Marked object A",
+        "B. Marked object B",
+        "C. Marked object C",
+        "D. Marked object D"
       ],
       "choices_en": [
         "A. Marked object A",
@@ -117,7 +117,7 @@
         "D. Marked object D"
       ],
       "answer_raw": "[\"A\",\"C\"]",
-      "answer_display_original": "A. 标注物体 A; C. 标注物体 C",
+      "answer_display_original": "A. Marked object A; C. Marked object C",
       "answer_display_en": "A. Marked object A; C. Marked object C",
       "images": [
         {
@@ -142,7 +142,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C05_RECEPTACLE_CONTAINMENT",
-      "capability": "容器与承载关系"
+      "capability": "Receptacle and containment relations"
     },
     {
       "id": "ALFRED_GT_OBJECTIVE_002001",
@@ -150,18 +150,18 @@
       "question_type": "multi_view_choice",
       "question_type_en": "Multi-view choice",
       "difficulty": "medium",
-      "question_original": "比较图 A 和图 B，勺子是否只在其中一张图里可见？",
+      "question_original": "Compare images A and B. Is the spoon visible in only one of them?",
       "question_en": "Compare images A and B. Is the spoon visible in only one of them?",
       "choices_original": [
-        "A. 是",
-        "B. 否"
+        "A. Yes",
+        "B. No"
       ],
       "choices_en": [
         "A. Yes",
         "B. No"
       ],
       "answer_raw": "A",
-      "answer_display_original": "A. 是",
+      "answer_display_original": "A. Yes",
       "answer_display_en": "A. Yes",
       "images": [
         {
@@ -193,7 +193,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C07_TEMPORAL_VISIBILITY_TRAJECTORY",
-      "capability": "多帧可见性与轨迹顺序"
+      "capability": "Temporal visibility and trajectories"
     },
     {
       "id": "ALFRED_GT_OBJECTIVE_002876",
@@ -201,13 +201,13 @@
       "question_type": "multi_choice",
       "question_type_en": "Multiple choice",
       "difficulty": "medium",
-      "question_original": "下面这些类别中，哪些确实出现在当前画面里？",
+      "question_original": "Which of the following categories are actually present in the current view? Select all that apply.",
       "question_en": "Which of the following categories are actually present in the current view? Select all that apply.",
       "choices_original": [
-        "A. 皮搋子",
-        "B. 淋浴玻璃",
-        "C. 毛巾架",
-        "D. 盘子"
+        "A. Toilet plunger",
+        "B. Shower glass",
+        "C. Towel rack",
+        "D. Plate"
       ],
       "choices_en": [
         "A. Toilet plunger",
@@ -216,7 +216,7 @@
         "D. Plate"
       ],
       "answer_raw": "[\"B\",\"C\"]",
-      "answer_display_original": "B. 淋浴玻璃; C. 毛巾架",
+      "answer_display_original": "B. Shower glass; C. Towel rack",
       "answer_display_en": "B. Shower glass; C. Towel rack",
       "images": [
         {
@@ -234,7 +234,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C01_OBJECT_VISIBILITY",
-      "capability": "可见对象与类别识别"
+      "capability": "Object visibility"
     },
     {
       "id": "ALFRED_GT_OBJECTIVE_002365",
@@ -242,13 +242,13 @@
       "question_type": "multi_choice",
       "question_type_en": "Multiple choice",
       "difficulty": "medium",
-      "question_original": "A、B、C、D 中，请选出所有当前支持被切开的物体。",
+      "question_original": "Which of objects A–D can currently be sliced? Select all that apply.",
       "question_en": "Which of objects A–D can currently be sliced? Select all that apply.",
       "choices_original": [
-        "A. 标注物体 A",
-        "B. 标注物体 B",
-        "C. 标注物体 C",
-        "D. 标注物体 D"
+        "A. Marked object A",
+        "B. Marked object B",
+        "C. Marked object C",
+        "D. Marked object D"
       ],
       "choices_en": [
         "A. Marked object A",
@@ -257,7 +257,7 @@
         "D. Marked object D"
       ],
       "answer_raw": "[\"B\"]",
-      "answer_display_original": "B. 标注物体 B",
+      "answer_display_original": "B. Marked object B",
       "answer_display_en": "B. Marked object B",
       "images": [
         {
@@ -282,7 +282,7 @@
         "source_jsonl": "data/test-00000-of-00001.jsonl"
       },
       "capability_id": "C08_OBJECT_STATE_AFFORDANCE",
-      "capability": "对象状态与可操作属性"
+      "capability": "Object state and affordance"
     }
   ]
 }

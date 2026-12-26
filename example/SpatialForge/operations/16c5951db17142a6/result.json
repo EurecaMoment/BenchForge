@@ -4,49 +4,49 @@
     {
       "id": "C05-T01",
       "task_id": "C05",
-      "title": "二对象光轴近远",
-      "prompt_template": "从{camera}观察{image}，{A}中心的光轴深度比{B}更小、更大还是相同？相同容差为{epsilon}米。",
+      "title": "Near/far along optical axis for two objects",
+      "prompt_template": "From {camera}, observe {image}. Is the optical axis depth of {A}'s center smaller, larger, or the same as {B}'s? The tolerance for 'same' is {epsilon} meters.",
       "parameters": [
         {
           "name": "camera",
-          "domain_or_binding": "固定相机ID",
+          "domain_or_binding": "Fixed camera ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "image",
-          "domain_or_binding": "有效场景",
+          "domain_or_binding": "Valid scenario",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "A",
-          "domain_or_binding": "实体ID",
+          "domain_or_binding": "Entity ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "B",
-          "domain_or_binding": "实体ID",
+          "domain_or_binding": "Entity ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "epsilon",
-          "domain_or_binding": "冻结容差",
+          "domain_or_binding": "Freeze tolerance",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "使用z；所有目标在相机前方。",
+      "measurement_variant": "Use z; all targets are in front of the camera.",
       "output_kind": "label",
       "output_schema": {
         "label": "one declared label"
       },
       "protocol_id": "D89-C05-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "给定观察相机与对象；明确比较光轴z或欧氏中心距离；允许相等时声明容差。；使用z；所有目标在相机前方。",
-      "effective_oracle": "将对象中心变换到相机坐标；比较z或范数，标签按指定阈值生成。；变体要求：使用z；所有目标在相机前方。",
-      "effective_scoring": "关系准确率；等距、离轴和大小混淆分别报告。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Given observation cameras and objects; explicitly compare optical axis z or Euclidean center distance; declare tolerance when equality is allowed. Use z; all targets must be in front of the camera.",
+      "effective_oracle": "Transform object centers to camera coordinates; compare z or norm, generating labels based on specified thresholds. Variant requirements: use z; all targets must be in front of the camera.",
+      "effective_scoring": "Relation accuracy; report equidistant, off-axis, and size confusions separately. Parse according to output_schema; non-unique valid outputs are validated by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "相机相对对象深度比较",
+      "task_name": "Camera-relative object depth comparison",
       "operation": "compare_camera_depth",
       "catalog_capability_links": [
         {
@@ -62,35 +62,35 @@
         "id": "D89-C05-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "相机相对对象深度比较",
-        "input_conditions": "给定观察相机与对象；明确比较光轴z或欧氏中心距离；允许相等时声明容差。",
+        "measurement_scope": "Camera-relative object depth comparison",
+        "input_conditions": "Given the observation camera and objects; explicitly compare optical axis z or Euclidean center distance; declare tolerance when equality is allowed.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "尺度不是排序必需项，但视角和对象身份固定；像素大小反转构成干扰。",
-        "reference_frame_rule": "相机",
-        "oracle_contract": "将对象中心变换到相机坐标；比较z或范数，标签按指定阈值生成。",
-        "scoring_contract": "关系准确率；等距、离轴和大小混淆分别报告。",
+        "isolation_controls": "Scale is not required for sorting, but viewpoint and object identity are fixed; pixel size reversal constitutes a distractor.",
+        "reference_frame_rule": "camera",
+        "oracle_contract": "Transform object centers to camera coordinates; compare z or norm, generating labels based on specified thresholds.",
+        "scoring_contract": "Relation accuracy; report equidistant, off-axis, and size confusion separately.",
         "difficulty_axes": [
-          "深度差",
-          "离轴角",
-          "透视大小"
+          "depth difference",
+          "off-axis angle",
+          "Perspective Size"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -102,39 +102,39 @@
     {
       "id": "C06-T01",
       "task_id": "C06",
-      "title": "参考点前后分组",
-      "prompt_template": "{image}中，将标记点{points}分为比参考点{reference}更近和更远两组，并分别按光轴深度升序排列。",
+      "title": "Reference point pre/post grouping",
+      "prompt_template": "In {image}, divide marked points {points} into two groups: closer than and farther than reference point {reference}, and sort each group by ascending optical axis depth.",
       "parameters": [
         {
           "name": "image",
-          "domain_or_binding": "有效深度对应图",
+          "domain_or_binding": "Valid depth correspondence map",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "points",
-          "domain_or_binding": "4至8个标记点",
+          "domain_or_binding": "4 to 8 marker points",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "reference",
-          "domain_or_binding": "固定有效像素点",
+          "domain_or_binding": "Fixed valid pixel points",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "基础版排除等深；不得漏点或重复点。",
+      "measurement_variant": "Basic version excludes equal depth; no missing or duplicate points.",
       "output_kind": "ordered_groups",
       "output_schema": {
         "groups": "ordered array of unordered ID groups"
       },
       "protocol_id": "D89-C06-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "同一标定图中多个有效像素点与参考点；各点对应表面可辨。；基础版排除等深；不得漏点或重复点。",
-      "effective_oracle": "读取深度图，按参考点z分组，组内排序；等深按epsilon或分箱规则处理。；变体要求：基础版排除等深；不得漏点或重复点。",
-      "effective_scoring": "分组准确率与组内成对顺序准确率，另报完整序列正确率。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Multiple valid pixel points and reference points in the same calibration image; surfaces corresponding to each point are distinguishable. Basic version excludes equal depth; no missing or duplicate points allowed.",
+      "effective_oracle": "Read the depth map, group by reference point z, and sort within groups; handle equal depths using epsilon or binning rules. Variant requirements: The basic version excludes equal depths; no points may be missed or duplicated.",
+      "effective_scoring": "Group accuracy and intra-group pairwise order accuracy, plus full sequence correctness rate. Parse according to output_schema, non-unique valid outputs constrained by validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "多点深度分组排序",
+      "task_name": "Multi-point depth grouping and sorting",
       "operation": "rank_point_depth",
       "catalog_capability_links": [
         {
@@ -146,35 +146,35 @@
         "id": "D89-C06-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "多点深度分组排序",
-        "input_conditions": "同一标定图中多个有效像素点与参考点；各点对应表面可辨。",
+        "measurement_scope": "Multi-point depth grouping and sorting",
+        "input_conditions": "Multiple valid pixel points and reference points in the same calibration image; corresponding surfaces for each point are distinguishable.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "像素身份直接给定；深度定义统一为z；只改变目标点数量和前后深度。",
-        "reference_frame_rule": "相机",
-        "oracle_contract": "读取深度图，按参考点z分组，组内排序；等深按epsilon或分箱规则处理。",
-        "scoring_contract": "分组准确率与组内成对顺序准确率，另报完整序列正确率。",
+        "isolation_controls": "Pixel identity is directly given; depth is uniformly defined as z; only the number of target points and front/back depth are changed.",
+        "reference_frame_rule": "camera",
+        "oracle_contract": "Read the depth map, group by reference point z, and sort within groups; handle equal depths using epsilon or binning rules.",
+        "scoring_contract": "Group accuracy and intra-group pairwise order accuracy, with full sequence correctness reported separately.",
         "difficulty_axes": [
-          "点数",
-          "深度差",
-          "参考点位置"
+          "Points",
+          "depth difference",
+          "Reference point position"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -186,17 +186,17 @@
     {
       "id": "C07-T01",
       "task_id": "C07",
-      "title": "局部轴长度",
-      "prompt_template": "根据{media}，{object}沿所示局部{axis}轴的长度是多少{unit}？",
+      "title": "Local axis length",
+      "prompt_template": "According to {media}, what is the length of {object} along the indicated local {axis} axis in {unit}?",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "有尺度及轴标记",
+          "domain_or_binding": "With scale and axis markers",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "object",
-          "domain_or_binding": "唯一对象",
+          "domain_or_binding": "Unique object",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
@@ -206,25 +206,25 @@
         },
         {
           "name": "unit",
-          "domain_or_binding": "厘米或米",
+          "domain_or_binding": "Centimeters or meters",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "局部轴定义在图或元数据中给定。",
+      "measurement_variant": "Local axes are defined in the graph or metadata.",
       "output_kind": "numeric",
       "output_schema": {
         "value": "finite number",
         "unit": "declared unit"
       },
       "protocol_id": "D89-C07-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。；局部轴定义在图或元数据中给定。",
-      "effective_oracle": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。；变体要求：局部轴定义在图或元数据中给定。",
-      "effective_scoring": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Object local coordinates and specified dimension axes are explicit; scale is calibrated; sufficient multi-view information is available in case of occlusion. Local axis definitions are provided in the diagram or metadata.",
+      "effective_oracle": "Read object local geometric extrema; compute max-min per axis; take the maximum of local convention dimensions for the longest edge. Variant requirement: local axis definitions are provided in the graph or metadata.",
+      "effective_scoring": "MAE and relative error for each dimension; scoring after unified conversion of millimeters/centimeters/meters. Parse according to output_schema; non-unique valid outputs are verified by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "物体指定维度长度估计",
+      "task_name": "Estimation of specified object dimension length",
       "operation": "estimate_object_extent",
       "catalog_capability_links": [
         {
@@ -240,36 +240,36 @@
         "id": "D89-C07-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "物体指定维度长度估计",
-        "input_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。",
+        "measurement_scope": "Estimation of specified object dimension length",
+        "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "固定定位和单位；局部尺寸、世界轴外接框尺寸和像素长度不可混用。",
-        "reference_frame_rule": "物体几何坐标",
-        "oracle_contract": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。",
-        "scoring_contract": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。",
+        "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
+        "reference_frame_rule": "Object geometric coordinates",
+        "oracle_contract": "Read local geometric extrema of objects; compute max-min per axis; take the maximum of local conventional dimensions as the longest edge.",
+        "scoring_contract": "MAE and relative error for each dimension; scoring after unified conversion to millimeters/centimeters/meters.",
         "difficulty_axes": [
-          "尺寸范围",
-          "姿态",
-          "薄厚差",
-          "遮挡"
+          "size range",
+          "posture",
+          "thickness difference",
+          "Occlusion"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -281,35 +281,35 @@
     {
       "id": "C07-T02",
       "task_id": "C07",
-      "title": "最长尺寸",
-      "prompt_template": "在{media}中，{object}的局部包围盒最长边有多长，单位厘米？",
+      "title": "Longest dimension",
+      "prompt_template": "In {media}, what is the length of the longest edge of the local bounding box of {object} in centimeters?",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "局部轴可确定",
+          "domain_or_binding": "Local axes determinable",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "object",
-          "domain_or_binding": "非对称实体",
+          "domain_or_binding": "Asymmetric Entity",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "不是世界轴AABB最长边；避免旋转改变标注。",
+      "measurement_variant": "Not the longest edge of the world-axis AABB; avoid rotation altering annotations.",
       "output_kind": "numeric",
       "output_schema": {
         "value": "finite number",
         "unit": "declared unit"
       },
       "protocol_id": "D89-C07-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。；不是世界轴AABB最长边；避免旋转改变标注。",
-      "effective_oracle": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。；变体要求：不是世界轴AABB最长边；避免旋转改变标注。",
-      "effective_scoring": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Object local coordinates and specified dimension axes are explicit; scale is calibrated; sufficient multi-view information is available in case of occlusion. Do not use the longest edge of the world-axis AABB; avoid rotation altering annotations.",
+      "effective_oracle": "Read local geometric extrema of objects; compute max-min per axis; take the maximum of local conventional dimensions for the longest edge. Variant requirement: not the longest edge of the world-axis AABB; avoid rotation altering annotations.",
+      "effective_scoring": "MAE and relative error for each dimension; scoring after unified conversion of millimeters/centimeters/meters. Parse according to output_schema; non-unique valid outputs are verified by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "物体指定维度长度估计",
+      "task_name": "Estimation of specified object dimension length",
       "operation": "estimate_object_extent",
       "catalog_capability_links": [
         {
@@ -325,36 +325,36 @@
         "id": "D89-C07-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "物体指定维度长度估计",
-        "input_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。",
+        "measurement_scope": "Estimation of specified object dimension length",
+        "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "固定定位和单位；局部尺寸、世界轴外接框尺寸和像素长度不可混用。",
-        "reference_frame_rule": "物体几何坐标",
-        "oracle_contract": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。",
-        "scoring_contract": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。",
+        "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
+        "reference_frame_rule": "Object geometric coordinates",
+        "oracle_contract": "Read local geometric extrema of objects; compute max-min per axis; take the maximum of local conventional dimensions as the longest edge.",
+        "scoring_contract": "MAE and relative error for each dimension; scoring after unified conversion to millimeters/centimeters/meters.",
         "difficulty_axes": [
-          "尺寸范围",
-          "姿态",
-          "薄厚差",
-          "遮挡"
+          "size range",
+          "posture",
+          "thickness difference",
+          "Occlusion"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -366,35 +366,35 @@
     {
       "id": "C07-T03",
       "task_id": "C07",
-      "title": "薄片厚度",
-      "prompt_template": "根据带标定的{media}，板状对象{object}的厚度是多少毫米？",
+      "title": "Thin sheet thickness",
+      "prompt_template": "Based on the calibrated {media}, what is the thickness of the plate-like object {object} in millimeters?",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "侧视或RGB-D",
+          "domain_or_binding": "Side view or RGB-D",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "object",
-          "domain_or_binding": "厚度2至50毫米且分辨率足够",
+          "domain_or_binding": "Thickness 2 to 50 mm with sufficient resolution",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "剔除厚度小于成像可分辨阈值的样本。",
+      "measurement_variant": "Exclude samples with thickness below the imaging resolution threshold.",
       "output_kind": "numeric",
       "output_schema": {
         "value": "finite number",
         "unit": "declared unit"
       },
       "protocol_id": "D89-C07-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。；剔除厚度小于成像可分辨阈值的样本。",
-      "effective_oracle": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。；变体要求：剔除厚度小于成像可分辨阈值的样本。",
-      "effective_scoring": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information available under occlusion. Remove samples with thickness below imaging resolution threshold.",
+      "effective_oracle": "Read object local geometric extrema; calculate max-min per axis; take the maximum of local conventional dimensions for the longest edge. Variant requirement: Exclude samples with thickness below the imaging resolution threshold.",
+      "effective_scoring": "MAE and relative error for each dimension; scoring after unified conversion of millimeters/centimeters/meters. Parse according to output_schema; non-unique valid outputs are verified by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "物体指定维度长度估计",
+      "task_name": "Estimation of specified object dimension length",
       "operation": "estimate_object_extent",
       "catalog_capability_links": [
         {
@@ -410,36 +410,36 @@
         "id": "D89-C07-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "物体指定维度长度估计",
-        "input_conditions": "对象局部坐标与指定尺寸轴明确；尺度已标定；遮挡情况下有充分多视图信息。",
+        "measurement_scope": "Estimation of specified object dimension length",
+        "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "固定定位和单位；局部尺寸、世界轴外接框尺寸和像素长度不可混用。",
-        "reference_frame_rule": "物体几何坐标",
-        "oracle_contract": "读取对象局部几何极值；按轴求max-min；最长边取局部约定尺寸最大值。",
-        "scoring_contract": "每种维度的MAE与相对误差；毫米/厘米/米统一换算后评分。",
+        "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
+        "reference_frame_rule": "Object geometric coordinates",
+        "oracle_contract": "Read local geometric extrema of objects; compute max-min per axis; take the maximum of local conventional dimensions as the longest edge.",
+        "scoring_contract": "MAE and relative error for each dimension; scoring after unified conversion to millimeters/centimeters/meters.",
         "difficulty_axes": [
-          "尺寸范围",
-          "姿态",
-          "薄厚差",
-          "遮挡"
+          "size range",
+          "posture",
+          "thickness difference",
+          "Occlusion"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -451,35 +451,35 @@
     {
       "id": "C08-T01",
       "task_id": "C08",
-      "title": "矩形房间总面积",
-      "prompt_template": "根据{floorplan}和标尺，房间{room}的总地面面积是多少平方米？",
+      "title": "Total area of rectangular room",
+      "prompt_template": "Based on {floorplan} and the scale, what is the total floor area of room {room} in square meters?",
       "parameters": [
         {
           "name": "floorplan",
-          "domain_or_binding": "带标尺矩形平面图或标定视图",
+          "domain_or_binding": "Scaled rectangular floor plan or calibrated view",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "room",
-          "domain_or_binding": "唯一房间",
+          "domain_or_binding": "Unique room",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "墙内缘为边界；家具占地不扣除。",
+      "measurement_variant": "Inner wall edge is the boundary; furniture footprint is not deducted.",
       "output_kind": "numeric",
       "output_schema": {
         "value": "finite number",
         "unit": "declared unit"
       },
       "protocol_id": "D89-C08-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "房间水平地面边界与尺度明确；指定是否扣除柱子、凹洞或固定不可用区域。；墙内缘为边界；家具占地不扣除。",
-      "effective_oracle": "在地面平面上计算多边形面积，必要时扣除显式洞区域；合并区域先做多边形并集。；变体要求：墙内缘为边界；家具占地不扣除。",
-      "effective_scoring": "平方米MAE与相对误差；按总面积/净面积/并集面积分别报告。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Room horizontal floor boundaries and scale are explicit; specify whether to deduct columns, recesses, or fixed unusable areas. Inner wall surfaces serve as boundaries; furniture footprints are not deducted.",
+      "effective_oracle": "Calculate polygon area on the ground plane, subtracting explicit hole regions if necessary; perform polygon union for merged regions first. Variant requirement: Use inner wall edges as boundaries; do not subtract furniture footprints.",
+      "effective_scoring": "Square meter MAE and relative error; report separately for total area/net area/union area. Parse according to output_schema; non-unique valid outputs are handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "房间地面面积估计",
+      "task_name": "Room floor area estimation",
       "operation": "estimate_floor_area",
       "catalog_capability_links": [
         {
@@ -491,36 +491,36 @@
         "id": "D89-C08-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "房间地面面积估计",
-        "input_conditions": "房间水平地面边界与尺度明确；指定是否扣除柱子、凹洞或固定不可用区域。",
+        "measurement_scope": "Room floor area estimation",
+        "input_conditions": "Room-level floor boundaries and scale are explicit; specify whether to deduct columns, recesses, or fixed unusable areas.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "固定边界标注；总地面面积不等于可步行面积，透视像素面积不可直接计分。",
-        "reference_frame_rule": "水平地面",
-        "oracle_contract": "在地面平面上计算多边形面积，必要时扣除显式洞区域；合并区域先做多边形并集。",
-        "scoring_contract": "平方米MAE与相对误差；按总面积/净面积/并集面积分别报告。",
+        "isolation_controls": "Fixed boundary annotations; total floor area does not equal walkable area, and perspective pixel area cannot be directly scored.",
+        "reference_frame_rule": "Horizontal Ground",
+        "oracle_contract": "Calculate polygon area on the ground plane, deducting explicit hole regions if necessary; perform polygon union for merged regions first.",
+        "scoring_contract": "Square meter MAE and relative error; reported separately for total area/net area/union area.",
         "difficulty_axes": [
-          "边界复杂度",
-          "凹形",
-          "遮挡",
-          "尺度"
+          "Boundary Complexity",
+          "Concave",
+          "Occlusion",
+          "Scale"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -532,39 +532,39 @@
     {
       "id": "C09-T01",
       "task_id": "C09",
-      "title": "真实长度二选一",
-      "prompt_template": "根据{media}，{A}和{B}沿标记长度轴哪个实际更长？",
+      "title": "True length: choose one of two",
+      "prompt_template": "Based on {media}, which of {A} and {B} is actually longer along the marked length axis?",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "标定多视图",
+          "domain_or_binding": "Calibrate Multi-view",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "A",
-          "domain_or_binding": "实体ID",
+          "domain_or_binding": "Entity ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "B",
-          "domain_or_binding": "实体ID",
+          "domain_or_binding": "Entity ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "保证两对象局部长度定义相同且非等长。",
+      "measurement_variant": "Ensure local length definitions for both objects are identical and non-equal.",
       "output_kind": "choice",
       "output_schema": {
         "choice_id": "existing candidate ID or accepted ID set if multi-answer"
       },
       "protocol_id": "D89-C09-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象真实尺度可确定；明确比较同一维度，提供足够尺度线索。；保证两对象局部长度定义相同且非等长。",
-      "effective_oracle": "对同一几何定义求尺寸后比较；等尺寸容差冻结。；变体要求：保证两对象局部长度定义相同且非等长。",
-      "effective_scoring": "比较/排序准确率；同尺寸、透视冲突分项。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "True object scales are determinable; clearly compare the same dimension, providing sufficient scale cues.; Ensure local length definitions for both objects are identical and non-equal.",
+      "effective_oracle": "Compute dimensions for the same geometric definition and compare; tolerance for equal sizes is frozen. Variant requirement: Ensure the local length definitions for both objects are identical but not equal in length.",
+      "effective_scoring": "Comparison/ranking accuracy; sub-items for identical sizes and perspective conflicts. Parsed by output_schema; non-unique valid outputs are handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "物体真实尺寸比较",
+      "task_name": "Comparison of actual object dimensions",
       "operation": "compare_object_extent",
       "catalog_capability_links": [
         {
@@ -580,35 +580,35 @@
         "id": "D89-C09-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "物体真实尺寸比较",
-        "input_conditions": "对象真实尺度可确定；明确比较同一维度，提供足够尺度线索。",
+        "measurement_scope": "Comparison of actual object dimensions",
+        "input_conditions": "True object scale is determinable; clearly compare the same dimension, provide sufficient scale cues.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "分别操控相机距离和对象大小；允许像素大小与真实尺寸排序相反。",
-        "reference_frame_rule": "物体几何坐标",
-        "oracle_contract": "对同一几何定义求尺寸后比较；等尺寸容差冻结。",
-        "scoring_contract": "比较/排序准确率；同尺寸、透视冲突分项。",
+        "isolation_controls": "Separately manipulate camera distance and object size; allow pixel size and real-world size rankings to be inverted.",
+        "reference_frame_rule": "Object geometric coordinates",
+        "oracle_contract": "Compute dimensions for the same geometric definition and compare; tolerance for equal dimensions is frozen.",
+        "scoring_contract": "Comparison/ranking accuracy; sub-items for same size and perspective conflicts.",
         "difficulty_axes": [
-          "大小差",
-          "透视差",
-          "维度"
+          "size difference",
+          "Perspective difference",
+          "Dimension"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -620,34 +620,34 @@
     {
       "id": "C09-T02",
       "task_id": "C09",
-      "title": "厚度排序",
-      "prompt_template": "在{media}中，将{objects}按真实厚度由小到大排列。",
+      "title": "Thickness sorting",
+      "prompt_template": "In {media}, arrange {objects} from smallest to largest by real thickness.",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "厚度可辨",
+          "domain_or_binding": "Thickness Discernible",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "objects",
-          "domain_or_binding": "3至5块板",
+          "domain_or_binding": "3 to 5 boards",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "厚度排序与面积排序相互独立，避免语义大小捷径。",
+      "measurement_variant": "Thickness sorting and area sorting are independent to avoid semantic size shortcuts.",
       "output_kind": "ordered_ids",
       "output_schema": {
         "sequence": "entity/frame ID array"
       },
       "protocol_id": "D89-C09-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象真实尺度可确定；明确比较同一维度，提供足够尺度线索。；厚度排序与面积排序相互独立，避免语义大小捷径。",
-      "effective_oracle": "对同一几何定义求尺寸后比较；等尺寸容差冻结。；变体要求：厚度排序与面积排序相互独立，避免语义大小捷径。",
-      "effective_scoring": "比较/排序准确率；同尺寸、透视冲突分项。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Object true scale is determinable; comparison is explicitly on the same dimension, with sufficient scale cues provided. Thickness ranking and area ranking are independent to avoid semantic size shortcuts.",
+      "effective_oracle": "Compare dimensions after solving for the same geometric definition; equal-size tolerance is frozen. Variant requirements: Thickness ranking and area ranking must be independent to avoid semantic size shortcuts.",
+      "effective_scoring": "Comparison/ranking accuracy; sub-items for identical sizes and perspective conflicts. Parsed by output_schema; non-unique valid outputs are handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "物体真实尺寸比较",
+      "task_name": "Comparison of actual object dimensions",
       "operation": "compare_object_extent",
       "catalog_capability_links": [
         {
@@ -663,35 +663,35 @@
         "id": "D89-C09-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "物体真实尺寸比较",
-        "input_conditions": "对象真实尺度可确定；明确比较同一维度，提供足够尺度线索。",
+        "measurement_scope": "Comparison of actual object dimensions",
+        "input_conditions": "True object scale is determinable; clearly compare the same dimension, provide sufficient scale cues.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "分别操控相机距离和对象大小；允许像素大小与真实尺寸排序相反。",
-        "reference_frame_rule": "物体几何坐标",
-        "oracle_contract": "对同一几何定义求尺寸后比较；等尺寸容差冻结。",
-        "scoring_contract": "比较/排序准确率；同尺寸、透视冲突分项。",
+        "isolation_controls": "Separately manipulate camera distance and object size; allow pixel size and real-world size rankings to be inverted.",
+        "reference_frame_rule": "Object geometric coordinates",
+        "oracle_contract": "Compute dimensions for the same geometric definition and compare; tolerance for equal dimensions is frozen.",
+        "scoring_contract": "Comparison/ranking accuracy; sub-items for same size and perspective conflicts.",
         "difficulty_axes": [
-          "大小差",
-          "透视差",
-          "维度"
+          "size difference",
+          "Perspective difference",
+          "Dimension"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -703,39 +703,39 @@
     {
       "id": "C10-T01",
       "task_id": "C10",
-      "title": "固定姿态过门",
-      "prompt_template": "宽为{width}米的刚体保持当前姿态，能否通过净宽{opening}米的门？每侧至少留{margin}米。",
+      "title": "Fixed pose through doorway",
+      "prompt_template": "Can a rigid body with a width of {width} meters pass through a door with a clear width of {opening} meters while maintaining its current orientation? Leave at least {margin} meters on each side.",
       "parameters": [
         {
           "name": "width",
-          "domain_or_binding": "0.3至1.2",
+          "domain_or_binding": "0.3 to 1.2",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "opening",
-          "domain_or_binding": "0.3至1.6",
+          "domain_or_binding": "0.3 to 1.6",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "margin",
-          "domain_or_binding": "0.01至0.1",
+          "domain_or_binding": "0.01 to 0.1",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "高度充足，无侧身；opening≥width+2margin。",
+      "measurement_variant": "Sufficient height, no lateral tilt; opening ≥ width + 2 * margin.",
       "output_kind": "boolean",
       "output_schema": {
         "value": "boolean"
       },
       "protocol_id": "D89-C10-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "对象/行动者刚体尺寸、孔道净空、运动自由度与安全余量明确；允许的转向或姿态已声明。；高度充足，无侧身；opening≥width+2margin。",
-      "effective_oracle": "通过和容纳用构型空间碰撞检查；直线够到用声明的最大伸展及无遮挡约束。；变体要求：高度充足，无侧身；opening≥width+2margin。",
-      "effective_scoring": "可行性准确率、约束违反率；报告距离余量；不等于真实机器人成功率。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Rigid body dimensions of objects/actors, passage clearances, degrees of freedom, and safety margins are explicit; allowed turns or poses are declared. Height is sufficient, no sideways orientation; opening ≥ width + 2*margin.",
+      "effective_oracle": "Use configuration-space collision checks for passing and containment; use declared maximum reach and occlusion-free constraints for straight-line reachability. Variant requirements: sufficient height, no lateral orientation; `opening >= width + 2*margin`.",
+      "effective_scoring": "Feasibility accuracy, constraint violation rate; report distance margins; does not equal real robot success rate. Parse according to output_schema; non-unique valid outputs are validated by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "净空、容纳与可达性判断",
+      "task_name": "Clearance, containment, and accessibility judgments",
       "operation": "judge_geometric_fit",
       "catalog_capability_links": [
         {
@@ -755,35 +755,35 @@
         "id": "D89-C10-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "净空、容纳与可达性判断",
-        "input_conditions": "对象/行动者刚体尺寸、孔道净空、运动自由度与安全余量明确；允许的转向或姿态已声明。",
+        "measurement_scope": "Clearance, containment, and accessibility judgments",
+        "input_conditions": "Rigid body dimensions of objects/actors, channel clearances, degrees of freedom, and safety margins are explicit; allowed rotations or poses are declared.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "只测几何可行性；动力、摩擦和工具用途未给定时不推断；姿态改变另列。",
-        "reference_frame_rule": "场景与对象尺度",
-        "oracle_contract": "通过和容纳用构型空间碰撞检查；直线够到用声明的最大伸展及无遮挡约束。",
-        "scoring_contract": "可行性准确率、约束违反率；报告距离余量；不等于真实机器人成功率。",
+        "isolation_controls": "Test only geometric feasibility; do not infer dynamics, friction, or tool usage when unspecified; pose changes listed separately.",
+        "reference_frame_rule": "Scene and object scale",
+        "oracle_contract": "Use configuration space collision checks for passing and containment; use declared maximum reach and occlusion constraints for straight-line reachability.",
+        "scoring_contract": "Feasibility accuracy, constraint violation rate; report distance margins; does not equal real robot success rate.",
         "difficulty_axes": [
-          "净空余量",
-          "对象姿态",
-          "障碍数量"
+          "Clearance Margin",
+          "Object pose",
+          "Obstacle Count"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -795,39 +795,39 @@
     {
       "id": "C11-T02",
       "task_id": "C11",
-      "title": "区域与类别联合计数",
-      "prompt_template": "在{image}中，区域{region}内可见的{category}对象共有多少个？",
+      "title": "Joint count of regions and categories",
+      "prompt_template": "In {image}, how many {category} objects are visible within region {region}?",
       "parameters": [
         {
           "name": "image",
-          "domain_or_binding": "单帧",
+          "domain_or_binding": "Single frame",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "region",
-          "domain_or_binding": "明确边界",
+          "domain_or_binding": "Clear boundaries",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "category",
-          "domain_or_binding": "类别标签",
+          "domain_or_binding": "Category Label",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "中心位于闭合区域内且可见比例过阈值；规则须显示。",
+      "measurement_variant": "Center located within closed region and visible ratio exceeds threshold; rules must be displayed.",
       "output_kind": "integer",
       "output_schema": {
         "value": "nonnegative integer"
       },
       "protocol_id": "D89-C11-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "明确计数谓词、对象全集/可见范围、边界规则和跨视图去重；对象ID可在真值中持久。；中心位于闭合区域内且可见比例过阈值；规则须显示。",
-      "effective_oracle": "对场景实体ID应用谓词并集合去重；仅可见计数按可见掩码阈值；距离条件按给定几何。；变体要求：中心位于闭合区域内且可见比例过阈值；规则须显示。",
-      "effective_scoring": "整数精确率和绝对计数误差；按条件和观测范围分项。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Clearly define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs must persist in ground truth. Center must be within a closed region and visible proportion must exceed threshold; rules must be displayed.",
+      "effective_oracle": "Apply predicates to scene entity IDs and deduplicate sets; visible counts only use visible mask thresholds; distance conditions follow given geometry.; Variant requirement: Center located within closed area and visible ratio exceeds threshold; rules must be displayed.",
+      "effective_scoring": "Integer precision and absolute count error; broken down by conditions and observation range. Parse according to output_schema; non-unique valid outputs handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "条件对象计数",
+      "task_name": "Conditional object count",
       "operation": "count_instances",
       "catalog_capability_links": [
         {
@@ -855,36 +855,36 @@
         "id": "D89-C11-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "条件对象计数",
-        "input_conditions": "明确计数谓词、对象全集/可见范围、边界规则和跨视图去重；对象ID可在真值中持久。",
+        "measurement_scope": "Conditional object count",
+        "input_conditions": "Define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs must be persistent in ground truth.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "计数没有独立N节点；关联能力按谓词决定；检测与条件筛选分别诊断。",
-        "reference_frame_rule": "视野、场景或对象内在参照系",
-        "oracle_contract": "对场景实体ID应用谓词并集合去重；仅可见计数按可见掩码阈值；距离条件按给定几何。",
-        "scoring_contract": "整数精确率和绝对计数误差；按条件和观测范围分项。",
+        "isolation_controls": "Counting has no independent N node; association capabilities are determined by predicates; detection and conditional filtering are diagnosed separately.",
+        "reference_frame_rule": "Intrinsic reference frame of view, scene, or object",
+        "oracle_contract": "Apply predicates to scene entity IDs and deduplicate sets; visibility counts use visibility mask thresholds; distance conditions follow specified geometry.",
+        "scoring_contract": "Integer precision and absolute count error; broken down by condition and observation scope.",
         "difficulty_axes": [
-          "目标数",
-          "遮挡",
-          "相似对象",
-          "谓词复杂度"
+          "target number",
+          "Occlusion",
+          "Similar objects",
+          "Predicate Complexity"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -896,34 +896,34 @@
     {
       "id": "C11-T03",
       "task_id": "C11",
-      "title": "多视图实体去重计数",
-      "prompt_template": "综合{views}，满足{condition}的不同对象共有多少个？同一对象重复出现只计一次。",
+      "title": "Multi-view entity deduplication counting",
+      "prompt_template": "Based on {views}, how many distinct objects satisfy {condition}? Count each object only once even if it appears multiple times.",
       "parameters": [
         {
           "name": "views",
-          "domain_or_binding": "2至5个可建立身份对应的视图",
+          "domain_or_binding": "2 to 5 views establishing identity correspondence",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "condition",
-          "domain_or_binding": "明确类别或区域谓词",
+          "domain_or_binding": "Explicit category or region predicate",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "保证对应信息足以判定；按持久ID去重，非帧内计数求和。",
+      "measurement_variant": "Ensure corresponding information is sufficient for determination; deduplicate by persistent ID, do not sum intra-frame counts.",
       "output_kind": "integer",
       "output_schema": {
         "value": "nonnegative integer"
       },
       "protocol_id": "D89-C11-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "明确计数谓词、对象全集/可见范围、边界规则和跨视图去重；对象ID可在真值中持久。；保证对应信息足以判定；按持久ID去重，非帧内计数求和。",
-      "effective_oracle": "对场景实体ID应用谓词并集合去重；仅可见计数按可见掩码阈值；距离条件按给定几何。；变体要求：保证对应信息足以判定；按持久ID去重，非帧内计数求和。",
-      "effective_scoring": "整数精确率和绝对计数误差；按条件和观测范围分项。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs can persist in ground truth. Ensure correspondence information is sufficient for determination; deduplicate by persistent ID, not by summing intra-frame counts.",
+      "effective_oracle": "Apply predicates to scene entity IDs and deduplicate sets; visible counts only use visibility mask thresholds; distance conditions follow given geometry. Variant requirement: ensure corresponding information is sufficient for determination; deduplicate by persistent ID, not by summing intra-frame counts.",
+      "effective_scoring": "Integer precision and absolute count error; broken down by conditions and observation range. Parse according to output_schema; non-unique valid outputs handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "条件对象计数",
+      "task_name": "Conditional object count",
       "operation": "count_instances",
       "catalog_capability_links": [
         {
@@ -951,36 +951,36 @@
         "id": "D89-C11-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "条件对象计数",
-        "input_conditions": "明确计数谓词、对象全集/可见范围、边界规则和跨视图去重；对象ID可在真值中持久。",
+        "measurement_scope": "Conditional object count",
+        "input_conditions": "Define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs must be persistent in ground truth.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "计数没有独立N节点；关联能力按谓词决定；检测与条件筛选分别诊断。",
-        "reference_frame_rule": "视野、场景或对象内在参照系",
-        "oracle_contract": "对场景实体ID应用谓词并集合去重；仅可见计数按可见掩码阈值；距离条件按给定几何。",
-        "scoring_contract": "整数精确率和绝对计数误差；按条件和观测范围分项。",
+        "isolation_controls": "Counting has no independent N node; association capabilities are determined by predicates; detection and conditional filtering are diagnosed separately.",
+        "reference_frame_rule": "Intrinsic reference frame of view, scene, or object",
+        "oracle_contract": "Apply predicates to scene entity IDs and deduplicate sets; visibility counts use visibility mask thresholds; distance conditions follow specified geometry.",
+        "scoring_contract": "Integer precision and absolute count error; broken down by condition and observation scope.",
         "difficulty_axes": [
-          "目标数",
-          "遮挡",
-          "相似对象",
-          "谓词复杂度"
+          "target number",
+          "Occlusion",
+          "Similar objects",
+          "Predicate Complexity"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -992,39 +992,39 @@
     {
       "id": "C12-T01",
       "task_id": "C12",
-      "title": "已知类别框选择",
-      "prompt_template": "根据{scene}，从{boxes}中选择正确包围{category}对象的3D框。",
+      "title": "Known category box selection",
+      "prompt_template": "Based on {scene}, select the correct 3D box from {boxes} to enclose the {category} object.",
       "parameters": [
         {
           "name": "scene",
-          "domain_or_binding": "点云或标定多视图",
+          "domain_or_binding": "Point cloud or multi-view calibration",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "boxes",
-          "domain_or_binding": "4个同约定框",
+          "domain_or_binding": "4 boxes with same convention",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "category",
-          "domain_or_binding": "目标类别",
+          "domain_or_binding": "Target category",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "唯一候选符合IoU及类别阈值；阈值间隔不得模糊。",
+      "measurement_variant": "The only candidate meets IoU and category thresholds; threshold intervals must not be ambiguous.",
       "output_kind": "choice",
       "output_schema": {
         "choice_id": "existing candidate ID or accepted ID set if multi-answer"
       },
       "protocol_id": "D89-C12-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "3D场景与明确候选框；候选含坐标系、尺寸、姿态和类别；输入足以判断。；唯一候选符合IoU及类别阈值；阈值间隔不得模糊。",
-      "effective_oracle": "将候选和真值统一为OBB或AABB，按冻结3D IoU规则产生唯一合格候选。；变体要求：唯一候选符合IoU及类别阈值；阈值间隔不得模糊。",
-      "effective_scoring": "候选准确率；类别和位置错误类型单列；不报开放集检测mAP。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "3D scene with explicit candidate boxes; candidates include coordinate system, dimensions, pose, and category; inputs are sufficient for judgment. Only one candidate meets IoU and category thresholds; threshold intervals must not be ambiguous.",
+      "effective_oracle": "Unify candidates and ground truth as OBB or AABB, producing unique qualified candidates via frozen 3D IoU rules. Variation requirement: Unique candidate meets IoU and category thresholds; threshold intervals must not be ambiguous.",
+      "effective_scoring": "Candidate accuracy; categorize and list position error types separately; do not report open-set detection mAP. Parse according to output_schema; non-unique valid outputs are verified by constraints.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "3D 检测候选选择",
+      "task_name": "3D detection candidate selection",
       "operation": "select_3d_detection",
       "catalog_capability_links": [
         {
@@ -1040,35 +1040,35 @@
         "id": "D89-C12-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "3D 检测候选选择",
-        "input_conditions": "3D场景与明确候选框；候选含坐标系、尺寸、姿态和类别；输入足以判断。",
+        "measurement_scope": "3D detection candidate selection",
+        "input_conditions": "3D scene with explicit candidate boxes; candidates include coordinate system, dimensions, pose, and category; input is sufficient for judgment.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "只选已给候选，不生成连续框；把类别识别和框几何分开对照。",
-        "reference_frame_rule": "来源的三维坐标与框约定",
-        "oracle_contract": "将候选和真值统一为OBB或AABB，按冻结3D IoU规则产生唯一合格候选。",
-        "scoring_contract": "候选准确率；类别和位置错误类型单列；不报开放集检测mAP。",
+        "isolation_controls": "Select only from given candidates; do not generate continuous boxes; separate category recognition from box geometry comparison.",
+        "reference_frame_rule": "3D coordinates and bounding box conventions for sources",
+        "oracle_contract": "Unify candidates and ground truth into OBB or AABB, generating unique qualified candidates according to frozen 3D IoU rules.",
+        "scoring_contract": "Candidate accuracy; list category and location error types separately; do not report open-set detection mAP.",
         "difficulty_axes": [
-          "候选IoU接近度",
-          "遮挡",
-          "类别数"
+          "Candidate IoU proximity",
+          "Occlusion",
+          "Number of categories"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": false,
@@ -1084,7 +1084,7 @@
   "capability_policy": "Catalog links select candidates; task operation and measurement variant define measured scope.",
   "question_authoring": {
     "schema": "benchforge.question-writing/v1",
-    "instructions": "每题提交 question_spec：简短自然题干 stem、公开已知条件 context、必要作答规则 conditions、候选 options、作答说明 response、逐项媒体标题 media_labels，以及与 parameters 完全一致的 parameter_bindings。题干先说看什么和问什么；采集说明、坐标定义、单位和容差分别放在条件中，必要条件不能藏在技术详情。对象称呼必须对应公开图片中的真实名称或编号；禁止凭空命名物体。禁止把内部运行号、路径、相机代码、原始字典或列表拼进题干。中心、采样点、参照轴等若用于作答，必须在公开媒体中提供对应标记或可用条件。保留准确模板的目标、参照系、单位、容差、候选和输出合同；改表达不能改变问题。无需模型判断题目质量。程序检查字段与绑定，并逐模板实际看图检查代表题。",
+    "instructions": "For each item, submit a question_spec containing: a concise natural language stem, public known conditions (context), necessary response rules (conditions), candidate options, response instructions, per-item media labels, and parameter_bindings identical to the parameters. The stem must first state what to observe and what to ask. Collection instructions, coordinate definitions, units, and tolerances must be placed in the conditions; necessary conditions must not be hidden in technical details. Object names must correspond to actual names or IDs in the public images; inventing object names is prohibited. Do not include internal run IDs, paths, camera codes, raw dictionaries, or lists in the stem. If centers, sampling points, or reference axes are required for answering, corresponding markers or usable conditions must be provided in the public media. Preserve the accurate template's targets, reference frames, units, tolerances, candidates, and output contracts; rephrasing must not alter the problem. No model judgment on question quality is required. Programmatic checks verify fields and bindings, and representative questions are visually inspected against each template.",
     "evidence_field": "question_spec",
     "required_fields": [
       "stem",
@@ -1097,22 +1097,22 @@
     ],
     "example": {
       "schema": "benchforge.question-writing/v1",
-      "stem": "看图1，标记A的物体在标记B的哪一侧？",
+      "stem": "In Image 1, on which side of marker B is marker A?",
       "context": [
-        "图中编号用于识别物体。"
+        "Numbers in the image are used to identify objects."
       ],
       "conditions": [
-        "以画面为参照，按图中中心标记判断方向。"
+        "Using the image as reference, determine direction based on center markers in the figure."
       ],
       "options": [
-        "左侧",
-        "右侧",
-        "上方",
-        "下方"
+        "Left side",
+        "Right side",
+        "Above",
+        "Below"
       ],
-      "response": "按当前模板的输出合同提交一个方向。",
+      "response": "Submit one direction according to the current template's output contract.",
       "media_labels": [
-        "图1：场景与物体中心标记"
+        "Figure 1: Scene and object center markers."
       ],
       "parameter_bindings": "copy the exact evidence parameters object"
     },

@@ -9,7 +9,7 @@ from capabilities.scene_authoring.validation.asset_policy import is_structural_g
 EXECUTION_MODES = {"production", "exploration"}
 
 
-# 合并请求与环境的执行模式，拒绝冲突并验证生产或探索模式。
+# Merge execution modes from requests and environments, rejecting conflicts and validating production or exploration modes.
 def resolve_execution_mode(value=None):
     configured = environment_value("BENCHFORGE_EXECUTION_MODE")
     if value is not None and configured is not None and value != configured:
@@ -25,7 +25,7 @@ def resolve_execution_mode(value=None):
     return value
 
 
-# 读取场景策略，生产模式要求启用真实性约束并强制保存场景简报。
+# Read scene policies; production mode requires enabling realism constraints and enforcing scene brief saving.
 def policy_for(root, execution_mode=None):
     mode = resolve_execution_mode(execution_mode)
     explicit = environment_value("BENCHFORGE_SCENE_POLICY")
@@ -44,7 +44,7 @@ def policy_for(root, execution_mode=None):
     return {}
 
 
-# 拒绝继续引用用户已排除的场景来源及其派生产物。
+# Refuse to continue referencing scene sources excluded by the user and their derived artifacts.
 def check_references(value, policy):
     if references_excluded_source(value, policy):
         raise ValueError(
@@ -52,12 +52,12 @@ def check_references(value, policy):
         )
 
 
-# 结合静态标记和尺寸判断是否为墙地等薄型结构，避免仅凭名称认可大型占位块。
+# Determine if structures are thin types like walls or floors based on static tags and dimensions, avoiding acceptance of large placeholder blocks based solely on names.
 def structure(obj):
     return is_structural_geometry(obj)
 
 
-# 检查对象是否具有细分构造，区分真实建模结构与单一外包络占位体。
+# Check if objects have subdivision constructions, distinguishing real modeling structures from single convex hull placeholders.
 def detailed_construction(obj):
     """A modeled table/fixture is distinct from a single envelope placeholder.
 

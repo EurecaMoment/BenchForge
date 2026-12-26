@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from capabilities.task_catalog.execution_support import NATIVE_EPISODES, PUBLIC_PROGRAM_IDS, native_interaction_parameters
+from capabilities import legacy_input as historic
+from capabilities.task_catalog.execution_support import NATIVE_EPISODES, PUBLIC_PROGRAM_IDS, execution_template_id, native_interaction_parameters
+from capabilities.task_catalog.interactive_programs import controller_id
 from service_access.access_scope import current_access
 from storage.confined_files import open_write
 
@@ -23,14 +25,19 @@ def prepare_parameters(template, row):
     if conflicts:
         raise ValueError('Conflicting public parameter bindings: ' + ', '.join(sorted(conflicts)))
     merged = {**bindings, **parameters}
-    base_id = template.get('base_template_id', template['id'])
+    base_id = controller_id(template)
     retained = row.get('retained_interaction')
     if isinstance(retained, dict) and retained.get('schema') == 'benchforge.retained-interaction/v2':
         from capabilities.dataset_authoring.retained_interaction import public_contract, validate_declaration
 
         declaration = validate_declaration(retained)
-        actions = public_contract(declaration)['actions']
-        frozen = {'action_spec': '、'.join(action['action'] for action in actions), 'budget': public_contract(declaration)['max_actions']}
+        contract = public_contract(declaration)
+        actions = [action['action'] for action in contract['actions']]
+        frozen = {'action_spec': ', '.join(actions),
+                  'budget': contract['max_actions']}
+        # Preserve the exact spelling of a previously frozen action list.
+        if merged.get('action_spec') == historic.list_separator.join(actions):
+            frozen['action_spec'] = merged['action_spec']
         if any(key in merged and merged[key] != value for key, value in frozen.items()):
             raise ValueError('Public action specification and budget must match the frozen retained controller')
         merged.update(frozen)
@@ -53,7 +60,7 @@ def prepare_parameters(template, row):
         if candidates and all(value == candidates[0] for value in candidates):
             merged[key] = candidates[0]
         elif key in ('media', 'image') and isinstance(labels, list) and labels and len(labels) == len(row.get('media') or []) and all(isinstance(label, str) and label.strip() for label in labels):
-            merged[key] = '、'.join(labels)
+            merged[key] = ', '.join(labels)
         else:
             missing.append(key)
     if missing:
@@ -88,7 +95,14 @@ def record_identity(template, row, base, presentation=None):
         derivation = provenance.get('derivation') or {}
         observation_identity.extend([provenance.get('native_episode_id'),
                                      derivation.get('seed'), derivation.get('turn')])
-    elif (template.get('base_template_id', template['id']) in PUBLIC_PROGRAM_IDS
+    elif (provenance.get('native_episode_id') and any(
+            role.get('kind') in {'imu', 'contacts', 'rgbd'}
+            for role in (template.get('evidence_roles') or {}).values())):
+        # Two different registered carrier measurements remain different
+        # observations even when both questions have no public RGB frames.
+        # A rewording or copy of the same episode still has the same identity.
+        observation_identity.append(provenance['native_episode_id'])
+    elif (execution_template_id(template) in PUBLIC_PROGRAM_IDS
           or not observations and not row.get('assets')):
         observation_identity = []
     identity = json.dumps([template['id'], row['parameters'], observation_identity],
@@ -102,6 +116,22 @@ def record_identity(template, row, base, presentation=None):
                              [str((Path(base) / value).resolve()) for value in row.get('assets', [])]],
                             sort_keys=True, ensure_ascii=False, allow_nan=False)
     return identity, public
+
+
+def candidate_identity(template, row, base):
+    """Compute the formal identity before replay or attachment creation.
+
+    Preparation runs on a copy so generators can screen planned attachment paths
+    without changing their candidate. Only identities of certified rows should
+    occupy a shared admission set.
+    """
+    from capabilities.dataset_authoring.question_writing import validate_spec
+
+    candidate = deepcopy(row)
+    prepare_parameters(template, candidate)
+    presentation = validate_spec(candidate.get('question_spec'), candidate['parameters'],
+                                 len(candidate.get('media', [])), candidate.get('assets', []))
+    return record_identity(template, candidate, base, presentation)
 
 
 def _absolute_references(node, base):

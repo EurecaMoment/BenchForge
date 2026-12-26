@@ -75,6 +75,50 @@ def scene_capabilities(program, evidence, acceptance):
     }
 
 
+
+def scene_asset_versions(artifact_root, program, acceptance, owner, engine):
+    """Pin unambiguous published versions to the exact meshes frozen by service acceptance."""
+    from pathlib import Path
+    from sqlalchemy import select
+    from database.schema import asset_versions
+    from storage.shared_assets import resolve_asset_version
+
+    asset_ids = {obj['asset_id'] for obj in program.get('objects', []) if obj.get('asset_id')}
+    if not asset_ids:
+        return {}
+    with engine.connect() as connection:
+        versions = connection.execute(select(asset_versions.c.asset_id, asset_versions.c.asset_version_id).where(
+            asset_versions.c.asset_id.in_(asset_ids))).all()
+    identities = {}
+    for asset_id, version_id in versions:
+        identities.setdefault(asset_id, []).append(version_id)
+    bound = {}
+    frozen = acceptance.get('mesh_versions') or {}
+    for asset_id in sorted(asset_ids):
+        folder = Path(artifact_root).resolve() / 'generated_assets' / asset_id
+        sources = [(Path(name), version) for name, version in frozen.items()
+                   if Path(name).parent == folder and Path(name).name in ('asset.glb', 'mesh.json')]
+        candidates = identities.get(asset_id, [])
+        if len(candidates) != 1 or len(sources) != 1:
+            bound[asset_id] = {'status': 'unresolved',
+                               'reason': 'asset_version_or_frozen_source_is_ambiguous'}
+            continue
+        source, version = sources[0]
+        try:
+            stat = source.stat()
+            if list(version[:2]) != [stat.st_size, stat.st_mtime_ns]:
+                raise ValueError('Frozen mesh file changed after acceptance')
+            row = resolve_asset_version(engine, owner.scope, asset_id, asset_version_id=candidates[0])
+            payload = next(item for item in row['manifest'] if item['path'] == source.name)
+            if payload['bytes'] != stat.st_size:
+                raise ValueError('Frozen mesh does not match its publication')
+            bound[asset_id] = {'status': 'bound', 'asset_version_id': row['asset_version_id'],
+                               'content_hash': row['content_hash'], 'source_file': str(source),
+                               'source_file_version': list(version)}
+        except (OSError, ValueError, PermissionError, KeyError, StopIteration) as error:
+            bound[asset_id] = {'status': 'unresolved', 'reason': str(error)}
+    return bound
+
 def register_accepted_scene(scene, task, owner, *, database_url=None):
     """Publish a scene in the plan owner's graph after service acceptance succeeds."""
     if owner is None:
@@ -93,6 +137,8 @@ def register_accepted_scene(scene, task, owner, *, database_url=None):
     with access_context(owner):
         graph = ProductionGraph(owner.root_path, session_id=owner.scope.session_id,
                                 **({'database_url': database_url} if database_url else {}))
+        capabilities['asset_versions'] = scene_asset_versions(
+            directory.parent.parent, program, acceptance, owner, graph.engine)
         registered = graph.register_scene(
             scene['task_id'], scene['revision'], program,
             capabilities=capabilities, acceptance=acceptance,

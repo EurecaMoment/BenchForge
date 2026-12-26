@@ -1,4 +1,6 @@
-/** 创建计划、阶段复核、报告和交付数量回执组件。 */
+import {historic} from '../../../dsh/production/legacy_input.mjs';
+
+/** Create components for plans, stage reviews, reports, and delivery quantity receipts. */
 export function createProductComponents({React, helpers, components}) {
   const h = React.createElement;
   const {status, button, DownloadLink, card, empty, json, sceneName, questionText, planValue, planMarkdown,
@@ -11,7 +13,7 @@ export function createProductComponents({React, helpers, components}) {
   const {TemplateCatalog, RunDetails, executionStage, reportedProgress, progressAmount, ParallelProgress,
     StageProgress, PublicObservation, QuestionDialog, sceneProjects, SceneGallery, SceneVideo,
     DiffusionReference, SceneLibrary, PreviewDialog, ArtifactGallery} = components;
-  /** 展示阶段复核状态与等待倒计时，并提供当前允许的用户操作。 */
+  /** Display stage review status and wait countdown, providing currently allowed user actions. */
   function StageReviewPanel({value, act, change, t}) {
     const [tick,setTick] = React.useState(Date.now());
     React.useEffect(() => {const timer=setInterval(() => setTick(Date.now()),1000); return () => clearInterval(timer);},[]);
@@ -62,13 +64,13 @@ export function createProductComponents({React, helpers, components}) {
             entries.map((row,index)=>h('option',{key:index,value:index},
               row.name || labels[row.template_id] || row.capability || row.id || String(index + 1)))),
           chapter[0] === 'summary' && typeof value === 'string' ?
-            h('div',{className:'bfw-plan-overview-prose'},value.split(/(?<=。)\s*|\n+/).filter(Boolean)
+            h('div',{className:'bfw-plan-overview-prose'},value.split(new RegExp(String.raw`(?<=${historic.period})\s*|(?<=[.!?])\s+(?=[A-Z])|\n+`)).filter(Boolean)
               .map((paragraph,index)=>h('p',{key:index},paragraph))) :
             planValue(entries ? entries[selected] ?? entries[0] : value,null,[chapter[0]],labels)) :
           planMarkdownView(planMarkdown(plan))));
   }
 
-  /** 展示已保存计划，管理 Markdown 编辑、保存及把新版本应用到生产会话的状态。 */
+  /** Display saved plans, manage Markdown editing and saving, and handle the state of applying new versions to production sessions. */
   function PlanProduct({plan, source, artifacts, preview, request, save, applyEdit, scenes = [],template, compact, t}) {
     const [draft,setDraft]=React.useState(null);
     const [busy,setBusy]=React.useState(false);
@@ -76,15 +78,15 @@ export function createProductComponents({React, helpers, components}) {
     const [pending,setPending]=React.useState(null);
     const draftRef=React.useRef(null);
     const lock=React.useRef(false);
-    /** 从当前计划建立编辑草稿，并保存原始正文与基础版本用于冲突核验。 */
+    /** Create an editing draft from the current plan, saving the original body and base version for conflict verification. */
     const begin=()=>{const markdown=planMarkdown(plan),value={markdown,base_markdown:markdown,split:plan.inputs?.split || 'train',base:source?.plan_path};
       draftRef.current=value;setDraft(value);setError('');};
-    /** 请求应用已保存的新计划；失败时保留待应用版本供用户重试。 */
+    /** Request application of the saved new plan; retain the pending version for user retry upon failure. */
     const apply=async(path)=>{let message='',ok=false;
       try{ok=await applyEdit(path,(value)=>{message=value;});}catch(error){message=error.message;}
-      if(!ok) setError('计划已保存，制作变更尚未提交。'+(message || '请点击“应用已保存修改”重试。'));
+      if(!ok) setError('Plan saved; production changes not yet submitted.'+(message || 'Please click \u2019Apply Saved Changes\u2019 to retry.'));
       else {setPending(null);setError('');}return ok;};
-    /** 通过互斥标记防止重复保存，保存成功后按需提交计划应用请求。 */
+    /** Prevent duplicate saves via mutex flags; submit plan application requests on demand after successful save. */
     const commit=async()=>{
       if(lock.current)return;lock.current=true;setBusy(true);setError('');
       try {const value=draftRef.current;const result=await save({plan_path:value.base,markdown:value.markdown,base_markdown:value.base_markdown,split:value.split});
@@ -99,9 +101,9 @@ export function createProductComponents({React, helpers, components}) {
     const document = plan.assessment;
     const labels=Object.fromEntries((plan.template_contracts || []).map((row)=>[row.id,row.title || row.task_name]));
     const sections = PLAN_SECTIONS.filter(([key]) => document?.[key]);
-    /** 把用户指令与当前已保存计划的准确定位一起发送，避免作用于其他版本。 */
-    const operate = (text) => request('本次操作对象是当前页面展示的已保存计划：' +
-      (source?.plan_path || source?.operation_id || source?.run_id || plan.objective) + '\n请先读取该计划及其准确合同，再应用以下要求：\n' + text);
+    /** Send user instructions with precise locations of the currently saved plan to avoid affecting other versions. */
+    const operate = (text) => request('The current operation targets the saved plan displayed on the current page:' +
+      (source?.plan_path || source?.operation_id || source?.run_id || plan.objective) + '\nPlease first read the plan and its exact contract, then apply the following requirements:\n' + text);
     const exports = [
       h(DownloadLink, {href:'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(plan, null, 2)),
         key:'json', name:'assessment-plan.json', label:t('timelineDownloadPlanJson')}),
@@ -129,26 +131,26 @@ export function createProductComponents({React, helpers, components}) {
     return h('article', {key:draft ? 'editing' : 'saved',className: 'bfw-plan-document', 'data-assessment-document': document?.schema || 'legacy_summary'},
       h('div', {className: 'bfw-toolbar'}, !compact && h('span', {className: 'bfw-pill'}, t('persistedPlan')),
         !compact && document && h('span', {className: 'bfw-pill'}, t('completePlan') + ' · ' + sections.length + '/' + PLAN_SECTIONS.length),
-        !draft && (document ? save && button(t('revisePlan'),begin,{'data-plan-revise':true}) : request && button(t('completePlanRequest'),()=>operate('请按照完整评测计划模板补全并保存 assessment，复用当前场景约束。'),{'data-plan-revise':true})),
+        !draft && (document ? save && button(t('revisePlan'),begin,{'data-plan-revise':true}) : request && button(t('completePlanRequest'),()=>operate('Please complete and save the assessment according to the full evaluation plan template, reusing current scenario constraints.'),{'data-plan-revise':true})),
         draft && button(t(busy ? 'savingPlan' : 'savePlan'),commit,{'data-plan-save':true,disabled:busy}),
         draft && button(t('cancelPlanEdit'),()=>{setDraft(null);draftRef.current=null;setError('');},{'data-plan-cancel':true,disabled:busy}),
-        !draft && (pending || (plan.edit_revision && !plan.applies_edit)) && applyEdit && button('应用已保存修改',()=>apply(pending || source.plan_path),{'data-plan-apply':true}),
-        !compact && !draft && !pending && !plan.edit_revision && document && request && button(t('continuePlan'), () => operate('请以当前已保存的完整评测计划继续实际生产。核对最新场景选择，复用已完成产物，补齐尚未完成的阶段并交付。不要重复提交正在运行的场景任务。'), {'data-plan-continue': true}),
+        !draft && (pending || (plan.edit_revision && !plan.applies_edit)) && applyEdit && button('Apply Saved Changes',()=>apply(pending || source.plan_path),{'data-plan-apply':true}),
+        !compact && !draft && !pending && !plan.edit_revision && document && request && button(t('continuePlan'), () => operate('Please continue actual production based on the currently saved complete evaluation plan. Verify the latest scene selection, reuse completed artifacts, complete unfinished stages, and deliver. Do not resubmit running scene tasks.'), {'data-plan-continue': true}),
         compact ? h('details', {className:'bfw-timeline-export'}, h('summary', null, t('timelineExport')), ...exports)
           : exports),
       error && h('p',{className:'bfw-error',role:'alert'},error),
       draft && h('small',{className:'bfw-hint'},t('planEditNote')),
-      draft && select('制作分区',draft.split,(value)=>{draftRef.current={...draftRef.current,split:value};setDraft({...draftRef.current});},['train','dev','test','sealed'].map(value=>[value,value])),
+      draft && select('Production Partition',draft.split,(value)=>{draftRef.current={...draftRef.current,split:value};setDraft({...draftRef.current});},['train','dev','test','sealed'].map(value=>[value,value])),
       typeof plan.user_markdown !== 'string' && h('h3', null, document ? planValue(document.title,null,['title'],labels) : (typeof plan.objective === 'string' ? plan.objective : plan.title || t('blueprint'))),
       scenes.length>0 && h('div',{className:'bfw-plan-scenes','data-plan-scene-previews':true},scenes.slice(0,3).map((row)=>h('div',{key:row.id, className:'bfw-scene-pair'},
         h(DiffusionReference,{project:row,preview,t}),h('button',{
-        type:'button',className:'bfw-plan-scene',key:row.id,/** 打开计划所引用场景的预览。 */ onClick:()=>preview(row.video ? {...row.video,title:row.name,kind:'video'} : {...row.frames[0],title:row.name,kind:'image'})},
-        row.frames?.[0]?.url && h('img',{src:row.frames[0].url,alt:sceneName(row.name),loading:'lazy'}),h('span',null,sceneName(row.name)),h('small',null,row.planCurrent ? '本会话已采集场景' : '已采集参考场景'))))),
+        type:'button',className:'bfw-plan-scene',key:row.id,/** Open a preview of the scene referenced in the plan. */ onClick:()=>preview(row.video ? {...row.video,title:row.name,kind:'video'} : {...row.frames[0],title:row.name,kind:'image'})},
+        row.frames?.[0]?.url && h('img',{src:row.frames[0].url,alt:sceneName(row.name),loading:'lazy'}),h('span',null,sceneName(row.name)),h('small',null,row.planCurrent ? 'Scenes collected in this session' : 'Collected Reference Scenes'))))),
       draft ? h('textarea', {className:'bfw-input bfw-plan-markdown-editor', 'data-plan-markdown-editor':true,
         'aria-label':t('planMarkdownEditor'), rows:32, spellCheck:false,
         style:{minHeight:'min(70vh, 50rem)',fontFamily:'ui-monospace, SFMono-Regular, Menlo, monospace',fontSize:'.8rem',lineHeight:1.55,whiteSpace:'pre',overflow:'auto'},
         value:draft.markdown,
-        /** 同步更新编辑草稿的引用与界面状态，保留最新 Markdown 正文。 */
+        /** Synchronously update edit draft references and UI state, preserving the latest Markdown body. */
         onChange:(event)=>{const value={...draftRef.current,markdown:event.target.value};draftRef.current=value;setDraft(value);}}) : typeof plan.user_markdown === 'string' ? planMarkdownView(plan.user_markdown) : document ? h(React.Fragment, null, h('p', {className: 'bfw-plan-summary'}, planValue(document.summary,null,['summary'],labels)),
         h('small', {className: 'bfw-hint'}, t('planDesignNote')),
         h('nav', {className: 'bfw-plan-toc', 'aria-label': t('completePlan')}, sections.map(([key, title], index) =>
@@ -166,7 +168,7 @@ export function createProductComponents({React, helpers, components}) {
       !draft && artifacts.length > 0 && h(ArtifactGallery, {items: artifacts, selected: [], preview, t}),
       !draft && h('details', null, h('summary', null, t('plan')), json(plan)));
   }
-  /** 在交付首屏展示归档、质检和评测证据。 */
+  /** Display archival, quality inspection, and evaluation evidence on the delivery first screen. */
   function DeliveryOverview({data, item, files, review, failedSteps, preview, t}) {
     const accepted = data?.accepted ?? data?.total ?? data?.count;
     const target = data?.target_items ?? data?.requested;
@@ -200,7 +202,7 @@ export function createProductComponents({React, helpers, components}) {
       (data.requested_split && !data.per_partition[data.requested_split] ? '  /  ' + t('timelineRequestedPartition', {split:data.requested_split}) : '')]);
 
     const scoring = files.find(row => row.file === 'official_scorer_report.json') ||
-      files.find(row => row.file === 'report.json' && /官方评分|official scor/i.test(row.title || ''));
+      files.find(row => row.file === 'report.json' && new RegExp(String.raw`${historic.officialScore}|official scor`, 'i').test(row.title || ''));
     const [score, setScore] = React.useState(null);
     React.useEffect(() => {
       if (!scoring?.url) return;
@@ -270,11 +272,11 @@ export function createProductComponents({React, helpers, components}) {
       data?.body_markdown && h('details', null, h('summary', null, t('timelineFullReport')), planMarkdownView(data.body_markdown)));
   }
 
-  /** 展示内嵌或按链接读取的报告内容，切换报告时取消旧请求并清除旧错误。 */
+  /** Display report content inline or via link, canceling old requests and clearing old errors when switching reports. */
   function ReportProduct({item, observedAt, compact, files = [], review, failedSteps = [], preview, t}) {
     const [data, setData] = React.useState(item?.data || null);
     const [error, setError] = React.useState('');
-    React.useEffect(/** 优先使用内嵌报告，否则按链接读取；切换或卸载时取消旧请求。 */ () => {
+    React.useEffect(/** Prefer embedded reports; otherwise fetch via link; cancel old requests upon switching or unloading. */ () => {
       setError('');
       if (!item) {setData(null); return;}
       if (item.data) {setData(item.data); return;}
@@ -311,13 +313,13 @@ export function createProductComponents({React, helpers, components}) {
         ['requested','accepted','shortfall','split','scene_groups','total','count','success_rate','model_api_calls','benchmark_approved','state','status'].includes(key) &&
         (value === null || typeof value !== 'object')).map(([key, value]) =>
         h('div', {key}, h('dt', null, key==='benchmark_approved' ? t('approval') :
-          ({total:'总数',count:'数量',success_rate:'成功率',model_api_calls:'模型调用次数',status:'状态'})[key] || t(key)),
+          ({total:'Total count',count:'Quantity',success_rate:'Success Rate',model_api_calls:'Model invocation count',status:'State'})[key] || t(key)),
           h('dd', null, typeof value === 'boolean' ? t(value ? 'yes' : 'no') : ['state','status'].includes(key) ? t(value) : String(value ?? '—'))))),
-      !data.body_markdown && data.per_partition && table(['数据用途','题量'], Object.entries(data.per_partition).map(([split,count])=>
-        [({train:'训练',dev:'开发验证',test:'测试',sealed:'封存'})[split] || split,count])),
-      h('details', null, h('summary', null,'数据详情'), json(data)));
+      !data.body_markdown && data.per_partition && table(['Data Usage','Problem count'], Object.entries(data.per_partition).map(([split,count])=>
+        [({train:'Training',dev:'Development Validation',test:'Testing',sealed:'Archived'})[split] || split,count])),
+      h('details', null, h('summary', null,'Data Details'), json(data)));
   }
-  /** 展示质量报告、交付满足情况和按题型划分的统计证据。 */
+  /** Display quality reports, delivery satisfaction, and statistical evidence categorized by question type. */
   function Quality({report, t, templateName=(id)=>id}) {
     if (!report) return empty(t('noReport'));
     return h(React.Fragment, null,
@@ -325,14 +327,14 @@ export function createProductComponents({React, helpers, components}) {
       h('small', {className: 'bfw-hint'}, t('reportNote')),
       h('div', {className: 'bfw-stats'}, ['requested', 'accepted', 'shortfall', 'scene_groups'].map((key) =>
         h('div', {className: 'bfw-stat', key}, t(key), h('strong', null, report[key] ?? '—')))),
-      report.per_partition && table(['数据用途','题量'], Object.entries(report.per_partition).map(([split,count])=>
-        [({train:'训练',dev:'开发验证',test:'测试',sealed:'封存'})[split] || split,count])),
+      report.per_partition && table(['Data Usage','Problem count'], Object.entries(report.per_partition).map(([split,count])=>
+        [({train:'Training',dev:'Development Validation',test:'Testing',sealed:'Archived'})[split] || split,count])),
       h('p', null, t('approval') + ': ', report.benchmark_approved === undefined ? '—' : t(report.benchmark_approved ? 'yes' : 'no')),
       card(t('coverage'), table([t('template'), t('accepted')], Object.entries(report.per_template || {}).map(([id,count])=>[templateName(id),count]))),
       card(t('rejections'), report.rejections?.length ? json(report.rejections) : empty(t('noRejections'))));
   }
 
-  /** 根据数量契约与后端回执展示目标、实得和缺口，缺少数量信息时不显示。 */
+  /** Display targets, actuals, and gaps based on quantity contracts and backend receipts; hide if quantity info is missing. */
   function DeliveryReceipt({receipt, t}) {
     if (!receipt || !['exact', 'minimum', 'best_effort'].includes(receipt.quantity_contract) &&
         receipt.target_items == null && receipt.target_reached == null && receipt.delivery_satisfied == null && !receipt.delivery_status) return null;

@@ -5,7 +5,7 @@ from pipelines.benchmark.execution.scene_handoff import read_scene_candidates
 from service_access.production_receipts import SceneReceipts
 
 
-def reconcile_scene_supply(scenes, config):
+def reconcile_scene_supply(scenes, config, *, include_receipts=False):
     selected = scenes.get('selected_scenes') or []
     references = list({
         (row.get('task_id', row.get('id')), row['revision']): {
@@ -21,10 +21,10 @@ def reconcile_scene_supply(scenes, config):
     required = scenes.get('target_scene_count')
     if required is None:
         required = 0 if quotas else (len(references) or len(designs) or 1)
-    warnings = [f"场景 {row['task_id']} 修订 {row['revision']} 无法复用。{row['reason']}" for row in rejected]
+    warnings = [f"Scene {row['task_id']} revision {row['revision']} cannot be reused. {row['reason']}" for row in rejected]
     issues = []
     if maximum < required:
-        issues.append(f'S2 需 {required} 个场景，已核验 {count} 个，计划新建 {len(designs)} 个，仍缺 {required - maximum} 个。保留配额并补足来源。')
+        issues.append(f'S2 requires {required} scenarios, {count} verified, {len(designs)} planned for creation, still missing {required - maximum}. Retain the quota and supplement sources.')
     for quota, progress in zip(quotas, quota_progress(accepted, quotas)):
         theme = quota['theme_id']
         # Existing states only combine on the same certified layout. Each planned
@@ -46,7 +46,8 @@ def reconcile_scene_supply(scenes, config):
                                 + sum(bool(missing) and all(planned[key] for key in missing) for missing in partial)
                                 + min(planned.values()))
         if maximum_for_theme < quota['layout_count']:
-            issues.append(f"主题 {theme} 需 {quota['layout_count']} 个完整布局，当前供给上限 {maximum_for_theme}。")
-    return {'verified_selected': len(accepted), 'planned_new': len(designs),
+            issues.append(f"Theme {theme} requires {quota['layout_count']} complete layouts; the current supply limit is {maximum_for_theme}.")
+    result = {'verified_selected': len(accepted), 'planned_new': len(designs),
             'maximum': maximum, 'required': required, 'issues': issues, 'warnings': warnings,
             'can_add_scenes': bool(scenes.get('allow_new_scenes'))}
+    return (result, accepted) if include_receipts else result

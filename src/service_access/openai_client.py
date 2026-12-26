@@ -12,6 +12,7 @@ from service_access.configuration import SceneReviewConfigurationError, llm_base
 from service_access.runtime_config import environment_value
 from service_access.request_context import RunContext
 from service_access.request_context import check_cancelled
+from service_access.model_call_telemetry import record_model_call
 
 
 _REVIEW_RESPONSE_TOKENS = 32768
@@ -22,7 +23,7 @@ class ModelOutputLimitError(ValueError):
     """The provider ended the review before its JSON result fit the output budget."""
 
 
-# 从普通文本或代码围栏中提取 JSON，对带说明文字的对象响应进行有界解析。
+# Extract JSON from plain text or code fences, performing bounded parsing on object responses accompanied by explanatory text.
 def _json_text(value):
     value = value.strip()
     if value.startswith('```'):
@@ -59,7 +60,7 @@ def _json_text(value):
         raise
 
 
-# 解析已保存的模型响应；解析失败时写出可追踪的诊断回执。
+# Parse saved model responses; write traceable diagnostic receipts upon parsing failure.
 def _parse_saved(saved, path):
     try:
         return _json_text(saved['content'])
@@ -78,7 +79,7 @@ def _parse_saved(saved, path):
         raise
 
 
-# 从环境配置读取模型凭据并构造请求头，引用的凭据缺失时明确报错。
+# Read model credentials from environment configuration and construct request headers, explicitly erroring if referenced credentials are missing.
 def model_request_headers(model=None):
     headers = {'Content-Type': 'application/json'}
     name = model.get('token_env') if model else environment_value('BENCHFORGE_MODEL_API_KEY_ENV')
@@ -107,7 +108,7 @@ def _responses_text(response):
                    for block in item.get('content', []) if block.get('type') == 'output_text')
 
 
-# 最多三次重试格式错误的 JSON 响应，避免重复使用已损坏的完成缓存。
+# Retry malformed JSON responses up to three times, avoiding reuse of corrupted completion caches.
 def completion(
     prompt,
     trace_dir,
@@ -147,7 +148,7 @@ def completion(
                 raise
 
 
-# 执行一次可取消的多模态模型请求，复用有效回执并记录请求响应以支持恢复。
+# Execute a single cancellable multimodal model request, reusing valid receipts and logging request/response for recovery support.
 def _completion_once(
     prompt,
     trace_dir,
@@ -339,12 +340,21 @@ def _completion_once(
                 if scene_review:
                     if now-last_progress>=2:
                         from service_access.progress import record_progress
-                        record_progress(trace_dir,'scene_review',generated_characters=characters,elapsed_seconds=round(now-start),message='正在逐图审阅')
+                        record_progress(trace_dir,'scene_review',generated_characters=characters,elapsed_seconds=round(now-start),message='Reviewing images one by one')
                         last_progress=now
     except Exception as exc:
         error=exc
     finally:
-        (trace_dir/'response.json').write_text(json.dumps({'model':body['model'],'content':''.join(pieces),'reasoning':''.join(thinking),'usage':usage,'finish_reason':finish,'done':done,'seconds':time.time()-start,'headers_seconds':headers_seconds,'first_event_seconds':first_event_seconds,'provider_response_id':provider_response_id,'error':type(error).__name__ if error else None},ensure_ascii=False,indent=2),encoding='utf8')
+        elapsed = time.time() - start
+        response_path = trace_dir/'response.json'
+        response_path.write_text(json.dumps({'model':body['model'],'content':''.join(pieces),'reasoning':''.join(thinking),'usage':usage,'finish_reason':finish,'done':done,'seconds':elapsed,'headers_seconds':headers_seconds,'first_event_seconds':first_event_seconds,'provider_response_id':provider_response_id,'error':type(error).__name__ if error else None},ensure_ascii=False,indent=2),encoding='utf8')
+        try:
+            record_model_call(route or {'model': body['model']}, usage, elapsed,
+                              'failed' if error else 'completed',
+                              type(error).__name__ if error else None, str(response_path))
+        except OSError:
+            # Keep a successful provider response usable if telemetry storage is temporarily unavailable.
+            pass
     if error:raise error
     text=''.join(pieces)
     if responses and finish == 'max_output_tokens':

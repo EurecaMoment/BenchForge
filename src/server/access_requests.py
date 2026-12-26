@@ -3,19 +3,54 @@
 from service_access.access_scope import current_access, workspace_path
 from service_access.request_context import REVIEW_ROUTE_FIELDS
 from service_access.run_access import require_run
+from storage.scene_jobs.workbench_queries import WORKBENCH_QUERIES
 
+
+# Required input and ownership rules for the public production routes.
+_ROUTE_FIELDS = {
+    '/records': ('resource',), '/start': ('intents', 'request_key'),
+    '/capture': ('request_key',), '/preview': ('scene_program_path',),
+    '/asset': ('intent', 'request_key'), '/extend': ('parent_task_id', 'request_key', 'name', 'description'),
+    '/refine': ('parent_task_id', 'request_key', 'name', 'description'),
+    '/observe': ('run_id',), '/wait': ('run_id',), '/evidence': ('task_id',),
+    '/retry': ('task_id',), '/download': ('task_id', 'file'), '/inspect': ('run_id',),
+    '/cancel': ('run_id',),
+}
 _START = {"/start", "/capture", "/layout", "/asset", "/diffusion", "/sam3",
           "/trellis", "/depth", "/mesh-import", "/extend", "/refine"}
 _SCENE_WRITES = {"/start", "/capture", "/layout", "/refine", "/extend", "/retry"}
+
+
+_ROUTES = set(_ROUTE_FIELDS) | _START | {
+    '/session-search/query', '/session-search/replace', '/stage-review/read', '/catalog',
+    '/scene/first-build-review', '/scene-preflight', '/task-code', '/capture/retained-view',
+    '/production/register-trajectory', '/production/scene-progress', '/production/acceptance',
+}
+
+
+def request_limit(route):
+    if route in WORKBENCH_QUERIES or route == '/stage-review/read':
+        return 4096
+    if route == '/session-search/replace':
+        return 32 * 1024 * 1024
+    return 2 * 1024 * 1024 if route in _ROUTES else None
+
+
+def validate_request_fields(route, value):
+    missing = [key for key in _ROUTE_FIELDS.get(route, ()) if key not in value]
+    if missing:
+        raise ValueError('Missing request fields: ' + ', '.join(missing))
+
+
 _PATHS = {"source_image", "source_mask", "source_mesh", "source_gaussian", "scene_program_path"}
 
 
 def creates_run(route):
-    """只在创建运行的入口登记身份，状态轮询复用既有授权。"""
+    """Register identity only at the run creation entry point; status polling reuses existing authorization."""
     return route in _START
 
 
-# 在领域处理器读取文件前校验运行、查询和输入引用，并由宿主身份注入上下文及幂等键。
+# Validate runs, queries, and input references before domain processors read files, injecting context and idempotency keys via host identity.
 def authorize_request(store, route, value):
     access = current_access()
     if access is None:
@@ -31,6 +66,10 @@ def authorize_request(store, route, value):
             raise ValueError('A scene worker refines its capture with a complete SceneProgram')
     approved_artifacts = None
     for key in ("run_id", "task_id", "parent_task_id"):
+        # The projection handler verifies the exact accepted revision and its
+        # library read grant. Reading it does not require owning the producer run.
+        if key == "task_id" and route == "/task-code" and value.get("action") == "project":
+            continue
         if not value.get(key):
             continue
         try:
@@ -67,7 +106,7 @@ def authorize_request(store, route, value):
             # Idempotency keys cannot collide with another session's request.
             result["request_key"] = f"dsh:{access.scope.session_id}:" + str(result["request_key"])
 
-    # 递归校验声明的来源路径；任务程序须位于会话工作区，资源输入另走已授权来源解析。
+    # Recursively validate declared source paths; task programs must be located in the session workspace, while resource inputs go through authorized source resolution.
     def paths(item):
         if isinstance(item, dict):
             result = {}

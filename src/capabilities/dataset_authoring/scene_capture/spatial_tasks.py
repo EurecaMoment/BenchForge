@@ -17,7 +17,7 @@ SCENE_TEMPLATE_IDS=('T021','T022','T023','T024','T025','T034','T035')
 COLORS=['#e53935','#007fd4','#158238','#ad5700']
 
 
-# 在原图叠加对象框、中心圆点及字母标签，并尽量避开已有标签。
+# Overlay object boxes, center dots, and letter labels on the original image, avoiding existing labels where possible.
 def render(image_path,objects,path):
     image=Image.open(image_path).convert('RGB');draw=ImageDraw.Draw(image)
     size=max(10,min(24,round(min(image.size)*.035)))
@@ -42,7 +42,7 @@ def render(image_path,objects,path):
     path.parent.mkdir(parents=True,exist_ok=True);image.save(path)
 
 
-# 依据可见框中心生成位置、距离和排序题目，保留测量依据与确定性标识。
+# Generate position, distance, and ordering questions based on visible bounding box centers, preserving measurement basis and deterministic identifiers.
 def generate_spatial(record,image_path,spec,output=None):
     requested=set(spec.template_ids) or {'T021','T023','T025','T034'}
     if requested-set(SCENE_TEMPLATE_IDS):
@@ -62,13 +62,13 @@ def generate_spatial(record,image_path,spec,output=None):
     rng=random.Random(str(spec.seed)+record.record_id);rng.shuffle(objects)
     pairs=list(itertools.combinations(objects,2));rng.shuffle(pairs)
     rows=[];counts=Counter();limit=max(8,min(spec.target_items*2,32))
-    # 添加单个满足数量上限的题目候选，保存输出合同及真值推导记录。
+    # Add a single question candidate that satisfies the quantity limit, saving the output contract and ground-truth derivation records.
     def add(tid,chosen,question,answer,kind='single_choice',values=None):
         if tid not in requested or counts[tid]>=limit:return
         counts[tid]+=1;iid=f'{record.record_id}_{tid}_v2_{counts[tid]:04d}'
         path=(Path(output) if output else Path('/replay'))/record.record_id/f'{iid}.png'
         if output is not None:render(image_path,chosen,path)
-        choices={'A':'是','B':'否'} if len(chosen)==2 else {chr(65+i):'标记 '+chr(65+i) for i in range(len(chosen))}
+        choices={'A':'Yes','B':'No'} if len(chosen)==2 else {chr(65+i):'Marker'+chr(65+i) for i in range(len(chosen))}
         contract={'version':'spatial-v2','measure':'visible_bbox_center_px',
                   'objects':[o['id'] for o in chosen],'source_record':record.record_id}
         rows.append({'item_id':iid,'template_id':tid,'question':question,'options':choices,'answer':answer,'answer_type':kind,
@@ -76,13 +76,13 @@ def generate_spatial(record,image_path,spec,output=None):
             'scoring':{'metric':'ordered_list_pairwise_accuracy' if kind=='ordering' else 'choice_exact/v1'},
             'capability_ids':['relative_position_2d'],
             'provenance':{'objects':chosen,'gt_values':values or {}}})
-    words={'T021':(0,'左侧',-1),'T022':(0,'右侧',1),'T023':(1,'上方',-1),'T024':(1,'下方',1)}
+    words={'T021':(0,'Left Side',-1),'T022':(0,'Right Side',1),'T023':(1,'Above',-1),'T024':(1,'Below',1)}
     for a,b in pairs:
         chosen=[a,b]
         for tid,(axis,word,direction) in words.items():
             delta=a['center'][axis]-b['center'][axis]
             if abs(delta)>=.06*(width if axis==0 else height):
-                add(tid,chosen,f'比较图中 A、B 标注框中心的彩色圆点：A 点是否在 B 点的{word}？',
+                add(tid,chosen,f'Compare the colored dots at the centers of annotation boxes A and B in the image: Is point A {word} point B?',
                     'A' if delta*direction>0 else 'B',values={'delta_px':delta})
     if len(objects)>=4:
         seen=set()
@@ -93,28 +93,28 @@ def generate_spatial(record,image_path,spec,output=None):
             distance=[math.hypot(o['center'][0]-width/2,o['center'][1]-height/2) for o in chosen]
             order=sorted(range(4),key=lambda i:distance[i])
             if distance[order[1]]-distance[order[0]]>.04*min(width,height):
-                add('T025',chosen,'图中哪个标注框中心的彩色圆点最靠近整幅图像的中心？按图像平面内的直线距离比较。',chr(65+order[0]),values={'distance_px':distance})
-            for tid,axis,word in [('T034',0,'左到右'),('T035',1,'上到下')]:
+                add('T025',chosen,'Which colored dot at the center of a labeled box in the image is closest to the image center? Compare using straight-line distance in the image plane.',chr(65+order[0]),values={'distance_px':distance})
+            for tid,axis,word in [('T034',0,'Left to Right'),('T035',1,'Top to Bottom')]:
                 order=sorted(range(4),key=lambda i:chosen[i]['center'][axis]);values=[chosen[i]['center'][axis] for i in order]
                 if min(b-a for a,b in zip(values,values[1:]))>.06*(width if axis==0 else height):
-                    add(tid,chosen,f'按标注框中心的彩色圆点从{word}排列，输出对应字母的 JSON 列表。',[chr(65+i) for i in order],'ordering')
+                    add(tid,chosen,f'Arrange colored dots at the center of annotation boxes according to {word}, and output a JSON list of corresponding letters.',[chr(65+i) for i in order],'ordering')
     return rows
 
 
-# 计算两个二维框的交并比，并保护零面积分母。
+# Compute the Intersection over Union (IoU) of two 2D boxes, protecting against zero-area denominators.
 def _iou(a,b):
     area=max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
     return area/max(1,(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-area)
 
 
-# 按模板、来源和答案覆盖贪心选择候选，去除等价比较而不改变真值。
+# Greedily select candidates based on templates, sources, and answer coverage, removing equivalent comparisons without altering ground truth.
 def select_diverse(candidates,target):
     """Greedy coverage across template, source and answer; never changes GT."""
     remaining=list(candidates);chosen=[];templates=Counter();sources=Counter();answers=Counter();used=set()
     while remaining and len(chosen)<target:
         remaining=[pair for pair in remaining if _signature(*pair) not in used]
         if not remaining:break
-        # 优先选择当前模板、来源和答案覆盖较少的候选，并以题目标识稳定排序。
+        # Prioritize candidates with less coverage of current templates, sources, and answers, sorting stably by question identifier.
         def priority(pair):
             row,record=pair;tid=row['template_id'];gold=json.dumps(row['answer'],sort_keys=True)
             return templates[tid],sources[record.record_id],answers[(tid,gold)],row['item_id']
@@ -124,7 +124,7 @@ def select_diverse(candidates,target):
     return chosen
 
 
-# 将互为反向的水平或垂直关系题归为同一比较族。
+# Group horizontal or vertical relationship questions that are inverses into the same comparison family.
 def comparison_family(template_id):
     if template_id in {'T021', 'T022'}:
         return 'horizontal'
@@ -133,7 +133,7 @@ def comparison_family(template_id):
     return template_id
 
 
-# 用源帧、比较族和无序对象集合识别等价题目。
+# Identify equivalent tasks using source frames, comparison families, and unordered object sets.
 def _signature(row,record):
     # Reversed objects and reciprocal questions describe the same comparison.
     return record.record_id,comparison_family(row['template_id']),tuple(sorted(row['task_contract']['objects']))

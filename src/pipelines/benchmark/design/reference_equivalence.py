@@ -1,17 +1,22 @@
 """Review equivalence, not semantic inference: never rewrite a stored scene design."""
+from capabilities import legacy_input as historic
+
 import re
 
 # Only the declarative wrapper varies. Subject and complete predicate must match;
 # unknown prose, qualifiers, object names, negations and coordinate signs stay literal.
-_EN = re.compile(r'(front|back|left|right|above|below|up|down) (?:means|is defined as|is the direction) ([^.!?;:\n]+)\.?', re.ASCII | re.IGNORECASE)
-_ZH = re.compile(r'(前方|后方|左方|右方|上方|下方)(?:是指|指的是|定义为)([^。！？；：\n]+)。?')
+_EN = re.compile(r'(front|back|left|right|above|below|up|down) (?:means|refers to|is defined as|is the direction) ([^.!?;:\n]+)\.?', re.ASCII | re.IGNORECASE)
+_ZH = re.compile(f'({historic.forward}|{historic.rear}|{historic.leftward}|{historic.rightward}|{historic.upward}|{historic.downward})(?:{historic.refers_to}|{historic.means}|{historic.defined_as})([^{historic.period}{historic.exclamation}{historic.question_mark}{historic.semicolon}{historic.colon}\\n]+){historic.period}?')
 
 
 def _definition(text):
     for lang, expr in (('en', _EN), ('zh', _ZH)):
         match = expr.fullmatch(text.strip())
         if match:
-            return lang, match[1].lower(), match[2].strip()
+            predicate = match[2].strip()
+            if lang == 'en' and match[1].lower() in ('left', 'right'):
+                predicate = predicate.replace('’', "'").removesuffix(' side')
+            return lang, match[1].lower(), predicate
     return None
 
 

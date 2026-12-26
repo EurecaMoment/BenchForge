@@ -14,7 +14,7 @@ from capabilities.capture.operator_evidence import evidence
 from capabilities.scene_authoring.catalog.operators import catalog_response
 from capabilities.scene_authoring.validation.acceptance import VISUAL_CHECKS, admit_program, capture_acceptance
 from capabilities.scene_authoring.validation.preflight import inspect_program, ScenePreflightError
-# 构造最小合法新颖场景，供独立错误组合与预检报告测试。
+# Construct a minimal valid novel scenario for independent error combination and pre-check report testing.
 def sample():
     return {'schema':'benchforge.scene/v1','scene_id':'test','title':'Novel arrangement',
             'objects':[{'id':'unknown_object','label':'A novel object','kind':'box','size':[1,1,.1],
@@ -23,20 +23,20 @@ def sample():
             'cameras':[{'position':[1,-2,2],'target':[0,0,0]}],'assumptions':['synthetic geometry']}
 
 
-# 复制标准对象并应用显式覆盖，便于构造单个问题候选。
+# Copy standard objects and apply explicit overrides to facilitate constructing single question candidates.
 def object_record(name, **changes):
     return {**sample()['objects'][0], 'id': name, **changes}
 
 
 class SceneDiagnosticsTests(unittest.TestCase):
-    # 创建独立工作区与默认场景程序。
+    # Creates an independent workspace and default scene program.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.program = sample()
 
-    # 使用默认空策略调用场景检查，并允许测试覆盖程序及检查选项。
+    # Invoke scenario checks with default empty policies, allowing tests to override programs and check options.
     def inspect(self, program=None, **options):
         return inspect_program(self.root, self.program if program is None else program,
                                policy=options.pop('policy', {}), **options)
@@ -72,7 +72,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.program['objects'][0]['physics']['collision_enabled'] = True
         self.assertEqual(collider_issues(self.inspect(policy={'enforce_realism': True})), [])
 
-    # 写入完整有效的生产计划，使关系测试实际经过保存的简报。
+    # Write a complete and valid production plan so relationship tests actually pass through saved briefs.
     def write_wall_art_brief(self):
         design = {'id': 'design', 'name': 'Gallery', 'summary': 'A framed print on the gallery wall',
                   'hard_requirements': ['Keep the print on the room wall'],
@@ -86,7 +86,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.program['provenance'] = {'sources': [{'kind': 'scene_plan', 'path': str(plan),
                                                   'scene_design_id': 'design'}]}
 
-    # 挂载声明缺字段时一次性给出字段、类型和值域及动态对象严格性，避免关系错误掩盖根因。
+    # When mount declarations lack fields, provide fields, types, value ranges, and dynamic object strictness in one go to prevent relationship errors from masking root causes.
     def test_malformed_mount_reports_fields_without_null_relation_duplicate(self):
         self.write_wall_art_brief()
         self.program['objects'] = [
@@ -106,7 +106,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertFalse(any(row['code'] == 'scene_brief_relation_mismatch'
                              for row in report['issues']))
 
-    # 挂载关系未声明时保留关系问题，但明确这是缺失声明而非读取失败。
+    # When mount relationships are undeclared, retain relationship issues but explicitly mark them as missing declarations rather than read failures.
     def test_missing_mount_relation_identifies_absent_declaration(self):
         self.write_wall_art_brief()
         self.program['objects'] = [
@@ -255,7 +255,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                     self.assertTrue(check['visual_check_required'])
                     self.assertIn('Scene brief needs complete captured evidence for relation_checks', receipt['issues'])
 
-    # 目标已声明但未通过对象准入时，明确说明几何检查未执行。
+    # When a target is declared but fails object admission, explicitly state that geometry checks were not executed.
     def test_mount_target_without_geometry_is_explicitly_not_evaluated(self):
         self.write_wall_art_brief()
         self.program['objects'] = [
@@ -277,7 +277,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                             for row in report['issues']))
         self.assertEqual(report['status'], 'blocked')
 
-    # 非字符串目标也应返回结构化字段错误。
+    # Non-string targets should also return structured field errors.
     def test_mount_target_with_wrong_json_type_returns_field_diagnostics(self):
         for target in (['building_shell'], {'id': 'building_shell'}):
             with self.subTest(target=target):
@@ -289,7 +289,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(evidence['declared_target'], target)
                 self.assertFalse(evidence['geometry_target_available'])
 
-    # 几何不可评估时仍可用声明 ID 对账简报中的目标。
+    # When geometry is unevaluable, reconcile targets in the brief using declared IDs.
     def test_unavailable_mount_geometry_preserves_wrong_declared_target(self):
         self.write_wall_art_brief()
         self.program['objects'] = [
@@ -304,7 +304,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertEqual(mismatch['declared_target'], 'other_wall')
         self.assertEqual(mismatch['mismatch_kind'], 'target_mismatch')
 
-    # 简报目标不符但场景程序可渲染时，预检保留警告并放行首轮图像检查。
+    # If the brief target mismatches but the scenario program is renderable, pre-checks retain warnings and allow the first image check.
     def test_relation_mismatch_is_nonblocking_for_first_capture(self):
         self.write_wall_art_brief()
         self.program['objects'] = [
@@ -320,7 +320,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(report['status'], 'needs_verification')
 
-    # 验证字段、对象、相机和其他区块的独立错误全部被收集。
+    # Verify that independent errors for fields, objects, cameras, and other blocks are all collected.
     def test_independent_fields_objects_cameras_and_sections_are_collected(self):
         self.program['objects'] = [
             object_record('first', size=[0, 1, 1], xy=[1], mass_kg=-1,
@@ -347,7 +347,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
             validate_program(self.program)
         self.assertEqual(caught.exception.issues, program_contract_issues(self.program))
 
-    # 验证外观格式错误不遮蔽独立的尺寸与放置问题。
+    # Verify that appearance formatting errors do not mask independent sizing and placement issues.
     def test_invalid_appearance_does_not_hide_independent_scale_and_placement(self):
         self.program['objects'] = [object_record('cup', kind='mug', size=[9, 9, 9],
                                                 base_z=1, appearance={'opacity': .5})]
@@ -357,7 +357,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                          'scene_brief'} <= codes)
         self.assertEqual(len(report['geometry_preview']['objects']), 1)
 
-    # 验证设计简报中独立要求与空间关系问题均进入诊断。
+    # Verify that independent requirements and spatial relationship issues in design briefs are included in diagnostics.
     def test_brief_diagnostics_include_independent_requirements_and_relations(self):
         plan = self.root / 'plan.json'
         plan.write_text(json.dumps({'schema':'benchforge.assessment/v1', 'scenes':{'designs':[{
@@ -421,7 +421,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                          "observer_object_id='stool_e2'", 'current program object IDs: unknown_object'):
             self.assertIn(expected, issue['message'])
 
-    # 验证尺寸无效时仍继续报告资源缺失。
+    # Continue reporting resource missing even when size validation fails.
     def test_missing_assets_are_reported_even_when_dimensions_are_invalid(self):
         self.program['objects'] = [object_record('a', kind='mesh', asset_id='missing_a', size=[0, 1, 1]),
                                    object_record('b', kind='mesh', asset_id='missing_b')]
@@ -430,7 +430,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertEqual({row['path'] for row in missing}, {'/objects/0/asset_id', '/objects/1/asset_id'})
         self.assertTrue(any(row['path'] == '/objects/0/size' for row in report['issues']))
 
-    # 验证支撑图报告所有问题连通分量，不猜造无法确定的高度。
+    # Verify support graphs report all problem connected components without guessing indeterminate heights.
     def test_support_graph_reports_all_components_and_does_not_invent_heights(self):
         self.program['objects'] = [
             object_record('a', support='b'), object_record('b', support='a'),
@@ -461,7 +461,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertEqual(mismatches[0]['evidence']['support_path'], ['box', 'shelf', 'ground'])
         self.assertFalse(mismatches[0]['blocking'])
 
-    # 验证待生成对象不因尚无网格误失败，也不妨碍检查其他几何。
+    # Verify that objects pending generation do not fail erroneously due to missing meshes and do not hinder checking other geometries.
     def test_pending_generated_object_does_not_hide_other_geometry_or_fail_by_itself(self):
         self.program['objects'] = [
             object_record('pending', kind='generated', generation={'prompt': 'a ceramic cat'}, xy=[5, 5]),
@@ -476,7 +476,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertIn('unresolved', overlap['message'])
         self.assertFalse(self.inspect(allow_generated=False)['passed'])
 
-    # 验证房间相机建议仅作为提示，不被升级为生产拒绝。
+    # Verify that room camera suggestions serve only as hints and are not escalated to production rejections.
     def test_room_camera_advice_is_not_a_production_rejection(self):
         self.program['rooms'] = [{'id': 'room', 'name': 'room',
                                   'bounds': {'center': [0, 0, 1.5], 'size': [4, 4, 3]}}]
@@ -489,7 +489,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(report['runtime_checks']['status'], 'not_evaluated')
 
-    # 验证相关支撑问题被分组展示，诊断不改写用户场景。
+    # Verify that related supporting issues are grouped for display, and diagnostics do not rewrite user scenarios.
     def test_related_support_problems_are_grouped_without_rewriting_the_scene(self):
         self.program['objects'] = [
             object_record('shelf'), object_record('tray', support='shelf', base_z=.3),
@@ -505,7 +505,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(self.program, original)
 
-    # 验证同一网格在一次预检中只读取一次，避免重复 I/O。
+    # Verify the same mesh is read only once per pre-check to avoid redundant I/O.
     def test_reused_mesh_is_read_once_in_a_preflight(self):
         directory = self.root / 'generated_assets' / 'asset_fixture'
         directory.mkdir(parents=True)
@@ -516,7 +516,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                                    object_record('b', kind='mesh', asset_id='asset_fixture', xy=[3, 0])]
         reads = []
         original = Path.read_text
-        # 记录网格读取路径并转发原读取方法，供缓存命中次数断言。
+        # Record mesh read paths and forward original read methods for cache hit count assertions.
         def read(path, *args, **kwargs):
             reads.append(path)
             return original(path, *args, **kwargs)
@@ -576,7 +576,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(any('background' in row.get('object_ids', []) for row in issues.values()))
         self.assertTrue(report['passed'], report['issues'])
 
-    # 验证超预算支撑图明确报错，不触发递归几何爆炸或错误成功。
+    # Verify that over-budget support graphs raise explicit errors, avoiding recursive geometric explosions or false successes.
     def test_over_budget_graph_is_reported_without_recursive_geometry_or_false_success(self):
         self.program['objects'] = [object_record(f'obj_{i}', support=f'obj_{i-1}' if i else 'ground')
                                    for i in range(1100)]
@@ -585,7 +585,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertEqual(report['geometry_preview']['objects'], [])
         self.assertTrue(any(row['path'] == '/objects' for row in report['skipped_checks']))
 
-    # 验证畸形记录不导致预检崩溃或掩盖其他问题。
+    # Verify malformed records do not cause pre-check crashes or mask other issues.
     def test_malformed_records_do_not_hide_other_diagnostics_or_crash(self):
         for field, values in {
             'objects': [None, [None, []], [{'id': []}], [{'id': 'broken'}],
@@ -605,7 +605,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                     self.assertTrue(any(row['path'] == '/lights/0' for row in report['issues']))
                     json.dumps(report, allow_nan=False)
 
-    # 验证大量错误时仍保留完整报告，并以摘要绑定原输入。
+    # Verify that full reports are retained even with numerous errors, binding summaries to original inputs.
     def test_full_report_survives_large_error_lists_and_is_bound_to_its_input(self):
         self.program['objects'] = [object_record(f'object_{i}', support=f'missing_{i}') for i in range(80)]
         workspace = self.root / 'operator_workspaces' / 'test'
@@ -628,7 +628,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertEqual(report['summary']['errors'], 80)
         self.assertNotEqual(report['report_path'], fixed['report_path'])
 
-    # 验证并行预检各自保留独立回执，不相互覆盖。
+    # Verify parallel pre-checks retain independent receipts without overwriting each other.
     def test_parallel_preflights_keep_independent_receipts(self):
         workspace = self.root / 'operator_workspaces' / 'test'
         workspace.mkdir(parents=True)
@@ -642,7 +642,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
             self.assertTrue(row['passed'])
             self.assertEqual(json.loads(Path(row['report_path']).read_text(encoding='utf-8')), row)
 
-    # 验证旧预览摘要明确标出省略警告数量及完整报告位置。
+    # Verify that legacy preview summaries explicitly indicate the count of omitted warnings and the location of the full report.
     def test_legacy_preview_summary_declares_omitted_warnings_and_the_exact_report(self):
         preview = {'authority':'static geometry only', 'objects':[],
                    'warnings':[{'object_id':f'obj_{i}','code':'preview_incomplete'} for i in range(40)]}
@@ -668,11 +668,11 @@ class SceneDiagnosticsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'absent in revision 1'):
             read_acceptance(1)
 
-    # 验证已保存任务的完整诊断和规划预览可以再次读取。
+    # Verify that complete diagnostics and planning previews for saved tasks can be read again.
     def test_saved_task_diagnostics_and_planner_preview_are_retrievable(self):
         root = self.root
         class Store:
-            # 返回固定失败任务及修订身份，供历史诊断读取测试。
+            # Return a fixed failed task and revision identity for historical diagnostic read tests.
             def snapshot(self, _):
                 return {'tasks':[{'id':'sf_test.scene0','state':'FAILED_FINAL','unit':{'revision':0}}]}
         store = Store()
@@ -695,6 +695,39 @@ class SceneDiagnosticsTests(unittest.TestCase):
         for name in files:
             self.assertEqual(evidence(store, 'sf_test.scene0', file=name)['data'],
                              {'diagnostic':'full report'})
+
+
+    def test_registered_public_sensor_evidence_requires_episode_authority(self):
+        from types import SimpleNamespace
+        task = {'id': 'sf_test.scene0', 'state': 'SUCCEEDED', 'unit': {'revision': 0}}
+        store = SimpleNamespace(root=self.root, snapshot=lambda _: {'tasks': [task]})
+        folder = self.root.resolve() / task['id'] / 'revision_0'
+        episode = 'trajectory-' + 'a' * 32
+        prefix = f'registered_trajectories/{episode}/public-sensors'
+        manifest = folder / f'{prefix}/imu.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"sensor":"imu"}')
+        (manifest.parent / 'private.json').write_text('{}')
+        scene = {'task_id': task['id'], 'revision': 0, 'source_directory': str(folder)}
+        caller = SimpleNamespace(scene_assignment=None)
+        with patch('service_access.access_scope.current_access', return_value=caller), \
+                patch('capabilities.scene_library.acceptance.accepted_scene_source',
+                      return_value=(scene, task, None)), \
+                patch('capabilities.scene_library.registered_episode_receipts.registered_native_episodes',
+                      return_value=[{'public_sensors': [{'assets': [str(manifest)]}]}]) as authorized:
+            result = evidence(store, task['id'], 0, f'{prefix}/imu.json', approved_artifacts=[])
+            self.assertEqual(result['data'], {'sensor': 'imu'})
+            authorized.assert_called_once_with(scene, [episode], handoff_engine=None)
+            with self.assertRaisesRegex(PermissionError, 'public sensor assets'):
+                evidence(store, task['id'], 0, f'{prefix}/private.json', approved_artifacts=[])
+            authorized.side_effect = PermissionError('belongs to another conversation')
+            with self.assertRaisesRegex(PermissionError, 'another conversation'):
+                evidence(store, task['id'], 0, f'{prefix}/imu.json', approved_artifacts=[])
+        with self.assertRaisesRegex(PermissionError, 'verified conversation'):
+            evidence(store, task['id'], 0, f'{prefix}/imu.json')
+        with self.assertRaisesRegex(ValueError, 'only listed evidence'):
+            evidence(store, task['id'], 0, f'registered_trajectories/{episode}/episode.json')
+
 
 
 if __name__ == '__main__':

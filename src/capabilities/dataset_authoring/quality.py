@@ -1,5 +1,7 @@
 """Validate the public choice contract against the authority answer."""
 
+from capabilities import legacy_input as historic
+
 import unicodedata
 
 
@@ -10,10 +12,10 @@ def validate_choice(template, answer, presentation):
     identifiers = set()
     labels = set()
     for option in choices:
-        identifier, separator, label = option.replace('：', ':', 1).partition(':')
+        identifier, separator, label = option.replace(historic.colon, ':', 1).partition(':')
         identifier = identifier.strip()
         label = label if separator else identifier
-        label = ' '.join(unicodedata.normalize('NFKC', label).casefold().split()).strip('。.!！?？')
+        label = ' '.join(unicodedata.normalize('NFKC', label).casefold().split()).strip(f'{historic.period}.!{historic.exclamation}?{historic.question_mark}')
         if not identifier or not label or identifier in identifiers or label in labels:
             raise ValueError('Choice options need distinct identifiers and distinct visible labels')
         identifiers.add(identifier)

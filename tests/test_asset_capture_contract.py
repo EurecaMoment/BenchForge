@@ -22,7 +22,7 @@ from capabilities.isaac_sim.authoring import compile_scene, UnsupportedScene
 from capabilities.isaac_sim.native_geometry import exported_entities
 
 
-# 构造固定双视角场景，避免通过其他测试模块间接加载 gRPC 运行时。
+# Construct a fixed dual-perspective scene to avoid indirectly loading the gRPC runtime via other test modules.
 def scene_program():
     return {'schema': 'benchforge.scene/v1', 'scene_id': 'pbr_contract',
         'title': 'PBR contract', 'assumptions': ['Synthetic test geometry'],
@@ -38,7 +38,7 @@ def scene_program():
 
 
 class AssetCaptureContractTests(unittest.TestCase):
-    # 建立临时资源目录和固定网格身份，供导出与采集契约验证。
+    # Create temporary resource directories and fixed grid identities for export and collection contract validation.
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -47,14 +47,14 @@ class AssetCaptureContractTests(unittest.TestCase):
         self.asset = self.root / self.identity
         self.asset.mkdir()
 
-    # 保存指定网格元数据并替换示例对象，编译成实际采集场景。
+    # Save specified grid metadata, replace sample objects, and compile into actual collection scenarios.
     def compile(self, record):
         (self.asset / "mesh.json").write_text(json.dumps(record), encoding="utf-8")
         program = scene_program()
         program["objects"][1].update(kind="mesh", asset_id=self.identity)
         return compile_scene(program, self.root, {})
 
-    # 验证真实无纹理 PLY 导出后可编译，且材质参数不丢失。
+    # Verify that the real textureless PLY export is compilable and that material parameters are not lost.
     def test_real_untextured_ply_export_compiles_and_preserves_material(self):
         source = self.root / "mesh.ply"
         trimesh.creation.icosphere(subdivisions=1).export(source)
@@ -181,7 +181,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         with self.assertRaisesRegex(UnsupportedScene, "base-color opacity"):
             self.compile(record)
 
-    # 验证无纹理 GLB 的颜色因子在导出和编译链路只应用一次。
+    # Verify that color factors in textureless GLBs are applied only once during export and compilation chains.
     def test_untextured_glb_factor_is_applied_once(self):
         mesh = trimesh.creation.icosphere(subdivisions=1)
         mesh.visual = trimesh.visual.texture.TextureVisuals(
@@ -202,7 +202,7 @@ class AssetCaptureContractTests(unittest.TestCase):
             colors = UsdGeom.PrimvarsAPI(geometry).GetPrimvar("displayColor").Get()
             self.assertTrue(np.allclose(colors[0], np.array([128, 64, 32]) / 255, atol=1e-5))
 
-    # 验证逐面角点法线在原生场景中保持 face-varying 语义。
+    # Verify that per-face corner normals maintain face-varying semantics in native scenes.
     def test_corner_normals_remain_face_varying(self):
         record = {
             "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -233,7 +233,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         self.assertEqual(mesh.GetNormalsInterpolation(), "faceVarying")
         np.testing.assert_allclose(mesh.GetNormalsAttr().Get(), [[0, 0, 1]] * 3 + [[0, -1, 0]] * 3)
 
-    # 验证原生导出依据真实网格点计算几何，并要求可用碰撞体。
+    # Verify native exports compute geometry based on real grid points and require usable colliders.
     def test_native_export_measures_actual_points_and_requires_colliders(self):
         file = self.root / "native.usdc"
         stage = Usd.Stage.CreateNew(str(file))
@@ -263,7 +263,7 @@ class AssetCaptureContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "colliders"):
             exported_entities(file, declared)
 
-    # 验证当前适配器不支持的场景动作在入队前就被拒绝。
+    # Verify that scene actions unsupported by the current adapter are rejected before queuing.
     def test_unsupported_scene_actions_are_rejected_before_queueing(self):
         store = create_store(self.root, database_url=use_postgres(self))
         self.addCleanup(store.repo.engine.dispose)

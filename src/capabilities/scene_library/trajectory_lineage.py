@@ -47,7 +47,7 @@ def _matches(stream, size, asset_id, name, resources, assets):
         return not actual.read(1)
 
 
-def verify_import(client, resources, attempt, identity, arguments, render_backends, asset_roots):
+def verify_import(client, resources, attempt, identity, arguments, render_backends, asset_roots, *, verified_import=False):
     source = arguments.get('source', {})
     if (set(arguments) - {'source', 'path'} or not arguments.get('path', '').startswith('/World/')
             or not isinstance(source, dict) or set(source) != {'asset_id', 'relative_path'}):
@@ -70,9 +70,17 @@ def verify_import(client, resources, attempt, identity, arguments, render_backen
     path = safe_path(export, 'artifacts/' + package['artifact_id'] + '/scene.usdz', must_exist=True)
     if path.stat().st_size != package['size_bytes']:
         raise ValueError('Source export changed size')
-    native = next((row for row in client.call('ListAssets').assets if row.asset_id == asset_id), None)
-    if native is None or entry not in native.files:
-        raise ValueError('Imported entry is absent from its immutable native asset')
+    # A successfully acknowledged native import and its private immutable upload
+    # receipt already establish existence of the exact packaged entry. Older
+    # uploads and unpacked bundles still require the full native inventory.
+    packaged_receipt = (verified_import and entry.lower().endswith('.usdz')
+                        and read_document(resources.engine, resources.access.scope, resources.namespace,
+                                          _member_name(asset_id, entry)))
+    native = None
+    if not packaged_receipt:
+        native = next((row for row in client.call('ListAssets').assets if row.asset_id == asset_id), None)
+        if native is None or entry not in native.files:
+            raise ValueError('Imported entry is absent from its immutable native asset')
     root = asset_roots.get(client.endpoint)
     if root and (not Path(root).is_absolute() or Path(root).resolve().is_relative_to(Path(resources.access.root_path).resolve())):
         raise PermissionError('Historical assets require an operator-owned simulator store')

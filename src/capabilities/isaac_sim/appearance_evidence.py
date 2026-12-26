@@ -1,14 +1,14 @@
 """Record which authored assets, uploaded textures and lights reached native capture."""
 
 
-# 提取仿真器声明的实际渲染源，避免把计划中的图元当成渲染回执。
+# Extract the actual rendering sources declared by the simulator, avoiding treating planned primitives as rendering receipts.
 def observe_render_sources(by_path, frame):
     for row in frame.get('usd_sources', []):
         if isinstance(row, dict) and isinstance(row.get('prim'), str):
             by_path[row['prim']] = {key: row[key] for key in ('kind', 'radiance') if key in row}
 
 
-# 对照已校验的不可变上传清单、原生检查和采集回执，记录外观凭据。
+# Record appearance credentials against validated immutable upload manifests, native checks, and collection receipts.
 def appearance_evidence(compiled, bundle, prims, rendered):
     inspected = {prim['path']: prim.get('type') for prim in prims}
     manifest = {row['relative_path']: row for row in bundle.get('files', [])}

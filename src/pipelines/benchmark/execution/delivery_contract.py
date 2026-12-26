@@ -1,24 +1,174 @@
 """Reconcile every delivered shard with the immutable production plan."""
 
-from collections import Counter
+from collections import Counter, defaultdict
+from capabilities.benchmark_design.requirements import allocation_limits, quantity_rules
+from capabilities.dataset_authoring.quantity import evaluate_allocation
+from capabilities.evaluation.benchmark.delivery_quality import constant_choice_positions
+from pipelines.benchmark.design.supply_solver import constrained, solve_supply, supply_slot
+from capabilities.dataset_authoring.production import verify_repair_contents
 from pathlib import Path
 from zipfile import ZipFile, BadZipFile
+from zlib import error as DeflateError
 from capabilities.task_catalog.allocation import counts_for, coverage_ready, instance_progress, instance_quotas
 from capabilities.task_catalog.composed_templates import planned_difficulty, structural_band
 from storage.artifacts import read, rows
-from storage.operation_outputs import physical_path
+from storage.file_versions import matches_version
+from storage.operation_outputs import is_projected_text, physical_path, projected_text
+
+
+class InvalidPackage(ValueError):
+    """A published archive or its receipt failed its delivery check."""
+
+
+class InvalidPackageShards(ValueError):
+    """Map failed package checks to the stage's canonical step labels."""
+
+    def __init__(self, failures):
+        self.failures = failures
+        super().__init__('; '.join(f'{step}: {error}' for step, error in failures.items()))
+
+
+def package_drift(result):
+    """Check the private inode versions or fully verify a legacy package."""
+    closure = result.get('delivery_closure')
+    if closure:
+        path = physical_path(closure['path'])
+        if not matches_version(path, closure['version']):
+            return 'sources', [str(path)]
+        for kind, versions in read(path).items():
+            changed = [name for name, version in versions.items()
+                       if not matches_version(physical_path(name), version)]
+            if changed:
+                return kind, changed
+    elif result.get('public_bundle'):
+        root = physical_path(result['dataset']).resolve()
+        questions, authority = rows(root / 'questions.jsonl'), rows(root / 'authority.jsonl')
+        try:
+            verify_package(root, result, questions, authority)
+        except InvalidPackage as error:
+            return 'release', [str(error)]
+    return None
+
+
+
+def streaming_template_ids(plan):
+    """Templates whose independent ledgers share a frozen allocation."""
+    counts = Counter(step['arguments']['evidence_template'] for step in plan.get('steps', [])
+                     if step.get('uses') == 'collection.validate'
+                     and step.get('arguments', {}).get('evidence_template')
+                     and ('question_group_count' in step or 'question_group_count' in step.get('arguments', {})))
+    return {tid for tid, count in counts.items() if count > 1}
+
+
+def scene_allocation_issues(plan, products):
+    """Evaluate the explicit scene/episode caps in a frozen assessment."""
+    contract = plan.get('requirement_contract')
+    dataset = (plan.get('assessment') or {}).get('dataset') or {}
+    limits = contract['limits'] if contract else allocation_limits(dataset)
+    if not limits:
+        return {}
+    counts = {key: Counter() for key in limits}
+    issues = {}
+    for product in products:
+        root = physical_path(product['dataset']).resolve()
+        layouts = {q['item_id']: q.get('layout_id') or q.get('scene_group_id')
+                   for q in rows(root / 'questions.jsonl')} if 'layout' in limits else {}
+        for gold in rows(root / 'authority.jsonl'):
+            source = gold.get('source_provenance') or {}
+            task, episode, template = source.get('task_id'), source.get('native_episode_id'), gold['template_id']
+            keys = {'scene': task, 'scene_template': (task, template), 'episode': episode,
+                    'layout': layouts.get(gold['item_id']),
+                    'episode_template': (episode, template)}
+            for name, limit in limits.items():
+                key = keys[name]
+                if key is None or isinstance(key, tuple) and None in key:
+                    issues.setdefault(gold['item_id'], []).append(f'Missing verified {name} identity')
+                    continue
+                counts[name][key] += 1
+                if counts[name][key] > limit:
+                    issues.setdefault(gold['item_id'], []).append(
+                        f'Frozen {name} allocation {key} exceeds limit {limit}')
+    return {item_id: ' | '.join(messages) for item_id, messages in issues.items()}
+
+
+def verify_streaming_shard_uniqueness(plan, products):
+    """Compare only metadata, so previously reviewed frames are never reread."""
+    from capabilities.dataset_authoring.collection_recovery import record_identity
+    from pipelines.benchmark.execution.source_collection import observation_identity
+
+    selected = streaming_template_ids(plan)
+    if not selected:
+        return
+    used = {}
+    for product in products:
+        root = physical_path(product['dataset']).resolve()
+        questions = rows(root / 'questions.jsonl')
+        authority = {row['item_id']: row for row in rows(root / 'authority.jsonl')}
+        templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
+        for question in questions:
+            tid = question['template_id']
+            if tid not in selected:
+                continue
+            item_id = question['item_id']
+            gold = authority[item_id]
+            quality = gold.get('quality_input')
+            if not quality or not isinstance(quality.get('record'), dict):
+                raise ValueError(f'{item_id}: independent shard needs a frozen source record')
+            record, base = quality['record'], quality['base']
+            task, public = record_identity(templates[tid], record, base, question['question_presentation'])
+            keys = [('observation', observation_identity(record, base)), ('task', task)]
+            if public is not None:
+                keys.append(('public', public))
+            difficulty = gold.get('difficulty') or {}
+            if 'slot' in difficulty:
+                keys.append(('difficulty_slot', (tid, difficulty.get('seed'), difficulty['slot'])))
+            for key in keys:
+                if key in used:
+                    raise ValueError(f'{item_id}: {key[0]} duplicates previously allocated item {used[key]}')
+                used[key] = item_id
+
+
+def batch_quality(products, *, review_fraction=0):
+    """Freeze review and position checks on the union of the S4 datasets."""
+    from capabilities.evaluation.benchmark.delivery_quality import quality_work
+
+    occurrences = Counter(tid for row in products for tid in row.get('per_template', {}))
+    shared = {tid for tid, n in occurrences.items() if n > 1}
+    if not shared and (not review_fraction or len(products) < 2):
+        return {}, None
+    questions, answers, templates = [], {}, {}
+    for product in products:
+        root = physical_path(product['dataset']).resolve()
+        questions.extend(rows(root / 'questions.jsonl'))
+        answers.update({row['item_id']: row for row in rows(root / 'authority.jsonl')})
+        templates.update({row['id']: row for row in read(root / 'protocols.json')['templates']})
+    if len(answers) != len(questions) or set(answers) != {q['item_id'] for q in questions}:
+        raise ValueError('Batch requires a unique one-to-one question and authority binding')
+    return (quality_work(questions, answers, templates, review_fraction=review_fraction),
+            constant_choice_positions(questions, answers))
+
+
+def delivery_quantity(plan, counts):
+    expected = counts_for(plan['inputs']['selections'])
+    contract = plan.get('requirement_contract')
+    if contract:
+        rules = contract['quantity']
+    else:
+        dataset = (plan.get('assessment') or {}).get('dataset', {})
+        rules = quantity_rules(dataset, expected, plan['inputs'].get('quantity_contract', 'exact'))
+    return evaluate_allocation(counts, expected, **rules)
 
 
 def verify_delivery(plan, outputs, stage):
     """Check delivered public items, one-to-one authority and formal bundle receipts."""
     selections = plan['inputs']['selections']
-    expected = counts_for(selections)
     bands = planned_difficulty(selections)
     planned_groups = plan['inputs'].get('question_groups', [])
     uses = 'templates.produce' if stage == 'S4' else 'data.package'
     frozen_dependencies = {row['id']: row['generator_dependencies'] for row in plan.get('template_contracts', [])
                            if 'generator_dependencies' in row}
     counts, datasets, manifests = Counter(), set(), []
+    package_failures = {}
     for output in outputs:
         if output['uses'] != uses:
             continue
@@ -41,16 +191,32 @@ def verify_delivery(plan, outputs, stage):
                 root / 'quality_report.json').get('generator_dependencies')
             if expected_dependencies != (reported_dependencies or {}):
                 raise ValueError('Delivered shard generator and scorer versions differ from the frozen plan')
-        manifests.append((root, result, questions))
-    if counts != expected:
+        if stage == 'S5' and result.get('repaired_items'):
+            verify_repaired_dataset(root, result, questions, output.get('result_path'))
+        manifests.append((root, result, questions, output))
+    if not delivery_quantity(plan, counts)['delivery_satisfied']:
         raise ValueError('Delivered per-template quantities do not match the active S1 plan')
+    verify_streaming_shard_uniqueness(plan, [{'dataset': str(root)} for root, _, _, _ in manifests])
+    dataset = (plan.get('assessment') or {}).get('dataset', {})
+    contract = plan.get('requirement_contract') or {}
+    distribution = contract or {'limits': allocation_limits(dataset),
+                                'layout_counts': dataset.get('layout_counts', {}),
+                                'layout_quota': dataset.get('layout_quota'),
+                                'label_counts': dataset.get('label_counts', {})}
+    slots, choices, choice_truth = [], [], {}
+    partitions = {}
+    by_template = Counter(tid for _, _, questions, _ in manifests
+                          for tid in {row['template_id'] for row in questions})
+    cross_shard = {tid for tid, size in by_template.items() if size > 1}
+    duplicates = {}
+    reviewed = 0
     quotas = instance_quotas(selections)
     observed = {}
     seen = set()
     separate_groups = any('question_group_ids' in step for step in plan.get('steps', []))
     delivered_groups = Counter()
     task_identities, public_identities = set(), set()
-    for root, result, questions in manifests:
+    for root, result, questions, output in manifests:
         identifiers = [row['item_id'] for row in questions]
         if (len(set(identifiers)) != len(identifiers) or set(identifiers) & seen
                 or any(not isinstance(key, str) or not key for key in identifiers)):
@@ -62,8 +228,40 @@ def verify_delivery(plan, outputs, stage):
         by_id = {row['item_id']: row for row in authority}
         if any(by_id[row['item_id']]['template_id'] != row['template_id'] for row in questions):
             raise ValueError('Public and authority template identities differ')
+        templates = None
+        for question in questions:
+            item = question['item_id']
+            gold = by_id[item]
+            tid = question['template_id']
+            layout = question.get('layout_id') or question.get('scene_group_id')
+            for lineage in (layout, question.get('scene_group_id')):
+                if lineage and partitions.setdefault(lineage, question.get('split')) != question.get('split'):
+                    raise ValueError(f'{item}: scene lineage crosses partitions')
+            if constrained(distribution):
+                slots.append(supply_slot(tid, gold.get('source_provenance', {}), layout,
+                                         label=(gold.get('answer') or {}).get('label')))
+            if question.get('output_kind') == 'choice':
+                choices.append(question)
+                choice_truth[item] = gold
+            if tid in cross_shard and gold.get('quality_input'):
+                from capabilities.dataset_authoring.collection_recovery import record_identity
+
+                if templates is None:
+                    templates = {t['id']: t for t in read(root / 'protocols.json')['templates']}
+                quality = gold['quality_input']
+                identities = record_identity(templates[tid], quality['record'], quality['base'],
+                                             question['question_presentation'])
+                for index, identity in enumerate(identities):
+                    if identity is not None:
+                        previous = duplicates.setdefault((index, identity), item)
+                        if previous != item:
+                            raise ValueError(f'{item}: duplicate question/evidence binding with {previous}')
         for row in authority:
             tid = row['template_id']
+            tolerance = contract.get('scoring_tolerances', {}).get(tid)
+            if tolerance and any((row.get('tolerance') or {}).get(key) != tolerance[key]
+                                 for key in ('absolute', 'relative')):
+                raise ValueError(f'{tid}: delivered scorer tolerance differs from the frozen requirement')
             if tid in quotas:
                 evidence = row.get('instance_evidence')
                 if not evidence:
@@ -95,15 +293,71 @@ def verify_delivery(plan, outputs, stage):
                     raise ValueError('Delivery includes a question group outside its frozen template')
                 delivered_groups.update(present)
             if shard_groups:
-                verify_question_groups(root, result, questions, shard_groups, stage)
+                try:
+                    verify_question_groups(root, result, questions, shard_groups, stage)
+                except InvalidPackage as error:
+                    package_failures[output.get('step') or str(root)] = str(error)
         if stage == 'S5':
-            verify_package(root, result, questions, authority)
+            try:
+                reviewed += verify_package(root, result, questions, authority)
+            except InvalidPackage as error:
+                package_failures[output.get('step') or str(root)] = str(error)
+    if package_failures:
+        raise InvalidPackageShards(package_failures)
+    if stage == 'S5' and reviewed < len(seen) * contract.get('blind_review_fraction', 0):
+        raise ValueError('Independent blind review coverage is below the frozen requirement')
+    if slots:
+        witness = solve_supply(distribution, slots, counts)
+        if witness['deficits'] or witness['eligible'] != len(slots):
+            raise ValueError(f"Scene allocation or label distribution differs from the frozen plan: {witness['deficits']}")
+    shortcuts = constant_choice_positions(choices, choice_truth)
+    if shortcuts:
+        raise ValueError(f'Batch option_position_shortcut requires repair: {shortcuts}')
+    missing = unmatched_objectives(contract, counts)
+    if missing:
+        raise ValueError(f'Insufficient distinct items for objectives {sorted(missing)}')
     if separate_groups and delivered_groups != Counter(group['id'] for group in planned_groups):
         raise ValueError('Every planned question group must be delivered by exactly one shard')
     coverage = instance_progress(quotas, observed)
     if not coverage_ready(coverage):
         raise ValueError(f'Delivered independent instances differ from the frozen plan: {coverage}')
     return dict(counts)
+
+
+def unmatched_objectives(contract, counts):
+    """Allocate distinct delivered items to every objective, including partial delivery."""
+    objectives = [row['id'] for row in contract.get('objectives', [])]
+    eligible = defaultdict(list)
+    for binding in contract.get('bindings', []):
+        if binding.get('target') == 0:
+            continue
+        tid = binding['template_id']
+        # The number of distinct objectives bounds the number of needed seats.
+        eligible[binding['objective_id']].extend((tid, index) for index in range(min(counts.get(tid, 0), len(objectives))))
+    assigned = {}
+
+    def place(objective, visited):
+        for seat in eligible[objective]:
+            if seat in visited:
+                continue
+            visited.add(seat)
+            current = assigned.get(seat)
+            if current is None or place(current, visited):
+                assigned[seat] = objective
+                return True
+        return False
+
+    return {objective for objective in sorted(objectives, key=lambda key: len(eligible[key]))
+            if not place(objective, set())}
+
+
+def verify_repaired_dataset(root, result, questions, result_path=None):
+    source = physical_path(result['source_dataset']).resolve()
+    if result_path:
+        request = read(physical_path(Path(result_path).with_name('request.json')))
+        if physical_path(request['dataset']).resolve() != source:
+            raise ValueError('Repaired S5 dataset must derive from its reviewed S4 shard')
+    verify_repair_contents(root, source, questions, result['repaired_items'])
 
 
 def verify_question_groups(root, result, questions, planned, stage):
@@ -134,12 +388,15 @@ def verify_question_groups(root, result, questions, planned, stage):
     if stage == 'S5':
         quality_path = result.get('question_group_quality')
         if not quality_path:
-            raise ValueError('S5 must include the formal question group quality receipt')
-        quality = read(physical_path(quality_path))
+            raise InvalidPackage('S5 must include the formal question group quality receipt')
+        try:
+            quality = read(physical_path(quality_path))
+        except (OSError, ValueError) as error:
+            raise InvalidPackage('S5 formal question group quality receipt is missing or invalid') from error
         if (quality.get('schema') != 'benchforge.question-group-quality/v1'
                 or quality.get('run_id') != manifest['run_id']
                 or quality.get('groups') != [{**row, 'state': 'quality_passed'} for row in manifest['groups']]):
-            raise ValueError('S5 quality receipt must verify all members of each frozen question group')
+            raise InvalidPackage('S5 quality receipt must verify all members of each frozen question group')
 
 
 def verify_difficulty(root, authority, expected):
@@ -170,11 +427,21 @@ def verify_package(root, result, questions, authority):
     item_ids = {row['item_id'] for row in questions}
     production = report.get('execution_mode') == 'production'
     if production:
-        quality = read(physical_path(result['item_quality']))
+        try:
+            quality = read(physical_path(result['item_quality']))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise InvalidPackage('S5 formal item quality receipt is missing or invalid') from error
         checked = [row['item_id'] for row in quality.get('checked', [])]
         if (quality.get('state') != 'passed' or quality.get('issues')
                 or len(checked) != len(item_ids) or set(checked) != item_ids):
-            raise ValueError('S5 receipt must record every delivered item passing the formal quality audit')
+            raise InvalidPackage('S5 receipt must record every delivered item passing the formal quality audit')
+    verify_package_inputs(root, result, questions, authority, item_audit=production)
+    return sum(bool(item.get('blind_review')) for item in quality['checked']) if production else 0
+
+
+def verify_package_inputs(root, result, questions, authority, *, item_audit):
+    """Verify the published archive closure against its original approved files."""
+    production = item_audit
     public_files = {file for row in questions for key in ('media', 'assets') for file in row.get(key, [])}
     authority_files = {'authority.jsonl', 'protocols.json', 'quality_report.json',
                        *(row['source'] for row in authority)}
@@ -193,23 +460,50 @@ def verify_package(root, result, questions, authority):
     if manifest_ref:
         manifest = physical_path(manifest_ref)
         release = manifest.parent
-        receipt = read(manifest)
-        if (receipt.get('schema') != 'benchforge.delivery/v1'
+        try:
+            receipt = read(manifest)
+        except (OSError, ValueError) as error:
+            raise InvalidPackage('S5 delivery receipt is missing or invalid') from error
+        if (not isinstance(receipt, dict) or receipt.get('schema') != 'benchforge.delivery/v1'
                 or receipt.get('accepted') != len(questions)
                 or receipt.get('per_partition') != dict(Counter(row['split'] for row in questions))
                 or receipt.get('bundles') != {kind: kind + '.zip' for kind in expected}):
-            raise ValueError('S5 delivery receipt differs from its approved bundle set')
+            raise InvalidPackage('S5 delivery receipt differs from its approved bundle set')
+    extra_sources = {name + '.json': physical_path(result[name])
+                     for name in ('item_quality', 'question_group_quality') if result.get(name)}
     for kind, files in expected.items():
         value = result.get(kind)
         if not value:
-            raise ValueError('S5 did not deliver the required ' + kind)
+            raise InvalidPackage('S5 did not deliver the required ' + kind)
         path = physical_path(value)
         if release is not None and path != release / receipt['bundles'][kind]:
             raise ValueError('S5 bundles must belong to the same delivery receipt')
         try:
             with ZipFile(path) as archive:
                 names = archive.namelist()
-        except (OSError, BadZipFile) as error:
-            raise ValueError('S5 bundle is missing or invalid: ' + kind) from error
-        if len(names) != len(files) or set(names) != files:
-            raise ValueError('S5 bundle manifest differs from the delivered dataset: ' + kind)
+                if len(names) != len(files) or set(names) != files:
+                    raise InvalidPackage('S5 bundle manifest differs from the delivered dataset: ' + kind)
+                for name in names:
+                    approved = extra_sources.get(name, root / name)
+                    if not approved.resolve().is_relative_to(root.resolve()) and name not in extra_sources:
+                        raise ValueError('S5 bundle source is outside its dataset: ' + name)
+                    if not matching_member(archive, name, approved):
+                        raise InvalidPackage('S5 bundle bytes differ from the approved dataset: ' + kind + '/' + name)
+        except (OSError, BadZipFile, RuntimeError, EOFError, DeflateError) as error:
+            raise InvalidPackage('S5 bundle is missing or invalid: ' + kind) from error
+
+
+def matching_member(archive, name, approved):
+    """Compare streams in bounded memory and let ZIP validate its member CRC."""
+    size = approved.stat().st_size
+    with archive.open(name) as delivered:
+        if is_projected_text(approved, size):
+            source = projected_text(approved.read_bytes())
+            return archive.getinfo(name).file_size == len(source) and delivered.read(len(source) + 1) == source
+        if archive.getinfo(name).file_size != size:
+            return False
+        with approved.open('rb') as original:
+            while block := original.read(1024 * 1024):
+                if delivered.read(len(block)) != block:
+                    return False
+        return not delivered.read(1)

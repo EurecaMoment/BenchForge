@@ -13,7 +13,7 @@ _DECLARATION_METADATA = {'plan_path', 'plan_version', 'authority', 'iteration_ru
 DETAIL_FIELDS = ('purpose', 'reason', 'simplifications', 'retained_constraints', 'excluded_claims')
 
 
-# 受限读取有所有权的JSON资源，同时返回该读取版本。
+# Perform restricted reads of owned JSON resources, returning the read version.
 def _document(path, root=None):
     raw, version = read_owned_resource(path, limit=16 * 1024 * 1024, artifact_root=root)
     return json.loads(raw.decode('utf-8-sig')), version
@@ -31,18 +31,18 @@ def scene_review_task(brief):
             'public_observations': assessment.get('questions', {}).get('public_observations')}
 
 
-# 按当前访问范围解析自有资源路径，并按需要求文件存在。
+# Resolve owned resource paths within the current access scope, requiring file existence as needed.
 def _resource(path, root=None, *, must_exist=True):
     return resolve_owned_resource(None, root, path, must_exist=must_exist)
 
 
-# 判断解析后的路径是否位于策略明确排除的任一目录下。
+# Determine if the resolved path resides within any directory explicitly excluded by policy.
 def path_is_excluded(path, policy):
     source = Path(path).resolve()
     return any(source.is_relative_to(Path(root).resolve()) for root in policy.get('excluded_paths', []))
 
 
-# 递归检查声明是否引用已排除的任务、运行、场景组或文件路径。
+# Recursively check if declarations reference excluded tasks, runs, scene groups, or file paths.
 def references_excluded_source(value, policy):
     if isinstance(value, dict):
         return any(references_excluded_source(child, policy) for child in value.values())
@@ -58,7 +58,7 @@ def references_excluded_source(value, policy):
 
 
 
-# 验证设计与几何简化例外的绑定、对象声明及资产表示要求。
+# Validate bindings, object declarations, and asset representation requirements for design and geometry simplification exceptions.
 def validate_geometry_declarations(scenes):
     from capabilities.scene_authoring.contracts.requirements import validate_asset_requirements
     declarations = scenes.get('geometry_exceptions', [])
@@ -88,7 +88,7 @@ def validate_geometry_declarations(scenes):
         seen.add((design, scene))
         for key in DETAIL_FIELDS:
             if (not isinstance(value.get(key), str) or not value[key].strip() or
-                    value[key].strip().casefold() in {'无', 'none', 'todo', 'tbd', '待填写', 'n/a'}):
+                    value[key].strip().casefold() in {'None', 'none', 'todo', 'tbd', 'To Be Filled', 'n/a'}):
                 raise ValueError('Geometry exception needs concrete ' + key + ' in the scene plan')
         ids = value.get('object_ids')
         if (not isinstance(ids, list) or not ids or
@@ -98,7 +98,7 @@ def validate_geometry_declarations(scenes):
     return declarations
 
 
-# 解析场景唯一关联的已保存生产计划，并验证路径、排除策略及设计身份。
+# Parse the saved production plan uniquely associated with the scene, validating paths, exclusion policies, and design identity.
 def saved_design(program, policy=None):
     references = [row for row in program.get('provenance', {}).get('sources', [])
                   if isinstance(row, dict) and row.get('kind') == 'scene_plan']
@@ -140,7 +140,7 @@ def saved_design(program, policy=None):
     return scenes, next(row for row in scenes['designs'] if row['id'] == design), path
 
 
-# 读取当前场景精确匹配的几何简化声明，附上计划版本并标明其声明性质。
+# Read geometry simplification declarations exactly matching the current scene, attaching plan versions and marking their declarative nature.
 def geometry_exception(program, policy=None, *, resolved_design=_UNRESOLVED_DESIGN):
     saved = saved_design(program, policy) if resolved_design is _UNRESOLVED_DESIGN else resolved_design
     if not saved:return None
@@ -158,7 +158,7 @@ def geometry_exception(program, policy=None, *, resolved_design=_UNRESOLVED_DESI
 _REVIEW_DIRECTIONS = {'left', 'right', 'front', 'back', 'above', 'below'}
 
 
-# 将空间参考向量校验为三个有限坐标，排除布尔与非数值输入。
+# Validate spatial reference vectors as three finite coordinates, excluding boolean and non-numeric inputs.
 def _review_reference_vector(value, name):
     if (not isinstance(value, (list, tuple)) or len(value) != 3 or
             any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value)):
@@ -166,12 +166,12 @@ def _review_reference_vector(value, name):
     return tuple(float(v) for v in value)
 
 
-# 计算两个空间参考向量的点积。
+# Compute the dot product of two spatial reference vectors.
 def _review_reference_dot(a, b):
     return sum(x*y for x, y in zip(a, b))
 
 
-# 将非退化空间参考向量归一化为单位方向。
+# Normalize non-degenerate spatial reference vectors to unit directions.
 def _review_reference_unit(a, name):
     length = math.sqrt(_review_reference_dot(a, a))
     if length <= 1e-8:
@@ -179,7 +179,7 @@ def _review_reference_unit(a, name):
     return tuple(v/length for v in a)
 
 
-# 验证文字或结构化空间参考，检查世界向上方向、命名坐标系和对象绑定。
+# Validate textual or structured spatial references, checking world up direction, named coordinate systems, and object bindings.
 def validate_reference(design, object_ids=None):
     reference = design.get('spatial_reference')
     if reference is None:
@@ -286,7 +286,7 @@ def brief_with_summary(design):
     return design
 
 
-# 汇总场景简报中的标题、布局、硬性要求、物理假设和空间参考问题。
+# Summarize titles, layouts, hard requirements, physical assumptions, and spatial reference issues from scenario briefs.
 def validate_scene_brief(design, object_ids=None):
     from capabilities.scene_authoring.contracts.requirements import requirement_stages
     problems = []
@@ -393,7 +393,7 @@ def previous_capture(brief):
     )
 
 
-# 根据冻结的生产证据校验修订简报继承的硬性要求，允许软性设计调整。
+# Validate hard requirements inherited from revision briefs based on frozen production evidence, allowing soft design adjustments.
 def validate_brief_revision(design, path, root=None):
     """A declared revision inherits hard requirements from frozen production.
 
@@ -462,7 +462,7 @@ def validate_brief_revision(design, path, root=None):
     if directory.resolve()==path.parent.resolve():raise ValueError('Preserve prior capture evidence in a separate revision')
 
 
-# 已知父场景存在时要求保留其简报继承关系，防止省略修订信息绕过约束。
+# Require preservation of briefing inheritance when a known parent scene exists, preventing constraint bypass via omitted revision info.
 def require_prior_brief(brief, directory, root=None):
     """A known captured parent cannot be detached by omitting revision metadata."""
     directory=_resource(directory,root,must_exist=False)
@@ -483,7 +483,7 @@ def require_prior_brief(brief, directory, root=None):
     raise ValueError('Scene revision must reference the frozen brief of its captured parent')
 
 
-# 解析已准入的冻结场景目录，即使尚未产生采集也允许恢复该输入。
+# Parse admitted frozen scene directories, allowing recovery of this input even if no capture has been generated.
 def capture_retry_directory(root, task_id, revision=None):
     """Admitted frozen input can be recovered before any capture exists."""
     if not re.fullmatch(r'sf_[a-zA-Z0-9_-]+\.scene\d+',str(task_id)):
@@ -501,7 +501,7 @@ def capture_retry_directory(root, task_id, revision=None):
     return directory
 
 
-# 解析重审目录，并要求其中已有准入的原生采集回执。
+# Parse the review catalog and require existing native collection receipts for admitted items.
 def review_retry_directory(root, task_id):
     directory=capture_retry_directory(root,task_id)
     report=directory/'capture/report.json'
@@ -510,7 +510,7 @@ def review_retry_directory(root, task_id):
     return directory
 
 
-# 比较计划版本或场景设计快照，判断既有验收是否仍适用于当前设计。
+# Compare plan versions or scenario design snapshots to determine if existing acceptances still apply to the current design.
 def plan_declaration_current(declaration):
     """Reuse acceptance after edits that do not change this scene's design.
 
@@ -536,7 +536,7 @@ def plan_declaration_current(declaration):
         return False
 
 
-# 从已保存设计解析并验证场景简报，保留父场景要求和计划来源。
+# Parse and validate scene briefs from saved designs, preserving parent scene requirements and plan sources.
 def bind_brief_objects(design, bindings):
     """Resolve authored object identities while keeping all planned requirements."""
     if not bindings:

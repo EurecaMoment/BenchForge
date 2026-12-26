@@ -12,19 +12,19 @@ from database.schema import workspaces, workspace_sessions, runs
 from database.transactions import lock_entity
 
 
-# 从登记记录提取 AccessScope 所需字段，恢复不可缺失的访问身份。
+# Extract fields required for AccessScope from registration records, restoring indispensable access identities.
 def _scope(row):
     return AccessScope(**{name: row[name] for name in AccessScope.__dataclass_fields__})
 
 
-# 按宿主和会话联合查询已登记的工作区身份。
+# Query registered workspace identities by joint host and session lookup.
 def _query(host_id, session_id):
-    return select(workspaces, workspace_sessions.c.session_id).join(
+    return select(workspaces, workspace_sessions.c.session_id, workspace_sessions.c.parent_session_id).join(
         workspace_sessions, workspaces.c.workspace_id == workspace_sessions.c.workspace_id
     ).where(workspace_sessions.c.host_id == host_id, workspace_sessions.c.session_id == session_id)
 
 
-# 在宿主授权后登记会话工作区及继承关系，不从旧文件推断所有权。
+# Register session workspaces and inheritance relationships after host authorization, without inferring ownership from legacy files.
 def register_session_workspace(engine, *, host_id, session_id, owner_id, root_path,
                                workspace_id=None, parent_session_id=None, legacy_namespace=None):
     """Called only after Host authorization; never infer ownership from old files."""
@@ -32,6 +32,8 @@ def register_session_workspace(engine, *, host_id, session_id, owner_id, root_pa
         identifier(value, key)
     if parent_session_id is not None:
         identifier(parent_session_id, "parent session")
+        if parent_session_id == session_id:
+            raise ValueError("A session cannot be its own parent")
     root = Path(root_path).expanduser()
     if not root.is_absolute() or not root.is_dir():
         raise ValueError("A Host-created absolute workspace directory is required")
@@ -48,12 +50,24 @@ def register_session_workspace(engine, *, host_id, session_id, owner_id, root_pa
                 raise PermissionError("Session workspace identity is already bound")
             if old["state"] != "active":
                 raise PermissionError("Session workspace is revoked")
-            return _scope(old)
+            if parent_session_id is None or old["parent_session_id"] == parent_session_id:
+                return _scope(old)
+            if old["parent_session_id"] is not None:
+                raise PermissionError("Session parent identity is already bound")
         if parent_session_id:
             parent = connection.execute(_query(host_id, parent_session_id)).mappings().first()
-            if not parent or parent["owner_id"] != owner_id or parent["state"] != "active":
+            if parent is None:
+                # The Host can create a child before its parent first calls the backend.
+                parent_session_id = None
+            elif parent["owner_id"] != owner_id or parent["state"] != "active":
                 raise PermissionError("Parent session is not authorized")
-        # 两个会话可同时首次选中同一项目，由宿主和规范路径串行登记目录。
+        if old:
+            if parent_session_id:
+                connection.execute(update(workspace_sessions).where(
+                    workspace_sessions.c.host_id == host_id, workspace_sessions.c.session_id == session_id,
+                ).values(parent_session_id=parent_session_id))
+            return _scope(old)
+        # Two sessions may simultaneously select the same project initially; the host and canonical path serialize directory registration.
         lock_entity(connection, "workspace-root", host_id, canonical)
         existing = connection.execute(select(workspaces).where(workspaces.c.host_id == host_id,
             workspaces.c.root_path == canonical).with_for_update()).mappings().first()
@@ -70,7 +84,7 @@ def register_session_workspace(engine, *, host_id, session_id, owner_id, root_pa
         return _scope(connection.execute(_query(host_id, session_id)).mappings().one())
 
 
-# 验证所有者、活动状态与可选代次后解析当前有效访问作用域。
+# Resolve the current valid access scope after validating owner, active status, and optional generation.
 def resolve_access_scope(engine, *, host_id, session_id, owner_id, policy_epoch=None, root_generation=None):
     for value in (host_id, session_id, owner_id):
         identifier(value)
@@ -83,7 +97,7 @@ def resolve_access_scope(engine, *, host_id, session_id, owner_id, policy_epoch=
     return _scope(row)
 
 
-# 撤销工作区并递增策略代次，使后续请求失效；活跃资源由调用方回收。
+# Revoke workspaces and increment policy generations to invalidate subsequent requests; active resources are reclaimed by the caller.
 def revoke_scope(engine, scope):
     """Invalidate new access; caller must also reclaim live processes/mounts."""
     with engine.begin() as connection:
@@ -93,27 +107,32 @@ def revoke_scope(engine, scope):
                            .values(state="revoked", policy_epoch=scope.policy_epoch + 1))
 
 
-# 校验访问身份后将已创建运行绑定到会话，拒绝接管其他会话运行。
+# Bind created runs to the session after validating access identity, rejecting takeover of runs from other sessions.
 def bind_run_scope(engine, scope, run_id):
     """Bind a freshly created/verified run, never trust a run ID from a model."""
     identifier(run_id, "run")
     with engine.begin() as connection:
         validate_scope(connection, scope)
-        row = connection.execute(select(runs).where(runs.c.id == run_id).with_for_update()).mappings().first()
-        if not row:
-            raise PermissionError("Run is unavailable")
-        if row["workspace_id"]:
-            if (row["workspace_id"], row["session_id"]) != (scope.workspace_id, scope.session_id):
-                raise PermissionError("Run belongs to another session")
-            return
-        context = row["plan"].get("context") or {}
-        if context.get("session_id") != scope.session_id or context.get("workspace_id") not in scope.ledger_namespaces:
-            raise PermissionError("Run ownership evidence does not match the trusted scope")
-        connection.execute(runs.update().where(runs.c.id == run_id).values(
-            workspace_id=scope.workspace_id, session_id=scope.session_id))
+        bind_existing_run(connection, scope, run_id)
 
 
-# 在管理员核实历史归属后登记旧工作区命名空间，并防止映射冲突。
+def bind_existing_run(connection, scope, run_id):
+    """Check ownership or repair a legacy row within a validated transaction."""
+    row = connection.execute(select(runs).where(runs.c.id == run_id).with_for_update()).mappings().first()
+    if not row:
+        raise PermissionError("Run is unavailable")
+    if row["workspace_id"]:
+        if (row["workspace_id"], row["session_id"]) != (scope.workspace_id, scope.session_id):
+            raise PermissionError("Run belongs to another session")
+        return
+    context = row["plan"].get("context") or {}
+    if context.get("session_id") != scope.session_id or context.get("workspace_id") not in scope.ledger_namespaces:
+        raise PermissionError("Run ownership evidence does not match the trusted scope")
+    connection.execute(runs.update().where(runs.c.id == run_id).values(
+        workspace_id=scope.workspace_id, session_id=scope.session_id))
+
+
+# Register legacy workspace namespaces after administrator verification of historical ownership, preventing mapping conflicts.
 def approve_legacy_namespace(engine, scope, previous_root):
     """Explicit administrative mapping after verifying historical session ownership."""
     namespace = legacy_workspace_id(previous_root)
@@ -127,7 +146,7 @@ def approve_legacy_namespace(engine, scope, previous_root):
     return resolve_access_scope(engine, host_id=scope.host_id, session_id=scope.session_id, owner_id=scope.owner_id)
 
 
-# 供可信服务解析登记命名空间；宿主根路径有歧义时要求显式会话身份。
+# Allow trusted services to resolve registered namespaces; require explicit session identity when host root paths are ambiguous.
 def workspace_namespace(engine, root_path, *, host_id=None, session_id=None):
     """Trusted UI/service lookup, not authorization for a model-supplied root.
 

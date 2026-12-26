@@ -108,6 +108,52 @@ def test_retained_authority_receipts_and_public_observation(tmp_path, monkeypatc
     with pytest.raises(ValueError, match='authority item'):
         interaction.score_execution({**gold, 'item_id': 'other'}, template, config, 'positive')
 
+    # A carried-forward authored control is scoped to the exact measurement.
+    # A model prediction cannot claim another item's result even if it is equivalent.
+    source_template = {**template, 'controller_id': template['id'],
+                       'evidence_roles': {'run': {'kind': 'episode'}},
+                       'operator_program': {'steps': [{'id': 'passed', 'op': 'terminal_boolean',
+                                                       'args': [{'role': 'run'}, {'value': 'success'}]}]}}
+    source_gold = {**gold, 'item_id': 'control-example', 'parameters': {'target': .28},
+                   'oracle_version': source_template['id'] + '/program-v1'}
+    rebound_template = {**source_template, 'id': 'C82-X-admitted-revision', 'protocol_id': 'test/revision'}
+    rebound_gold = {**source_gold, 'item_id': 'admitted-example', 'template_id': rebound_template['id'],
+                    'protocol_id': rebound_template['protocol_id'],
+                    'oracle_version': rebound_template['id'] + '/program-v1'}
+    source_binding = interaction._binding(source_gold, source_template)
+    authored = tmp_path / 'authored'
+    authored.mkdir()
+    original = authored / 'binding.json'
+    write_json(original, source_binding)
+    for step in (0, 1, 2):
+        receipt = (episode.root / f'step-{step}.json').read_bytes()
+        (authored / f'step-{step}.json').write_bytes(receipt)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(interaction, '_location', lambda *_: authored)
+        assert interaction.control_example_answer(rebound_gold, rebound_template, config, 'old', 2) == {
+            'action': '{"action":"wait"}',
+        }
+        assert interaction.score_execution(
+            rebound_gold, rebound_template, config, 'old', authored_control=True,
+        )['success'] is True
+        assert interaction.execution_trace(
+            rebound_gold, rebound_template, config, 'old', authored_control=True,
+        )['done'] is True
+        with pytest.raises(ValueError, match='authority item'):
+            interaction.execution_trace(rebound_gold, rebound_template, config, 'old')
+        with pytest.raises(ValueError, match='authority item'):
+            interaction.score_execution(rebound_gold, rebound_template, config, 'old')
+        with pytest.raises(ValueError, match='authority item'):
+            interaction.control_example_answer({**rebound_gold, 'parameters': {'target': .29}},
+                                               rebound_template, config, 'old', 2)
+        with pytest.raises(ValueError, match='authority item'):
+            interaction.control_example_answer(
+                rebound_gold, {**rebound_template, 'evidence_roles': {'other': {'kind': 'episode'}}},
+                config, 'old', 2,
+            )
+    assert json.loads(original.read_bytes()) == source_binding
+
     negative = interaction.RetainedEpisode(gold, template, config, 'negative')
     negative.initial()
     negative.step({'action': 'wait'})

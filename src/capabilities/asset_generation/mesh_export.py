@@ -14,7 +14,7 @@ import numpy as np
 import trimesh
 
 
-# 将材质因子展开为有限浮点列表，必要时按255归一化；无效输入使用默认值。
+# Expand material factors into a finite list of floats, normalizing by 255 when necessary; use default values for invalid inputs.
 def _float_factor(value, default):
     try:
         values = np.asarray(value, dtype=np.float64).reshape(-1)
@@ -27,7 +27,7 @@ def _float_factor(value, default):
         return default
 
 
-# 将纹理输入规范化为可保存的图像对象。
+# Normalize texture input into a saveable image object.
 def _image(value):
     if value is None:
         return None
@@ -43,7 +43,7 @@ def _image(value):
     return None
 
 
-# 序列化网格材质参数并复制纹理图像，生成相对文件引用。
+# Serialize mesh material parameters and copy texture images to generate relative file references.
 def _material_record(material, texture_dir, material_index, *, gltf, write_textures=True):
     """Serialize a trimesh PBR/Simple material and copy image payloads."""
     default_metallic, default_roughness = (1., 1.) if gltf else (0., .55)
@@ -89,7 +89,7 @@ def _material_record(material, texture_dir, material_index, *, gltf, write_textu
     return record
 
 
-# 加载源网格，转换坐标系并导出几何、材质和可选GLB文件。
+# Load source meshes, transform coordinate systems, and export geometry, materials, and optional GLB files.
 def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
                 array_writer=None, tree_label=None, write_json=True, write_textures=True,
                 include_topology_metadata=True):
@@ -236,7 +236,7 @@ def export_mesh(source, output, glb_output=None, source_frame='sam3d_camera', *,
     return record
 
 
-# 解析网格转换命令行参数，执行导出并写入转换结果。
+# Parse grid conversion command-line arguments, execute export, and write conversion results.
 
 def mesh_quality_summary(mesh):
     """Measure geometric degeneracy in bounded chunks of the already loaded mesh."""

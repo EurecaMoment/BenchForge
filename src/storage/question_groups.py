@@ -162,6 +162,37 @@ class ProductionGraph:
                     state='pending_solve', version=1, receipts=[], **expected))
             return self._require(connection, groups, group_id=group_id)
 
+    def capture_request(self, request_id):
+        """Read the authoritative acquisition state without choosing a new attempt."""
+        with self._transaction() as connection:
+            row = self._require(connection, requests, request_id=request_id)
+            row['subscriber_count'] = self._subscriber_count(connection, request_id)
+            return row
+
+    def scene_version(self, scene_id):
+        """Return the registered version when its historical source has been indexed."""
+        with self._transaction() as connection:
+            return self._read(connection, scenes, scene_version_id=scene_id)
+
+    def certify_observations(self, scene_id, observations):
+        """Register sources after formal S3 verification, before question authoring."""
+        observations = [_json(spec) for spec in observations]
+        result = []
+        with self._transaction() as connection:
+            self._require(connection, scenes, scene_version_id=scene_id)
+            for spec in observations:
+                identity = json.dumps([scene_id, spec], sort_keys=True, separators=(',', ':'), allow_nan=False)
+                key = 'capture_' + hashlib.blake2b(identity.encode(), digest_size=16).hexdigest()
+                lock_entity(connection, 'production-capture', self.namespace, key)
+                row = self._read(connection, requests, request_id=key)
+                if row is None:
+                    self._save_new(connection, requests, dict(request_id=key, scene_version_id=scene_id,
+                        spec=spec, state='completed', version=1, result={'service_verified': True, **spec}))
+                elif row['state'] != 'completed' or row['spec'] != spec or row['scene_version_id'] != scene_id:
+                    raise ValueError('A certified observation differs from its registered source')
+                result.append(key)
+        return result
+
     def subscribe_capture(self, group_id, spec, *, scene_version_id=None, resume_cancelled=True):
         spec = _json(spec)
         if not isinstance(spec, dict) or not spec:
@@ -262,13 +293,18 @@ class ProductionGraph:
             self._check_version(row, expected_version)
             if owner is not None and row['lease_owner'] != owner:
                 raise ValueError('Capture lease belongs to another worker')
+            if owner is not None and (row['lease_until'] or 0) <= time.time():
+                raise ValueError('Capture lease expired. Claim it again before recording a result.')
             if (row['state'] in {'completed', 'cancelled'}
                     or row['lease_owner'] is not None and (owner is None or expected_version is None)
                     or expected_batch_id is not None and row['result'].get('batch_id') != expected_batch_id
                     or state != 'running' and row['result'].get('batch_id') is not None
                     and expected_batch_id is None and expected_version is None):
                 return row
-            updates = dict(state=state, job_id=job_id if job_id is not None else row['job_id'],
+            new_batch = (result is not None and result.get('batch_id') is not None
+                         and result.get('batch_id') != row['result'].get('batch_id'))
+            updates = dict(state=state,
+                           job_id=job_id if job_id is not None else (None if new_batch else row['job_id']),
                            result=_json(result) if result is not None else row['result'])
             if all(row[key] == value for key, value in updates.items()):
                 return row

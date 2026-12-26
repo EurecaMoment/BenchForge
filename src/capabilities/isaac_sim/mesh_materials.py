@@ -14,7 +14,7 @@ from storage.gltf import gltf_document
 _A100_TEXTURE_SLOTS = {"base_color", "metallic_roughness", "normal", "emissive"}
 
 
-# 旧记录不含透明模式时，只在原始 GLB 所有材质均为不透明时恢复该语义。
+# When legacy records lack transparency mode, restore this semantic only if all materials in the original GLB are opaque.
 def _legacy_glb_is_opaque(asset_directory):
     path = Path(asset_directory) / "asset.glb"
     if path.is_symlink() or not path.is_file():
@@ -23,7 +23,7 @@ def _legacy_glb_is_opaque(asset_directory):
     return all(record.get("alphaMode", "OPAQUE") == "OPAQUE" for record in materials)
 
 
-# 检查纹理与因子的合成透明度是否确实改变外观，保留 glTF OPAQUE 的 RGB。
+# Check whether the composited transparency of textures and factors actually changes appearance, retaining glTF OPAQUE RGB values.
 def _check_opacity(record, minimum_alpha, *, supports_glb_opacity=False):
     factor = record.get("base_color_factor", [1, 1, 1, 1])
     if not isinstance(factor, (list, tuple)) or len(factor) != 4 or any(
@@ -57,7 +57,7 @@ def check_emissive_factor(emissive, *, mapped=False):
         )
 
 
-# 将注册资产里的 PBR 贴图校验后映射到 Isaac Sim 上传包的相对路径。
+# Validate PBR textures in registered assets and map them to relative paths in the Isaac Sim upload package.
 def prepare_mesh_textures(mesh, asset_directory, asset_identity, *, pbr_channels=False):
     if mesh.get("material_textures"):
         raise UnsupportedScene(
@@ -159,7 +159,7 @@ def prepare_mesh_textures(mesh, asset_directory, asset_identity, *, pbr_channels
     return {**mesh, "materials": prepared_records}, dependencies
 
 
-# 把单个注册材质转换为 A100 Mitsuba 渲染器消费的 OmniPBR 网络。
+# Convert a single registered material into an OmniPBR network consumed by the A100 Mitsuba renderer.
 def _omnipbr_material(name, record, factor, roughness, metallic):
     textures = record.get("textures") or {}
     orm = "metallic_roughness" in textures
@@ -250,7 +250,7 @@ def mesh_material_definition(name, record, fallback, has_colors):
     return record, factor, definition
 
 
-# 为一个材质分片生成 UV、颜色和材质定义，保留逐角颜色与面的对应关系。
+# Generate UVs, colors, and material definitions for a material shard, preserving the correspondence between per-vertex colors and faces.
 def author_mesh_materials(mesh, name, fallback, packed=None):
     records = mesh.get("materials") or []
     colors = mesh.get("vertex_colors", mesh.get("colors"))

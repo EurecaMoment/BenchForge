@@ -143,3 +143,34 @@ def test_retained_v2_commits_samples_and_filters_observations(tmp_path, monkeypa
     incompatible = {**template, 'id': 'C83-T01', 'retained_controller': None}
     with pytest.raises(ValueError):
         interaction.RetainedEpisode({**gold, 'template_id': incompatible['id']}, incompatible, config, 'wrong')
+
+
+def test_public_action_list_preserves_frozen_spelling_and_rejects_changes():
+    from capabilities import legacy_input as historic
+    from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+
+    template = {'id': 'C81-T01', 'parameters': [{'name': 'action_spec'}, {'name': 'budget'}]}
+    declaration = {
+        'schema': control.SCHEMA, 'controller_version': control.VERSIONS['gripper'],
+        'object_id': 'crate', 'camera_path': '/World/Scene/Cam',
+        'controller': {'kind': 'gripper', 'object_path': '/World/Scene/Body',
+                       'gripper_path': '/World/Scene/Gripper',
+                       'workspace_min_world_m': [-1, -1, 0], 'workspace_max_world_m': [2, 2, 2]},
+        'source': {'task_id': 'sf_example.scene1', 'revision': 2}, 'budget': 4, 'physics_steps': 2,
+        'goal': {'position_min_world_m': [.001, -.1, .9], 'position_max_world_m': [.003, .1, 1.1],
+                 'max_linear_speed_m_s': .05, 'hold_ticks': 2},
+    }
+
+    def prepare(parameters):
+        row = {'retained_interaction': declaration, 'parameters': parameters, 'question_spec': {}}
+        prepare_parameters(template, row)
+        assert row['question_spec']['parameter_bindings'] == row['parameters']
+        return row['parameters']['action_spec']
+
+    assert prepare({}) == 'grasp, release, move, wait'
+    original = historic.list_separator.join(('grasp', 'release', 'move', 'wait'))
+    assert prepare({'action_spec': original}) == original
+    with pytest.raises(ValueError, match='Public action specification'):
+        prepare({'action_spec': 'release, grasp, move, wait'})
+    with pytest.raises(ValueError, match='Public action specification'):
+        prepare({'budget': 3})

@@ -1,54 +1,36 @@
-"""Drive the task graph with a model while keeping private world state server-side."""
+"""Drive retained skills with the same public state available to interactive callers."""
 import json
 
-from capabilities.dataset_authoring.long_horizon import LongHorizonEpisode, public_questions
-from capabilities.dataset_authoring.retained_records import read_record
-from storage.files import write_json
+from capabilities.dataset_authoring.long_horizon import LongHorizonEpisode
+from capabilities.dataset_authoring.retained_records import freeze_record
 
 
 def run(native, contract, content, inputs, request):
     episode = LongHorizonEpisode(native)
-    cue = episode.graph['initial_cue']
     while True:
-        records = episode.records()
-        index = len(records) + 1
-        current = native.initial()
-        if episode.complete(records, current) and not episode.pending(index):
+        public = episode.public_state()
+        if public['state'] != 'awaiting_action':
             break
-        if episode.pending(index):
-            episode.run_skill(None, None, index=index)
-            continue
-        observation = current['observation']
-        actions = episode.available(records)
+        feedback = dict(public['observation'])
+        image = feedback.pop('image_png_base64')
+        index = feedback['decision_index']
+        actions = set(feedback['available_skills'])
         available = [action for action in contract['actions'] if action['action'] in actions]
-        last = records[-1] if records else None
         dialogue = [{'type': 'text', 'text': json.dumps({
             'available_skills': available, 'decision': index, 'decision_budget': contract['max_actions'],
-            'previous_skill': last['skill'] if last else None,
-            'previous_result': last['status'] if last else None,
-            'blocked_reason': last.get('reason') if last else None,
-            'observation': {key: value for key, value in observation.items() if key != 'image_png_base64'},
-            'your_memory': last['memory'] if last else '',
-            **({'initial_cue': cue} if not records else {}),
-        }, ensure_ascii=False) + '\nReturn one JSON object with action (a skill ID) and optional memory (your updated concise notes).'}]
-        dialogue.append({'type': 'image_url',
-                         'image_url': {'url': 'data:image/png;base64,' + observation['image_png_base64']}})
+            'observation': feedback,
+        }, ensure_ascii=False) + '\nReturn one JSON object with action (a skill ID) and optional memory (your updated concise notes).'},
+                    {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + image}}]
         step_inputs = [*inputs, {'representation': 'image', 'source': 'native_feedback',
-                                 'physics_tick': observation['physics_tick'],
-                                 'state_version': observation['state_version']}]
+                                 'physics_tick': feedback['physics_tick'],
+                                 'state_version': feedback['state_version']}]
         episode.run_skill(None, lambda path: request([*content, *dialogue], step_inputs, path), index=index)
 
-    write_json(episode.root / 'task-outcome.json', episode.outcome({}))
-    if (episode.root / 'answers.json').is_file():
-        outcome = episode.outcome(read_record(episode.root / 'answers.json'))
-        native.finish(terminal=True)
-        return outcome
-    questions = public_questions(episode.graph, native.declaration)
+    freeze_record(episode.root / 'task-outcome.json', episode.outcome({}))
     prompt = [{'type': 'text', 'text': json.dumps({
-        'questions': questions,
-        'your_memory': records[-1]['memory'] if records else '',
+        'questions': public['questions'],
+        'your_memory': public['observation']['your_memory'],
     }, ensure_ascii=False) + '\nReturn a JSON object mapping question IDs to answers matching each answer_schema exactly. Use the listed public IDs for rooms, objects and skills.'}]
-    answers = request([*content, *prompt], inputs, episode.root / 'model' / 'trajectory-questions')
-    outcome = episode.seal(answers)
+    outcome = episode.answer_with(lambda path: request([*content, *prompt], inputs, path, allow_empty=True))
     native.finish(terminal=True)
     return outcome

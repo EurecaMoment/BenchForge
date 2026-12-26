@@ -145,7 +145,7 @@ class AcceptancePolicyTests(unittest.TestCase):
         }
         no_review = self.accept()
         self.assertFalse(no_review['passed'])
-        self.assertIn('视觉审查证据不完整', ' '.join(no_review['issues']))
+        self.assertIn('Visual review evidence incomplete', ' '.join(no_review['issues']))
 
         review = {'view': 'view_0.png', 'observation': 'A continuous glass partition fills the region.',
                   'environment_coverage': [], 'geometry_fidelity': [], 'material_fidelity': []}
@@ -155,6 +155,90 @@ class AcceptancePolicyTests(unittest.TestCase):
 
         review['environment_coverage'] = [{'object_id': '', 'issue': 'Empty space beyond the wall edge.'}]
         self.assertFalse(self.accept()['passed'])
+
+    def test_equivalent_captured_view_names_do_not_lose_review_evidence(self):
+        from capabilities.scene_authoring.validation.acceptance import normalize_review_views
+
+        self.brief['hard_requirements'] = ['The cabinet is upright.']
+        self.review['brief_alignment']['requirement_checks'] = [
+            {'index': 0, 'passed': True, 'view': '0.png', 'observation': 'The cabinet is upright.'}]
+        for check in self.review['life_review']['checks']:
+            check['evidence'] = [{'view': 'view_0', 'observation': 'The cabinet is visible.'}]
+        self.review['brief_alignment']['observations'] = [
+            {'view': 'VIEW_0.PNG', 'observation': 'The cabinet is upright.'}]
+        outcome = self.accept()
+        self.assertTrue(outcome['passed'], outcome['issues'])
+        self.assertEqual(self.review['brief_alignment']['requirement_checks'][0]['view'], '0.png')
+
+        self.review['brief_alignment']['requirement_checks'][0]['passed'] = False
+        failed = self.accept()
+        self.assertFalse(failed['passed'])
+        self.review['brief_alignment']['requirement_checks'][0].update(passed=True, view='1.png')
+        self.assertFalse(self.accept()['passed'], 'An uncaptured numeric view must stay missing')
+
+        ambiguous = {'view': '0', 'observation': 'Unknown numeric identity.'}
+        self.assertEqual(normalize_review_views(ambiguous, {'0.png', 'view_0.png'}), ambiguous)
+        baseline = {'view': '/baseline/capture/view_0.png', 'observation': 'A previous scene.'}
+        self.assertEqual(normalize_review_views(baseline, {'view_0.png'}), baseline)
+
+
+    def test_top_level_review_checks_are_normalized_and_still_require_positive_evidence(self):
+        self.brief['hard_requirements'] = ['The cabinet is upright.']
+        self.review['requirement_checks'] = [{'index': 0, 'passed': True, **self.observation}]
+        self.review['relation_checks'] = self.review['brief_alignment'].pop('relation_checks')
+        self.review['brief_alignment'].pop('requirement_checks')
+        verdict = self.accept()
+        self.assertTrue(verdict['passed'], verdict['issues'])
+        self.assertNotIn('requirement_checks', self.review['brief_alignment'])
+
+        self.review['requirement_checks'][0]['passed'] = False
+        failed = self.accept()
+        self.assertFalse(failed['passed'])
+        self.assertFalse(failed['review_schema_retryable'])
+
+        self.review['requirement_checks'][0]['passed'] = True
+        self.review['requirement_checks'][0]['view'] = 'not_captured.png'
+        missing = self.accept()
+        self.assertFalse(missing['passed'])
+        self.assertTrue(missing['review_schema_retryable'])
+
+    def test_conflicting_review_locations_fail_but_equivalent_order_is_supported(self):
+        self.brief['hard_requirements'] = ['The cabinet is upright.', 'The cabinet is against the wall.']
+        checks = [{'index': index, 'passed': True, **self.observation} for index in range(2)]
+        self.review['brief_alignment']['requirement_checks'] = checks
+        self.review['requirement_checks'] = list(reversed(checks))
+        verdict = self.accept()
+        self.assertTrue(verdict['passed'], verdict['issues'])
+
+        self.review['requirement_checks'] = [
+            {**row, 'passed': False} if row['index'] == 0 else row for row in checks]
+        failed = self.accept()
+        self.assertFalse(failed['passed'])
+        self.assertIn('Visual review has conflicting requirement_checks placements', failed['issues'])
+
+    def test_only_review_schema_failures_can_reuse_the_original_capture_for_retry(self):
+        self.write_old_review()
+        lifecycle = SceneLifecycle(self.root)
+        path = self.directory / 'scene_acceptance.json'
+        issue = 'Visual review has conflicting requirement_checks placements'
+        current = {**self.old_receipt, 'policy_version': SCENE_ACCEPTANCE_POLICY_VERSION,
+                   'issues': [issue], 'review_schema_issues': [issue], 'review_schema_retryable': True}
+        path.write_text(json.dumps(current), encoding='utf-8')
+        with patch('pipelines.scene_production.lifecycle.policy_for', return_value={'enabled': True}), \
+                patch('pipelines.scene_production.lifecycle.admit_program', return_value=self.admission):
+            unit = lifecycle.review_only(self.task)
+            self.assertEqual(unit['revision'], 0)
+            self.assertEqual(unit['capture_token'], 'token')
+            self.assertEqual(unit['review_transport_capture_versions'], current['evidence_versions'])
+            self.task['unit']['review_transport_resumes'] = 2
+            with self.assertRaisesRegex(ValueError, 'after two retries'):
+                lifecycle.review_only(self.task)
+            self.task['unit'].pop('review_transport_resumes')
+
+            current['issues'].append('The cup is visibly sideways.')
+            path.write_text(json.dumps(current), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'older scene policy'):
+                lifecycle.review_only(self.task)
 
     def test_unjustified_trellis_replacement_requires_view_evidence(self):
         self.review['reference_mesh_usage'] = {'other_geometry': {'cabinet': 'composite'}}

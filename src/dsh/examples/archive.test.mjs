@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {zstdCompressSync} from 'node:zlib';
 import {decodeArchive, offloadMissingArchiveImages, relocate} from './archive.mjs';
 
-test('decodes and validates a current-format example archive', /** 验证示例资源导入和工作台恢复在该用例中的具体边界，完成准备、调用和结果断言。用例：decodes and validates a current-format example archive。 */ () => {
+test('decodes and validates a current-format example archive', /** Verify the specific boundaries of example resource import and workbench recovery in this use case, completing preparation, invocation, and result assertions. Use case: decodes and validates a current-format example archive. */ () => {
   const header = {type: 'session', version: 4, id: 'session-example-test', createdAt: 1,
     cwd: '/old/workspace', isSeeded: false, delegationDepth: 0, agentPreset: 'standard'};
   const event = {type: 'permission/preset', seq: 0, time: 2, data: {preset: 'workspace-write'}};
@@ -14,7 +14,7 @@ test('decodes and validates a current-format example archive', /** 验证示例�
   assert.deepEqual(result.events, [event]);
 });
 
-test('relocates archived paths without changing longer path prefixes', /** 验证示例资源导入和工作台恢复在该用例中的具体边界，完成准备、调用和结果断言。用例：relocates archived paths without changing longer path prefixes。 */ () => {
+test('relocates archived paths without changing longer path prefixes', /** Verify the specific boundaries of example resource import and workbench recovery in this use case, completing preparation, invocation, and result assertions. Use case: relocates archived paths without changing longer path prefixes. */ () => {
   const source = '/old/workspace';
   assert.equal(relocate(`${source}/a.json ${source}-backup`, [source], '/new/workspace'),
     '/new/workspace/a.json /old/workspace-backup');

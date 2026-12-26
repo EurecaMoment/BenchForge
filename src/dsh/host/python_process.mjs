@@ -6,7 +6,7 @@ import {processIdentity,terminateDescendants} from './process_tree.mjs';
 const execute = promisify(execFile);
 
 // The process boundary owns JSON encoding, independent of the host locale.
-/** 在宿主专用目录中使用可信环境执行 Python，返回异步执行结果。 */
+/** Execute Python in a trusted environment within host-specific directories; return asynchronous execution results. */
 export function executePython(python, args, options = {}) {
   return execute(python, args, {...options, cwd: pythonHostDirectory, encoding: 'utf8',
     env: pythonHostEnvironment({...process.env, ...options.env})});
@@ -14,10 +14,10 @@ export function executePython(python, args, options = {}) {
 
 // Foreground queries and preview encoders belong to the Host activation too.
 // Retain execFile's child handle for the plan editor's stdin protocol.
-/** 创建统一持有 Python 子进程的作用域，使宿主卸载时能够取消并等待所有进程结束。 */
+/** Create a unified scope holding Python subprocesses to allow cancellation and waiting for all processes to finish upon host unloading. */
 export function createPythonProcessScope() {
   const lifetime = new AbortController(), children = new Map();
-  /** 合并调用取消信号与作用域寿命，并登记子进程直至收到关闭事件。 */
+  /** Merge call cancellation signals with scope lifetimes, registering child processes until a shutdown event is received. */
   function execute(python, args, options = {}) {
     lifetime.signal.throwIfAborted();
     options.signal?.throwIfAborted();
@@ -59,7 +59,7 @@ export function createPythonProcessScope() {
     pending.catch(()=>{if (record.stopping === pending) record.stopping = null;});
     return pending;
   }
-  return {execute, /** 取消作用域内的 Python 调用，先回收后代，再终止父进程。 */ async dispose() {
+  return {execute, /** Cancel Python calls within scope, reclaiming descendants before terminating the parent process. */ async dispose() {
     const reason = new DOMException('Workbench Host unloaded', 'AbortError');
     lifetime.abort(reason);
     const results = await Promise.allSettled([...children.values()].map(record=>stop(record,reason)));

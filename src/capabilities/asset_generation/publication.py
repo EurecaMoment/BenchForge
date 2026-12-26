@@ -1,7 +1,7 @@
 """Idempotent publication of generated assets."""
 import json
 
-# 恢复已完成的工作阶段时复用既有登记身份，避免重复发布资产。
+# Reuse existing registration identities when resuming completed work stages to avoid duplicate asset publication.
 def _published(tools, spec, work, source, frame, provenance, status, image=None, mask=None, **options):
     """Retain registration identity when a completed worker stage is resumed."""
     work.mkdir(parents=True, exist_ok=True)

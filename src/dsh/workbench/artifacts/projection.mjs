@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {historicalReplacement} from '../../production/receipts.mjs';
 import {z} from 'zod';
 import {canonicalToolName} from '../../tools/invocation/identifiers.mjs';
 
@@ -15,44 +16,44 @@ export const ArtifactView = z.object({
 const Call = z.object({name: z.string(), workspace: z.string(), file: z.string().nullable()});
 const State = z.object({cwd: z.string(), calls: z.record(z.string(), Call), view: ArtifactView});
 const OUTPUT_FILES = new Map([
-  ['plan', ['S1', '评测计划']], ['brief', ['S1', '评测需求']], ['plan_path', ['S1', '评测计划']],
-  ['scene_program', ['S2', '场景程序']], ['scene_program_path', ['S2', '场景程序']],
-  ['program_snapshot_path', ['S2', '场景程序快照']],
-  ['image_path', ['S2', '场景图']], ['video_path', ['S2', '场景视频']], ['usd_path', ['S2', 'USD 场景']],
-  ['annotations', ['S3', '标注数据']], ['annotation_path', ['S3', '标注数据']],
-  ['annotations_path', ['S3', '标注数据']], ['questions', ['S4', '题目数据']],
-  ['collection_path', ['S3', '采集验收回执']], ['evidence', ['S3', '采集与标注证据']],
-  ['trajectory_path', ['S3', '采集轨迹']], ['sensor_manifest_path', ['S3', '传感器采集清单']],
-  ['episode_manifest_path', ['S3', '轨迹采集清单']], ['observations_path', ['S3', '采集观测']],
-  ['questions_path', ['S4', '题目数据']], ['dataset_path', ['S4', '数据集']],
-  ['report', ['S5', '评测报告']], ['report_path', ['S5', '评测报告']], ['quality_report', ['S5', '质量报告']],
-  ['public_bundle', ['S5', '公开数据包']], ['authority_bundle', ['S5', '真值数据包']],
-  ['result_path', [null, '执行结果']], ['output_path', [null, '生成文件']], ['output_file', [null, '生成文件']],
-  ['receipt_path', [null, '执行回执']], ['manifest_path', [null, '产物清单']], ['authority_path', [null, '真值数据']],
+  ['plan', ['S1', 'Evaluation Plan']], ['brief', ['S1', 'Evaluation Requirements']], ['plan_path', ['S1', 'Evaluation Plan']],
+  ['scene_program', ['S2', 'Scene program']], ['scene_program_path', ['S2', 'Scene program']],
+  ['program_snapshot_path', ['S2', 'Scene program snapshot']],
+  ['image_path', ['S2', 'Scene Graph']], ['video_path', ['S2', 'Scenario Video']], ['usd_path', ['S2', 'USD scene']],
+  ['annotations', ['S3', 'Annotation Data']], ['annotation_path', ['S3', 'Annotation Data']],
+  ['annotations_path', ['S3', 'Annotation Data']], ['questions', ['S4', 'Problem Data']],
+  ['collection_path', ['S3', 'Collection acceptance receipt']], ['evidence', ['S3', 'Collection and Annotation Evidence']],
+  ['trajectory_path', ['S3', 'Collected Trajectories']], ['sensor_manifest_path', ['S3', 'Sensor Collection Checklist']],
+  ['episode_manifest_path', ['S3', 'Trajectory collection checklist']], ['observations_path', ['S3', 'Collected Observations']],
+  ['questions_path', ['S4', 'Problem Data']], ['dataset_path', ['S4', 'Dataset']],
+  ['report', ['S5', 'Evaluation Report']], ['report_path', ['S5', 'Evaluation Report']], ['quality_report', ['S5', 'Quality Report']],
+  ['public_bundle', ['S5', 'Public data package']], ['authority_bundle', ['S5', 'Ground truth data package']],
+  ['result_path', [null, 'Execution result']], ['output_path', [null, 'Generated Files']], ['output_file', [null, 'Generated Files']],
+  ['receipt_path', [null, 'Execution Receipt']], ['manifest_path', [null, 'Artifact Manifest']], ['authority_path', [null, 'Ground Truth Data']],
 ]);
 const STEP_STAGES = {scene: 'S2', capture: 'S2', accepted_scenes:'S2', collection: 'S3', annotations: 'S3', questions: 'S4', package: 'S5'};
 const RECEIPT_STAGES = {'benchforge.scene-stage/v1': 'S2', 'benchforge.scene-diagnostics/v1': 'S2',
   'benchforge.collection-stage/v1': 'S3', 'benchforge.annotation-stage/v1': 'S3'};
 const OUTPUT_CONTAINERS = new Set(['result', 'artifact', 'outputs', 'watch']);
-/** 识别非空且非数组的普通对象形值。 */
+/** Identify plain object-shaped values that are non-empty and non-array. */
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-/** 只接受非空字符串作为显式文件或标题引用。 */
+/** Accept only non-empty strings as explicit file or title references. */
 const text = (value) => typeof value === 'string' && value.trim() ? value : null;
-/** 按会话工作目录选择 Windows 或 POSIX 路径规则，支持跨平台历史事件。 */
+/** Select Windows or POSIX path rules based on the session working directory, supporting cross-platform historical events. */
 const filesystem = (cwd) => /^[A-Za-z]:[\\/]/.test(cwd) ? path.win32 : path.posix;
-/** 将事件中的文件引用按对应平台解析为绝对路径。 */
+/** Resolve file references in events to absolute paths according to the corresponding platform. */
 const resolve = (cwd, file) => {
   const api = filesystem(cwd);
   return text(file) && (api.isAbsolute(file) || cwd) ? api.resolve(cwd || '/', file) : null;
 };
 
-/** 容错解析工具参数，只保留对象形 JSON 结果。 */
+/** Fault-tolerantly parse tool parameters, retaining only object-shaped JSON results. */
 function argumentsOf(raw) {
   try {const value = JSON.parse(raw); return object(value) ? value : null;}
   catch {return null;}
 }
 
-/** 识别确实写入或编辑文件的有效工具调用，排除读取与无效参数。 */
+/** Identify valid tool calls that actually write or edit files, excluding reads and invalid parameters. */
 function mutationFile(name, args) {
   if (name === 'write' && typeof args.content === 'string') return text(args.file_path);
   if (name === 'edit' && text(args.old_string) && typeof args.new_string === 'string' && args.old_string !== args.new_string &&
@@ -64,7 +65,7 @@ function mutationFile(name, args) {
   return valid ? text(args.path) : null;
 }
 
-/** 从工具结果文本块中提取首个可解析的对象回执。 */
+/** Extract the first parseable object receipt from the tool result text block. */
 function receiptOf(message) {
   for (const block of message.content || []) {
     if (block.type !== 'text') continue;
@@ -74,23 +75,26 @@ function receiptOf(message) {
   return null;
 }
 
-/** 从约定的输出字段提取产物引用；输入路径和说明文字不作为生产证据。 */
+/** Extract artifact references from agreed output fields; input paths and descriptive text are not considered production evidence. */
 function fileReferences(receipt) {
   const files = [];
+  const released = receipt.decision?.schema !== 'benchforge.decision/v2' ||
+    receipt.state === 'completed' && receipt.decision.release_status === 'released';
   // Only explicit output references count. Input paths and prose never establish production.
-  /** 按有限深度遍历已知回执结构，携带阶段和步骤上下文提取显式输出文件。 */
+  /** Traverse known receipt structures with limited depth; extract explicit output files carrying stage and step context. */
   const visit = (value, {stage = null, step = ''} = {}, depth = 0) => {
     if (depth > 5) return;
     if (Array.isArray(value)) { for (const child of value) visit(child, {stage, step}, depth + 1); return; }
     if (!object(value)) return;
     stage = RECEIPT_STAGES[value.schema] || stage;
     for (const [key, child] of Object.entries(value)) {
+      if (!released && (key === 'public_bundle' || key === 'authority_bundle')) continue;
       const field = OUTPUT_FILES.get(key);
       if (field) {
         const [defaultStage, defaultTitle] = field;
         const title = value.schema === 'benchforge.scene-diagnostics/v1' && key === 'report_path'
-          ? '场景预检报告' : step === 'questions' && ['report', 'report_path', 'quality_report'].includes(key)
-            ? '题目质量报告' : defaultTitle;
+          ? 'Scene pre-check report' : step === 'questions' && ['report', 'report_path', 'quality_report'].includes(key)
+            ? 'Question quality report' : defaultTitle;
         for (const file of Array.isArray(child) ? child : [child]) {
           if (text(file)) files.push({path: file, title, stage: stage || defaultStage});
         }
@@ -118,7 +122,7 @@ function fileReferences(receipt) {
   return files;
 }
 
-/** 合并文件、工作区与采集运行证据，并用当前事件序号更新投影版本。 */
+/** Merge file, workspace, and collection run evidence, updating the projection version with the current event sequence number. */
 function publish(state, {files = [], workspace, captureId}, seq) {
   let view = state.view;
   const nextFiles = [...view.files];
@@ -144,13 +148,14 @@ function publish(state, {files = [], workspace, captureId}, seq) {
 
 /** A framework-owned, replayable fold. Pending calls never enter the wire view. */
 export const artifactProjection = {
-  key: ARTIFACT_PROJECTION, stateVersion: 7, stateSchema: State,
-  /** 根据会话头初始化产物投影和待匹配工具调用表。 */
+  key: ARTIFACT_PROJECTION, stateVersion: 9, stateSchema: State,
+  /** Initialize artifact projection and pending tool call matching tables based on the session header. */
   init: (header) => ({cwd: header.cwd || '', calls: {}, view: {
     revision: 0, workspaces: [], primaryWorkspace: null, files: [], captureIds: [],
   }}),
-  /** 归约交付、文件写入及业务回执事件，建立可追溯的原生会话产物事实。 */
+  /** Reduce delivery, file write, and business receipt events to establish traceable native session artifact facts. */
   apply(state, event) {
+    if (historicalReplacement(event)) return state;
     if (event.type === 'deliverables/presented') {
       const files = (event.data.files || []).filter((row) => object(row) && text(row.path)).map((row) => ({
         path: row.path, title: text(row.description)?.slice(0, 160) || '', stage: null, source: 'present',
@@ -166,7 +171,7 @@ export const artifactProjection = {
       if (!name.startsWith('benchforge_') && !file) return state;
       return {...state, calls: {...state.calls, [callId]: {name, workspace: text(args.workspace) || state.cwd, file}}};
     }
-    if (event.type !== 'tool/result' || event.surfaceOp === 'replace') return state;
+    if (event.type !== 'tool/result') return state;
     const {message, meta, error} = event.data;
     const callId = message?.source?.callId || message?.toolCallId;
     const recorded = state.calls[callId], resolved = meta?.benchforgeInvocation?.resolved;
@@ -190,5 +195,5 @@ export const artifactProjection = {
     const workspace = text(receipt.artifact_dir) || files.length || captureId ? resolve(state.cwd, call.workspace) : null;
     return publish(settled, {files, workspace, captureId}, event.seq);
   },
-  wire: {viewSchema: ArtifactView, /** 返回工作台需要的产物公开投影视图。 */ view: (state) => state.view, summary: false},
+  wire: {viewSchema: ArtifactView, /** Return the public artifact projection view required by the workbench. */ view: (state) => state.view, summary: false},
 };

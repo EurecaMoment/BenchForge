@@ -23,6 +23,16 @@ class ProductionGraphTests(TestCase):
         return self.graph.ensure_group(name, (template or self.template)['template_version_id'],
                                        (scene or self.scene)['scene_version_id'], recipe)
 
+    def test_s3_certification_is_reused_by_s4_group_members(self):
+        scene = self.scene['scene_version_id']
+        spec = {'kind': 'accepted_scene_state', 'capture_token': 'verified-source-token'}
+        first = self.graph.certify_observations(scene, [spec])
+        self.assertEqual(self.graph.certify_observations(scene, [spec]), first)
+        self.assertEqual(self.graph.capture_request(first[0])['version'], 1)
+        self.group('certified', recipe={'members': [{'member_id': 'view', 'item_id': 'question'}]})
+        self.graph.bind_certified_members('certified', scene, [('question', 'view', [spec], [])])
+        self.assertEqual(len(self.graph.snapshot()['requests']), 1)
+
     def test_many_to_many_subscriptions_share_one_request_and_one_lease(self):
         second = self.graph.freeze_template('direction', 1, {'task_id': 'T2', 'oracle': 'direction'})
         other_scene = self.graph.register_scene('scene-b', 0, {'objects': ['sofa', 'lamp']})

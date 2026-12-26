@@ -32,7 +32,7 @@ class WorkbenchSessionRunTests(unittest.TestCase):
 
 class WorkbenchRunQueryTests(unittest.TestCase):
     def test_latest_execution_uses_registered_database_state_and_retains_completion(self):
-        """续接查询忽略嵌套运行及文件篡改，完整结束后不回捞较早失败记录。"""
+        """Continuation queries ignore nested runs and file tampering, and do not retrieve earlier failure records after complete termination."""
         access = self.scopes['a']; root = Path(access.root_path)
         run = root / 'operations/production/pipeline_run'
         plan = {'production_contract': 'benchforge.production-stages/v1',
@@ -59,7 +59,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertIsNone(latest_production_execution(root, 'session-a'))
 
     def setUp(self):
-        """为每个用例准备独立数据库及两个真实登记的会话工作区。"""
+        """Prepare an isolated database and two registered session workspaces for each use case."""
         self.database_url = use_postgres(self)
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -74,7 +74,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
             self.scopes[name] = TrustedAccess(scope, str(root))
 
     def save_run(self, name, *, state='running'):
-        """通过真实执行器文档接口写入运行，让查询与执行测试同一份权威记录。"""
+        """Write runs through the real executor document interface, ensuring queries and execution tests share the same authoritative record."""
         access = self.scopes[name]
         directory = Path(access.root_path) / 'operations/run/pipeline_run'
         directory.mkdir(parents=True)
@@ -247,7 +247,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertTrue(result['complete'])
 
     def test_database_state_survives_modified_and_missing_file_projections(self):
-        """篡改完成状态并删除计划副本后，右栏查询仍返回执行器保存的计划和进度。"""
+        """After tampering with completion status and deleting plan copies, right-column queries still return plans and progress saved by the executor."""
         directory = self.save_run('a')
         (directory / 'state.json').write_text(json.dumps({'state': 'completed'}), encoding='utf-8')
         (directory / 'plan.json').unlink()
@@ -261,7 +261,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertTrue(rows[0]['updated_at'])
 
     def test_foreign_unregistered_and_revoked_runs_do_not_fall_back_to_files(self):
-        """其他会话、撤销工作区和仅有文件的伪造运行都不能成为可信状态。"""
+        """Other sessions, revoked workspaces, and file-only forged runs cannot constitute trusted states."""
         directory = self.save_run('a')
         root = self.scopes['a'].root_path
         self.assertEqual(query_pipeline_runs(root, [str(directory)], sessions=['session-b'],
@@ -276,7 +276,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
             database_url=self.database_url), [])
 
     def test_query_bounds_workspace_and_requires_a_session_or_explicit_history(self):
-        """批量读取保留工作区边界，空会话不隐式扩大为历史查询。"""
+        """Preserve workspace boundaries during batch reads; do not implicitly expand empty sessions to historical queries."""
         directory = self.save_run('a')
         other = self.save_run('b', state='completed')
         root = self.scopes['a'].root_path
@@ -287,7 +287,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
             database_url=self.database_url)), 1)
 
     def test_same_path_on_two_hosts_is_ambiguous_even_in_history_mode(self):
-        """不同宿主使用同一绝对目录时拒绝猜测所有权，历史模式也不能合并读取。"""
+        """Different hosts using the same absolute directory reject ownership guessing; historical modes cannot merge reads."""
         directory = self.save_run('a')
         root = self.scopes['a'].root_path
         foreign = register_session_workspace(self.engine, host_id='other-host', session_id='session-foreign',
@@ -300,7 +300,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
                 query_pipeline_runs(root, [str(directory)], database_url=self.database_url, **query_scope)
 
     def test_large_documents_are_projected_in_sql_for_one_batch(self):
-        """三份合法大状态超过旧缓冲上限，批次只返回阶段字段，单详情仍保留完整正文。"""
+        """Three valid large states exceed the old buffer limit; the batch returns only stage fields, while single details retain the full body."""
         access = self.scopes['a']
         payload = 'x' * (6 * 1024 * 1024)
         runs = []

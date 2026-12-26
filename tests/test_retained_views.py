@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, current_thread
 import time
 from types import SimpleNamespace
 import unittest
@@ -20,7 +20,7 @@ from PIL import Image
 
 from capabilities.isaac_sim.grpc import native_pb2 as native
 from capabilities.isaac_sim.grpc import simulation_pb2 as wire
-from capabilities.isaac_sim.grpc.transport import A100Client
+from capabilities.isaac_sim.grpc.transport import A100Client, RemoteJobFailed
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
 from capabilities.isaac_sim.retained_views import IncompleteViewBatch, RetainedViewFailure, RetainedViewService
 from database.access import AccessScope
@@ -118,10 +118,17 @@ class MemoryGraph:
             self.subscribers.setdefault(row['request_id'], set()).add(group_id)
         return row
 
+    def capture_request(self, request_id):
+        return next(dict(row) for row in self.requests if row['request_id'] == request_id)
+
     def record_capture(self, request_id, state, *, job_id=None, result=None,
                        expected_version=None, expected_batch_id=None):
         row = next(row for row in self.requests if row['request_id'] == request_id)
-        row.update(state=state, job_id=job_id, result=result)
+        row.update(state=state)
+        if job_id is not None:
+            row['job_id'] = job_id
+        if result is not None:
+            row['result'] = result
         return row
 
 
@@ -457,6 +464,103 @@ class RetainedViewTests(unittest.TestCase):
         self.assertEqual(len({row['views'][0]['evidence_request_id'] for row in results}), 1)
         self.assertEqual(len({row['job_id'] for row in results}), 1)
 
+    def test_interrupted_reservation_resumes_the_original_native_batch(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(3)['camera'], id='desk')]}
+        original, subsequent = self.root / 'original-operation', self.root / 'subsequent-operation'
+        original.mkdir()
+        subsequent.mkdir()
+        with access_context(self.owner):
+            with patch.object(self.graph, 'record_capture', side_effect=ConnectionError('lost connection')):
+                with self.assertRaisesRegex(ConnectionError, 'lost connection'):
+                    self.service.publish_views(request, 'original-operation', original)
+            index_path, = self.root.glob('**/shared_requests.json')
+            index = json.loads(index_path.read_bytes())
+            reserved_batch = index['requests'][0]['batch_id']
+            self.assertEqual(len(self.backend.payloads), 0)
+
+            result = self.service.publish_views(request, 'subsequent-operation', subsequent)
+            resumed = self.service.publish_views(request, 'original-operation', original)
+        self.assertEqual(result['batch_id'], reserved_batch)
+        self.assertEqual(resumed['job_id'], result['job_id'])
+        self.assertTrue(result['capture_requests'][0]['reused'])
+        self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_legacy_assignment_restores_missing_graph_state_without_resubmission(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(2)['camera'], id='camera')]}
+        original, resumed = self.root / 'legacy', self.root / 'restored'
+        original.mkdir()
+        resumed.mkdir()
+        submit = self.backend.submit
+
+        def running(*args, **kwargs):
+            job = submit(*args, **kwargs)
+            job.state = native.RUNNING
+            return job
+
+        with access_context(self.owner), patch.object(self.backend, 'submit', side_effect=running):
+            first = self.service.publish_views(request, 'legacy', original, defer=True)
+            row = self.graph.requests[0]
+            original_batch = row['result']['batch_id']
+            row.update(state='pending', result={}, job_id=None)
+            restored = self.service.publish_views(request, 'restored', resumed, defer=True)
+            self.assertEqual(first['job_id'], restored['job_id'])
+            self.assertEqual(row['result']['batch_id'], original_batch)
+            self.assertEqual(len(self.backend.payloads), 1)
+            self.service.publish_views(request, 'legacy', original, defer=True)
+            self.assertEqual(row['job_id'], first['job_id'])
+
+    def test_new_operation_reuses_cohort_with_legacy_observer_deadline(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(i)['camera'], id=f'camera-{i}') for i in range(2)]}
+        original, resumed = self.root / 'expired-operation', self.root / 'reused-operation'
+        original.mkdir()
+        resumed.mkdir()
+        submit = self.backend.submit
+        finished = []
+
+        def running(*args, **kwargs):
+            job = submit(*args, **kwargs)
+            job.revision = 4
+            finished.append(job)
+            pending = native.Job(job_id=job.job_id, request_id=job.request_id, operation=job.operation,
+                                 state=native.RUNNING, revision=1)
+            self.backend.jobs[job.job_id] = pending
+            return pending
+
+        with access_context(self.owner), patch.object(self.backend, 'submit', side_effect=running):
+            pending = self.service.publish_views(request, 'expired', original, defer=True)
+        self.assertEqual(pending['state'], 'pending')
+        frozen_job, = finished
+        path, = self.root.glob('**/batch-evidence-*/jobs/capture/receipt.json')
+        group = path.parents[2]
+        failure = native.Job(job_id=frozen_job.job_id, request_id=frozen_job.request_id,
+                             operation=frozen_job.operation, state=native.FAILED, revision=3)
+        failure.failure.code = 'DEADLINE_EXCEEDED'
+        failure.failure.message = 'Observation expired; accepted work is still retained on the simulator.'
+        self.backend.jobs[frozen_job.job_id] = failure
+        error = RemoteJobFailed(failure)
+        write_json(path, error.job)
+        write_json(group / 'failure.json', {'message': f'Retained batch failed: {str(error)[:500]}'})
+
+        def resume(payload, request_id, *, feature=False):
+            self.assertEqual(payload, self.backend.payloads[0])
+            self.assertEqual(request_id, frozen_job.request_id)
+            self.backend.jobs[frozen_job.job_id] = frozen_job
+            return frozen_job
+
+        with access_context(self.owner), patch.object(self.backend, 'submit', side_effect=resume) as replay:
+            result = self.service.publish_views(request, 'reused', resumed, defer=True)
+        self.drain()
+        replay.assert_called_once()
+        self.assertEqual(result['state'], 'completed')
+        self.assertEqual(result['job_id'], pending['job_id'])
+        self.assertEqual(result['batch_id'], group.name.removeprefix('batch-'))
+        self.assertTrue(all(view['reused'] for view in result['capture_requests']))
+        self.assertEqual(self.backend.acked, [frozen_job.job_id])
+        self.assertFalse((group / 'failure.json').exists())
+
     def test_render_resolution_change_invalidates_only_that_camera_request(self):
         request = {'task_id': 'sf_example.scene0', 'revision': 0,
                    'cameras': [dict(self.body(3)['camera'], id='desk')]}
@@ -527,6 +631,89 @@ class RetainedViewTests(unittest.TestCase):
         with zipfile.ZipFile(BytesIO(self.capture(bodies[0]))) as retried, zipfile.ZipFile(BytesIO(saved)) as original:
             self.assertEqual(retried.read('frame.json'), original.read('frame.json'))
         self.assertEqual(len(self.backend.payloads), 1)
+
+    def test_gateway_deadline_recovers_same_job_and_legacy_marker(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                batch = 'gateway-deadline-' + str(legacy).lower()
+                bodies = [self.body(i, batch_id=batch, expected_views=2) for i in range(2)]
+                finished = []
+                deadlines = []
+                receivers = set()
+                both_waiting = Event()
+                condition_wait = self.service.delivery.condition.wait
+
+                def waiting(*args, **kwargs):
+                    receivers.add(current_thread())
+                    if len(receivers) == 2:
+                        both_waiting.set()
+                    return condition_wait(*args, **kwargs)
+
+                def disconnect(job, *, stop, on_status, timeout):
+                    finished.append(job)
+                    partial = native.Job()
+                    partial.CopyFrom(job)
+                    partial.state = native.RUNNING
+                    partial.revision = 2
+                    del partial.result.fields['frames'].list_value.values[1]
+                    self.assertTrue(both_waiting.wait(4))
+                    on_status(partial)
+                    failure = native.Job(job_id=job.job_id, request_id=job.request_id, operation=job.operation,
+                                         state=native.FAILED, revision=3)
+                    failure.failure.code = 'DEADLINE_EXCEEDED'
+                    failure.failure.message = 'Scene observation expired; accepted work is still retained on the simulator.'
+                    deadlines.append(failure)
+                    self.backend.jobs[job.job_id] = failure
+                    on_status(failure)
+                    raise RemoteJobFailed(failure)
+                with (patch.object(self.backend, 'wait', side_effect=disconnect),
+                      patch.object(self.service.delivery.condition, 'wait', side_effect=waiting),
+                      ThreadPoolExecutor(2) as pool):
+                    first, second = [pool.submit(self.capture, body) for body in bodies]
+                    saved = first.result(timeout=5)
+                    with self.assertRaisesRegex(RetainedViewFailure, 'DEADLINE_EXCEEDED'):
+                        second.result(timeout=5)
+                    self.drain()
+                group, = self.root.glob('**/batch-' + batch)
+                marker = group / 'failure.json'
+                self.assertFalse(marker.exists())
+                saved_receipt = (group / 'delivered/view_0.json').read_bytes()
+                request = group / 'jobs/capture/request.json'
+                frozen = json.loads(request.read_bytes())
+                native_job, = finished
+                native_job.revision = 4
+                expected_prior_ack = self.backend.acked[:]
+                if legacy:
+                    write_json(marker, {'message': 'Unrelated permanent failure'})
+                    with patch.object(self.backend, 'get', wraps=self.backend.get) as status:
+                        with self.assertRaisesRegex(RetainedViewFailure, 'Unrelated permanent failure'):
+                            self.capture(bodies[1])
+                        status.assert_not_called()
+                    write_json(marker, {'message': f'Retained batch failed: {str(RemoteJobFailed(deadlines[0]))[:500]}'})
+                def resume(payload, request_id, *, feature=False):
+                    self.assertEqual(payload, frozen['payload'])
+                    self.assertEqual(request_id, native_job.request_id)
+                    self.assertEqual(self.backend.acked, expected_prior_ack)
+                    self.backend.jobs[native_job.job_id] = native_job
+                    return native_job
+                with patch.object(self.backend, 'submit', side_effect=resume) as replay:
+                    if legacy:
+                        roster = json.loads((group / 'members.json').read_bytes())
+                        status = self.service.delivery.job_status(group, roster['identity'],
+                            sorted(roster['members'].values(), key=lambda row: row['request_id']), existing_only=True)
+                        self.assertEqual((status['job_id'], status['state']), (native_job.job_id, 'SUCCEEDED'))
+                    retry = self.capture(bodies[1])
+                    self.drain()
+                self.assertTrue(retry)
+                replay.assert_called_once()
+                self.assertEqual(self.backend.acked, [*expected_prior_ack, native_job.job_id])
+                self.assertEqual(json.loads(request.read_bytes()), frozen)
+                self.assertFalse(marker.exists())
+                self.assertEqual((group / 'delivered/view_0.json').read_bytes(), saved_receipt)
+                with zipfile.ZipFile(BytesIO(self.capture(bodies[0]))) as retried, zipfile.ZipFile(BytesIO(saved)) as original:
+                    self.assertEqual(retried.read('frame.json'), original.read('frame.json'))
+        self.assertEqual(len(self.backend.payloads), 2)
+
 
     def test_running_frames_require_matching_native_and_wire_artifacts(self):
         client = object.__new__(A100Client)

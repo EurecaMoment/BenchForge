@@ -1,18 +1,20 @@
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import {canonicalToolName} from '../tools/invocation/identifiers.mjs';
-import {toolReceipt,trajectoryCheckpoint} from './receipts.mjs';
+import {historicalReplacement,toolReceipt,trajectoryCheckpoint} from './receipts.mjs';
 
 export const ProgressState = z.object({
   progressSeq:z.number().optional(),
   receiptProgressSeq:z.number().optional(),
   receiptProgressKeys:z.array(z.string()).optional(),
   progressKeys:z.array(z.string()).optional(),
+  progressMilestones:z.record(z.string(),z.array(z.string())).optional(),
+  receiptMilestones:z.record(z.string(),z.array(z.string())).optional(),
   progressCalls:z.record(z.string(),z.object({name:z.string(),argumentKey:z.string()})).optional(),
   progressTrajectories:z.record(z.string(),z.object({samples:z.number(),episodes:z.number()})).optional(),
 });
 
-const localWrites = new Set(['write','edit','str_replace_editor','bash']);
+const localWrites = new Set(['write','edit','str_replace_editor']);
 const receiptTools = new Set([
   'benchforge_pipeline_plan','benchforge_pipeline_run','benchforge_prepare','benchforge_layout',
   'benchforge_task_code','benchforge_scene_preview','benchforge_first_build_review',
@@ -33,9 +35,7 @@ function callInfo(name, raw) {
   const args = typeof raw==='string' ? parse(raw) : raw;
   if (localWrites.has(name)) {
     const payload = args?.content ?? args?.new_string ?? args?.new_str ?? args?.command;
-    const script = name==='bash' && typeof args?.command==='string' &&
-      /(?:^|[;&|\n]|\s)(?:tee|mkdir|cp|mv|node|python[0-9.]*)(?:\s|$)|(?:^|\s)>>?\s*[^&]/.test(args.command);
-    if (name==='bash' ? !script : payload===undefined || ['view','undo_edit'].includes(args?.command)) return;
+    if (payload===undefined || ['view','undo_edit'].includes(args?.command)) return;
     return {name,argumentKey:identity([args?.file_path || args?.path || '',identity(payload)])};
   }
   if (receiptTools.has(name)) return {name,argumentKey:name==='benchforge_task_code' ? identity(args?.code) : ''};
@@ -53,8 +53,10 @@ function milestone(call, receipt, checkpoint) {
   ]) : [];
   const artifacts = Array.isArray(receipt.artifacts) && receipt.artifacts.map(row=>
     typeof row==='string' ? row : [row.file,row.size ?? row.bytes,row.mtime_ns ?? row.mtime]);
+  if (call.name==='benchforge_task_code' && !artifacts?.length) return;
   const result = receipt.production_acceptance || receipt.scene_acceptance || receipt.result;
   const facts = [receipt.plan, receipt.run, receipt.run_id, receipt.task_id, receipt.revision,
+    receipt.job_id, receipt.request_id, receipt.job?.job_id, receipt.job?.request_id, receipt.job?.state,
     receipt.scene_id, receipt.scene_version_id, receipt.first_build_review_id ?? receipt.review_id,
     receipt.state, receipt.stage, receipt.completed, receipt.accepted_count, result?.passed,
     receipt.watch?.state, receipt.claimed, receipt.evidence_count, receipt.item_count, checkpoint,
@@ -63,8 +65,17 @@ function milestone(call, receipt, checkpoint) {
   return identity([...facts,call.argumentKey]);
 }
 
+// Keep replay protection with the resource rather than an evictable recent-call window.
+function resourceIdentity(receipt) {
+  const fields = [receipt.plan, receipt.run, receipt.run_id, receipt.task_id, receipt.revision,
+    receipt.job_id, receipt.request_id, receipt.job?.job_id, receipt.job?.request_id,
+    receipt.scene_id, receipt.scene_version_id, receipt.first_build_review_id ?? receipt.review_id];
+  return identity(fields);
+}
+
 /** Reduce the same tool and host receipts for parent production and all workers. */
 export function workProgress(state,event) {
+  if (historicalReplacement(event)) return state;
   const data = event.data;
   if (event.type==='tool/call') {
     const call = callInfo(data.name,data.arguments);
@@ -74,7 +85,7 @@ export function workProgress(state,event) {
   if (event.type==='user/message' && data.source?.preparationReady)
     return remember(state,'handoff:'+data.source.noticeKey,event.seq);
   const ptc = event.type==='tool/ptc-dispatch';
-  if ((!ptc && event.type!=='tool/result') || event.surfaceOp==='replace') return state;
+  if (!ptc && event.type!=='tool/result') return state;
   const message = ptc ? data : data.message;
   const id = message?.source?.callId || message?.toolCallId;
   const call = ptc ? callInfo(data.name,data.arguments) :
@@ -97,7 +108,8 @@ export function workProgress(state,event) {
       [requestKey]:{samples:checkpoint.samples,episodes:checkpoint.episodes}}};
   }
   const key = milestone(call,receipt,checkpoint);
-  const progressed = key ? remember(next,call.name+':'+key,event.seq) : next;
+  const resource = receipt ? resourceIdentity(receipt) : undefined;
+  const progressed = key ? remember(next,call.name+':'+key,event.seq,resource) : next;
   if (!receipt || localWrites.has(call.name)) return progressed;
   const native = {...receipt};
   delete native.artifacts;
@@ -105,11 +117,16 @@ export function workProgress(state,event) {
   if (!nativeKey) return progressed;
   const receiptKey = call.name+':'+nativeKey;
   const recent = progressed.receiptProgressKeys || [];
-  return recent.includes(receiptKey) ? progressed : {...progressed,receiptProgressSeq:event.seq,
-    receiptProgressKeys:[...recent.slice(-95),receiptKey]};
+  const milestones = progressed.receiptMilestones?.[resource] || [];
+  return recent.includes(receiptKey) || milestones.includes(receiptKey) ? progressed :
+    {...progressed,receiptProgressSeq:event.seq,
+      receiptProgressKeys:[...recent.slice(-95),receiptKey],
+      receiptMilestones:{...progressed.receiptMilestones,[resource]:[...milestones,receiptKey]}};
 }
-function remember(state,key,seq) {
+function remember(state,key,seq,resource) {
   const recent = state.progressKeys || [];
-  if (recent.includes(key)) return state;
-  return {...state,progressSeq:seq,progressKeys:[...recent.slice(-95),key]};
+  const milestones = resource ? state.progressMilestones?.[resource] || [] : [];
+  if (recent.includes(key) || milestones.includes(key)) return state;
+  return {...state,progressSeq:seq,progressKeys:[...recent.slice(-95),key],
+    ...(resource ? {progressMilestones:{...state.progressMilestones,[resource]:[...milestones,key]}} : {})};
 }

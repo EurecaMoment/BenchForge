@@ -54,6 +54,37 @@ def trellis_drained(spec, output_root):
                     for key in ("active_requests", "durable_jobs", "native_jobs")))
 
 
+def donor_status(spec, family, path):
+    if family == 'trellis':
+        return trellis_status(spec)
+    request = Request(f"http://127.0.0.1:{spec['port']}{path}", headers={
+        "Authorization": "Bearer " + spec["env"]["DA3_API_KEY"],
+    })
+    try:
+        with urlopen(request, timeout=3) as response:
+            result = json.load(response)
+        return result if isinstance(result, dict) else {}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
+def donor_ready(spec, family, output_root):
+    if family == 'trellis':
+        return trellis_ready(spec, output_root)
+    return donor_status(spec, family, '/health').get('ready') is True
+
+
+def donor_drained(spec, family, output_root, marker):
+    if family == 'trellis':
+        return trellis_drained(spec, output_root)
+    status = donor_status(spec, family, '/health')
+    jobs = donor_status(spec, family, '/v1/jobs').get('data')
+    return (marker.is_file() and all(type(status.get(key)) is int and status[key] == 0
+            for key in ('active_requests', 'queued', 'gpu_batches_in_progress'))
+            and isinstance(jobs, list)
+            and all(job.get('status') in ('completed', 'failed', 'cancelled') for job in jobs))
+
+
 def isaac_drained(report, marker):
     return (isinstance(report, dict) and report.get("marker") == str(marker.resolve())
             and report.get("draining") is True
@@ -84,7 +115,7 @@ def handoff(worker, registry, resources, route_live, still_needed, gateway_drain
         if (donor_path.parent != local.resolve() or donor_spec["gpu"] != worker.gpu
                 or donor_spec["env"].get("BENCHFORGE_MODEL_DRAIN") != str(model_gate.resolve())
                 or type(donor_spec.get("port")) is not int or not 1 <= donor_spec["port"] <= 65535
-                or not donor_spec["env"].get("FASTTRELLIS2_API_KEY")):
+                or not donor_spec["env"].get("FASTTRELLIS2_API_KEY" if donor.family == "trellis" else "DA3_API_KEY")):
             raise ValueError("Donor registration does not match an authoritative local TRELLIS drain")
         if authorized_worker(donor.unit, donor_path, donor_spec) != "active":
             return False
@@ -112,7 +143,7 @@ def handoff(worker, registry, resources, route_live, still_needed, gateway_drain
             if not until(gateway_drained, 30):
                 return False
             model_gate.touch(exist_ok=False)
-            if not until(lambda: trellis_drained(donor_spec, output_root), 20) or not still_needed():
+            if not until(lambda: donor_drained(donor_spec, donor.family, output_root, model_gate), 20) or not still_needed():
                 return False
             if worker.gpu in active_card_assignments(excluding=(donor.unit,)):
                 return False
@@ -138,7 +169,7 @@ def handoff(worker, registry, resources, route_live, still_needed, gateway_drain
                                  ["status"] in {"eligible", "already_active"}, 30):
                         raise RuntimeError("The donor card did not clear during rollback")
                     change_units("start", [donor.unit])
-                    if not until(lambda: trellis_ready(donor_spec, output_root), 90):
+                    if not until(lambda: donor_ready(donor_spec, donor.family, output_root), 90):
                         raise RuntimeError("TRELLIS did not become ready during handoff rollback")
                 model_gate.unlink(missing_ok=True)
                 if gateway_attempted:
@@ -153,7 +184,7 @@ def recipient_group(worker, local, donor_spec, isaac_gate):
         path = path.resolve(strict=True)
         spec = read_spec(path)
         if (path.parent != local.resolve() or spec["gpu"] != worker.gpu
-                or spec["pci"] != donor_spec["pci"] or unit == worker.donor.unit):
+                or spec["pci"].lower()[-12:] != donor_spec["pci"].lower()[-12:] or unit == worker.donor.unit):
             raise ValueError("Isaac group specifications must match the donor device")
         validated.append((unit, path, spec, authorized_worker(unit, path, spec)))
     gateway, _, spec, gateway_state = validated[0]
@@ -166,7 +197,7 @@ def recipient_group(worker, local, donor_spec, isaac_gate):
     return gateway, gateway_state, compute
 
 
-def give_back(worker, registry, resources, route_live, gateway_drained, renderer_drained, model_ready):
+def give_back(worker, registry, resources, route_live, gateway_drained, renderer_drained, model_ready, *, allow_start=lambda: True):
     """Release the card while keeping the original Isaac gateway live for historic reads."""
     if worker.host != socket.gethostname().split(".", 1)[0]:
         raise ValueError("A card transfer must run on its physical host")
@@ -178,7 +209,7 @@ def give_back(worker, registry, resources, route_live, gateway_drained, renderer
           (local / f".capacity-gpu-{worker.gpu}.lock").open("a") as card_lock):
         fcntl.flock(fleet_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(card_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not model_gate.is_file():
+        if not model_gate.is_file() or not allow_start():
             return False
         donor_path = donor.spec.resolve(strict=True)
         donor_spec = read_spec(donor_path)
@@ -200,8 +231,11 @@ def give_back(worker, registry, resources, route_live, gateway_drained, renderer
         if worker.gpu in active_card_assignments(excluding=(*units, donor.unit)):
             return False
 
+        was_parked = isaac_gate.is_file()
         isaac_gate.touch(exist_ok=True)
         if not until(lambda: gateway_drained() and (not active_units or renderer_drained()), 25):
+            if not was_parked:
+                isaac_gate.unlink(missing_ok=True)
             return False
 
         stopping = starting = False

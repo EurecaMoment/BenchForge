@@ -67,7 +67,7 @@ class MeshMaterialTests(unittest.TestCase):
                 self.assertEqual(capture_layer(root, 'a newer compiler output', packed_meshes), original)
                 self.assertEqual(original.read_bytes(), b'previously uploaded scene')
 
-    # 为每个测试建立独立的注册资产目录。
+    # Create independent registered asset directories for each test.
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -75,7 +75,7 @@ class MeshMaterialTests(unittest.TestCase):
         self.asset = self.root / 'asset_1111111111111111'
         self.asset.mkdir()
 
-    # 两块分离网格应保留各自的顶点、可见材质和法线，同时共用完整碰撞体。
+    # Two separated meshes should retain their own vertices, visible materials, and normals while sharing a complete collision body.
     def test_split_material_preserves_attributes_and_whole_collider(self):
         coords = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 1], [3, 0, 1], [2, 1, 1]]
         uvs = [[0, 0], [0.2, 0], [0, 0.2], [1, 1], [0.8, 1], [1, 0.8]]
@@ -204,7 +204,7 @@ def Mesh "Mesh" {
         np.testing.assert_array_equal(primvar.Get(), uv)
         self.assertEqual(list(self.root.glob('*.npy')), [])
 
-    # OPAQUE 忽略纹理和因子中的透明度，MASK 与 BLEND 仅在可见性真的改变时拒绝。
+    # OPAQUE ignores transparency in textures and factors; MASK and BLEND are rejected only if visibility actually changes.
     def test_alpha_modes(self):
         Image.new('RGBA', (2, 2), (18, 45, 90, 128)).save(self.asset / 'color.png')
         for mode, cutoff, supported in [('OPAQUE', None, True), ('MASK', .1, True),
@@ -222,7 +222,7 @@ def Mesh "Mesh" {
                     with self.assertRaisesRegex(UnsupportedScene, 'base-color opacity'):
                         prepare_mesh_textures(mesh, self.asset, self.asset.name)
 
-    # 旧登记记录从原 GLB 读取不透明语义，全程保留登记文件与透明纹理的原始字节。
+    # Legacy registration records read opaque semantics from the original GLB, preserving the original bytes of registration files and transparent textures throughout.
     def test_legacy_alpha_uses_retained_glb(self):
         image = Image.new('RGBA', (2, 2), (18, 45, 90, 0))
         image.save(self.asset / 'color.png')

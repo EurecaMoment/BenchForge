@@ -4,7 +4,7 @@ from storage.scene_jobs.store import Store
 from pipelines.scene_production.lifecycle import SceneLifecycle
 
 
-# 装配共享任务存储与场景生命周期规则，供服务和迁移入口复用。
+# Assemble shared task storage and scenario lifecycle rules for reuse by service and migration entry points.
 def create_store(root, harness=None, database_url=None, *, default_view_render_mode=None, capture_settings=None,
                  artifact_free_reserve=0):
     return Store(root, harness, database_url, lifecycle=SceneLifecycle(root, capture_settings=capture_settings),

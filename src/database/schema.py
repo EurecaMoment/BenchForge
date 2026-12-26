@@ -1,7 +1,7 @@
 """Canonical BenchForge PostgreSQL tables."""
 
 from sqlalchemy import (Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey,
-                        ForeignKeyConstraint, Identity, Index, Integer, func)
+                        ForeignKeyConstraint, Identity, Index, Integer, func, literal_column)
 from sqlalchemy import Computed, MetaData, String, Table, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB as JSON
 
@@ -104,6 +104,20 @@ pipeline_documents = Table(
     CheckConstraint("revision > 0", name="ck_pipeline_document_revision"),
 )
 
+production_transitions = Table(
+    "production_transitions", metadata,
+    Column("workspace_id", String, primary_key=True),
+    Column("session_id", String, primary_key=True),
+    Column("run_id", String, primary_key=True),
+    Column("state_rev", Integer, primary_key=True),
+    Column("document_revision", Integer, nullable=False),
+    Column("event", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(["workspace_id", "session_id"],
+                         ["workspace_sessions.workspace_id", "workspace_sessions.session_id"]),
+    UniqueConstraint("workspace_id", "session_id", "run_id", "document_revision"),
+)
+
 session_documents = Table(
     "dsh_session_documents", metadata,
     Column("host_id", String, primary_key=True),
@@ -114,6 +128,9 @@ session_documents = Table(
     Column("surface", String, nullable=False),
     Column("text", Text, nullable=False),
 )
+
+Index("ix_dsh_session_recent", session_documents.c.host_id, session_documents.c.session_id,
+      session_documents.c.time.desc(), session_documents.c.seq.desc())
 
 domain_migrations = Table(
     "benchforge_migrations", metadata,
@@ -150,6 +167,23 @@ work_items = Table(
     Column("artifact", JSON),
     Column("failure", JSON),
 )
+
+
+def work_item_phase(unit):
+    # Match the PostgreSQL index expression even in a generic prepared plan.
+    return unit.op("->>")(literal_column("'phase'"))
+
+
+def work_item_queue_states(state):
+    # Keep the partial-index predicate visible to the generic query planner.
+    return state.in_((literal_column("'PENDING'"), literal_column("'READY'"), literal_column("'RUNNING'")))
+
+
+ix_work_items_queue_phase_id = Index(
+    "ix_work_items_queue_phase_id", work_item_phase(work_items.c.unit), work_items.c.id,
+    postgresql_where=work_item_queue_states(work_items.c.state),
+)
+
 events = Table(
     "events", metadata,
     Column("id", Integer, Identity(), primary_key=True),

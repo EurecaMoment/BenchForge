@@ -6,7 +6,7 @@ ADAPTIVE_RENDER_SPP = 1024
 ADAPTIVE_SAMPLE_COUNTS = (32, 64, 128, ADAPTIVE_RENDER_SPP)
 
 
-# 验证零起始且不重复的相机索引和场景导出开关，返回本次采集覆盖范围。
+# Verify zero-based, non-duplicate camera indices and scene export toggles, returning the coverage of the current capture.
 def capture_scope(program, options=None, *, use_program_sampling=True):
     options = {} if options is None else options
     if not isinstance(options, dict) or set(options) - {

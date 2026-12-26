@@ -1,5 +1,7 @@
 """Atomic active-plan versions, scoped to one workspace and conversation."""
 
+from contextlib import contextmanager
+
 from sqlalchemy import select
 
 from database.config import resolve_workspace_url
@@ -10,20 +12,28 @@ from database.transactions import insert_statement, lock_entity, transaction
 from storage.access_identity import workspace_namespace
 
 
-# 取得工作区数据库引擎并确保计划版本表结构已初始化。
+class ActivePlanChanged(RuntimeError):
+    """The active plan changed before the run could be signed."""
+
+    def __init__(self, active):
+        super().__init__('The active plan changed before delivery')
+        self.active = dict(active) if active else None
+
+
+# Acquire the workspace database engine and ensure the schema version table is initialized.
 def _engine(workspace):
     engine = engine_for(resolve_workspace_url(workspace))
     initialize_schema(engine)
     return engine
 
 
-# 按工作区命名空间和会话定位当前活动计划记录。
+# Locate the current active plan record by workspace namespace and session.
 def _query(namespace, session):
     return select(active_plans).where(active_plans.c.workspace_id == namespace,
                                       active_plans.c.session == session)
 
 
-# 读取会话当前活动计划，尚无计划时返回空值。
+# Read current active plan for session; return null if no plan exists.
 def current(workspace, session):
     engine = _engine(workspace)
     namespace = workspace_namespace(engine, workspace, session_id=session)
@@ -32,7 +42,21 @@ def current(workspace, session):
         return dict(row) if row else None
 
 
-# 在实体锁下激活新计划，检查预期旧版本及尚未处理的用户编辑以避免覆盖。
+@contextmanager
+def guard_release(workspace, session, expected):
+    """Serialize the final state commit with plan activation for this session."""
+    engine = _engine(workspace)
+    namespace = workspace_namespace(engine, workspace, session_id=session)
+    with transaction(engine) as connection:
+        lock_entity(connection, "active-plan", namespace, session)
+        active = connection.execute(_query(namespace, session)).mappings().first()
+        if (not active or active['pending'] or active['version'] != expected['version']
+                or active['plan'] != expected['plan']):
+            raise ActivePlanChanged(active)
+        yield
+
+
+# Activate new plans under entity locks, checking expected old versions and unprocessed user edits to avoid overwrites.
 def activate(workspace, session, plan, *, expected=None, pending=False, changes=()):
     engine = _engine(workspace)
     namespace = workspace_namespace(engine, workspace, session_id=session)

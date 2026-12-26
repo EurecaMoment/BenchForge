@@ -9,7 +9,7 @@ import {HarnessError} from '@deepseek-ai/dsh-llm';
 import {apply} from './tools.mjs';
 import {reviewDenial} from '../../production/review_policy.mjs';
 
-/** 建立本地测试服务和工具注册上下文，记录预检请求并允许控制响应状态及诊断。 */
+/** Establish local test services and tool registration contexts, recording pre-check requests and allowing control over response status and diagnostics. */
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-preflight-'));
   const requests = [], tools = new Map();
@@ -36,9 +36,9 @@ async function fixture(t) {
     execution_mode:'production', artifacts:directory,
   }));
   const context = {
-    tools:{/** 按名称收集插件注册的工具，供测试直接执行。 */ register:tool => tools.set(tool.name, tool)}, /** 提供测试事件订阅接口，当前用例不需要真实事件总线。 */ on(){},
+    tools:{/** Collect tools registered by plugins by name for direct execution in tests. */ register:tool => tools.set(tool.name, tool)}, /** Provide a test event subscription interface; the current use case does not require a real event bus. */ on(){},
     llm:{}, attachments:{}, benchforgeCapture:{continuation:{}},
-    /** 从测试上下文返回工具插件依赖的服务。 */
+    /** Return services from tool plugin dependencies from the test context. */
     get(name){return this[name];},
   };
   await apply(context, {serviceConfig:config});
@@ -76,7 +76,7 @@ test('registered evidence pages preserve task metadata and strip presentation pa
   assert.deepEqual(requests[0].body,{task_id:'sf_one',file:'scene_review.json'});
 });
 
-/** 生成包含大量阻塞问题的场景诊断，验证完整问题列表及预览裁剪行为。 */
+/** Generate scenario diagnostics with numerous blocking issues, verifying the complete issue list and preview trimming behavior. */
 function report() {
   const issues = Array.from({length:80}, (_, index) => ({
     id:'issue_' + index, code:'missing_support', path:'/objects/' + index + '/support',
@@ -90,7 +90,7 @@ function report() {
     geometry_preview:{objects:[]}, checked:[]};
 }
 
-test('preflight preserves every diagnostic and forwards mode through the registered tool', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：preflight preserves every diagnostic and forwards mode through the registered tool。 */ async t => {
+test('preflight preserves every diagnostic and forwards mode through the registered tool', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: preflight preserves every diagnostic and forwards mode through the registered tool. */ async t => {
   const {requests, state, tool} = await fixture(t);
   state.reply = report();
   assert.equal(tool.isConcurrencySafe({scene_program_path:'/workspace/scene.json'}), true);
@@ -114,7 +114,7 @@ test('preflight preserves every diagnostic and forwards mode through the registe
     body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
 });
 
-test('HTTP rejection retains the full report instead of only the bounded detail', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：HTTP rejection retains the full report instead of only the bounded detail。 */ async t => {
+test('HTTP rejection retains the full report instead of only the bounded detail', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: HTTP rejection retains the full report instead of only the bounded detail. */ async t => {
   const {state, tool} = await fixture(t);
   state.status = 400;
   state.reply = {code:'scene_preflight_failed', detail:'summary', preflight:report()};
@@ -176,7 +176,7 @@ test('layout, capture and retry forward the active parent model chosen by DSH', 
   }));
 });
 
-test('cancellation reaches the request without starting a capture', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：cancellation reaches the request without starting a capture。 */ async t => {
+test('cancellation reaches the request without starting a capture', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: cancellation reaches the request without starting a capture. */ async t => {
   const {requests, tool} = await fixture(t);
   const controller = new AbortController();
   controller.abort();
@@ -185,7 +185,7 @@ test('cancellation reaches the request without starting a capture', /** 验证Be
   assert.deepEqual(requests, []);
 });
 
-test('pending user review permits static preflight while still blocking capture', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：pending user review permits static preflight while still blocking capture。 */ () => {
+test('pending user review permits static preflight while still blocking capture', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: pending user review permits static preflight while still blocking capture. */ () => {
   const waiting = {state:'waiting_user', stage:'S1'};
   assert.equal(reviewDenial({name:'benchforge_scene_preflight'}, waiting, '/workspace'), undefined);
   assert.ok(reviewDenial({name:'benchforge_capture'}, waiting, '/workspace'));
@@ -202,4 +202,34 @@ test('first-build review keeps both SAM3 receipts and the authored IDs through t
   state.reply = {review_id:'review-fixture', approved_refinements:{}};
   assert.deepEqual(await review.execute(args, {signal:new AbortController().signal}), state.reply);
   assert.deepEqual(requests, [{route:'/scene/first-build-review',body:args}]);
+});
+
+
+test('task-code submissions keep host retry identity and artifact cursors across calls', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const tool = tools.get('benchforge_task_code');
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'task-session'}}, callId:'same-call'};
+  state.reply = {job_id:'task-code-' + 'a'.repeat(32), state:'running'};
+  await tool.execute({action:'submit', code:'print(1)'}, exec);
+  assert.deepEqual(requests.at(-1).body, {
+    action:'submit', code:'print(1)', request_key:'dsh:task-session:same-call',
+  });
+  const {runWithAccessScope} = await import('../../access/context.mjs');
+  const args = {action:'artifacts', call_id:'code_' + 'b'.repeat(12), cursor:'page-two', limit:25};
+  state.reply = {call_id:args.call_id, workspace_path:'/workspace/tasks/scene-preview/work', artifacts:[],
+                 next_cursor:null, has_more:false};
+  await runWithAccessScope({scene_assignment:{design_id:'room'}}, () => tool.execute(args, exec));
+  assert.deepEqual(requests.at(-1).body, args);
+});
+
+test('candidate screening crosses the tool boundary without execution arguments', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const tool = tools.get('benchforge_task_code');
+  const {runWithAccessScope} = await import('../../access/context.mjs');
+  const args = {action:'screen', evidence:'/workspace/candidates.jsonl', plan:'/workspace/plan-copy.json', offset:200, limit:100};
+  state.reply = {schema:'benchforge.candidate-screen/v1', state:'screened', keep_records:[201]};
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'candidate-session'}}, callId:'screen'};
+  const result = await runWithAccessScope({scene_assignment:{design_id:'room'}}, () => tool.execute(args, exec));
+  assert.deepEqual(requests.at(-1), {route:'/task-code',body:args});
+  assert.equal(result.state, 'screened');
 });

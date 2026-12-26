@@ -73,6 +73,14 @@ class PlatformInputTests(unittest.TestCase):
         self.assertEqual(page(rows, {'offset': 5, 'limit': 1})['items'], [])
         self.assertEqual(len(page(rows, {'limit': 1000})['items']), 5)
 
+    def test_catalog_can_search_pipeline_recipes_and_native_templates(self):
+        from pipelines.catalog import catalog
+
+        recipes = catalog({'section': 'pipelines', 'query': 'protocol', 'limit': 100})['items']
+        self.assertIn('data.capability', {row['id'] for row in recipes})
+        templates = catalog({'section': 'templates', 'query': 'native_derivation', 'limit': 1})['items']
+        self.assertTrue(templates[0]['execution']['native_derivation'])
+
     def test_numeric_scoring_rejects_boolean_and_preserves_legacy_numeric_text(self):
         for scorer in ('numeric_tolerance', 'counting_accuracy', 'pose_range'):
             item = {'answer': 1, 'metric_id': scorer, 'tolerance': .25}

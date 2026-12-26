@@ -283,5 +283,5 @@
       "records": 8
     }
   },
-  "gt_policy": "冻结USD可见Mesh顶点/原生解析体精确测量 + SceneProgram authored 参数 + Isaac capture 仿真回执(settled_center/world_aabb/碰撞体/相机标定)；模型预测(depth/segmentation等)不作GT"
+  "gt_policy": "Freeze USD visible mesh vertices/native analytic bodies for precise measurement + SceneProgram authored parameters + Isaac capture simulation receipts (settled_center/world_aabb/collision bodies/camera calibration); model predictions (depth/segmentation, etc.) are not used as GT."
 }

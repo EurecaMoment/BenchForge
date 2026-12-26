@@ -41,31 +41,31 @@ var benchforgeClient = (() => {
       {
         id: "S1",
         key: "blueprint",
-        zh: { name: "\u8BA1\u5212", nav: "\u8BA1\u5212", heading: "\u8BC4\u6D4B\u8BA1\u5212", description: "\u5B9A\u4E49\u6D4B\u91CF\u76EE\u6807\u3001\u573A\u666F\u6765\u6E90\u3001\u91C7\u96C6\u4E0E\u6807\u6CE8\u65B9\u6848\u3001\u9898\u91CF\u548C\u9A8C\u6536\u6761\u4EF6\u3002", output: "\u9700\u6C42\u3001\u573A\u666F\u9009\u62E9\u3001\u91C7\u96C6\u65B9\u6848\u4E0E\u6570\u91CF\u5206\u914D" },
+        zh: { name: "Plan", nav: "Plan", heading: "Evaluation Plan", description: "Define measurement targets, scene sources, collection and annotation schemes, question counts, and acceptance criteria.", output: "Requirements, scene selection, collection plans, and quantity allocation" },
         en: { name: "Plan", nav: "Plan", heading: "Evaluation plan", description: "Define the goal, scene sources, collection and annotation plan, quantities and acceptance criteria.", output: "Goal, scene selection, collection plan and allocation" }
       },
       {
         id: "S2",
         key: "scenes",
-        zh: { name: "\u573A\u666F\u9009\u53D6\u6216\u65B0\u5EFA", nav: "\u573A\u666F", heading: "\u573A\u666F\u9009\u53D6\u6216\u65B0\u5EFA", description: "\u9009\u53D6\u5141\u8BB8\u590D\u7528\u7684\u573A\u666F\u6216\u6309\u8BA1\u5212\u65B0\u5EFA\uFF0C\u67E5\u770B\u9884\u89C8\u5E76\u9A8C\u6536\u573A\u666F\u7248\u672C\u3002\u6B63\u5F0F\u8F68\u8FF9\u4E0E\u4F20\u611F\u5668\u6570\u636E\u5728 S3 \u91C7\u96C6\u3002", output: "\u9009\u5B9A\u6216\u65B0\u5EFA\u7684\u573A\u666F\u3001\u9884\u89C8\u4E0E\u573A\u666F\u9A8C\u6536\u56DE\u6267" },
+        zh: { name: "Scene selection or creation", nav: "Scene", heading: "Scene selection or creation", description: "Select a reusable scene or create a new one as planned, view the preview, and accept the scene version. Formal trajectories and sensor data are collected in S3.", output: "Selected or newly created scene, preview, and scene acceptance receipt" },
         en: { name: "Select or create scenes", nav: "Scenes", heading: "Select or create scenes", description: "Select permitted existing scenes or build planned scenes, inspect previews and accept scene revisions. Dataset trajectories and sensor recordings belong to S3.", output: "Selected or new scenes, previews and scene acceptance receipts" }
       },
       {
         id: "S3",
         key: "collection",
-        zh: { name: "\u91C7\u96C6", nav: "\u91C7\u96C6", heading: "\u91C7\u96C6", description: "\u5728\u5DF2\u9A8C\u6536\u573A\u666F\u4E2D\u91C7\u96C6\u8F68\u8FF9\u3001\u4F20\u611F\u5668\u89C2\u6D4B\u548C\u72B6\u6001\uFF0C\u5B8C\u6210\u6807\u6CE8\u3001\u5BF9\u9F50\u4E0E\u6765\u6E90\u6821\u9A8C\u3002\u9884\u89C8\u6837\u672C\u4E0D\u4EE3\u8868\u6574\u6279\u91C7\u96C6\u5B8C\u6210\u3002", output: "\u91C7\u96C6\u6570\u636E\u3001\u6807\u6CE8\u3001\u6807\u5B9A\u4E0E\u6765\u6E90\u6821\u9A8C\u56DE\u6267" },
+        zh: { name: "Collection", nav: "Collection", heading: "Collection", description: "Collect trajectories, sensor observations, and states in accepted scenes, completing annotation, alignment, and source verification. Preview samples do not indicate completion of the entire batch collection.", output: "Receipts for data collection, annotation, calibration, and source verification" },
         en: { name: "Collection", nav: "Collection", heading: "Collection", description: "Collect trajectories, sensor observations and states in accepted scenes, including annotation, alignment and source validation. Preview samples do not establish batch completion.", output: "Collected data, annotations, calibration and validation receipts" }
       },
       {
         id: "S4",
         key: "synthesis",
-        zh: { name: "\u51FA\u9898", nav: "\u9898\u76EE", heading: "\u8BC4\u6D4B\u914D\u7F6E\u4E0E\u9898\u76EE\u8868", description: "\u4F9D\u636E\u5DF2\u9A8C\u6536\u7684\u91C7\u96C6\u6570\u636E\u4E0E\u6807\u6CE8\u6309\u6A21\u677F\u51FA\u9898\uFF0C\u67E5\u770B\u6570\u636E\u96C6\u5168\u96C6\u548C\u6837\u672C\u3002", output: "\u9898\u76EE\u3001\u516C\u5F00\u89C2\u6D4B\u4E0E\u6570\u636E\u96C6\u7248\u672C" },
+        zh: { name: "Question Generation", nav: "Question", heading: "Evaluation Configuration and Question Table", description: "Generate questions from accepted collection data and annotations using templates; view full dataset and samples.", output: "Problem statement, public observations, and dataset version" },
         en: { name: "Questions", nav: "Items", heading: "Evaluation config & questions", description: "Produce questions from validated collection data and annotations; inspect dataset versions and samples.", output: "Questions, public observations and dataset versions" }
       },
       {
         id: "S5",
         key: "verification",
-        zh: { name: "\u8D28\u68C0\u4E0E\u4EA4\u4ED8", nav: "\u62A5\u544A", heading: "\u8D28\u68C0\u4E0E\u4EA4\u4ED8", description: "\u5BA1\u67E5\u6709\u6548\u6027\u3001\u5206\u533A\u4E0E\u8986\u76D6\uFF0C\u751F\u6210\u62A5\u544A\u548C\u4EA4\u4ED8\u7248\u672C\u3002", output: "\u8D28\u91CF\u7ED3\u679C\u3001\u4FEE\u590D\u5EFA\u8BAE\u4E0E\u4EA4\u4ED8\u5305" },
+        zh: { name: "Quality Control and Delivery", nav: "Report", heading: "Quality Control and Delivery", description: "Review validity, partitioning, and coverage; generate reports and delivery versions.", output: "Quality results, repair suggestions, and delivery package" },
         en: { name: "Quality review and delivery", nav: "Report", heading: "Quality review and delivery", description: "Inspect validity, splits and coverage; prepare reports and releases.", output: "Quality results, repair proposals and packages" }
       }
     ],
@@ -91,8 +91,8 @@ var benchforgeClient = (() => {
   // src/dsh/production/stages.mjs
   var STAGES = production_stages_default.stages;
   var COLLECTION_OPERATIONS = new Set(production_stages_default.collection_operations);
-  var stageName = (id, language = "zh") => STAGES.find((row) => row.id === id)?.[language].name || id;
-  var stageSummary = (language = "zh") => STAGES.map((row) => row.id + " " + row[language].name).join(" \u2192 ");
+  var stageName = (id, language = "en") => STAGES.find((row) => row.id === id)?.[language].name || id;
+  var stageSummary = (language = "en") => STAGES.map((row) => row.id + " " + row[language].name).join(" \u2192 ");
   var stageCopy = (language) => Object.fromEntries(STAGES.flatMap(({ key, [language]: text }) => [
     [key + "Nav", text.nav],
     [key, text.heading],
@@ -101,1408 +101,713 @@ var benchforgeClient = (() => {
   ]));
 
   // src/ui/workbench/i18n.js
-  var dictionaries = {
-    zh: {
-      diffusionReference: "\u539F\u59CB\u6269\u6563\u53C2\u8003\u56FE",
-      referenceUnavailable: "\u6B64\u573A\u666F\u672A\u7559\u5B58\u6269\u6563\u539F\u56FE",
-      homeHeadline: "\u5177\u8EAB\u7A7A\u95F4\u667A\u80FD\u8BC4\u6D4B",
-      productionSystemStatus: "\u7CFB\u7EDF\u72B6\u6001",
-      productionPlanning: "\u6B63\u5728\u51C6\u5907\u8BA1\u5212",
-      productionIncomplete: "\u672C\u8F6E\u5DF2\u7ED3\u675F\uFF0C\u751F\u4EA7\u4EFB\u52A1\u5C1A\u672A\u5B8C\u6210",
-      productionPlanned: "\u8BA1\u5212\u5DF2\u4FDD\u5B58",
-      productionNeedsEvidence: "\u7B49\u5F85\u91C7\u96C6\u4E0E\u6807\u6CE8\u9A8C\u6536",
-      productionNeedsInput: "\u7B49\u5F85\u8F93\u5165",
-      productionNeedsRevision: "\u8BA1\u5212\u9700\u8981\u4FEE\u8BA2",
-      productionInterrupted: "\u6267\u884C\u5DF2\u4E2D\u65AD",
-      productionCompleted: "\u6D41\u6C34\u7EBF\u5DF2\u5B8C\u6210",
-      productionAwaitingUpdate: "\u6B63\u5728\u7B49\u5F85\u8FDB\u5C55\u8BF4\u660E",
-      productionRecentFailure: "\u6700\u8FD1\u4E00\u6B21\u8C03\u7528\u5931\u8D25\uFF0C\u7B49\u5F85\u5904\u7406",
-      productionPendingCaptures: "\u7B49\u5F85\u8FD4\u56DE\u7684\u540E\u53F0\u4EFB\u52A1",
-      productionStopReason: "\u672C\u8F6E\u505C\u6B62\u539F\u56E0",
-      productionTokenLimit: "\u6A21\u578B\u8F93\u51FA\u8FBE\u5230 token \u4E0A\u9650",
-      productionOutputIncomplete: "\u672C\u8F6E\u56E0\u8F93\u51FA\u4E0A\u9650\u4E2D\u65AD\uFF0C\u751F\u4EA7\u5C1A\u672A\u5B8C\u6210",
-      productionUserStopped: "\u7528\u6237\u505C\u6B62\u4E86\u672C\u8F6E",
-      productionHostStopped: "\u5BBF\u4E3B\u4E2D\u65AD\u4E86\u672C\u8F6E",
-      productionWaitingCapture: "\u7B49\u5F85\u540E\u53F0\u4F5C\u4E1A\u7ED3\u679C",
-      productionNeedsRepair: "\u4F5C\u4E1A\u6216\u9A8C\u6536\u5931\u8D25\uFF0C\u5F85\u4FEE\u590D",
-      productionSceneReady: "\u91C7\u96C6\u5DF2\u5B8C\u6210\uFF0C\u7EE7\u7EED\u751F\u4EA7\u6D41\u7A0B",
-      productionCaptureError: "\u91C7\u96C6\u8DDF\u8E2A\u5F02\u5E38\uFF0C\u5F85\u6062\u590D",
-      productionBlocked: "\u4EFB\u52A1\u53D7\u963B\uFF0C\u5C1A\u672A\u5B8C\u6210",
-      reviewWaiting: "\u7B49\u5F85\u4F60\u7684\u6307\u4EE4",
-      reviewPaused: "\u5DF2\u6682\u505C\uFF0C\u7B49\u5F85\u4F60\u7684\u6307\u4EE4",
-      reviewInstruction: "\u65B0\u6307\u4EE4\u5DF2\u4FDD\u5B58\uFF0C\u7B49\u5F85\u5904\u7406",
-      reviewContinue: "\u7ACB\u5373\u7EE7\u7EED",
-      reviewPause: "\u6682\u505C\u81EA\u52A8\u7EE7\u7EED",
-      reviewChange: "\u8865\u5145\u6307\u4EE4",
-      reviewNote: "\u6BCF\u8F6E\u7B49\u5F85 60 \u79D2\uFF0C\u4E09\u8F6E\u68C0\u67E5\u901A\u8FC7\u540E\u81EA\u52A8\u7EE7\u7EED",
-      reviewFinished: "\u9636\u6BB5\u5BA1\u6838\u5DF2\u7ED3\u675F",
-      reviewChecking: "\u6B63\u5728\u81EA\u68C0",
-      reviewCheckFailed: "\u81EA\u68C0\u672A\u901A\u8FC7",
-      reviewRetry: "\u4FEE\u590D\u540E\u91CD\u65B0\u68C0\u67E5",
-      reviewChecks: "\u81EA\u68C0",
-      reviewWaits: "\u7B49\u5F85",
-      executionProgress: "\u6267\u884C\u8FDB\u5C55",
-      productionHint: "\u6BCF\u9636\u6BB5\u8FDB\u884C\u4E09\u8F6E\u81EA\u68C0\u548C\u7B49\u5F85\uFF0C\u6BCF\u8F6E 60 \u79D2\u3002",
-      ...stageCopy("zh"),
-      stageDone: "\u5DF2\u5B8C\u6210",
-      previewable: "\u53EF\u9884\u89C8",
-      savedStageProducts: "\u5DF2\u4FDD\u5B58\u4EA7\u7269",
-      observationReadFailed: "\u516C\u5F00\u89C2\u6D4B\u52A0\u8F7D\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      unsupportedObservation: "\u6682\u4E0D\u652F\u6301\u9884\u89C8\u8FD9\u79CD\u516C\u5F00\u89C2\u6D4B\u3002",
-      sceneProject: "\u573A\u666F\u9879\u76EE",
-      sceneTour: "\u89C6\u89D2\u5DE1\u89C8\u89C6\u9891",
-      sceneViews: "\u573A\u666F\u89C6\u89D2",
-      recordedViews: "\u5DF2\u91C7\u96C6\u89C6\u89D2",
-      sceneVideoFailed: "\u573A\u666F\u89C6\u9891\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      pairedAnnotations: "\u573A\u666F\u56FE\u4E0E\u6807\u6CE8\u5DF2\u914D\u5BF9",
-      currentConversation: "\u5F53\u524D\u5BF9\u8BDD",
-      sessionIdle: "\u7B49\u5F85\u4F60\u7684\u8981\u6C42",
-      sessionRunning: "\u6B63\u5728\u6267\u884C",
-      sessionSubmitting: "\u6B63\u5728\u63D0\u4EA4",
-      sessionFailed: "\u5BF9\u8BDD\u5F02\u5E38",
-      sessionLoading: "\u6B63\u5728\u8FDE\u63A5\u5BF9\u8BDD",
-      toolPreparing: "\u6B63\u5728\u51C6\u5907\u5DE5\u5177\u8C03\u7528",
-      toolRunning: "\u6B63\u5728\u8C03\u7528\u5DE5\u5177",
-      recentToolFailure: "\u6700\u8FD1\u4E00\u6B21\u5DE5\u5177\u9519\u8BEF",
-      toolFailureHistory: "\u5386\u53F2\u8BB0\u5F55\uFF0C\u4E0D\u4EE3\u8868\u5F53\u524D\u4ECD\u963B\u585E",
-      toolResultError: "\u5DE5\u5177\u8FD4\u56DE\u9519\u8BEF",
-      queuedMessages: "\u6392\u961F\u6D88\u606F",
-      requestChange: "\u63D0\u51FA\u4FEE\u6539\u8981\u6C42",
-      requestPlaceholder: "\u8F93\u5165\u672C\u9636\u6BB5\u7684\u751F\u4EA7\u6216\u4FEE\u6539\u8981\u6C42",
-      requestRequired: "\u8BF7\u5148\u586B\u5199\u8981\u6C42\u3002",
-      requestNote: "\u8981\u6C42\u63D0\u4EA4\u5230\u5F53\u524D\u5DE5\u4F5C\u53F0\u4F1A\u8BDD\uFF0C\u7531 DSH \u6267\u884C\uFF1B\u5B9E\u9645\u8FDB\u5EA6\u548C\u4EA7\u7269\u5728\u4E0B\u65B9\u66F4\u65B0\u3002",
-      productionRequest: "\u6570\u636E\u96C6\u751F\u4EA7\u9700\u6C42",
-      startProduction: "\u5F00\u59CB\u751F\u4EA7",
-      appendRequest: "\u8FFD\u52A0\u8981\u6C42",
-      newProduction: "\u65B0\u5EFA\u751F\u4EA7\u4EFB\u52A1",
-      productionSettings: "\u6570\u636E\u751F\u4EA7\u914D\u7F6E",
-      composerProductionHint: "\u5F00\u542F\u540E\u81EA\u52A8\u542F\u7528\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\uFF0C\u53EF\u624B\u52A8\u5173\u95ED\uFF1B\u751F\u4EA7\u914D\u7F6E\u968F\u672C\u6761\u6D88\u606F\u4E00\u8D77\u53D1\u9001\u3002",
-      teamEnableFailed: "\u672A\u80FD\u5F00\u542F\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      productionToolbar: "\u6570\u636E\u751F\u4EA7",
-      enableProductionSettings: "\u542F\u7528\u751F\u4EA7\u914D\u7F6E",
-      newProductionShort: "\u65B0\u5EFA\u751F\u4EA7",
-      itemCountShort: "\u9898\u91CF",
-      exactQuantityShort: "\u7CBE\u786E\u6570\u91CF",
-      minimumQuantityShort: "\u81F3\u5C11\u76EE\u6807",
-      moreProductionSettings: "\u66F4\u591A\u914D\u7F6E",
-      productionMoved: "\u914D\u7F6E\u6807\u8BB0\u5DF2\u88AB\u79FB\u52A8\uFF0C\u8BF7\u5148\u5220\u9664\u8F93\u5165\u6846\u4E2D\u7684\u914D\u7F6E\u6807\u8BB0\uFF0C\u518D\u91CD\u65B0\u5F00\u542F\u3002",
-      productionConfigInvalid: "\u751F\u4EA7\u914D\u7F6E\u5DF2\u5931\u6548\uFF0C\u8BF7\u5173\u95ED\u540E\u91CD\u65B0\u5F00\u542F\u3002",
-      composerObjective: "\u4EE5\u672C\u6761\u6D88\u606F\u672B\u5C3E\u7684\u7528\u6237\u8F93\u5165\u548C\u6240\u9644\u6587\u4EF6\u4E3A\u51C6\u3002",
-      continueInComposer: "\u8BF7\u5728\u4E3B\u8F93\u5165\u6846\u586B\u5199\u8981\u6C42\uFF0C\u7136\u540E\u76F4\u63A5\u53D1\u9001\u3002\u539F\u8349\u7A3F\u548C\u9644\u4EF6\u5DF2\u4FDD\u7559\u3002",
-      restoreProductionDraft: "\u5C06\u539F\u751F\u4EA7\u9700\u6C42\u8349\u7A3F\u63D2\u5165\u4E3B\u8F93\u5165\u6846",
-      productionCommandHint: "\u8FD9\u662F\u659C\u6760\u547D\u4EE4\uFF0C\u8BF7\u4F7F\u7528\u4E3B\u8F93\u5165\u6846\u539F\u6709\u7684\u53D1\u9001\u6309\u94AE\u6267\u884C\u3002",
-      retryProductionSend: "\u91CD\u8BD5\u53D1\u9001",
-      stopFailed: "\u65E0\u6CD5\u505C\u6B62\u5F53\u524D\u8F6E\u6B21",
-      sceneLibrary: "\u573A\u666F\u5E93",
-      sceneLibraryHelp: "\u5386\u53F2\u4E0E\u672C\u6B21\u573A\u666F\u7EDF\u4E00\u5F52\u6863\uFF0C\u53EF\u9884\u89C8\u3001\u591A\u9009\u3002",
-      sceneSelected: "\u5DF2\u9009\u573A\u666F",
-      useScene: "\u4F7F\u7528\u6B64\u573A\u666F",
-      sceneSearch: "\u641C\u7D22\u573A\u666F\u540D\u79F0\u6216\u7F16\u53F7",
-      sceneOrigin: "\u573A\u666F\u6765\u6E90",
-      currentScenes: "\u5F53\u524D\u4F1A\u8BDD",
-      historyScenes: "\u5386\u53F2\u53CA\u5176\u4ED6",
-      selectScenePage: "\u9009\u62E9\u672C\u9875",
-      clearScenePage: "\u53D6\u6D88\u672C\u9875",
-      allowNewScenes: "\u5141\u8BB8\u751F\u6210\u65B0\u573A\u666F",
-      sceneSelectionHelp: "\u4EC5\u4F7F\u7528\u52FE\u9009\u573A\u666F\uFF1B\u65B0\u573A\u666F\u81EA\u52A8\u5F52\u6863\u3002",
-      sceneSaving: "\u6B63\u5728\u4FDD\u5B58\u9009\u62E9\u2026",
-      sceneSaved: "\u9009\u62E9\u5DF2\u4FDD\u5B58",
-      sceneLibraryLoading: "\u6B63\u5728\u66F4\u65B0\u573A\u666F\u5217\u8868\u2026",
-      sceneSaveFailed: "\u573A\u666F\u9009\u62E9\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      sceneUnavailable: "\u91C7\u96C6\u6587\u4EF6\u4E0D\u53EF\u7528",
-      viewSceneDetails: "\u67E5\u770B\u8BE6\u60C5",
-      sceneSummary: "\u573A\u666F\u6458\u8981",
-      technicalDetails: "\u6280\u672F\u8BE6\u60C5",
-      sceneStorage: "\u7EDF\u4E00\u5B58\u653E\u4F4D\u7F6E",
-      chooseSceneRequired: "\u8BF7\u5728\u573A\u666F\u9875\u52FE\u9009\u573A\u666F\uFF0C\u6216\u5141\u8BB8\u751F\u6210\u65B0\u573A\u666F\u3002",
-      sceneChanged: "\u573A\u666F\u9009\u62E9\u5DF2\u5728\u5176\u4ED6\u7A97\u53E3\u66F4\u65B0\uFF0C\u8BF7\u786E\u8BA4\u6700\u65B0\u9009\u62E9\u540E\u518D\u6B21\u63D0\u4EA4\u3002",
-      sceneSelectionReadFailed: "\u8BFB\u53D6\u573A\u666F\u7EA6\u675F\u5931\u8D25\uFF0C\u5C1A\u672A\u53D1\u9001\u751F\u4EA7\u8BF7\u6C42\u3002",
-      productionPlaceholder: "\u4F8B\u5982\uFF1A\u751F\u4EA7\u5BA4\u5185\u7269\u4F53\u76F8\u5BF9\u4F4D\u7F6E\u4E0E\u906E\u6321\u63A8\u7406\u9898\uFF0C\u8986\u76D6\u591A\u79CD\u5E03\u5C40\uFF0C\u516C\u5F00\u89C2\u6D4B\u8DB3\u4EE5\u4F5C\u7B54\u3002",
-      capabilityRequest: "\u80FD\u529B\u6216\u6A21\u677F\u8981\u6C42\uFF08\u53EF\u9009\uFF09",
-      capabilityPlaceholder: "\u7528\u81EA\u7136\u8BED\u8A00\u63CF\u8FF0\u80FD\u529B\uFF0C\u6216\u586B\u5199\u5DF2\u6709\u6A21\u677F\u7F16\u53F7\uFF1B\u7559\u7A7A\u7531 DSH \u62C6\u89E3\u3002",
-      productionRequirements: "\u751F\u4EA7\u8981\u6C42",
-      changeRequirements: "\u8FFD\u52A0\u6216\u4FEE\u6539\u8981\u6C42",
-      advancedOptions: "\u9AD8\u7EA7\u9009\u9879\uFF08\u53EF\u9009\uFF09",
-      sceneCount: "\u76EE\u6807\u573A\u666F\u6570",
-      targetQuantityNote: "\u8FD9\u91CC\u586B\u5199\u7684\u662F\u76EE\u6807\u9898\u91CF\uFF0C\u5B9E\u9645\u751F\u6210\u91CF\u4EE5\u751F\u4EA7\u56DE\u6267\u4E3A\u51C6\u3002",
-      optionalAuto: "\u7559\u7A7A\u7531 DSH \u5B89\u6392",
-      fullWorkflowNote: "\u4E00\u6B21\u63D0\u4EA4\u540E\u6267\u884C\u5B8C\u6574\u4E94\u9636\u6BB5\uFF1A" + stageSummary() + "\u3002\u91C7\u96C6\u5305\u542B\u6807\u6CE8\u3002",
-      appendNote: "\u8FFD\u52A0\u8981\u6C42\u53D1\u9001\u5230\u5F53\u524D\u4F1A\u8BDD\uFF1B\u6267\u884C\u4E2D\u4F1A\u8FDB\u5165\u6D88\u606F\u961F\u5217\uFF0C\u4E0D\u4F1A\u53E6\u8D77\u4E00\u4E2A\u9690\u85CF\u4EFB\u52A1\u3002",
-      preservedDraft: "\u5F53\u524D\u4F1A\u8BDD\u4FDD\u7559\u7684\u539F\u8F93\u5165\u8349\u7A3F",
-      preservedAttachments: "\u5F53\u524D\u4F1A\u8BDD\u4FDD\u7559\u7684\u9644\u4EF6",
-      includeDraft: "\u672C\u6B21\u4E00\u5E76\u53D1\u9001\u4E0A\u9762\u5DF2\u5C55\u793A\u7684\u8349\u7A3F\u548C\u9644\u4EF6",
-      draftConsentRequired: "\u539F\u8F93\u5165\u4E2D\u8FD8\u6709\u8349\u7A3F\u6216\u9644\u4EF6\u3002\u8BF7\u5148\u67E5\u770B\uFF0C\u5E76\u52FE\u9009\u662F\u5426\u968F\u672C\u6B21\u8981\u6C42\u53D1\u9001\uFF1B\u672A\u52FE\u9009\u4E0D\u4F1A\u66F4\u6539\u6216\u53D1\u9001\u5B83\u4EEC\u3002",
-      positiveCount: "\u76EE\u6807\u9898\u91CF\u5FC5\u987B\u662F\u6B63\u6574\u6570\u3002",
-      positiveSceneCount: "\u573A\u666F\u6570\u5FC5\u987B\u662F\u6B63\u6574\u6570\u6216\u7559\u7A7A\u3002",
-      positiveBudget: "\u5B58\u50A8\u9884\u7B97\u5FC5\u987B\u5927\u4E8E 0 \u6216\u7559\u7A7A\u3002",
-      previousUnsentRequest: "\u4E0A\u6B21\u63D0\u4EA4\u672A\u5B8C\u6210\uFF0C\u8981\u6C42\u4ECD\u4FDD\u7559\u5728\u539F\u8F93\u5165\u8349\u7A3F\u4E2D\u3002\u8BF7\u4F7F\u7528\u76F8\u540C\u8981\u6C42\u91CD\u8BD5\uFF0C\u907F\u514D\u91CD\u590D\u63D2\u5165\u3002",
-      permissionsPending: "\u8BF7\u5728\u8F93\u5165\u6846\u6743\u9650\u83DC\u5355\u9009\u62E9\u201C\u5DE5\u4F5C\u533A\u5185\u4FEE\u6539\u201D\uFF1B\u4E5F\u53EF\u81EA\u884C\u9009\u62E9\u201C\u5B8C\u5168\u8BBF\u95EE\u201D\u3002",
-      executionMode: "\u4EFB\u52A1\u6A21\u5F0F",
-      productionMode: "\u6B63\u5F0F\u751F\u4EA7",
-      explorationMode: "\u63A2\u7D22\u8BD5\u8DD1",
-      quantityContract: "\u6570\u91CF\u5408\u540C",
-      exactQuantity: "\u7CBE\u786E\u8FBE\u5230\u76EE\u6807",
-      minimumQuantity: "\u81F3\u5C11\u8FBE\u5230\u76EE\u6807",
-      bestEffortQuantity: "\u5C3D\u529B\u751F\u6210",
-      deliveryReceipt: "\u4EA4\u4ED8\u4E0E\u9A8C\u6536\u56DE\u6267",
-      targetReached: "\u6570\u91CF\u76EE\u6807\u8FBE\u6210",
-      targetNotReached: "\u6570\u91CF\u76EE\u6807\u672A\u8FBE\u6210",
-      deliverySatisfaction: "\u4EA4\u4ED8\u6761\u4EF6",
-      deliverySatisfied: "\u4EA4\u4ED8\u6761\u4EF6\u6EE1\u8DB3",
-      deliveryNotSatisfied: "\u4EA4\u4ED8\u6761\u4EF6\u672A\u6EE1\u8DB3",
-      deliveryComplete: "\u5B8C\u6574\u4EA4\u4ED8",
-      deliveryPartial: "\u90E8\u5206\u4EA4\u4ED8",
-      deliveryUnsatisfied: "\u4EA4\u4ED8\u6761\u4EF6\u672A\u6EE1\u8DB3",
-      deliveryUnknown: "\u672A\u8BC4\u4F30",
-      backgroundProductionRunning: "\u540E\u53F0\u751F\u4EA7\u4EFB\u52A1\u8FD0\u884C\u4E2D",
-      backgroundProductionIdle: "\u672A\u89C2\u6D4B\u5230\u8FD0\u884C\u4E2D\u7684\u540E\u53F0\u4EFB\u52A1",
-      backgroundProductionUnknown: "\u540E\u53F0\u4EFB\u52A1\u72B6\u6001\u672A\u77E5",
-      cancelProductionInConversation: "\u5355\u72EC\u53D6\u6D88\u6B64\u751F\u4EA7\u4EFB\u52A1\uFF0C\u8BF7\u5728\u5F53\u524D\u5BF9\u8BDD\u8C03\u7528",
-      executionFeedback: "\u5F53\u524D\u5BF9\u8BDD\u4E0E\u6267\u884C\u53CD\u9988",
-      currentRequest: "\u5F53\u524D\u8981\u6C42",
-      submissionEcho: "\u8981\u6C42\u6B63\u5728\u63D0\u4EA4",
-      assistantFeedback: "\u6267\u884C\u53CD\u9988",
-      liveReply: "\u6B63\u5728\u751F\u6210\u56DE\u590D",
-      awaitingFeedback: "\u6A21\u578B\u6B63\u5728\u5904\u7406\uFF0C\u5C1A\u672A\u8FD4\u56DE\u53EF\u89C1\u53CD\u9988\u3002",
-      noConversationFeedback: "\u63D0\u4EA4\u8981\u6C42\u540E\uFF0C\u8FD9\u91CC\u4F1A\u5B9E\u65F6\u663E\u793A\u6267\u884C\u53CD\u9988\u3002",
-      toolOutput: "\u5DE5\u5177\u8FD4\u56DE\u5185\u5BB9",
-      stoppedReply: "\u5DF2\u505C\u6B62",
-      stopExecution: "\u505C\u6B62\u5F53\u524D\u52A9\u624B\u8F6E\u6B21",
-      stopping: "\u6B63\u5728\u505C\u6B62\u2026",
-      stopNote: "\u53EA\u505C\u6B62\u5F53\u524D\u52A9\u624B\u8F6E\u6B21\uFF1B\u5DF2\u63D0\u4EA4\u7684\u540E\u53F0\u4EFB\u52A1\u4E0D\u4F1A\u56E0\u6B64\u53D6\u6D88\u3002",
-      sceneLayout: "\u4FEF\u89C6\u5E03\u5C40\u56FE",
-      sceneLayoutSource: "\u6839\u636E\u5F53\u524D\u573A\u666F\u7A0B\u5E8F\u7684\u7269\u4F53\u4F4D\u7F6E\u3001\u5C3A\u5BF8\u548C\u671D\u5411\u7ED8\u5236\u3002",
-      productionMonitor: "\u751F\u4EA7\u5B9E\u51B5",
-      autoRefresh: "\u81EA\u52A8\u66F4\u65B0 \xB7 \u7EA6 3 \u79D2",
-      staleSnapshot: "\u89C2\u6D4B\u5F02\u5E38 \xB7 \u975E\u6700\u65B0\u72B6\u6001",
-      pollingPaused: "\u9690\u85CF\u65F6\u6682\u505C\u66F4\u65B0",
-      lastObserved: "\u6700\u8FD1\u89C2\u6D4B",
-      conversationRunning: "DSH \u5BF9\u8BDD\u6267\u884C\u4E2D\uFF1B\u4EE5\u4E0B\u4E3A\u5DE5\u5177\u8BB0\u5F55",
-      productionScope: "\u4EC5\u5F53\u524D\u5BF9\u8BDD\u7684\u751F\u4EA7\u8BB0\u5F55",
-      retainedSnapshot: "\u8FDE\u63A5\u5F02\u5E38\uFF0C\u4FDD\u7559\u4E0A\u6B21\u6210\u529F\u89C2\u6D4B\uFF0C\u6062\u590D\u540E\u81EA\u52A8\u7EED\u66F4",
-      partialObservation: "\u90E8\u5206\u6765\u6E90\u8BFB\u53D6\u5931\u8D25\uFF1B\u663E\u793A\u7684\u662F\u53EF\u8BFB\u53D6\u8BB0\u5F55\uFF0C\u4E0D\u80FD\u636E\u6B64\u5224\u65AD\u5168\u90E8\u4EFB\u52A1\u6B63\u5E38\u3002",
-      persistedSteps: "\u5DF2\u843D\u76D8\u5B8C\u6210\u6B65\u9AA4",
-      currentStep: "\u5F53\u524D\u5F85\u5B8C\u6210\u6B65\u9AA4",
-      unrecordedStep: "\u5C1A\u65E0\u6267\u884C\u56DE\u6267",
-      sceneJobs: "\u672C\u4F1A\u8BDD\u573A\u666F\u4EFB\u52A1",
-      completedTasks: "\u6267\u884C\u5B8C\u6210\u4EFB\u52A1",
-      phase: "\u751F\u4EA7\u9636\u6BB5",
-      captureStage: "\u91C7\u96C6\u6700\u65B0\u8FDB\u5C55",
-      captureAge: "\u8DDD\u91C7\u96C6\u66F4\u65B0",
-      transfer: "\u5DF2\u63A5\u6536\u4EA7\u7269",
-      capturedViews: "\u5DF2\u8BB0\u5F55\u56FE\u50CF",
-      actionTraces: "\u4EA4\u4E92\u8F68\u8FF9",
-      publication: "\u53D1\u5E03\u72B6\u6001",
-      canceled: "\u5DF2\u53D6\u6D88",
-      waiting_user: "\u7B49\u5F85\u4F60\u7684\u6307\u4EE4",
-      needs_plan_application: "\u5F85\u5E94\u7528\u8BA1\u5212\u4FEE\u6539",
-      plan_superseded: "\u5DF2\u7531\u65B0\u7248\u8BA1\u5212\u66FF\u4EE3",
-      taskLimit: "\u672C\u9875\u663E\u793A\u524D 12 \u9879\u4EFB\u52A1\uFF1B\u5B8C\u6574\u72B6\u6001\u53EF\u5728\u5BF9\u8BDD\u4F7F\u7528 benchforge_scene_status \u67E5\u770B\u3002",
-      noProduction: "\u5F53\u524D\u5BF9\u8BDD\u5C1A\u65E0\u751F\u4EA7\u56DE\u6267\uFF1B\u4EFB\u52A1\u5F00\u59CB\u540E\u5C06\u5728\u8FD9\u91CC\u66F4\u65B0\u3002",
-      recentOperations: "\u6700\u8FD1\u5DE5\u5177\u64CD\u4F5C",
-      observerNotConfigured: "\u573A\u666F\u961F\u5217\u89C2\u5BDF\u5668\u672A\u914D\u7F6E\uFF1B\u5F53\u524D\u4EC5\u8BFB\u53D6\u5DE5\u4F5C\u533A pipeline\u3002",
-      productionDetails: "\u67E5\u770B\u751F\u4EA7\u660E\u7EC6",
-      runFilter: "\u7B5B\u9009\u8FD0\u884C\u540D\u79F0\u3001ID \u6216\u72B6\u6001",
-      versionFilter: "\u7B5B\u9009\u7248\u672C\u3001\u8FD0\u884C\u6216\u4EFB\u52A1",
-      noMatchingRuns: "\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684\u8FD0\u884C\u3002",
-      noMatchingVersions: "\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684\u6570\u636E\u96C6\u7248\u672C\u3002",
-      chooseVersionForReport: "\u5148\u9009\u62E9\u4E00\u4E2A\u6570\u636E\u96C6\u7248\u672C\uFF0C\u518D\u67E5\u770B\u5BF9\u5E94\u7684\u8D28\u91CF\u62A5\u544A\u3002",
-      noMatchingTemplates: "\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u6A21\u677F\u3002",
-      clearFilters: "\u6E05\u7A7A\u7B5B\u9009",
-      searchTemplates: "\u641C\u7D22\u6A21\u677F",
-      readFailed: "\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      recordRetrying: "\u5DE5\u4F5C\u53F0\u66F4\u65B0\u8F83\u6162\uFF0C\u6B63\u5728\u4FDD\u7559\u73B0\u6709\u5185\u5BB9\u5E76\u91CD\u8BD5\u3002",
-      retry: "\u91CD\u8BD5",
-      sampleRemoved: "\u8BE5\u6837\u672C\u5DF2\u4E0D\u5728\u5F53\u524D\u7ED3\u679C\u4E2D\uFF0C\u5DF2\u8FD4\u56DE\u5217\u8868\u3002",
-      stageStateSource: "\u6B65\u9AA4\u72B6\u6001\u6765\u6E90",
-      workspacePipeline: "\u5DE5\u4F5C\u533A\u6D41\u6C34\u7EBF",
-      sessionProduction: "\u672C\u4F1A\u8BDD\u573A\u666F\u4EFB\u52A1",
-      panel: "BenchForge \u65F6\u95F4\u7EBF",
-      timelineTitle: "BenchForge \u65F6\u95F4\u7EBF",
-      timelineDownload: "\u4E0B\u8F7D",
-      timelineDownloadNamed: "\u4E0B\u8F7D{name}",
-      timelineDownloadPlanJson: "\u4E0B\u8F7D JSON \u8BA1\u5212",
-      timelineDownloadPlanMarkdown: "\u4E0B\u8F7D Markdown \u8BA1\u5212",
-      timelineDeliveryReceipts: "\u62A5\u544A\u4E0E\u56DE\u6267",
-      timelineAcceptedQuestions: "\u5408\u683C\u9898\u91CF",
-      timelineScenePicker: "\u67E5\u770B\u573A\u666F",
-      timelineSceneOption: "\u7B2C {number} \u6B21 \xB7 {status}",
-      timelineQuestionType: "\u9898\u578B",
-      timelineAllTemplates: "\u5168\u90E8\u9898\u578B",
-      timelineAllSplits: "\u5168\u90E8\u5206\u533A",
-      timelinePerPage: "\u6BCF\u9875 {count} \u9898",
-      timelineQuestionNumber: "\u67E5\u770B\u9898\u76EE {number}",
-      timelineReceipt: "\u4F5C\u4E1A\u56DE\u6267",
-      timelineJobs: "\u5173\u8054\u4F5C\u4E1A",
-      timelineReports: "\u62A5\u544A",
-      timelineBack: "\u8FD4\u56DE\u4EFB\u52A1\u6811",
-      timelineOtherTasks: "\u5176\u4ED6\u4EFB\u52A1",
-      timelineBlocked: "\u963B\u585E\u539F\u56E0",
-      timelineReportsUnavailable: "\u65F6\u95F4\u7EBF\u63D2\u4EF6\u672A\u52A0\u8F7D",
-      timelineDiagnostics: "\u8BCA\u65AD\u8BE6\u60C5",
-      timelineRawRun: "\u539F\u59CB\u8FD0\u884C\u8BB0\u5F55",
-      timelineSceneAcceptancePending: "\u7B49\u5F85\u573A\u666F\u9A8C\u6536",
-      timelineSceneAcceptanceRequired: "\u91C7\u96C6\u5F00\u59CB\u524D\u9700\u8981\u4E00\u4EFD\u901A\u8FC7\u9A8C\u6536\u7684\u573A\u666F\u3002",
-      timelineBlockerPending: "\u7B49\u5F85\u8BCA\u65AD\u56DE\u6267",
-      timelineOpenPlan: "\u67E5\u770B\u8BA1\u5212",
-      timelineLayout: "\u5E03\u5C40\u8BC1\u636E",
-      timelineQualityDetails: "\u8D28\u91CF\u68C0\u67E5",
-      timelineExport: "\u5BFC\u51FA",
-      timelineFullPlan: "\u5B8C\u6574\u8BA1\u5212",
-      timelineItemShortfall: "\u8FD8\u5DEE {count} \u9898",
-      timelineTrainingPackage: "\u8BAD\u7EC3\u6570\u636E\u5305",
-      timelineTrainingItems: "{split} \u5206\u533A\u5408\u683C\u9898\u91CF {count}\uFF0C\u672A\u8FBE\u5230\u6253\u5305\u6761\u4EF6",
-      timelineBenchmarkReview: "\u57FA\u51C6\u8BC4\u6D4B",
-      timelineApproved: "\u5DF2\u901A\u8FC7",
-      timelineNoApprovalReceipt: "\u672A\u767B\u8BB0\u8BC4\u6D4B\u901A\u8FC7\u56DE\u6267",
-      timelineRequestedPartition: "\u8BA1\u5212\u5206\u533A {split}",
-      timelineQualityReport: "\u6570\u636E\u8D28\u91CF\u56DE\u6267",
-      timelineConsistencyReceipt: "\u4EA4\u4ED8\u4E00\u81F4\u6027\u590D\u6838",
-      timelinePublicCheck: "\u516C\u5F00\u9898\u76EE\u53EF\u7B54\u6027\u590D\u6838",
-      timelineScorerReceipt: "\u8BC4\u5206\u5668\u56DE\u5F52",
-      timelineScorerNoCalls: "\u8BC4\u5206\u5668\u53D7\u7406 {count} \u9898 \xB7 \u88AB\u6D4B\u6A21\u578B\u8C03\u7528 0 \u6B21",
-      timelinePublicPackage: "\u516C\u5F00\u6570\u636E\u5305",
-      timelineAuthorityPackage: "\u771F\u503C\u4E0E\u8BC4\u5206\u6570\u636E\u5305",
-      timelinePublicAssets: "\u516C\u5F00\u9644\u4EF6",
-      timelineDeliveredFiles: "\u4EA4\u4ED8\u6587\u4EF6",
-      timelineAcceptanceChecks: "\u9A8C\u6536\u68C0\u67E5",
-      timelineNoChecks: "\u7B49\u5F85\u68C0\u67E5\u56DE\u6267",
-      timelineCaptureCount: "{count} \u4E2A\u89C2\u6D4B\u89C6\u56FE",
-      timelineCollectionReceipt: "\u91C7\u96C6\u9A8C\u6536\u56DE\u6267",
-      timelineNoCaptureMedia: "\u7B49\u5F85\u89C2\u6D4B\u89C6\u56FE",
-      timelineDatasetSize: "{count} \u9053\u9898",
-      timelineDatasetTemplates: "{count} \u79CD\u9898\u578B",
-      timelineQuestionCount: "{count} / {total} \u9898",
-      capturePosition: "\u4F4D\u7F6E\uFF08\u4E16\u754C\u5750\u6807\uFF0C\u7C73\uFF09",
-      captureTarget: "\u76F8\u673A\u76EE\u6807",
-      captureUp: "\u76F8\u673A\u4E0A\u65B9\u5411",
-      captureProjection: "\u6295\u5F71\u7C7B\u578B",
-      captureConvention: "\u5750\u6807\u8F74\u7EA6\u5B9A",
-      captureCalibration: "\u6807\u5B9A\u6765\u6E90",
-      captureIntrinsics: "\u76F8\u673A\u5185\u53C2 K",
-      captureExtrinsics: "\u76F8\u673A\u5916\u53C2",
-      captureObjectId: "\u7269\u4F53 ID",
-      captureCenter: "\u7269\u4F53\u4E2D\u5FC3\uFF08\u7C73\uFF09",
-      captureBBox: "\u56FE\u50CF\u8FB9\u754C\u6846\uFF08\u50CF\u7D20\uFF09",
-      captureMaskArea: "\u63A9\u7801\u9762\u79EF\uFF08\u50CF\u7D20\uFF09",
-      captureMedianDepth: "\u6DF1\u5EA6\u4E2D\u4F4D\u6570\uFF08\u7C73\uFF09",
-      captureSupport: "\u652F\u6491\u7269",
-      captureBoundsMin: "\u4E16\u754C\u5305\u56F4\u76D2\u6700\u5C0F\u70B9",
-      captureBoundsMax: "\u4E16\u754C\u5305\u56F4\u76D2\u6700\u5927\u70B9",
-      captureUnavailable: "\u8FD9\u6761\u91C7\u96C6\u6CA1\u6709\u8BB0\u5F55\u6B64\u9879",
-      captureCamera: "\u76F8\u673A\u53C2\u6570",
-      captureObjects: "\u753B\u9762\u5185\u7269\u4F53\u4E0E\u72B6\u6001",
-      captureObjectCount: "{count} \u4E2A\u7269\u4F53",
-      captureSensors: "\u4F20\u611F\u5668\u4E0E\u91C7\u96C6\u53C2\u6570",
-      captureRgbDepth: "RGB \u4E0E\u6DF1\u5EA6",
-      captureResolution: "\u50CF\u7D20\u5C3A\u5BF8",
-      captureDepthType: "\u6DF1\u5EA6\u5B9A\u4E49",
-      captureDepthUnit: "\u6DF1\u5EA6\u5355\u4F4D",
-      captureAnnotation: "\u6807\u6CE8\u6765\u6E90",
-      captureRenderer: "\u6E32\u67D3\u540E\u7AEF",
-      captureSamples: "\u6BCF\u50CF\u7D20\u6837\u672C",
-      captureSnapshot: "\u9759\u6001\u89C6\u89D2",
-      captureClockLabel: "\u4EFF\u771F\u65F6\u523B",
-      captureMissingTime: "\u8F68\u8FF9\u5E27 \xB7 \u672A\u8BB0\u5F55\u65F6\u95F4",
-      captureNoTimestamp: "\u7B2C {number} \u5E27 \xB7 \u672A\u8BB0\u5F55\u65F6\u95F4",
-      captureRigidBodies: "\u521A\u4F53\u72B6\u6001",
-      captureClock: "\u4EFF\u771F\u65F6\u95F4 {seconds} \u79D2 \xB7 \u6B65 {step}",
-      captureTrajectory: "\u8F68\u8FF9\u91C7\u96C6",
-      captureTrajectoryCount: "{count} \u4E2A\u91C7\u6837 \xB7 \u4EFF\u771F\u6B65\u957F {dt} \u79D2",
-      captureTimeSelect: "\u9009\u62E9\u91C7\u6837\u65F6\u523B",
-      capturePreviousSample: "\u4E0A\u4E00\u91C7\u6837",
-      captureNextSample: "\u4E0B\u4E00\u91C7\u6837",
-      captureContactCount: "{count} \u4E2A\u63A5\u89E6\u70B9",
-      captureViewAnnotation: "\u67E5\u770B\u6807\u6CE8",
-      captureLayers: "\u56FE\u50CF\u56FE\u5C42",
-      captureLayerRgb: "RGB",
-      captureLayerBoxes: "\u4E8C\u7EF4\u6807\u6CE8",
-      captureLayerDepth: "\u5149\u8F74\u6DF1\u5EA6",
-      captureLayerRange: "\u76F8\u673A\u8DDD\u79BB",
-      captureLayerNormal: "\u4E16\u754C\u6CD5\u7EBF",
-      captureLayerInstance: "\u5B9E\u4F8B\u63A9\u7801",
-      captureLayerSemantic: "\u8BED\u4E49\u63A9\u7801",
-      captureLayerValid: "\u6709\u6548\u50CF\u7D20",
-      captureRawTruth: "\u539F\u59CB\u771F\u503C",
-      captureDerived: "\u63A8\u5BFC\u7ED3\u679C",
-      captureLayerDisplay: "\u6309\u539F\u59CB\u6570\u7EC4\u7740\u8272",
-      captureLayerFailed: "\u56FE\u5C42\u8BFB\u53D6\u5931\u8D25",
-      captureLayerLegend: "\u56FE\u5C42\u56FE\u4F8B",
-      captureLayerId: "\u7F16\u53F7 {id}",
-      captureNormalKey: "RGB \u5206\u522B\u8868\u793A\u4E16\u754C\u5750\u6807 X\u3001Y\u3001Z \u5206\u91CF\uFF0C\u8303\u56F4 \u22121 \u5230 1\u3002",
-      captureValidKey: "\u4EAE\u8272\u4E3A\u6709\u6548\u8868\u9762\u50CF\u7D20\uFF0C\u9ED1\u8272\u4E3A\u65E0\u6548\u50CF\u7D20\u3002",
-      captureDownloadLayer: "\u4E0B\u8F7D\u539F\u59CB\u6570\u7EC4",
-      captureInspectObject: "\u9009\u62E9\u7269\u4F53",
-      captureObjectState: "\u4E09\u7EF4\u72B6\u6001",
-      captureWorldTransform: "\u4E16\u754C\u53D8\u6362\u77E9\u9635",
-      captureColliders: "\u78B0\u649E\u51E0\u4F55\u6570\u91CF",
-      captureSceneProperties: "\u573A\u666F\u8BBE\u7F6E",
-      captureContacts: "\u63A5\u89E6",
-      captureIdealImu: "\u7406\u60F3 IMU",
-      captureSensorNotRecorded: "\u8FD9\u4E2A\u91C7\u6837\u70B9\u672A\u8BB0\u5F55\u6B64\u4F20\u611F\u5668\u3002",
-      captureSensorNoReport: "\u8FD9\u4E2A\u91C7\u6837\u70B9\u65E0\u63A5\u89E6\u56DE\u62A5\u3002",
-      captureSpecificForce: "\u673A\u4F53\u6BD4\u529B\uFF08m/s\xB2\uFF09",
-      captureBodyAngularVelocity: "\u673A\u4F53\u7CFB\u89D2\u901F\u5EA6\uFF08rad/s\uFF09",
-      captureSensorModel: "\u4F20\u611F\u5668\u6A21\u578B",
-      capturePublishedSensors: "\u516C\u5F00\u4F20\u611F\u5668\u91C7\u6837",
-      captureRgbdPoints: "RGB-D \u70B9\u4E91",
-      capturePointXy: "\u5149\u5B66\u5750\u6807\u7CFB XY \u6295\u5F71",
-      captureSensorPreviewCount: "\u9884\u89C8 {shown} / {total} \u6761",
-      captureImuModelIdeal: "\u7531\u521A\u4F53\u8FD0\u52A8\u4E0E\u91CD\u529B\u8BA1\u7B97\u7684\u7406\u60F3\u6BD4\u529B",
-      captureContactModelPhysx: "CPU PhysX \xB7 \u5F53\u524D\u4EFF\u771F\u6B65",
-      captureFov: "\u6C34\u5E73\u89C6\u573A\u89D2\uFF08\xB0\uFF09",
-      captureNativeCamera: "\u76F8\u673A\u8DEF\u5F84",
-      captureContactPosition: "\u4E16\u754C\u63A5\u89E6\u70B9\uFF08m\uFF09",
-      captureContactNormal: "\u4E16\u754C\u63A5\u89E6\u6CD5\u7EBF",
-      captureContactForce: "\u6CD5\u5411\u529B\uFF08N\uFF09",
-      captureContactSeparation: "\u63A5\u89E6\u95F4\u9699\uFF08m\uFF09",
-      captureDerivedTime: "\u65F6\u95F4\u6233\u7531\u539F\u751F\u6B65\u6570 \xD7 \u6B65\u957F\u8BA1\u7B97",
-      captureOrientation: "\u59FF\u6001\uFF08\u56DB\u5143\u6570 XYZW\uFF09",
-      captureLinearVelocity: "\u7EBF\u901F\u5EA6\uFF08m/s\uFF09",
-      captureAngularVelocity: "\u89D2\u901F\u5EA6\uFF08rad/s\uFF09",
-      captureFrame: "\u91C7\u96C6\u5E27",
-      captureScene: "\u573A\u666F\u4E0E\u7248\u672C",
-      captureDynamic: "\u8FD0\u52A8\u7269\u4F53",
-      captureYes: "\u662F",
-      captureNo: "\u5426",
-      questionAnswerDerivation: "\u4ECE\u91C7\u96C6\u8BC1\u636E\u5230\u7B54\u6848",
-      questionCorrectAnswer: "\u6B63\u786E\u7B54\u6848",
-      questionNativeInputs: "\u539F\u59CB\u6570\u636E\u53D6\u503C",
-      questionAnswerUnavailable: "\u8FD9\u9053\u9898\u6CA1\u6709\u53EF\u8BFB\u7684\u6B63\u5F0F\u7B54\u6848\u56DE\u6267",
-      questionSourceOnly: "\u8FD9\u6761\u56DE\u6267\u4FDD\u5B58\u4E86\u7B54\u6848\u6765\u6E90\uFF0C\u672A\u8BB0\u5F55\u53EF\u590D\u7B97\u6B65\u9AA4",
-      questionSourceAndScoring: "\u6765\u6E90\u4E0E\u8BC4\u5206\u89C4\u5219",
-      questionSource: "\u7B54\u6848\u56DE\u6267",
-      questionSelector: "\u53D6\u503C\u5B57\u6BB5",
-      questionMethod: "\u8BA1\u7B97\u65B9\u6CD5\u7248\u672C",
-      questionParameters: "\u9898\u76EE\u8F93\u5165\u53C2\u6570",
-      questionScoring: "\u8BC4\u5206\u89C4\u5219",
-      questionTolerance: "\u8BC4\u5206\u5BB9\u5DEE",
-      questionObservations: "\u4F5C\u7B54\u6750\u6599",
-      questionEvaluationMedia: "\u8BC4\u6D4B\u6750\u6599",
-      questionReferenceImages: "\u76F8\u5173\u56FE\u50CF",
-      questionMarkedImage: "\u4F5C\u7B54\u6807\u8BB0\u56FE",
-      questionReferenceEmpty: "\u8BE5\u9898\u6CA1\u6709\u76F8\u5173\u56FE\u50CF",
-      questionObservationPicker: "\u9009\u62E9\u89C2\u5BDF",
-      workbenchQuestionNumber: "\u9898\u76EE {number}",
-      workbenchViewNumber: "\u89C6\u89D2 {number}",
-      questionContext: "\u5DF2\u77E5\u4FE1\u606F",
-      questionConditions: "\u6D4B\u91CF\u89C4\u5219",
-      questionOptions: "\u9009\u9879",
-      questionResponse: "\u4F5C\u7B54\u683C\u5F0F",
-      questionCalculation: "\u8BA1\u7B97\u6B65\u9AA4",
-      questionAndMedia: "\u9898\u9762\u4E0E\u4F5C\u7B54\u6750\u6599",
-      questionStem: "\u9898\u5E72",
-      questionOpenOriginal: "\u6253\u5F00\u539F\u56FE",
-      structuredFields: "{count} \u9879",
-      timelineFiles: "\u6587\u4EF6\u4E0E\u56DE\u6267",
-      timelineTemplateCount: "\u6A21\u677F",
-      timelinePublished: "\u5DF2\u6253\u5305",
-      timelineApprovalPending: "\u672A\u83B7\u8BC4\u6D4B\u9A8C\u6536",
-      timelineMissingBinding: "\u8BA1\u5212\u7F3A\u5C11\u5FC5\u586B\u9879",
-      timelineBlockerAction: "\u8865\u9F50\u540E\u4FDD\u5B58\u8BA1\u5212\u3002",
-      timelineEntryChoice: "\u67E5\u770B\u6761\u76EE",
-      timelineOverview: "\u6982\u89C8",
-      timelineChapters: "\u8BA1\u5212\u7AE0\u8282",
-      timelineApplyPlan: "\u5E94\u7528\u4FEE\u6539",
-      timelineDelivery: "\u4EA4\u4ED8",
-      timelineDeliveryPending: "\u7B49\u5F85\u6B63\u5F0F\u4EA4\u4ED8",
-      sceneCountLabel: "\u573A\u666F",
-      timelineFullReport: "\u5B8C\u6574\u62A5\u544A",
-      timelineDownloadReport: "\u4E0B\u8F7D\u62A5\u544A",
-      timelineRelatedPlan: "\u8BA1\u5212\u56DE\u6267\u5F85\u5173\u8054",
-      timelineNoReports: "\u5F53\u524D\u4F1A\u8BDD\u5C1A\u65E0\u9636\u6BB5\u62A5\u544A\u3002",
-      timelineMissingScene: "\u5F53\u524D\u4F1A\u8BDD\u5C1A\u65E0\u8BE5\u573A\u666F\u7684\u56DE\u6267",
-      timelineTasksTab: "\u4EFB\u52A1\u6811",
-      timelineStagesTab: "\u9636\u6BB5\u4E0E\u4EA7\u7269",
-      timelineEntryHint: "\u6253\u5F00\u5F53\u524D\u4F1A\u8BDD\u7684\u751F\u4EA7\u65F6\u95F4\u7EBF",
-      timelineNoTree: "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u4EFB\u52A1\u6811\u3002BenchForge \u5F00\u59CB\u6267\u884C\u540E\uFF0C\u4EFB\u52A1\u4F1A\u81EA\u52A8\u663E\u793A\u5728\u8FD9\u91CC\u3002",
-      timelineTaskCount: "\u9879\u4EFB\u52A1",
-      timelineSelectedTask: "\u4EFB\u52A1\u8BE6\u60C5",
-      timelineTaskDetails: "\u6267\u884C\u8BE6\u60C5",
-      timelineProgress: "\u6574\u4F53\u8FDB\u5EA6",
-      openEvaluation: "\u8BC4\u6D4B\u96C6",
-      noWorkspace: "\u5F53\u524D\u4F1A\u8BDD\u6CA1\u6709\u767B\u8BB0\u7684\u5DE5\u4F5C\u533A\u3002\u8BF7\u5148\u4E3A\u8FD9\u4E2A\u4F1A\u8BDD\u9009\u62E9\u5DE5\u4F5C\u533A\u3002",
-      overview: "\u603B\u89C8",
-      runs: "\u8FD0\u884C\u4E0E\u4EA7\u7269",
-      datasets: "\u6570\u636E\u96C6",
-      quality: "\u8D28\u91CF\u62A5\u544A",
-      subtitle: "\u5B9E\u65F6\u8DDF\u968F\u5F53\u524D\u5BF9\u8BDD\uFF0C\u5C55\u793A\u4E94\u9636\u6BB5\u7684\u751F\u4EA7\u8FDB\u5EA6\u548C\u5B9E\u9645\u4EA7\u7269\u3002",
-      refresh: "\u5237\u65B0",
-      loading: "\u8BFB\u53D6\u4E2D\u2026",
-      scope: "\u4EC5\u5C55\u793A\u4E0E\u5F53\u524D\u5BF9\u8BDD\u660E\u786E\u5173\u8054\u7684\u751F\u4EA7\u8BB0\u5F55\u548C\u4EA7\u7269\u3002",
-      snapshot: "\u5FEB\u7167\u65F6\u95F4",
-      draft: "\u8349\u7A3F",
-      candidate: "\u5019\u9009",
-      verified: "\u5DF2\u9A8C\u8BC1",
-      rejected: "\u5DF2\u62D2\u7EDD",
-      superseded: "\u5DF2\u66FF\u4EE3",
-      failed: "\u5931\u8D25",
-      completed: "\u6267\u884C\u5B8C\u6210",
-      waiting: "\u7B49\u5F85",
-      needs_input: "\u7F3A\u8F93\u5165",
-      needs_evidence: "\u7F3A\u8BC1\u636E",
-      running: "\u8FD0\u884C\u4E2D",
-      proposed: "\u5F85\u5BA1\u9605",
-      unknown: "\u672A\u8BB0\u5F55",
-      unassessed: "\u672A\u8BC4\u4F30",
-      recent: "\u6700\u8FD1\u8FD0\u884C",
-      workspace: "\u5DE5\u4F5C\u533A",
-      state: "\u72B6\u6001",
-      steps: "\u6B65\u9AA4",
-      artifacts: "\u4EA7\u7269",
-      updated: "\u66F4\u65B0\u65F6\u95F4",
-      open: "\u67E5\u770B",
-      noRuns: "\u5F53\u524D\u7D22\u5F15\u4E2D\u6CA1\u6709\u6301\u4E45\u5316 pipeline \u8FD0\u884C\u3002",
-      all: "\u5168\u90E8",
-      sources: "\u6570\u636E\u6765\u6E90",
-      indexed: "\u5DF2\u8BFB\u53D6\u64CD\u4F5C\u7D22\u5F15",
-      no_index: "\u6CA1\u6709\u8FD0\u884C\u7D22\u5F15",
-      index_error: "\u7D22\u5F15\u8BFB\u53D6\u5931\u8D25",
-      record_error: "\u8BB0\u5F55\u8BFB\u53D6\u5931\u8D25",
-      limit: "\u6761\u6700\u8FD1\u64CD\u4F5C\u4E0A\u9650",
-      truncated: "\u5217\u8868\u5DF2\u622A\u65AD\uFF1B\u66F4\u65E9\u8BB0\u5F55\u4E0D\u8BA1\u5165\u672C\u9875",
-      chooseRun: "\u4ECE\u8FD0\u884C\u5217\u8868\u9009\u62E9\u4E00\u9879\uFF0C\u67E5\u770B\u6B65\u9AA4\u3001\u4EA7\u7269\u548C\u4FEE\u590D\u5EFA\u8BAE\u3002",
-      plan: "\u51BB\u7ED3\u8BA1\u5212\u6458\u8981",
-      next: "\u8FD0\u884C\u63D0\u793A",
-      lineage: "\u4EA7\u7269\u4E0E\u6765\u6E90",
-      contracts: "\u7ED3\u6784\u5408\u540C",
-      shapeNote: "\u7ED3\u6784\u5408\u540C\u901A\u8FC7\u4E0D\u4EE3\u8868 GT \u6216\u573A\u666F\u8D28\u91CF\u5DF2\u901A\u8FC7\u3002",
-      noArtifacts: "\u8BE5\u8FD0\u884C\u6CA1\u6709\u4EA7\u7269 manifest\uFF1B\u4E0D\u80FD\u636E\u6B64\u63A8\u65AD\u5019\u9009\u6216\u9A8C\u8BC1\u6570\u91CF\u3002",
-      producer: "\u751F\u6210\u64CD\u4F5C",
-      parents: "\u7236\u4EA7\u7269",
-      evidence: "\u8BC1\u636E\u5F15\u7528",
-      version: "\u7248\u672C",
-      repairs: "\u4FEE\u590D\u5EFA\u8BAE",
-      noRepairs: "\u6CA1\u6709\u6301\u4E45\u5316\u4FEE\u590D\u5EFA\u8BAE\u3002",
-      repairNote: "\u4EE5\u4E0B\u662F\u5DF2\u4FDD\u5B58\u7684\u5EFA\u8BAE\uFF0C\u4E0D\u4EE3\u8868\u4FEE\u590D\u5DF2\u6267\u884C\u3002\u7EE7\u7EED\u751F\u4EA7\u4ECD\u4F7F\u7528\u539F DSH \u5DE5\u5177\u3002",
-      reason: "\u539F\u56E0",
-      operator: "\u64CD\u4F5C",
-      repairScope: "\u8303\u56F4",
-      newRun: "\u8981\u6C42\u65B0\u8FD0\u884C",
-      yes: "\u662F",
-      no: "\u5426",
-      directory: "\u6570\u636E\u96C6\u7248\u672C\u76EE\u5F55",
-      datasetNote: "\u6BCF\u4E2A\u4EA7\u7269\u76EE\u5F55\u72EC\u7ACB\u4F5C\u4E3A\u4E00\u4E2A\u7248\u672C\uFF1B\u53EA\u5C55\u793A\u516C\u5F00\u9898\u76EE\u548C\u58F0\u660E\u7684\u5A92\u4F53\u3002",
-      noDatasets: "\u5F53\u524D\u64CD\u4F5C\u7D22\u5F15\u4E2D\u6CA1\u6709\u53EF\u8BFB\u53D6\u7684\u516C\u5F00\u6570\u636E\u96C6\u3002",
-      generationAccepted: "\u751F\u6210\u63A5\u7EB3\u6570",
-      browse: "\u6D4F\u89C8\u6837\u672C",
-      chooseDataset: "\u9009\u62E9\u6570\u636E\u96C6\u7248\u672C",
-      datasetLabel: "\u6570\u636E\u96C6",
-      datasetNotSelected: "\u5C1A\u672A\u9009\u62E9\u6570\u636E\u96C6\u7248\u672C",
-      chooseDatasetHint: "\u9009\u62E9\u4E00\u4E2A\u7248\u672C\u540E\uFF0C\u9898\u76EE\u5217\u8868\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002",
-      template: "\u6A21\u677F",
-      split: "\u5206\u533A",
-      search: "\u9898\u76EE\u3001ID \u6216\u4EFB\u52A1",
-      apply: "\u68C0\u7D22",
-      previous: "\u4E0A\u4E00\u9875",
-      nextPage: "\u4E0B\u4E00\u9875",
-      page: "\u9875",
-      matches: "\u7B26\u5408\u6761\u4EF6",
-      total: "\u5168\u96C6\u8BB0\u5F55",
-      pageSize: "\u6BCF\u9875",
-      grid: "\u7F51\u683C",
-      table: "\u8868\u683C",
-      question: "\u516C\u5F00\u9898\u76EE",
-      noItems: "\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u8BB0\u5F55\u3002",
-      item: "\u6837\u672C",
-      details: "\u516C\u5F00\u6761\u4EF6\u4E0E\u8F93\u51FA\u683C\u5F0F",
-      media: "\u516C\u5F00\u89C2\u6D4B",
-      publicAssets: "\u516C\u5F00\u6D4B\u91CF\u9644\u4EF6",
-      noMedia: "\u672A\u58F0\u660E\u516C\u5F00\u5A92\u4F53",
-      close: "\u8FD4\u56DE\u5217\u8868",
-      publicNote: "\u516C\u5F00\u9898\u76EE\u4E0E\u914D\u5957\u5A92\u4F53\u3002",
-      report: "\u751F\u6210\u8D28\u91CF\u62A5\u544A",
-      noReport: "\u8BE5\u7248\u672C\u6CA1\u6709 quality_report.json\uFF0C\u4E0D\u80FD\u5BA3\u79F0\u5DF2\u5B8C\u6210\u96C6\u5408\u8D28\u91CF\u9A8C\u6536\u3002",
-      requested: "\u8BF7\u6C42\u6570",
-      accepted: "\u751F\u6210\u63A5\u7EB3\u6570",
-      shortfall: "\u7F3A\u53E3",
-      scene_groups: "\u573A\u666F\u7EC4",
-      approval: "\u8BC4\u6D4B\u9A8C\u8BC1\u901A\u8FC7",
-      reportNote: "\u751F\u6210\u63A5\u7EB3\u6570\u4E0D\u7B49\u4E8E\u5DF2\u9A8C\u8BC1\u6837\u672C\u6570\uFF1B\u672A\u6536\u96C6\u6A21\u578B\u54CD\u5E94\u65F6\u4E0D\u663E\u793A IRT\u3002",
-      coverage: "\u5404\u6A21\u677F\u5B9E\u9645\u63A5\u7EB3\u6570",
-      rejections: "\u7F3A\u53E3\u4E0E\u62D2\u7EDD\u539F\u56E0",
-      noRejections: "\u62A5\u544A\u6CA1\u6709\u8BB0\u5F55\u7F3A\u53E3\u6216\u62D2\u7EDD\u539F\u56E0\u3002",
-      local_field_repair: "\u5C40\u90E8\u5B57\u6BB5\u4FEE\u590D",
-      template_rebinding: "\u6A21\u677F\u91CD\u7ED1\u5B9A",
-      candidate_resynthesis: "\u5019\u9009\u91CD\u5408\u6210",
-      skill_reexecution: "\u91CD\u65B0\u6267\u884C\u6B65\u9AA4",
-      upstream_rollback: "\u4E0A\u6E38\u56DE\u6EDA",
-      final_rejection: "\u6700\u7EC8\u62D2\u7EDD",
-      task: "\u4EFB\u52A1",
-      capability: "\u80FD\u529B",
-      path: "\u6765\u6E90\u76EE\u5F55",
-      runCount: "\u8FD0\u884C",
-      datasetCount: "\u6570\u636E\u96C6\u7248\u672C",
-      workflow: "\u4E94\u6B65\u5DE5\u4F5C\u6D41",
-      productionProgress: "\u751F\u4EA7\u8FDB\u5EA6",
-      progressUpload: "\u4EA7\u7269\u4E0A\u4F20",
-      progressItems: "\u5DF2\u5B8C\u6210\u6570\u91CF",
-      progressStages: "\u5DF2\u5B8C\u6210\u9636\u6BB5",
-      progressUpdated: "\u66F4\u65B0",
-      progressTasks: "\u573A\u666F\u4EFB\u52A1",
-      progressSteps: "\u6B65\u9AA4",
-      progressProducts: "\u6807\u6CE8\u914D\u5BF9",
-      progressPending: "\u6267\u884C\u4E2D",
-      progressWaiting: "\u7B49\u5F85\u56DE\u6267",
-      progressPaused: "\u5DF2\u505C\u6B62",
-      stageProgress: "\u9636\u6BB5\u8FDB\u5EA6",
-      waitingForReceipt: "\u7B49\u5F85\u6267\u884C\u56DE\u6267",
-      observedSteps: "\u5DF2\u5B8C\u6210\u6B65\u9AA4",
-      stageProcess: "\u6B65\u9AA4\u660E\u7EC6",
-      sceneLayoutQuotas: "\u8FBE\u6807\u5E03\u5C40",
-      sceneLayouts: "\u5DF2\u9A8C\u6536\u5E03\u5C40",
-      sceneStates: "\u5DF2\u9A8C\u6536\u72B6\u6001",
-      sceneQuotaLayout: "\u5E03\u5C40",
-      sceneRequiredStates: "\u6BCF\u4E2A\u5E03\u5C40\u8981\u6C42\u7684\u72B6\u6001",
-      questionGeneration: "\u9898\u76EE\u751F\u6210",
-      generationWritten: "\u5DF2\u5199\u51FA",
-      generationVerified: "\u516C\u5F00\u6821\u9A8C\u901A\u8FC7",
-      generationEligible: "\u9898\u76EE\u6821\u9A8C\u901A\u8FC7",
-      generationCandidate: "\u5019\u9009\u9898",
-      generationPublished: "\u5DF2\u53D1\u5E03",
-      generationRepairVerified: "\u4FEE\u590D\u5019\u9009\u5DF2\u9A8C\u8BC1",
-      generationNeedsRepair: "\u5F85\u4FEE\u9898\u76EE",
-      generationAwaitingAdmission: "\u751F\u6210\u7ED3\u675F\uFF0C\u5F85\u5165\u5E93",
-      generationInterrupted: "\u751F\u6210\u8FDB\u7A0B\u5DF2\u505C\u6B62\uFF0C\u5F85\u6062\u590D",
-      generationSelecting: "\u7B5B\u9009\u5019\u9009\u9898",
-      generationOracle: "\u8BA1\u7B97\u51E0\u4F55\u4F9D\u636E",
-      generationWriting: "\u5199\u51FA\u9898\u76EE",
-      generationComplete: "\u751F\u6210\u5DF2\u7ED3\u675F",
-      sceneNativeAccepted: "\u539F\u751F\u573A\u666F\u5DF2\u9A8C\u6536",
-      scenePlanPending: "\u8BA1\u5212\u4FEE\u6539\u5F85\u5E94\u7528",
-      sceneSnapshotUnavailable: "\u6B63\u5728\u6838\u5BF9\u5F53\u524D\u8BA1\u5212\u4E0E\u573A\u666F\u767B\u8BB0",
-      priorSceneAttempts: "\u91C7\u96C6\u56DE\u6267\u8BE6\u60C5",
-      scenePassed: "\u5DF2\u901A\u8FC7",
-      sceneRepairing: "\u6B63\u5728\u4FEE\u590D",
-      sceneCapturing: "\u91C7\u96C6\u4E2D",
-      sceneQueued: "\u6392\u961F",
-      sceneNeedsRepair: "\u5F85\u4FEE\u590D",
-      sceneStopped: "\u5DF2\u505C\u6B62",
-      scenePending: "\u7B49\u5F85\u573A\u666F\u56DE\u6267",
-      sceneIdentityPending: "\u573A\u666F\u7ED1\u5B9A\u5F85\u786E\u8BA4",
-      parallelTasks: "\u5E76\u884C\u4EFB\u52A1",
-      parallelTask: "\u5408\u6210\u4EFB\u52A1",
-      parallelCompleted: "\u5DF2\u5B8C\u6210\u5B50\u4EFB\u52A1",
-      parallelRunning: "\u6B63\u5728\u6267\u884C",
-      parallelArtifacts: "\u516C\u5F00\u4EA7\u7269",
-      parallelOpenArtifact: "\u67E5\u770B\u4EA7\u7269",
-      inactive: "\u7B49\u5F85\u540E\u7EED\u4EFB\u52A1",
-      unavailable: "\u72B6\u6001\u6682\u4E0D\u53EF\u7528",
-      keyProduct: "\u5173\u952E\u4EA7\u7269",
-      draftOnly: "\u6D4F\u89C8\u5668\u8349\u7A3F \xB7 \u5C1A\u672A\u63D0\u4EA4\u751F\u4EA7",
-      planPending: "\u5F53\u524D\u5BF9\u8BDD\u5C1A\u672A\u751F\u6210\u8BC4\u6D4B\u8BA1\u5212\u3002\u5728\u5BF9\u8BDD\u4E2D\u63D0\u51FA\u9700\u6C42\uFF0C\u751F\u6210\u540E\u8FD9\u91CC\u4F1A\u81EA\u52A8\u5C55\u793A\u3002",
-      planEditor: "\u7F16\u8F91\u8BC4\u6D4B\u8981\u6C42\u4E0E\u6A21\u677F",
-      productionRecord: "\u751F\u4EA7\u8BB0\u5F55",
-      automaticRecord: "\u81EA\u52A8\u8DDF\u968F\u672C\u4F1A\u8BDD\u751F\u4EA7",
-      artifactPending: "\u5C1A\u65E0\u53EF\u9884\u89C8\u4EA7\u7269\uFF1B\u751F\u4EA7\u4E2D\u751F\u6210\u7684\u5185\u5BB9\u5C06\u5728\u8FD9\u91CC\u66F4\u65B0\u3002",
-      selectionTotal: "\u672C\u7EC4\u603B\u9898\u6570",
-      sceneSelection: "\u9009\u62E9\u573A\u666F",
-      selectedScenes: "\u5DF2\u9009\u573A\u666F",
-      preview: "\u9884\u89C8",
-      previewClose: "\u5173\u95ED\u9884\u89C8",
-      selectArtifact: "\u9009\u62E9",
-      sceneGallery: "\u53EF\u7528\u573A\u666F",
-      annotationGallery: "\u91C7\u96C6\u6570\u636E\u4E0E\u6807\u6CE8",
-      annotationNote: "\u67E5\u770B\u91C7\u96C6\u7684\u8F68\u8FF9\u3001\u89C2\u6D4B\u4E0E\u6807\u6CE8\uFF1B\u6A21\u578B\u5019\u9009\u6807\u6CE8\u548C\u4EFF\u771F\u771F\u503C\u4FDD\u7559\u5404\u81EA\u6765\u6E90\uFF0C\u5B8C\u6574\u91C7\u96C6\u987B\u901A\u8FC7\u6765\u6E90\u3001\u5BF9\u9F50\u548C\u6570\u91CF\u9A8C\u6536\u3002",
-      collectionPreviewOnly: "\u5DF2\u6709\u6837\u672C\u53EF\u9884\u89C8\uFF0C\u5C1A\u4E0D\u80FD\u636E\u6B64\u5224\u5B9A\u6574\u6279\u91C7\u96C6\u5B8C\u6210",
-      collected_records: "\u6709\u6548\u91C7\u96C6\u8BB0\u5F55",
-      collected_scenes: "\u6765\u6E90\u573A\u666F",
-      collected_media: "\u89C2\u6D4B\u6587\u4EF6",
-      collected_episodes: "\u539F\u751F\u8F68\u8FF9",
-      collected_samples: "\u8F68\u8FF9\u91C7\u6837\u70B9",
-      collected_annotations: "\u542B\u6807\u6CE8\u8BB0\u5F55",
-      evaluationConfig: "\u8BC4\u6D4B\u914D\u7F6E",
-      questionTable: "\u9898\u76EE\u8868",
-      finalReport: "\u6700\u7EC8\u62A5\u544A",
-      artifactFiles: "\u4EA7\u7269\u6587\u4EF6\u4E0E\u6765\u6E90",
-      insertStage: "\u586B\u5165\u5BF9\u8BDD",
-      stepInstruction: "\u67E5\u770B\u672C\u6B65\u6307\u4EE4",
-      chooseSceneHint: "\u53EF\u591A\u9009\uFF0C\u6240\u9009\u573A\u666F\u4F1A\u968F\u672C\u6B65\u6307\u4EE4\u586B\u5165\u5BF9\u8BDD\u3002",
-      persistedPlan: "\u5DF2\u843D\u76D8\u8BC4\u6D4B\u8BA1\u5212",
-      planSteps: "\u8BA1\u5212\u6B65\u9AA4",
-      reportPending: "\u6700\u7EC8\u62A5\u544A\u5C1A\u672A\u751F\u6210\uFF1B\u6267\u884C\u5B8C\u6210\u4E0D\u7B49\u4E8E\u8BC4\u6D4B\u901A\u8FC7\u3002",
-      completePlan: "\u5B8C\u6574\u8BC4\u6D4B\u8BBE\u8BA1",
-      legacyPlan: "\u5F53\u524D\u4EC5\u6709\u6267\u884C\u6458\u8981\uFF0C\u5C1A\u7F3A\u5B8C\u6574\u8BC4\u6D4B\u8BBE\u8BA1\u3002",
-      completePlanRequest: "\u6309\u6A21\u677F\u8865\u5168\u8BA1\u5212",
-      revisePlan: "\u4FEE\u6539\u8BA1\u5212",
-      continuePlan: "\u6309\u6B64\u8BA1\u5212\u7EE7\u7EED\u751F\u4EA7",
-      exportPlan: "\u5BFC\u51FA\u8BA1\u5212",
-      exportPlanText: "\u5BFC\u51FA Markdown",
-      planMarkdownEditor: "\u5B8C\u6574\u8BA1\u5212 Markdown",
-      planEditNote: "\u7F16\u8F91\u6574\u7BC7\u6587\u6863\uFF0C\u4FDD\u5B58\u540E\u7531\u751F\u4EA7\u4EE3\u7406\u540C\u6B65\u9898\u91CF\u3001\u89C4\u5219\u548C\u6267\u884C\u6B65\u9AA4\u3002",
-      savePlan: "\u4FDD\u5B58\u5E76\u5E94\u7528",
-      cancelPlanEdit: "\u53D6\u6D88",
-      savingPlan: "\u4FDD\u5B58\u4E2D\u2026",
-      planDesignNote: "\u4EE5\u4E0B\u6570\u91CF\u548C\u9608\u503C\u4E3A\u8BA1\u5212\u76EE\u6807\uFF1B\u6267\u884C\u7ED3\u679C\u89C1\u5404\u9636\u6BB5\u4EA7\u7269\u3002",
-      templateReadFailed: "\u8BC4\u6D4B\u8BA1\u5212\u6A21\u677F\u8BFB\u53D6\u5931\u8D25\uFF0C\u5C1A\u672A\u53D1\u9001\u8BF7\u6C42\u3002",
-      planTemplate: "\u5927\u6A21\u578B\u8BC4\u6D4B\u8BA1\u5212\u6A21\u677F",
-      planTemplateNote: "\u63D0\u4EA4\u9700\u6C42\u540E\u7531\u5927\u6A21\u578B\u586B\u5199\u5E76\u4FDD\u5B58\uFF0C\u8BA1\u5212\u9875\u663E\u793A\u771F\u5B9E\u5185\u5BB9\u3002",
-      knownProgress: "\u4EE5\u6267\u884C\u56DE\u6267\u4E3A\u51C6",
-      unmeasuredProgress: "\u5C1A\u65E0\u53EF\u6D4B\u91CF\u7684\u5B8C\u6210\u603B\u91CF",
-      noStageSteps: "\u5F53\u524D\u751F\u4EA7\u8BB0\u5F55\u5C1A\u672A\u63D0\u4F9B\u672C\u9636\u6BB5\u7684\u6267\u884C\u56DE\u6267\u3002",
-      downloadArtifact: "\u6253\u5F00\u4EA7\u7269",
-      artifactReadFailed: "\u4EA7\u7269\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      downloadFile: "\u4E0B\u8F7D\u6587\u4EF6",
-      unavailableProducts: "\u6709 {count} \u4E2A\u5BF9\u8BDD\u6587\u4EF6\u5DF2\u79FB\u9664\u6216\u4E0D\u53EF\u8BBF\u95EE",
-      runHistory: "\u672C\u5BF9\u8BDD\u7684\u8BA1\u5212\u4E0E\u8FD0\u884C",
-      runDetails: "\u5F53\u524D\u8FD0\u884C\u660E\u7EC6\u4E0E\u4EA7\u7269\u6765\u6E90",
-      confirmSend: "\u786E\u8BA4\u53D1\u9001",
-      confirmTitle: "\u5411\u5F53\u524D\u5BF9\u8BDD\u63D0\u51FA\u8981\u6C42",
-      cancel: "\u53D6\u6D88",
-      sending: "\u63D0\u4EA4\u4E2D\u2026",
-      sent: "\u672C\u6B65\u4EFB\u52A1\u5DF2\u63D0\u4EA4\u5230\u5F53\u524D\u5BF9\u8BDD\uFF0C\u6267\u884C\u72B6\u6001\u4EE5\u5BF9\u8BDD\u56DE\u6267\u4E3A\u51C6\u3002",
-      confirmSendNote: "\u786E\u8BA4\u540E\u76F4\u63A5\u63D0\u4EA4\u3002\u539F\u8F93\u5165\u4E2D\u7684\u8349\u7A3F\u548C\u9644\u4EF6\u53EA\u6709\u67E5\u770B\u5E76\u52FE\u9009\u540E\u624D\u4F1A\u4E00\u540C\u53D1\u9001\uFF1B\u53D6\u6D88\u4E0D\u4F1A\u66F4\u6539\u5B83\u4EEC\u3002",
-      sendBusy: "\u8F93\u5165\u6846\u6B63\u5728\u5904\u7406\u63D0\u4EA4\u6216\u547D\u4EE4\uFF0C\u8BF7\u5B8C\u6210\u540E\u91CD\u8BD5\u3002",
-      sendFailed: "\u63D0\u4EA4\u5931\u8D25\uFF0C\u5DF2\u4FDD\u7559\u4EFB\u52A1\u5185\u5BB9\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-      noSendInterface: "\u5F53\u524D DSH \u672A\u63D0\u4F9B\u5BF9\u8BDD\u63D0\u4EA4\u63A5\u53E3\u3002",
-      existingDraft: "\u5C06\u4E00\u540C\u53D1\u9001\u7684\u8F93\u5165\u6846\u6587\u5B57",
-      existingAttachments: "\u5C06\u4E00\u540C\u53D1\u9001\u7684\u9644\u4EF6\u6570",
-      objective: "\u8BC4\u6D4B\u76EE\u6807",
-      objectivePlaceholder: "\u4F8B\u5982\uFF1A\u6D4B\u8BD5\u5BA4\u5185\u906E\u6321\u6761\u4EF6\u4E0B\u7684\u8DDD\u79BB\u4F30\u8BA1\u548C\u76F8\u5BF9\u4F4D\u7F6E\u63A8\u7406\uFF0C\u751F\u6210 300 \u9053\u8BC4\u6D4B\u9898\u3002",
-      targetItems: "\u76EE\u6807\u9898\u91CF",
-      storageBudget: "\u5B58\u50A8\u4E0A\u9650\uFF08GB\uFF09",
-      sourceType: "\u6570\u636E\u6765\u6E90",
-      simulator: "\u4EFF\u771F\u573A\u666F",
-      program: "\u7A0B\u5E8F\u751F\u6210",
-      official: "\u5B98\u65B9\u6570\u636E",
-      templateCatalog: "\u80FD\u529B\u4E0E\u51FA\u9898\u6A21\u677F",
-      catalogDesign: "\u76EE\u5F55\u662F\u51FA\u9898\u8BBE\u8BA1\uFF1B\u6267\u884C\u80FD\u529B\u7531 DSH \u68C0\u67E5\u9002\u914D\u5668\u3002",
-      selectedTemplates: "\u5DF2\u9009\u6A21\u677F",
-      selectTemplate: "\u9009\u62E9",
-      removeTemplate: "\u79FB\u9664",
-      noSelection: "\u8FD8\u672A\u9009\u62E9\u6A21\u677F\uFF1B\u4E5F\u53EF\u8BA9 DSH \u6839\u636E\u76EE\u6807\u62C6\u89E3\u3002",
-      allocate: "\u8BA1\u5212\u5206\u914D",
-      saveBlueprint: "\u4FDD\u5B58\u84DD\u56FE\u8349\u7A3F",
-      blueprintSaved: "\u84DD\u56FE\u5DF2\u4FDD\u5B58\u5230\u5F53\u524D\u4F1A\u8BDD\u6D4F\u89C8\u5668\u8349\u7A3F\u3002",
-      preparePlan: "\u586B\u5165\u5BF9\u8BDD\uFF1A\u5236\u5B9A\u751F\u4EA7\u8BA1\u5212",
-      prepareStage: "\u586B\u5165\u5BF9\u8BDD\uFF1A\u6267\u884C\u5F53\u524D\u6B65\u9AA4",
-      draftReady: "\u6B65\u9AA4\u6307\u4EE4\u5DF2\u63D2\u5165\u5F53\u524D\u5BF9\u8BDD\u8F93\u5165\u6846\uFF0C\u8BF7\u67E5\u770B\u540E\u53D1\u9001\u3002",
-      draftBusy: "\u5F53\u524D\u8F93\u5165\u6846\u5FD9\u788C\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002",
-      nativeInputMissing: "\u5F53\u524D\u4F1A\u8BDD\u672A\u63D0\u4F9B\u8F93\u5165\u63A5\u53E3\uFF0C\u8BF7\u4F7F\u7528\u4E0B\u65B9\u590D\u5236\u6307\u4EE4\u3002",
-      copyInstruction: "\u590D\u5236\u6B65\u9AA4\u6307\u4EE4",
-      copied: "\u5DF2\u590D\u5236\u6B65\u9AA4\u6307\u4EE4\u3002",
-      stepOutput: "\u672C\u6B65\u4EA7\u7269",
-      noStepArtifacts: "\u6240\u9009\u8FD0\u884C\u5C1A\u65E0\u53EF\u5F52\u5C5E\u672C\u6B65\u9AA4\u7684\u4EA7\u7269\u8BB0\u5F55\u3002",
-      chooseProduction: "\u67E5\u770B\u751F\u4EA7\u8FD0\u884C",
-      stageEvidence: "\u672C\u6B65\u4EA7\u7269\u4E0E\u6765\u6E90",
-      nextStep: "\u4E0B\u4E00\u6B65",
-      previousStep: "\u4E0A\u4E00\u6B65",
-      openData: "\u6253\u5F00\u6570\u636E\u96C6\u5168\u96C6",
-      openQuality: "\u67E5\u770B\u8D28\u91CF\u62A5\u544A",
-      openRun: "\u67E5\u770B\u5B8C\u6574\u8FD0\u884C",
-      workflowNote: "\u4E94\u6B65\u7528\u4E8E\u7EC4\u7EC7\u64CD\u4F5C\u4E0E\u4EA7\u7269\uFF0C\u53EF\u6309\u9700\u7EC4\u5408\u6216\u8FD4\u56DE\u4FEE\u590D\u3002",
-      chatNote: "\u6307\u4EE4\u8FDB\u5165\u73B0\u6709 DSH \u5BF9\u8BDD\uFF0C\u53D1\u9001\u540E\u7531\u5DE5\u5177\u6267\u884C\uFF1B\u9875\u9762\u4ECE\u6301\u4E45\u5316\u4EA7\u7269\u8BFB\u53D6\u7ED3\u679C\u3002",
-      sceneFirst: "\u573A\u666F\u5148\u884C",
-      sceneFirstNote: "\u590D\u7528\u6216\u751F\u6210\u573A\u666F \u2192 \u91C7\u96C6 RGB / \u6DF1\u5EA6 / \u5206\u5272 / \u8F68\u8FF9 \u2192 \u8FD4\u56DE\u53EF\u8FFD\u6EAF\u8BC1\u636E\u3002",
-      evidencePolicy: "GT \u6765\u81EA\u5B98\u65B9\u3001\u7A0B\u5E8F\u6216\u4EFF\u771F\uFF1B\u6A21\u578B\u63A8\u65AD\u4FDD\u6301\u4E3A\u5019\u9009\u6807\u6CE8\u3002",
-      qualityPolicy: "\u6267\u884C\u5B8C\u6210\u3001\u751F\u6210\u63A5\u7EB3\u548C\u9A8C\u8BC1\u901A\u8FC7\u5206\u522B\u5C55\u793A\uFF1B\u6CA1\u6709\u54CD\u5E94\u77E9\u9635\u65F6\u4E0D\u5C55\u793A IRT\u3002",
-      savedAt: "\u8349\u7A3F\u4FDD\u5B58\u4E8E",
-      navigation: "BenchForge \u4E94\u6B65",
-      liveRecords: "\u5F53\u524D\u4F1A\u8BDD\u7684\u5B9E\u9645\u4EA7\u7269",
-      requiredGoal: "\u5148\u586B\u5199\u8BC4\u6D4B\u76EE\u6807\u3002",
-      perTemplate: "\u9898 / \u6A21\u677F"
-    },
-    en: {
-      diffusionReference: "Original diffusion reference",
-      referenceUnavailable: "No archived diffusion reference",
-      homeHeadline: "Embodied Spatial Intelligence Evaluation",
-      productionSystemStatus: "System status",
-      productionPlanning: "Preparing the plan",
-      productionIncomplete: "Turn ended; production is unfinished",
-      productionPlanned: "Plan saved",
-      productionNeedsEvidence: "Awaiting collection and annotation validation",
-      productionNeedsInput: "Awaiting input",
-      productionNeedsRevision: "Plan needs revision",
-      productionInterrupted: "Execution interrupted",
-      productionCompleted: "Pipeline completed",
-      productionAwaitingUpdate: "Awaiting a progress update",
-      productionRecentFailure: "Recent tool failure awaiting resolution",
-      productionPendingCaptures: "Awaiting background results",
-      productionStopReason: "Turn stopped",
-      productionTokenLimit: "Model output reached its token limit",
-      productionOutputIncomplete: "Output limit stopped this turn; production is incomplete",
-      productionUserStopped: "Stopped by the user",
-      productionHostStopped: "Host interrupted the turn",
-      productionWaitingCapture: "Awaiting background job results",
-      productionNeedsRepair: "Job or acceptance failed, repair required",
-      productionSceneReady: "Capture complete, production continues",
-      productionCaptureError: "Capture tracking needs recovery",
-      productionBlocked: "Task blocked, incomplete",
-      reviewWaiting: "Waiting for your instructions",
-      reviewPaused: "Paused for your instructions",
-      reviewInstruction: "Instruction saved for processing",
-      reviewContinue: "Continue now",
-      reviewPause: "Pause automatic continuation",
-      reviewChange: "Add instructions",
-      reviewNote: "Three checked rounds, each with a 60-second wait, then continue automatically",
-      reviewFinished: "Stage review finished",
-      reviewChecking: "Checking artifacts",
-      reviewCheckFailed: "Self-check failed",
-      reviewRetry: "Recheck after repair",
-      reviewChecks: "Checks",
-      reviewWaits: "Waits",
-      executionProgress: "Execution",
-      productionHint: "Runs all five stages; outputs update below.",
-      ...stageCopy("en"),
-      stageDone: "Done",
-      previewable: "Preview available",
-      savedStageProducts: "Saved products",
-      observationReadFailed: "Public observation failed to load. Please retry.",
-      unsupportedObservation: "This public observation type cannot be previewed yet.",
-      sceneProject: "Scene project",
-      sceneTour: "Recorded viewpoint video",
-      sceneViews: "Scene viewpoints",
-      recordedViews: "Recorded views",
-      sceneVideoFailed: "Scene video failed to load. Please retry.",
-      pairedAnnotations: "Scene images and annotations are paired",
-      currentConversation: "Current conversation",
-      sessionIdle: "Waiting for your request",
-      sessionRunning: "Running",
-      sessionSubmitting: "Submitting",
-      sessionFailed: "Conversation error",
-      sessionLoading: "Connecting",
-      toolPreparing: "Preparing tool call",
-      toolRunning: "Calling tool",
-      recentToolFailure: "Most recent tool error",
-      toolFailureHistory: "Historical record; does not establish a current blocker",
-      toolResultError: "Tool returned an error",
-      queuedMessages: "Queued messages",
-      requestChange: "Request a change",
-      requestPlaceholder: "Enter your production or change request for this stage",
-      requestRequired: "Enter your request first.",
-      requestNote: "The current workbench session sends your request to DSH. Progress and real artifacts appear below.",
-      productionRequest: "Dataset production request",
-      startProduction: "Start production",
-      appendRequest: "Add requirements",
-      newProduction: "New production task",
-      productionSettings: "Data production settings",
-      composerProductionHint: "Enables agent team collaboration, which you can turn off manually. Production settings are included with this message.",
-      teamEnableFailed: "Unable to enable agent team collaboration. Please retry.",
-      productionToolbar: "Production",
-      enableProductionSettings: "Enable production settings",
-      newProductionShort: "New task",
-      itemCountShort: "Items",
-      exactQuantityShort: "Exact",
-      minimumQuantityShort: "Minimum",
-      moreProductionSettings: "More settings",
-      productionMoved: "The settings reference was moved. Remove it from the composer and enable settings again.",
-      productionConfigInvalid: "Production settings are no longer valid. Turn them off and enable them again.",
-      composerObjective: "Use the user input at the end of this message and its attached files.",
-      continueInComposer: "Enter your request in the main composer, then send as usual. Your draft and attachments are preserved.",
-      restoreProductionDraft: "Insert previous production draft into composer",
-      productionCommandHint: "Use the main composer Send button to run slash commands.",
-      retryProductionSend: "Retry sending",
-      stopFailed: "Unable to stop the current turn",
-      sceneLibrary: "Scene library",
-      sceneLibraryHelp: "Past and newly produced scenes share this library. Preview each scene, then select it for this request.",
-      sceneSelected: "Selected scenes",
-      useScene: "Use this scene",
-      sceneSearch: "Search scene name or ID",
-      sceneOrigin: "Scene origin",
-      currentScenes: "This conversation",
-      historyScenes: "Past and other scenes",
-      selectScenePage: "Select this page",
-      clearScenePage: "Clear this page",
-      allowNewScenes: "Allow new scenes",
-      sceneSelectionHelp: "Unchecked existing scenes are excluded from subsequent requests. New scenes also enter this library.",
-      sceneSaving: "Saving selection\u2026",
-      sceneSaved: "Selection saved",
-      sceneLibraryLoading: "Updating scene list\u2026",
-      sceneSaveFailed: "Could not save scene selection. Retry the change.",
-      sceneUnavailable: "Capture files unavailable",
-      viewSceneDetails: "View details",
-      sceneSummary: "Scene summary",
-      technicalDetails: "Technical details",
-      sceneStorage: "Shared storage location",
-      chooseSceneRequired: "Select scenes on the scene page or allow new scenes.",
-      sceneChanged: "Another window updated the scene selection. Review it before submitting again.",
-      sceneSelectionReadFailed: "Could not read scene constraints. No production request was sent.",
-      productionPlaceholder: "For example: produce indoor relative-position and occlusion questions across varied layouts, answerable from public observations.",
-      capabilityRequest: "Capabilities or templates (optional)",
-      capabilityPlaceholder: "Describe capabilities or enter template IDs. Leave blank for DSH to decompose.",
-      productionRequirements: "Production requirements",
-      changeRequirements: "Additional or revised requirements",
-      advancedOptions: "Advanced options (optional)",
-      sceneCount: "Target scenes",
-      targetQuantityNote: "This is the requested quantity. Actual output is reported by production receipts.",
-      optionalAuto: "Leave blank for DSH to plan",
-      fullWorkflowNote: "One submission runs all five stages: " + stageSummary("en") + ". Collection includes annotations.",
-      appendNote: "Requirements go to this session. While running, they join its message queue.",
-      preservedDraft: "Existing session composer draft",
-      preservedAttachments: "Existing session attachments",
-      includeDraft: "Include the draft and attachments shown above in this submission",
-      draftConsentRequired: "The original composer contains a draft or attachments. Review and explicitly include them to continue; they remain untouched otherwise.",
-      positiveCount: "Target quantity must be a positive integer.",
-      positiveSceneCount: "Scenes must be a positive integer or blank.",
-      positiveBudget: "Storage budget must be greater than zero or blank.",
-      previousUnsentRequest: "The last request remains in the composer after an incomplete submission. Retry the same request to avoid inserting it twice.",
-      permissionsPending: "Select workspace write in the composer permission menu, or choose full access explicitly.",
-      executionMode: "Task mode",
-      productionMode: "Production",
-      explorationMode: "Exploration run",
-      quantityContract: "Quantity contract",
-      exactQuantity: "Meet the exact target",
-      minimumQuantity: "Meet at least the target",
-      bestEffortQuantity: "Best effort",
-      deliveryReceipt: "Delivery and acceptance receipt",
-      targetReached: "Quantity target reached",
-      targetNotReached: "Quantity target not reached",
-      deliverySatisfaction: "Delivery conditions",
-      deliverySatisfied: "Delivery conditions satisfied",
-      deliveryNotSatisfied: "Delivery conditions not satisfied",
-      deliveryComplete: "Complete delivery",
-      deliveryPartial: "Partial delivery",
-      deliveryUnsatisfied: "Delivery conditions not met",
-      deliveryUnknown: "Not evaluated",
-      backgroundProductionRunning: "Background production is running",
-      backgroundProductionIdle: "No running background task observed",
-      backgroundProductionUnknown: "Background task state is unknown",
-      cancelProductionInConversation: "To cancel this production run separately, call this in the conversation",
-      executionFeedback: "Current conversation and execution feedback",
-      currentRequest: "Current requirement",
-      submissionEcho: "Submitting requirement",
-      assistantFeedback: "Execution feedback",
-      liveReply: "Reply streaming",
-      awaitingFeedback: "The model is processing; no visible feedback has arrived yet.",
-      noConversationFeedback: "Submit a requirement to see live execution feedback here.",
-      toolOutput: "Tool output",
-      stoppedReply: "Stopped",
-      stopExecution: "Stop current assistant turn",
-      stopping: "Stopping\u2026",
-      stopNote: "Stops only the current assistant turn. Submitted background jobs are not canceled.",
-      sceneLayout: "Top-down layout",
-      sceneLayoutSource: "Drawn from the object positions, sizes and orientations in this scene program.",
-      productionMonitor: "Live production",
-      autoRefresh: "Auto update \xB7 about 3 s",
-      staleSnapshot: "Observation issue \xB7 not current",
-      pollingPaused: "Updates paused while hidden",
-      lastObserved: "Last observed",
-      conversationRunning: "DSH conversation running; tool records below",
-      productionScope: "Production records for this conversation only",
-      retainedSnapshot: "Connection failed. Keeping the last successful observation and retrying automatically",
-      partialObservation: "Some sources could not be read. Available records do not establish that all jobs are healthy.",
-      persistedSteps: "Persisted completed steps",
-      currentStep: "Current unfinished step",
-      unrecordedStep: "No execution receipt yet",
-      sceneJobs: "Session scene jobs",
-      completedTasks: "Completed tasks",
-      phase: "Production phase",
-      captureStage: "Latest capture progress",
-      captureAge: "Since capture update",
-      transfer: "Artifacts received",
-      capturedViews: "Recorded images",
-      actionTraces: "Action traces",
-      publication: "Publication status",
-      canceled: "Canceled",
-      waiting_user: "Waiting for your instructions",
-      needs_plan_application: "Plan edits need application",
-      plan_superseded: "Replaced by a newer plan",
-      taskLimit: "Showing the first 12 tasks. Use benchforge_scene_status in the conversation for the complete record.",
-      noProduction: "This conversation has no production receipts yet. They will appear when a task starts.",
-      recentOperations: "Recent tool operations",
-      observerNotConfigured: "Scene observer is not configured; only workspace pipelines are observed.",
-      productionDetails: "View production details",
-      runFilter: "Filter runs by name, ID or state",
-      versionFilter: "Filter versions, runs or tasks",
-      noMatchingRuns: "No runs match this filter.",
-      noMatchingVersions: "No dataset versions match this filter.",
-      chooseVersionForReport: "Choose a dataset version to view its quality report.",
-      noMatchingTemplates: "No templates match these filters.",
-      clearFilters: "Clear filters",
-      searchTemplates: "Search templates",
-      readFailed: "Could not read the records. Please retry.",
-      recordRetrying: "Workbench updates are delayed. Keeping the last data and retrying.",
-      retry: "Retry",
-      sampleRemoved: "This sample is no longer in the current results. Returned to the list.",
-      stageStateSource: "Step status source",
-      workspacePipeline: "Workspace pipeline",
-      sessionProduction: "Session scene job",
-      panel: "BenchForge Timeline",
-      timelineTitle: "BenchForge Timeline",
-      timelineDownload: "Download",
-      timelineDownloadNamed: "Download {name}",
-      timelineDownloadPlanJson: "Download plan as JSON",
-      timelineDownloadPlanMarkdown: "Download plan as Markdown",
-      timelineDeliveryReceipts: "Reports and receipts",
-      timelineAcceptedQuestions: "Accepted questions",
-      timelineScenePicker: "View scene",
-      timelineSceneOption: "Attempt {number} \xB7 {status}",
-      timelineQuestionType: "Question type",
-      timelineAllTemplates: "All question types",
-      timelineAllSplits: "All splits",
-      timelinePerPage: "{count} per page",
-      timelineQuestionNumber: "View question {number}",
-      timelineReceipt: "Job receipt",
-      timelineJobs: "Related jobs",
-      timelineReports: "Reports",
-      timelineBack: "Back to tasks",
-      timelineOtherTasks: "Other tasks",
-      timelineBlocked: "Blocker",
-      timelineReportsUnavailable: "The Timeline plugin is unavailable",
-      timelineDiagnostics: "Diagnostics",
-      timelineRawRun: "Raw run record",
-      timelineSceneAcceptancePending: "Scene acceptance pending",
-      timelineSceneAcceptanceRequired: "Collection requires an accepted scene.",
-      timelineBlockerPending: "Waiting for a diagnostic receipt",
-      timelineOpenPlan: "View plan",
-      timelineLayout: "Layout evidence",
-      timelineQualityDetails: "Quality checks",
-      timelineExport: "Export",
-      timelineFullPlan: "Full plan",
-      timelineItemShortfall: "{count} items short",
-      timelineTrainingPackage: "Training bundle",
-      timelineTrainingItems: "{count} eligible items in {split}. Packaging conditions unmet.",
-      timelineBenchmarkReview: "Benchmark review",
-      timelineApproved: "Approved",
-      timelineNoApprovalReceipt: "No benchmark approval receipt",
-      timelineRequestedPartition: "Planned split {split}",
-      timelineQualityReport: "Data quality receipt",
-      timelineConsistencyReceipt: "Delivery consistency check",
-      timelinePublicCheck: "Public solvability check",
-      timelineScorerReceipt: "Scorer regression",
-      timelineScorerNoCalls: "{count} submissions accepted \xB7 0 evaluated-model calls",
-      timelinePublicPackage: "Public bundle",
-      timelineAuthorityPackage: "Ground truth and scoring bundle",
-      timelinePublicAssets: "Public files",
-      timelineDeliveredFiles: "Delivery files",
-      timelineAcceptanceChecks: "Acceptance checks",
-      timelineNoChecks: "Waiting for check receipts",
-      timelineCaptureCount: "{count} observation views",
-      timelineCollectionReceipt: "Collection receipt",
-      timelineNoCaptureMedia: "Waiting for observation views",
-      timelineDatasetSize: "{count} questions",
-      timelineDatasetTemplates: "{count} templates",
-      timelineQuestionCount: "{count} / {total} questions",
-      capturePosition: "Position (world, m)",
-      captureTarget: "Camera target",
-      captureUp: "Camera up",
-      captureProjection: "Projection",
-      captureConvention: "Coordinate convention",
-      captureCalibration: "Calibration source",
-      captureIntrinsics: "Camera intrinsics K",
-      captureExtrinsics: "Camera extrinsics",
-      captureObjectId: "Object ID",
-      captureCenter: "Object center (m)",
-      captureBBox: "Image box (px)",
-      captureMaskArea: "Mask area (px)",
-      captureMedianDepth: "Median depth (m)",
-      captureSupport: "Support",
-      captureBoundsMin: "World bounds minimum",
-      captureBoundsMax: "World bounds maximum",
-      captureUnavailable: "No data recorded for this item",
-      captureCamera: "Camera parameters",
-      captureObjects: "Objects and scene state",
-      captureObjectCount: "{count} objects",
-      captureSensors: "Sensors and capture settings",
-      captureRgbDepth: "RGB and depth",
-      captureResolution: "Image size",
-      captureDepthType: "Depth definition",
-      captureDepthUnit: "Depth unit",
-      captureAnnotation: "Annotation source",
-      captureRenderer: "Renderer",
-      captureSamples: "Samples per pixel",
-      captureSnapshot: "Static view",
-      captureClockLabel: "Simulation time",
-      captureMissingTime: "Trajectory frame \xB7 time unavailable",
-      captureNoTimestamp: "Frame {number} \xB7 time unavailable",
-      captureRigidBodies: "Rigid-body state",
-      captureClock: "Simulation at {seconds} s \xB7 step {step}",
-      captureTrajectory: "Trajectory capture",
-      captureTrajectoryCount: "{count} samples \xB7 step size {dt} s",
-      captureTimeSelect: "Select sample time",
-      capturePreviousSample: "Previous sample",
-      captureNextSample: "Next sample",
-      captureContactCount: "{count} contact points",
-      captureViewAnnotation: "View annotations",
-      captureLayers: "Image layers",
-      captureLayerRgb: "RGB",
-      captureLayerBoxes: "2D annotations",
-      captureLayerDepth: "Optical-axis depth",
-      captureLayerRange: "Camera range",
-      captureLayerNormal: "World normals",
-      captureLayerInstance: "Instance mask",
-      captureLayerSemantic: "Semantic mask",
-      captureLayerValid: "Valid pixels",
-      captureRawTruth: "Simulator ground truth",
-      captureDerived: "Derived result",
-      captureLayerDisplay: "Colors mapped from the recorded array",
-      captureLayerFailed: "Could not load the layer",
-      captureLayerLegend: "Layer legend",
-      captureLayerId: "ID {id}",
-      captureNormalKey: "RGB encodes world X, Y, Z components from \u22121 to 1.",
-      captureValidKey: "Light pixels have valid surface hits. Dark pixels have no valid hit.",
-      captureDownloadLayer: "Download original array",
-      captureInspectObject: "Select object",
-      captureObjectState: "3D state",
-      captureWorldTransform: "World transform",
-      captureColliders: "Collision shapes",
-      captureSceneProperties: "Scene settings",
-      captureContacts: "Contacts",
-      captureIdealImu: "Ideal IMU",
-      captureSensorNotRecorded: "This sensor was not recorded at this sample.",
-      captureSensorNoReport: "No contacts were reported at this sample.",
-      captureSpecificForce: "Body-frame specific force (m/s\xB2)",
-      captureBodyAngularVelocity: "Body-frame angular velocity (rad/s)",
-      captureSensorModel: "Sensor model",
-      capturePublishedSensors: "Published sensor samples",
-      captureRgbdPoints: "RGB-D point cloud",
-      capturePointXy: "Optical-frame XY projection",
-      captureSensorPreviewCount: "Showing {shown} of {total} rows",
-      captureImuModelIdeal: "Ideal specific force from rigid-body motion and gravity",
-      captureContactModelPhysx: "CPU PhysX \xB7 current simulation tick",
-      captureFov: "Horizontal field of view (\xB0)",
-      captureNativeCamera: "Camera path",
-      captureContactPosition: "World contact position (m)",
-      captureContactNormal: "World contact normal",
-      captureContactForce: "Normal force (N)",
-      captureContactSeparation: "Separation (m)",
-      captureDerivedTime: "Time calculated from the native tick and step duration",
-      captureOrientation: "Orientation (quaternion XYZW)",
-      captureLinearVelocity: "Linear velocity (m/s)",
-      captureAngularVelocity: "Angular velocity (rad/s)",
-      captureFrame: "Capture frame",
-      captureScene: "Scene and revision",
-      captureDynamic: "Dynamic object",
-      captureYes: "Yes",
-      captureNo: "No",
-      questionAnswerDerivation: "From evidence to answer",
-      questionCorrectAnswer: "Correct answer",
-      questionNativeInputs: "Inputs from source data",
-      questionAnswerUnavailable: "No answer receipt is available for this question",
-      questionSourceOnly: "The receipt contains the answer source only",
-      questionSourceAndScoring: "Source and scoring",
-      questionSource: "Answer receipt",
-      questionSelector: "Source field",
-      questionMethod: "Method version",
-      questionParameters: "Question parameters",
-      questionScoring: "Scoring",
-      questionTolerance: "Tolerance",
-      questionObservations: "Observations",
-      questionEvaluationMedia: "Evaluation materials",
-      questionReferenceImages: "Related images",
-      questionMarkedImage: "Annotated image",
-      questionReferenceEmpty: "No related images are available for this question.",
-      questionObservationPicker: "Select observation",
-      workbenchQuestionNumber: "Question {number}",
-      workbenchViewNumber: "View {number}",
-      questionContext: "Given information",
-      questionConditions: "Measurement rules",
-      questionOptions: "Options",
-      questionResponse: "Response format",
-      questionCalculation: "Calculation",
-      questionAndMedia: "Question and observations",
-      questionStem: "Question prompt",
-      questionOpenOriginal: "Open original image",
-      structuredFields: "{count} fields",
-      timelineFiles: "Files & receipts",
-      timelineTemplateCount: "Templates",
-      timelinePublished: "Packaged",
-      timelineApprovalPending: "Benchmark approval pending",
-      timelineMissingBinding: "Required plan input is missing",
-      timelineBlockerAction: "Fill in the missing input and save the plan.",
-      timelineEntryChoice: "Select an entry",
-      timelineOverview: "Overview",
-      timelineChapters: "Plan chapters",
-      timelineApplyPlan: "Apply changes",
-      timelineDelivery: "Delivery",
-      timelineDeliveryPending: "Waiting for delivery",
-      sceneCountLabel: "Scenes",
-      timelineFullReport: "Full report",
-      timelineDownloadReport: "Download report",
-      timelineRelatedPlan: "Waiting for plan receipt",
-      timelineNoReports: "No reports have been recorded in this conversation.",
-      timelineMissingScene: "No receipt for this scene in this conversation",
-      timelineTasksTab: "Tasks",
-      timelineStagesTab: "Stages & artifacts",
-      timelineEntryHint: "Open this conversation\u2019s production timeline",
-      timelineNoTree: "No task tree is available yet. BenchForge tasks appear here as execution begins.",
-      timelineTaskCount: "tasks",
-      timelineSelectedTask: "Task details",
-      timelineTaskDetails: "Execution details",
-      timelineProgress: "Overall progress",
-      openEvaluation: "Evaluations",
-      noWorkspace: "This session has no registered workspace. Attach one to this session first.",
-      overview: "Overview",
-      runs: "Runs & artifacts",
-      datasets: "Datasets",
-      quality: "Quality reports",
-      subtitle: "From evaluation goals to dataset delivery: actions and artifacts at every step.",
-      refresh: "Refresh",
-      loading: "Loading\u2026",
-      scope: "Only records and artifacts explicitly associated with this conversation.",
-      snapshot: "Snapshot",
-      draft: "Draft",
-      candidate: "Candidate",
-      verified: "Verified",
-      rejected: "Rejected",
-      superseded: "Superseded",
-      failed: "Failed",
-      completed: "Execution completed",
-      waiting: "Waiting",
-      needs_input: "Needs input",
-      needs_evidence: "Needs evidence",
-      running: "Running",
-      proposed: "Proposed",
-      unknown: "Not recorded",
-      unassessed: "Unassessed",
-      recent: "Recent runs",
-      workspace: "Workspace",
-      state: "State",
-      steps: "Steps",
-      artifacts: "Artifacts",
-      updated: "Updated",
-      open: "Open",
-      noRuns: "No persisted pipeline runs in the current index.",
-      all: "All",
-      sources: "Sources",
-      indexed: "Operation index read",
-      no_index: "No run index",
-      index_error: "Index read failed",
-      record_error: "Record read failed",
-      limit: "recent operation limit",
-      truncated: "List truncated; older records are excluded from these totals",
-      chooseRun: "Select a run to inspect steps, artifacts and repair proposals.",
-      plan: "Frozen plan summary",
-      next: "Run note",
-      lineage: "Artifacts & provenance",
-      contracts: "Shape contracts",
-      shapeNote: "Shape checks do not establish GT or scene quality.",
-      noArtifacts: "This run has no artifact manifest. Candidate and verified counts are unknown.",
-      producer: "Producer",
-      parents: "Parents",
-      evidence: "Evidence references",
-      version: "Version",
-      repairs: "Repair proposals",
-      noRepairs: "No saved repair proposals.",
-      repairNote: "Saved proposals are not executed repairs. Production continues through the existing DSH tools.",
-      reason: "Reason",
-      operator: "Operator",
-      repairScope: "Scope",
-      newRun: "Requires new run",
-      yes: "Yes",
-      no: "No",
-      directory: "Dataset versions",
-      datasetNote: "Each artifact directory is an isolated version. Only public questions and declared media are exposed.",
-      noDatasets: "No readable public datasets in the operation index.",
-      generationAccepted: "Generation accepted",
-      browse: "Browse samples",
-      chooseDataset: "Choose dataset version",
-      datasetLabel: "Dataset",
-      datasetNotSelected: "No dataset version selected",
-      chooseDatasetHint: "Choose a version to see its questions here.",
-      template: "Template",
-      split: "Split",
-      search: "Question, ID or task",
-      apply: "Search",
-      previous: "Previous",
-      nextPage: "Next",
-      page: "Page",
-      matches: "Matches",
-      total: "All records",
-      pageSize: "Per page",
-      grid: "Grid",
-      table: "Table",
-      question: "Public question",
-      noItems: "No matching records.",
-      item: "Sample",
-      details: "Public conditions & output format",
-      media: "Public observations",
-      publicAssets: "Public measurement attachments",
-      noMedia: "No declared public media",
-      close: "Back to list",
-      publicNote: "Public questions and supporting media.",
-      report: "Generation quality report",
-      noReport: "No quality_report.json. Collection acceptance cannot be inferred.",
-      requested: "Requested",
-      accepted: "Generation accepted",
-      shortfall: "Shortfall",
-      scene_groups: "Scene groups",
-      approval: "Benchmark validation passed",
-      reportNote: "Generation acceptance is not verified-item count. IRT is hidden without model responses.",
-      coverage: "Accepted items per template",
-      rejections: "Shortfalls & rejections",
-      noRejections: "No shortfall or rejection recorded in this report.",
-      local_field_repair: "Local field repair",
-      template_rebinding: "Template rebinding",
-      candidate_resynthesis: "Candidate resynthesis",
-      skill_reexecution: "Step re-execution",
-      upstream_rollback: "Upstream rollback",
-      final_rejection: "Final rejection",
-      task: "Task",
-      capability: "Capability",
-      path: "Source directory",
-      runCount: "Runs",
-      datasetCount: "Dataset versions",
-      workflow: "Five-step workflow",
-      productionProgress: "Production progress",
-      progressUpload: "Artifact upload",
-      progressItems: "Completed items",
-      progressStages: "Completed stages",
-      progressUpdated: "Updated",
-      progressTasks: "Scene tasks",
-      progressSteps: "Steps",
-      progressProducts: "Annotation pairs",
-      progressPending: "In progress",
-      progressWaiting: "Awaiting receipt",
-      progressPaused: "Stopped",
-      stageProgress: "Stage progress",
-      waitingForReceipt: "Waiting for execution receipt",
-      observedSteps: "Completed steps",
-      stageProcess: "Stage execution details",
-      sceneLayoutQuotas: "Layouts meeting quota",
-      sceneLayouts: "Accepted layouts",
-      sceneStates: "Accepted states",
-      sceneQuotaLayout: "Layout",
-      sceneRequiredStates: "Required states per layout",
-      questionGeneration: "Question generation",
-      generationWritten: "Written",
-      generationVerified: "Public checks passed",
-      generationEligible: "Question checks passed",
-      generationCandidate: "Candidates",
-      generationPublished: "Published",
-      generationRepairVerified: "Repair candidates verified",
-      generationNeedsRepair: "Items to repair",
-      generationAwaitingAdmission: "Generation ended; awaiting admission",
-      generationInterrupted: "Generator stopped; awaiting recovery",
-      generationSelecting: "Selecting candidates",
-      generationOracle: "Computing geometry evidence",
-      generationWriting: "Writing questions",
-      generationComplete: "Generation ended",
-      sceneNativeAccepted: "Native scene accepted",
-      scenePlanPending: "Plan edits await application",
-      sceneSnapshotUnavailable: "Checking the current plan and scene registrations",
-      priorSceneAttempts: "Capture receipt details",
-      scenePassed: "Accepted",
-      sceneRepairing: "Repairing",
-      sceneCapturing: "Capturing",
-      sceneQueued: "Queued",
-      sceneNeedsRepair: "Needs repair",
-      sceneStopped: "Stopped",
-      scenePending: "Awaiting scene receipt",
-      sceneIdentityPending: "Scene binding pending",
-      parallelTasks: "Parallel tasks",
-      parallelTask: "Synthesis task",
-      parallelCompleted: "Completed subtasks",
-      parallelRunning: "Running tasks",
-      parallelArtifacts: "Public artifacts",
-      parallelOpenArtifact: "View artifact",
-      inactive: "Awaiting next task",
-      unavailable: "Status unavailable",
-      keyProduct: "Key product",
-      draftOnly: "Browser draft \xB7 not submitted",
-      planPending: "This conversation has no evaluation plan yet. Describe your requirements in chat; its plan will appear here.",
-      planEditor: "Edit requirements & templates",
-      productionRecord: "Production record",
-      automaticRecord: "Follow this session\u2019s production",
-      artifactPending: "No previewable artifacts yet. New production outputs will appear here.",
-      selectionTotal: "Total items in this selection",
-      sceneSelection: "Select scenes",
-      selectedScenes: "Selected scenes",
-      preview: "Preview",
-      previewClose: "Close preview",
-      selectArtifact: "Select",
-      sceneGallery: "Available scenes",
-      annotationGallery: "Collected data and annotations",
-      annotationNote: "Inspect collected trajectories, observations and annotations. Candidate model annotations retain their source separately from simulation truth. Completion requires source, alignment and allocation validation.",
-      collectionPreviewOnly: "Samples are available for preview; they do not establish collection completion",
-      collected_records: "Validated records",
-      collected_scenes: "Source scenes",
-      collected_media: "Observation files",
-      collected_episodes: "Native episodes",
-      collected_samples: "Trajectory samples",
-      collected_annotations: "Annotated records",
-      evaluationConfig: "Evaluation configuration",
-      questionTable: "Questions",
-      finalReport: "Final report",
-      artifactFiles: "Artifact files & provenance",
-      insertStage: "Draft in chat",
-      stepInstruction: "View stage instruction",
-      chooseSceneHint: "Select multiple scenes to include in the stage instruction.",
-      persistedPlan: "Persisted evaluation plan",
-      planSteps: "Planned steps",
-      reportPending: "No final report yet. Execution completion is not benchmark approval.",
-      completePlan: "Assessment design",
-      legacyPlan: "This execution summary needs a complete assessment design.",
-      completePlanRequest: "Complete from template",
-      revisePlan: "Revise plan",
-      continuePlan: "Continue production from plan",
-      exportPlan: "Export plan",
-      exportPlanText: "Export Markdown",
-      planMarkdownEditor: "Full plan Markdown",
-      planEditNote: "Edit the complete document. After saving, the production agent updates item counts, rules and execution steps.",
-      savePlan: "Save and apply",
-      cancelPlanEdit: "Cancel",
-      savingPlan: "Saving\u2026",
-      planDesignNote: "Counts and thresholds are design targets. Execution results appear in stage artifacts.",
-      templateReadFailed: "Could not read the assessment template. Nothing was submitted.",
-      planTemplate: "Model assessment template",
-      planTemplateNote: "The model fills and saves the template after submission. This page shows its saved content.",
-      knownProgress: "From execution receipts",
-      unmeasuredProgress: "No measurable total reported",
-      noStageSteps: "No execution receipt for this stage in this production record.",
-      downloadArtifact: "Open artifact",
-      artifactReadFailed: "Could not read this artifact. Retry.",
-      downloadFile: "Download file",
-      unavailableProducts: "{count} conversation files are missing or inaccessible",
-      runHistory: "Past plans and runs",
-      runDetails: "Current run details and artifact provenance",
-      confirmSend: "Confirm and send",
-      confirmTitle: "Confirm stage task",
-      cancel: "Cancel",
-      sending: "Submitting\u2026",
-      sent: "Stage task submitted to this conversation; follow its execution receipt in chat.",
-      confirmSendNote: "Confirm submits directly. Existing composer drafts and attachments are only included after explicit review and selection. Cancel keeps them unchanged.",
-      sendBusy: "The composer is processing a submission or command. Try again after it finishes.",
-      sendFailed: "Submission failed. Task retained; please retry.",
-      noSendInterface: "This DSH session has no submission interface.",
-      existingDraft: "Composer text included in this submission",
-      existingAttachments: "Attachments included in this submission",
-      objective: "Evaluation goal",
-      objectivePlaceholder: "For example: 300 indoor distance and relative-position questions with varied occlusion.",
-      targetItems: "Target items",
-      storageBudget: "Storage limit (GB)",
-      sourceType: "Source",
-      simulator: "Simulation scenes",
-      program: "Program generation",
-      official: "Official data",
-      templateCatalog: "Capabilities & templates",
-      catalogDesign: "Design catalog. DSH checks execution adapters before production.",
-      selectedTemplates: "Selected templates",
-      selectTemplate: "Select",
-      removeTemplate: "Remove",
-      noSelection: "No templates selected. DSH can decompose the goal.",
-      allocate: "Allocation",
-      saveBlueprint: "Save blueprint draft",
-      blueprintSaved: "Blueprint saved in this session\u2019s browser draft.",
-      preparePlan: "Draft in chat: production plan",
-      prepareStage: "Draft in chat: current step",
-      draftReady: "Instruction inserted into this session\u2019s composer. Review and send.",
-      draftBusy: "The composer is busy. Try again shortly.",
-      nativeInputMissing: "No input interface in this session. Copy the instruction below.",
-      copyInstruction: "Copy step instruction",
-      copied: "Instruction copied.",
-      stepOutput: "Step outputs",
-      noStepArtifacts: "No recorded artifacts map to this step in the selected run.",
-      chooseProduction: "Production run",
-      stageEvidence: "Step artifacts & sources",
-      nextStep: "Next step",
-      previousStep: "Previous step",
-      openData: "Browse all dataset items",
-      openQuality: "Open quality report",
-      openRun: "Open full run",
-      workflowNote: "Five steps organize actions and artifacts. Compose or revisit them as needed.",
-      chatNote: "Instructions use the existing DSH conversation and tools. Results come from persisted artifacts.",
-      sceneFirst: "Scenes first",
-      sceneFirstNote: "Reuse or generate scenes \u2192 capture RGB / depth / masks / trajectories \u2192 retain traceable evidence.",
-      evidencePolicy: "GT comes from official sources, programs or simulation. Model inference remains candidate annotation.",
-      qualityPolicy: "Completion, generation acceptance and verification are distinct. No IRT without response data.",
-      savedAt: "Draft saved at",
-      navigation: "BenchForge five steps",
-      liveRecords: "Actual artifacts in this session",
-      requiredGoal: "Enter an evaluation goal first.",
-      perTemplate: "items / template"
-    }
+  var english = {
+    decisionCertified: "Certified",
+    decisionAuthored: "Authored",
+    decisionReleased: "Released",
+    partialDelivery: "Partial delivery by agreement",
+    productionBudgetExhausted: "Production budget exhausted",
+    diffusionReference: "Original diffusion reference",
+    referenceUnavailable: "No archived diffusion reference",
+    homeHeadline: "Embodied Spatial Intelligence Evaluation",
+    productionSystemStatus: "System status",
+    productionPlanning: "Preparing the plan",
+    productionIncomplete: "Turn ended; production is unfinished",
+    productionPlanned: "Plan saved",
+    productionNeedsEvidence: "Awaiting collection and annotation validation",
+    productionNeedsInput: "Awaiting input",
+    productionNeedsRevision: "Plan needs revision",
+    productionInterrupted: "Execution interrupted",
+    productionCompleted: "Pipeline completed",
+    productionAwaitingUpdate: "Awaiting a progress update",
+    productionRecentFailure: "Recent tool failure awaiting resolution",
+    productionPendingCaptures: "Awaiting background results",
+    productionStopReason: "Turn stopped",
+    productionTokenLimit: "Model output reached its token limit",
+    productionOutputIncomplete: "Output limit stopped this turn; production is incomplete",
+    productionUserStopped: "Stopped by the user",
+    productionHostStopped: "Host interrupted the turn",
+    productionWaitingCapture: "Awaiting background job results",
+    productionNeedsRepair: "Job or acceptance failed, repair required",
+    productionAcceptedScenes: "Accepted scenes",
+    productionSceneReady: "Capture complete, production continues",
+    productionCaptureError: "Capture tracking needs recovery",
+    productionBlocked: "Task blocked, incomplete",
+    reviewWaiting: "Waiting for your instructions",
+    reviewPaused: "Paused for your instructions",
+    reviewInstruction: "Instruction saved for processing",
+    reviewContinue: "Continue now",
+    reviewPause: "Pause automatic continuation",
+    reviewChange: "Add instructions",
+    reviewNote: "Three checked rounds, each with a 60-second wait, then continue automatically",
+    reviewFinished: "Stage review finished",
+    reviewChecking: "Checking artifacts",
+    reviewCheckFailed: "Self-check failed",
+    reviewRetry: "Recheck after repair",
+    reviewChecks: "Checks",
+    reviewWaits: "Waits",
+    executionProgress: "Execution",
+    productionHint: "Runs all five stages; outputs update below.",
+    ...stageCopy("en"),
+    stageDone: "Done",
+    previewable: "Preview available",
+    savedStageProducts: "Saved products",
+    observationReadFailed: "Public observation failed to load. Please retry.",
+    unsupportedObservation: "This public observation type cannot be previewed yet.",
+    sceneProject: "Scene project",
+    sceneTour: "Recorded viewpoint video",
+    sceneViews: "Scene viewpoints",
+    recordedViews: "Recorded views",
+    sceneVideoFailed: "Scene video failed to load. Please retry.",
+    pairedAnnotations: "Scene images and annotations are paired",
+    currentConversation: "Current conversation",
+    sessionIdle: "Waiting for your request",
+    sessionRunning: "Running",
+    sessionSubmitting: "Submitting",
+    sessionFailed: "Conversation error",
+    sessionLoading: "Connecting",
+    toolPreparing: "Preparing tool call",
+    toolRunning: "Calling tool",
+    recentToolFailure: "Most recent tool error",
+    toolFailureHistory: "Historical record; does not establish a current blocker",
+    toolResultError: "Tool returned an error",
+    queuedMessages: "Queued messages",
+    requestChange: "Request a change",
+    requestPlaceholder: "Enter your production or change request for this stage",
+    requestRequired: "Enter your request first.",
+    requestNote: "The current workbench session sends your request to DSH. Progress and real artifacts appear below.",
+    productionRequest: "Dataset production request",
+    startProduction: "Start production",
+    appendRequest: "Add requirements",
+    newProduction: "New production task",
+    productionSettings: "Data production settings",
+    composerProductionHint: "Enables agent team collaboration, which you can turn off manually. Production settings are included with this message.",
+    teamEnableFailed: "Unable to enable agent team collaboration. Please retry.",
+    productionToolbar: "Production",
+    enableProductionSettings: "Enable production settings",
+    newProductionShort: "New task",
+    itemCountShort: "Items",
+    exactQuantityShort: "Exact",
+    minimumQuantityShort: "Minimum",
+    moreProductionSettings: "More settings",
+    productionMoved: "The settings reference was moved. Remove it from the composer and enable settings again.",
+    productionConfigInvalid: "Production settings are no longer valid. Turn them off and enable them again.",
+    composerObjective: "Use the user input at the end of this message and its attached files.",
+    continueInComposer: "Enter your request in the main composer, then send as usual. Your draft and attachments are preserved.",
+    restoreProductionDraft: "Insert previous production draft into composer",
+    productionCommandHint: "Use the main composer Send button to run slash commands.",
+    retryProductionSend: "Retry sending",
+    stopFailed: "Unable to stop the current turn",
+    sceneLibrary: "Scene library",
+    sceneLibraryHelp: "Past and newly produced scenes share this library. Preview each scene, then select it for this request.",
+    sceneSelected: "Selected scenes",
+    useScene: "Use this scene",
+    sceneSearch: "Search scene name or ID",
+    sceneOrigin: "Scene origin",
+    currentScenes: "This conversation",
+    historyScenes: "Past and other scenes",
+    selectScenePage: "Select this page",
+    clearScenePage: "Clear this page",
+    allowNewScenes: "Allow new scenes",
+    sceneSelectionHelp: "Unchecked existing scenes are excluded from subsequent requests. New scenes also enter this library.",
+    sceneSaving: "Saving selection\u2026",
+    sceneSaved: "Selection saved",
+    sceneLibraryLoading: "Updating scene list\u2026",
+    sceneSaveFailed: "Could not save scene selection. Retry the change.",
+    sceneUnavailable: "Capture files unavailable",
+    viewSceneDetails: "View details",
+    sceneSummary: "Scene summary",
+    technicalDetails: "Technical details",
+    sceneStorage: "Shared storage location",
+    chooseSceneRequired: "Select scenes on the scene page or allow new scenes.",
+    sceneChanged: "Another window updated the scene selection. Review it before submitting again.",
+    sceneSelectionReadFailed: "Could not read scene constraints. No production request was sent.",
+    productionPlaceholder: "For example: produce indoor relative-position and occlusion questions across varied layouts, answerable from public observations.",
+    capabilityRequest: "Capabilities or templates (optional)",
+    capabilityPlaceholder: "Describe capabilities or enter template IDs. Leave blank for DSH to decompose.",
+    productionRequirements: "Production requirements",
+    changeRequirements: "Additional or revised requirements",
+    advancedOptions: "Advanced options (optional)",
+    sceneCount: "Target scenes",
+    targetQuantityNote: "This is the requested quantity. Actual output is reported by production receipts.",
+    optionalAuto: "Leave blank for DSH to plan",
+    fullWorkflowNote: "One submission runs all five stages: " + stageSummary("en") + ". Collection includes annotations.",
+    appendNote: "Requirements go to this session. While running, they join its message queue.",
+    preservedDraft: "Existing session composer draft",
+    preservedAttachments: "Existing session attachments",
+    includeDraft: "Include the draft and attachments shown above in this submission",
+    draftConsentRequired: "The original composer contains a draft or attachments. Review and explicitly include them to continue; they remain untouched otherwise.",
+    positiveCount: "Target quantity must be a positive integer.",
+    positiveSceneCount: "Scenes must be a positive integer or blank.",
+    positiveBudget: "Storage budget must be greater than zero or blank.",
+    previousUnsentRequest: "The last request remains in the composer after an incomplete submission. Retry the same request to avoid inserting it twice.",
+    permissionsPending: "Select workspace write in the composer permission menu, or choose full access explicitly.",
+    executionMode: "Task mode",
+    productionMode: "Production",
+    explorationMode: "Exploration run",
+    quantityContract: "Quantity contract",
+    exactQuantity: "Meet the exact target",
+    minimumQuantity: "Meet at least the target",
+    bestEffortQuantity: "Best effort",
+    deliveryReceipt: "Delivery and acceptance receipt",
+    targetReached: "Quantity target reached",
+    targetNotReached: "Quantity target not reached",
+    deliverySatisfaction: "Delivery conditions",
+    deliverySatisfied: "Delivery conditions satisfied",
+    deliveryNotSatisfied: "Delivery conditions not satisfied",
+    deliveryComplete: "Complete delivery",
+    deliveryPartial: "Partial delivery",
+    deliveryUnsatisfied: "Delivery conditions not met",
+    deliveryUnknown: "Not evaluated",
+    backgroundProductionRunning: "Background production is running",
+    backgroundProductionIdle: "No running background task observed",
+    backgroundProductionUnknown: "Background task state is unknown",
+    cancelProductionInConversation: "To cancel this production run separately, call this in the conversation",
+    executionFeedback: "Current conversation and execution feedback",
+    currentRequest: "Current requirement",
+    submissionEcho: "Submitting requirement",
+    assistantFeedback: "Execution feedback",
+    liveReply: "Reply streaming",
+    awaitingFeedback: "The model is processing; no visible feedback has arrived yet.",
+    noConversationFeedback: "Submit a requirement to see live execution feedback here.",
+    toolOutput: "Tool output",
+    stoppedReply: "Stopped",
+    stopExecution: "Stop current assistant turn",
+    stopping: "Stopping\u2026",
+    stopNote: "Stops only the current assistant turn. Submitted background jobs are not canceled.",
+    sceneLayout: "Top-down layout",
+    sceneLayoutSource: "Drawn from the object positions, sizes and orientations in this scene program.",
+    productionMonitor: "Live production",
+    autoRefresh: "Auto update \xB7 about 3 s",
+    staleSnapshot: "Observation issue \xB7 not current",
+    pollingPaused: "Updates paused while hidden",
+    lastObserved: "Last observed",
+    conversationRunning: "DSH conversation running; tool records below",
+    productionScope: "Production records for this conversation only",
+    retainedSnapshot: "Connection failed. Keeping the last successful observation and retrying automatically",
+    partialObservation: "Some sources could not be read. Available records do not establish that all jobs are healthy.",
+    persistedSteps: "Persisted completed steps",
+    currentStep: "Current unfinished step",
+    unrecordedStep: "No execution receipt yet",
+    sceneJobs: "Session scene jobs",
+    completedTasks: "Completed tasks",
+    phase: "Production phase",
+    captureStage: "Latest capture progress",
+    captureAge: "Since capture update",
+    transfer: "Artifacts received",
+    capturedViews: "Recorded images",
+    actionTraces: "Action traces",
+    publication: "Publication status",
+    canceled: "Canceled",
+    waiting_user: "Waiting for your instructions",
+    needs_plan_application: "Plan edits need application",
+    plan_superseded: "Replaced by a newer plan",
+    taskLimit: "Showing the first 12 tasks. Use benchforge_scene_status in the conversation for the complete record.",
+    noProduction: "This conversation has no production receipts yet. They will appear when a task starts.",
+    recentOperations: "Recent tool operations",
+    observerNotConfigured: "Scene observer is not configured; only workspace pipelines are observed.",
+    productionDetails: "View production details",
+    runFilter: "Filter runs by name, ID or state",
+    versionFilter: "Filter versions, runs or tasks",
+    noMatchingRuns: "No runs match this filter.",
+    noMatchingVersions: "No dataset versions match this filter.",
+    chooseVersionForReport: "Choose a dataset version to view its quality report.",
+    noMatchingTemplates: "No templates match these filters.",
+    clearFilters: "Clear filters",
+    searchTemplates: "Search templates",
+    readFailed: "Could not read the records. Please retry.",
+    recordRetrying: "Workbench updates are delayed. Keeping the last data and retrying.",
+    retry: "Retry",
+    sampleRemoved: "This sample is no longer in the current results. Returned to the list.",
+    stageStateSource: "Step status source",
+    workspacePipeline: "Workspace pipeline",
+    sessionProduction: "Session scene job",
+    panel: "BenchForge Timeline",
+    timelineTitle: "BenchForge Timeline",
+    timelineDownload: "Download",
+    timelineDownloadNamed: "Download {name}",
+    timelineDownloadPlanJson: "Download plan as JSON",
+    timelineDownloadPlanMarkdown: "Download plan as Markdown",
+    timelineDeliveryReceipts: "Reports and receipts",
+    timelineAcceptedQuestions: "Accepted questions",
+    timelineScenePicker: "View scene",
+    timelineSceneOption: "Attempt {number} \xB7 {status}",
+    timelineQuestionType: "Question type",
+    timelineAllTemplates: "All question types",
+    timelineAllSplits: "All splits",
+    timelinePerPage: "{count} per page",
+    timelineQuestionNumber: "View question {number}",
+    timelineReceipt: "Job receipt",
+    timelineJobs: "Related jobs",
+    timelineReports: "Reports",
+    timelineBack: "Back to tasks",
+    timelineOtherTasks: "Other tasks",
+    timelineBlocked: "Blocker",
+    timelineReportsUnavailable: "The Timeline plugin is unavailable",
+    timelineDiagnostics: "Diagnostics",
+    timelineRawRun: "Raw run record",
+    timelineSceneAcceptancePending: "Scene acceptance pending",
+    timelineSceneAcceptanceRequired: "Collection requires an accepted scene.",
+    timelineBlockerPending: "Waiting for a diagnostic receipt",
+    timelineOpenPlan: "View plan",
+    timelineLayout: "Layout evidence",
+    timelineQualityDetails: "Quality checks",
+    timelineExport: "Export",
+    timelineFullPlan: "Full plan",
+    timelineItemShortfall: "{count} items short",
+    timelineTrainingPackage: "Training bundle",
+    timelineTrainingItems: "{count} eligible items in {split}. Packaging conditions unmet.",
+    timelineBenchmarkReview: "Benchmark review",
+    timelineApproved: "Approved",
+    timelineNoApprovalReceipt: "No benchmark approval receipt",
+    timelineRequestedPartition: "Planned split {split}",
+    timelineQualityReport: "Data quality receipt",
+    timelineConsistencyReceipt: "Delivery consistency check",
+    timelinePublicCheck: "Public solvability check",
+    timelineScorerReceipt: "Scorer regression",
+    timelineScorerNoCalls: "{count} submissions accepted \xB7 0 evaluated-model calls",
+    timelinePublicPackage: "Public bundle",
+    timelineAuthorityPackage: "Ground truth and scoring bundle",
+    timelinePublicAssets: "Public files",
+    timelineDeliveredFiles: "Delivery files",
+    timelineAcceptanceChecks: "Acceptance checks",
+    timelineNoChecks: "Waiting for check receipts",
+    timelineCaptureCount: "{count} observation views",
+    timelineCollectionReceipt: "Collection receipt",
+    timelineNoCaptureMedia: "Waiting for observation views",
+    timelineDatasetSize: "{count} questions",
+    timelineDatasetTemplates: "{count} templates",
+    timelineQuestionCount: "{count} / {total} questions",
+    capturePosition: "Position (world, m)",
+    captureTarget: "Camera target",
+    captureUp: "Camera up",
+    captureProjection: "Projection",
+    captureConvention: "Coordinate convention",
+    captureCalibration: "Calibration source",
+    captureIntrinsics: "Camera intrinsics K",
+    captureExtrinsics: "Camera extrinsics",
+    captureObjectId: "Object ID",
+    captureCenter: "Object center (m)",
+    captureBBox: "Image box (px)",
+    captureMaskArea: "Mask area (px)",
+    captureMedianDepth: "Median depth (m)",
+    captureSupport: "Support",
+    captureBoundsMin: "World bounds minimum",
+    captureBoundsMax: "World bounds maximum",
+    captureUnavailable: "No data recorded for this item",
+    captureCamera: "Camera parameters",
+    captureObjects: "Objects and scene state",
+    captureObjectCount: "{count} objects",
+    captureSensors: "Sensors and capture settings",
+    captureRgbDepth: "RGB and depth",
+    captureResolution: "Image size",
+    captureDepthType: "Depth definition",
+    captureDepthUnit: "Depth unit",
+    captureAnnotation: "Annotation source",
+    captureRenderer: "Renderer",
+    captureSamples: "Samples per pixel",
+    captureSnapshot: "Static view",
+    captureClockLabel: "Simulation time",
+    captureMissingTime: "Trajectory frame \xB7 time unavailable",
+    captureNoTimestamp: "Frame {number} \xB7 time unavailable",
+    captureRigidBodies: "Rigid-body state",
+    captureClock: "Simulation at {seconds} s \xB7 step {step}",
+    captureTrajectory: "Trajectory capture",
+    captureTrajectoryCount: "{count} samples \xB7 step size {dt} s",
+    captureTimeSelect: "Select sample time",
+    capturePreviousSample: "Previous sample",
+    captureNextSample: "Next sample",
+    captureContactCount: "{count} contact points",
+    captureViewAnnotation: "View annotations",
+    captureLayers: "Image layers",
+    captureLayerRgb: "RGB",
+    captureLayerBoxes: "2D annotations",
+    captureLayerDepth: "Optical-axis depth",
+    captureLayerRange: "Camera range",
+    captureLayerNormal: "World normals",
+    captureLayerInstance: "Instance mask",
+    captureLayerSemantic: "Semantic mask",
+    captureLayerValid: "Valid pixels",
+    captureRawTruth: "Simulator ground truth",
+    captureDerived: "Derived result",
+    captureLayerDisplay: "Colors mapped from the recorded array",
+    captureLayerFailed: "Could not load the layer",
+    captureLayerLegend: "Layer legend",
+    captureLayerId: "ID {id}",
+    captureNormalKey: "RGB encodes world X, Y, Z components from \u22121 to 1.",
+    captureValidKey: "Light pixels have valid surface hits. Dark pixels have no valid hit.",
+    captureDownloadLayer: "Download original array",
+    captureInspectObject: "Select object",
+    captureObjectState: "3D state",
+    captureWorldTransform: "World transform",
+    captureColliders: "Collision shapes",
+    captureSceneProperties: "Scene settings",
+    captureContacts: "Contacts",
+    captureIdealImu: "Ideal IMU",
+    captureSensorNotRecorded: "This sensor was not recorded at this sample.",
+    captureSensorNoReport: "No contacts were reported at this sample.",
+    captureSpecificForce: "Body-frame specific force (m/s\xB2)",
+    captureBodyAngularVelocity: "Body-frame angular velocity (rad/s)",
+    captureSensorModel: "Sensor model",
+    capturePublishedSensors: "Published sensor samples",
+    captureRgbdPoints: "RGB-D point cloud",
+    capturePointXy: "Optical-frame XY projection",
+    captureSensorPreviewCount: "Showing {shown} of {total} rows",
+    captureImuModelIdeal: "Ideal specific force from rigid-body motion and gravity",
+    captureContactModelPhysx: "CPU PhysX \xB7 current simulation tick",
+    captureFov: "Horizontal field of view (\xB0)",
+    captureNativeCamera: "Camera path",
+    captureContactPosition: "World contact position (m)",
+    captureContactNormal: "World contact normal",
+    captureContactForce: "Normal force (N)",
+    captureContactSeparation: "Separation (m)",
+    captureDerivedTime: "Time calculated from the native tick and step duration",
+    captureOrientation: "Orientation (quaternion XYZW)",
+    captureLinearVelocity: "Linear velocity (m/s)",
+    captureAngularVelocity: "Angular velocity (rad/s)",
+    captureFrame: "Capture frame",
+    captureScene: "Scene and revision",
+    captureDynamic: "Dynamic object",
+    captureYes: "Yes",
+    captureNo: "No",
+    questionAnswerDerivation: "From evidence to answer",
+    questionCorrectAnswer: "Correct answer",
+    questionNativeInputs: "Inputs from source data",
+    questionAnswerUnavailable: "No answer receipt is available for this question",
+    questionSourceOnly: "The receipt contains the answer source only",
+    questionSourceAndScoring: "Source and scoring",
+    questionSource: "Answer receipt",
+    questionSelector: "Source field",
+    questionMethod: "Method version",
+    questionParameters: "Question parameters",
+    questionScoring: "Scoring",
+    questionTolerance: "Tolerance",
+    questionObservations: "Observations",
+    questionEvaluationMedia: "Evaluation materials",
+    questionReferenceImages: "Related images",
+    questionMarkedImage: "Annotated image",
+    questionReferenceEmpty: "No related images are available for this question.",
+    questionObservationPicker: "Select observation",
+    workbenchQuestionNumber: "Question {number}",
+    workbenchViewNumber: "View {number}",
+    questionContext: "Given information",
+    questionConditions: "Measurement rules",
+    questionOptions: "Options",
+    questionResponse: "Response format",
+    questionCalculation: "Calculation",
+    questionAndMedia: "Question and observations",
+    questionStem: "Question prompt",
+    questionOpenOriginal: "Open original image",
+    structuredFields: "{count} fields",
+    timelineFiles: "Files & receipts",
+    timelineTemplateCount: "Templates",
+    timelinePublished: "Packaged",
+    timelineApprovalPending: "Benchmark approval pending",
+    timelineMissingBinding: "Required plan input is missing",
+    timelineBlockerAction: "Fill in the missing input and save the plan.",
+    timelineEntryChoice: "Select an entry",
+    timelineOverview: "Overview",
+    timelineChapters: "Plan chapters",
+    timelineApplyPlan: "Apply changes",
+    timelineDelivery: "Delivery",
+    timelineDeliveryPending: "Waiting for delivery",
+    sceneCountLabel: "Scenes",
+    timelineFullReport: "Full report",
+    timelineDownloadReport: "Download report",
+    timelineRelatedPlan: "Waiting for plan receipt",
+    timelineNoReports: "No reports have been recorded in this conversation.",
+    timelineMissingScene: "No receipt for this scene in this conversation",
+    timelineTasksTab: "Tasks",
+    timelineStagesTab: "Stages & artifacts",
+    timelineEntryHint: "Open this conversation\u2019s production timeline",
+    timelineNoTree: "No task tree is available yet. BenchForge tasks appear here as execution begins.",
+    timelineTaskCount: "tasks",
+    timelineSelectedTask: "Task details",
+    timelineTaskDetails: "Execution details",
+    timelineProgress: "Overall progress",
+    openEvaluation: "Evaluations",
+    noWorkspace: "This session has no registered workspace. Attach one to this session first.",
+    overview: "Overview",
+    runs: "Runs & artifacts",
+    datasets: "Datasets",
+    quality: "Quality reports",
+    subtitle: "From evaluation goals to dataset delivery: actions and artifacts at every step.",
+    refresh: "Refresh",
+    loading: "Loading\u2026",
+    scope: "Only records and artifacts explicitly associated with this conversation.",
+    snapshot: "Snapshot",
+    draft: "Draft",
+    candidate: "Candidate",
+    verified: "Verified",
+    rejected: "Rejected",
+    superseded: "Superseded",
+    failed: "Failed",
+    completed: "Execution completed",
+    waiting: "Waiting",
+    needs_input: "Needs input",
+    needs_evidence: "Needs evidence",
+    running: "Running",
+    proposed: "Proposed",
+    unknown: "Not recorded",
+    unassessed: "Unassessed",
+    recent: "Recent runs",
+    workspace: "Workspace",
+    state: "State",
+    steps: "Steps",
+    artifacts: "Artifacts",
+    updated: "Updated",
+    open: "Open",
+    noRuns: "No persisted pipeline runs in the current index.",
+    all: "All",
+    sources: "Sources",
+    indexed: "Operation index read",
+    no_index: "No run index",
+    index_error: "Index read failed",
+    record_error: "Record read failed",
+    limit: "recent operation limit",
+    truncated: "List truncated; older records are excluded from these totals",
+    chooseRun: "Select a run to inspect steps, artifacts and repair proposals.",
+    plan: "Frozen plan summary",
+    next: "Run note",
+    lineage: "Artifacts & provenance",
+    contracts: "Shape contracts",
+    shapeNote: "Shape checks do not establish GT or scene quality.",
+    noArtifacts: "This run has no artifact manifest. Candidate and verified counts are unknown.",
+    producer: "Producer",
+    parents: "Parents",
+    evidence: "Evidence references",
+    version: "Version",
+    repairs: "Repair proposals",
+    noRepairs: "No saved repair proposals.",
+    repairNote: "Saved proposals are not executed repairs. Production continues through the existing DSH tools.",
+    reason: "Reason",
+    operator: "Operator",
+    repairScope: "Scope",
+    newRun: "Requires new run",
+    yes: "Yes",
+    no: "No",
+    directory: "Dataset versions",
+    datasetNote: "Each artifact directory is an isolated version. Only public questions and declared media are exposed.",
+    noDatasets: "No readable public datasets in the operation index.",
+    generationAccepted: "Generation accepted",
+    browse: "Browse samples",
+    chooseDataset: "Choose dataset version",
+    datasetLabel: "Dataset",
+    datasetNotSelected: "No dataset version selected",
+    chooseDatasetHint: "Choose a version to see its questions here.",
+    template: "Template",
+    split: "Split",
+    search: "Question, ID or task",
+    apply: "Search",
+    previous: "Previous",
+    nextPage: "Next",
+    page: "Page",
+    matches: "Matches",
+    total: "All records",
+    pageSize: "Per page",
+    grid: "Grid",
+    table: "Table",
+    question: "Public question",
+    noItems: "No matching records.",
+    item: "Sample",
+    details: "Public conditions & output format",
+    media: "Public observations",
+    publicAssets: "Public measurement attachments",
+    noMedia: "No declared public media",
+    close: "Back to list",
+    publicNote: "Public questions and supporting media.",
+    report: "Generation quality report",
+    noReport: "No quality_report.json. Collection acceptance cannot be inferred.",
+    requested: "Requested",
+    accepted: "Generation accepted",
+    shortfall: "Shortfall",
+    scene_groups: "Scene groups",
+    approval: "Benchmark validation passed",
+    reportNote: "Generation acceptance is not verified-item count. IRT is hidden without model responses.",
+    coverage: "Accepted items per template",
+    rejections: "Shortfalls & rejections",
+    noRejections: "No shortfall or rejection recorded in this report.",
+    local_field_repair: "Local field repair",
+    template_rebinding: "Template rebinding",
+    candidate_resynthesis: "Candidate resynthesis",
+    skill_reexecution: "Step re-execution",
+    upstream_rollback: "Upstream rollback",
+    final_rejection: "Final rejection",
+    task: "Task",
+    capability: "Capability",
+    path: "Source directory",
+    runCount: "Runs",
+    datasetCount: "Dataset versions",
+    workflow: "Five-step workflow",
+    productionProgress: "Production progress",
+    progressUpload: "Artifact upload",
+    progressItems: "Completed items",
+    progressStages: "Completed stages",
+    progressUpdated: "Updated",
+    progressTasks: "Scene tasks",
+    progressSteps: "Steps",
+    progressProducts: "Annotation pairs",
+    progressPending: "In progress",
+    progressWaiting: "Awaiting receipt",
+    progressPaused: "Stopped",
+    stageProgress: "Stage progress",
+    waitingForReceipt: "Waiting for execution receipt",
+    observedSteps: "Completed steps",
+    stageProcess: "Stage execution details",
+    sceneLayoutQuotas: "Layouts meeting quota",
+    sceneLayouts: "Accepted layouts",
+    sceneStates: "Accepted states",
+    sceneQuotaLayout: "Layout",
+    sceneRequiredStates: "Required states per layout",
+    questionGeneration: "Question generation",
+    generationWritten: "Written",
+    generationVerified: "Public checks passed",
+    generationEligible: "Question checks passed",
+    generationCandidate: "Candidates",
+    generationPublished: "Published",
+    generationRepairVerified: "Repair candidates verified",
+    generationNeedsRepair: "Items to repair",
+    generationAwaitingAdmission: "Generation ended; awaiting admission",
+    generationInterrupted: "Generator stopped; awaiting recovery",
+    generationSelecting: "Selecting candidates",
+    generationOracle: "Computing geometry evidence",
+    generationWriting: "Writing questions",
+    generationComplete: "Generation ended",
+    sceneNativeAccepted: "Native scene accepted",
+    scenePlanPending: "Plan edits await application",
+    sceneSnapshotUnavailable: "Checking the current plan and scene registrations",
+    priorSceneAttempts: "Capture receipt details",
+    scenePassed: "Accepted",
+    sceneRepairing: "Repairing",
+    sceneCapturing: "Capturing",
+    sceneQueued: "Queued",
+    sceneNeedsRepair: "Needs repair",
+    sceneStopped: "Stopped",
+    scenePending: "Awaiting scene receipt",
+    sceneIdentityPending: "Scene binding pending",
+    parallelTasks: "Parallel tasks",
+    parallelTask: "Synthesis task",
+    parallelCompleted: "Completed subtasks",
+    parallelRunning: "Running tasks",
+    parallelArtifacts: "Public artifacts",
+    parallelOpenArtifact: "View artifact",
+    inactive: "Awaiting next task",
+    unavailable: "Status unavailable",
+    keyProduct: "Key product",
+    draftOnly: "Browser draft \xB7 not submitted",
+    planPending: "This conversation has no evaluation plan yet. Describe your requirements in chat; its plan will appear here.",
+    planEditor: "Edit requirements & templates",
+    productionRecord: "Production record",
+    automaticRecord: "Follow this session\u2019s production",
+    artifactPending: "No previewable artifacts yet. New production outputs will appear here.",
+    selectionTotal: "Total items in this selection",
+    sceneSelection: "Select scenes",
+    selectedScenes: "Selected scenes",
+    preview: "Preview",
+    previewClose: "Close preview",
+    selectArtifact: "Select",
+    sceneGallery: "Available scenes",
+    annotationGallery: "Collected data and annotations",
+    annotationNote: "Inspect collected trajectories, observations and annotations. Candidate model annotations retain their source separately from simulation truth. Completion requires source, alignment and allocation validation.",
+    collectionPreviewOnly: "Samples are available for preview; they do not establish collection completion",
+    collected_records: "Validated records",
+    collected_scenes: "Source scenes",
+    collected_media: "Observation files",
+    collected_episodes: "Native episodes",
+    collected_samples: "Trajectory samples",
+    collected_annotations: "Annotated records",
+    evaluationConfig: "Evaluation configuration",
+    questionTable: "Questions",
+    finalReport: "Final report",
+    artifactFiles: "Artifact files & provenance",
+    insertStage: "Draft in chat",
+    stepInstruction: "View stage instruction",
+    chooseSceneHint: "Select multiple scenes to include in the stage instruction.",
+    persistedPlan: "Persisted evaluation plan",
+    planSteps: "Planned steps",
+    reportPending: "No final report yet. Execution completion is not benchmark approval.",
+    completePlan: "Assessment design",
+    legacyPlan: "This execution summary needs a complete assessment design.",
+    completePlanRequest: "Complete from template",
+    revisePlan: "Revise plan",
+    continuePlan: "Continue production from plan",
+    exportPlan: "Export plan",
+    exportPlanText: "Export Markdown",
+    planMarkdownEditor: "Full plan Markdown",
+    planEditNote: "Edit the complete document. After saving, the production agent updates item counts, rules and execution steps.",
+    savePlan: "Save and apply",
+    cancelPlanEdit: "Cancel",
+    savingPlan: "Saving\u2026",
+    planDesignNote: "Counts and thresholds are design targets. Execution results appear in stage artifacts.",
+    templateReadFailed: "Could not read the assessment template. Nothing was submitted.",
+    planTemplate: "Model assessment template",
+    planTemplateNote: "The model fills and saves the template after submission. This page shows its saved content.",
+    knownProgress: "From execution receipts",
+    unmeasuredProgress: "No measurable total reported",
+    noStageSteps: "No execution receipt for this stage in this production record.",
+    downloadArtifact: "Open artifact",
+    artifactReadFailed: "Could not read this artifact. Retry.",
+    downloadFile: "Download file",
+    unavailableProducts: "{count} conversation files are missing or inaccessible",
+    runHistory: "Past plans and runs",
+    runDetails: "Current run details and artifact provenance",
+    confirmSend: "Confirm and send",
+    confirmTitle: "Confirm stage task",
+    cancel: "Cancel",
+    sending: "Submitting\u2026",
+    sent: "Stage task submitted to this conversation; follow its execution receipt in chat.",
+    confirmSendNote: "Confirm submits directly. Existing composer drafts and attachments are only included after explicit review and selection. Cancel keeps them unchanged.",
+    sendBusy: "The composer is processing a submission or command. Try again after it finishes.",
+    sendFailed: "Submission failed. Task retained; please retry.",
+    noSendInterface: "This DSH session has no submission interface.",
+    existingDraft: "Composer text included in this submission",
+    existingAttachments: "Attachments included in this submission",
+    objective: "Evaluation goal",
+    objectivePlaceholder: "For example: 300 indoor distance and relative-position questions with varied occlusion.",
+    targetItems: "Target items",
+    storageBudget: "Storage limit (GB)",
+    sourceType: "Source",
+    simulator: "Simulation scenes",
+    program: "Program generation",
+    official: "Official data",
+    templateCatalog: "Capabilities & templates",
+    catalogDesign: "Design catalog. DSH checks execution adapters before production.",
+    selectedTemplates: "Selected templates",
+    selectTemplate: "Select",
+    removeTemplate: "Remove",
+    noSelection: "No templates selected. DSH can decompose the goal.",
+    allocate: "Allocation",
+    saveBlueprint: "Save blueprint draft",
+    blueprintSaved: "Blueprint saved in this session\u2019s browser draft.",
+    preparePlan: "Draft in chat: production plan",
+    prepareStage: "Draft in chat: current step",
+    draftReady: "Instruction inserted into this session\u2019s composer. Review and send.",
+    draftBusy: "The composer is busy. Try again shortly.",
+    nativeInputMissing: "No input interface in this session. Copy the instruction below.",
+    copyInstruction: "Copy step instruction",
+    copied: "Instruction copied.",
+    stepOutput: "Step outputs",
+    noStepArtifacts: "No recorded artifacts map to this step in the selected run.",
+    chooseProduction: "Production run",
+    stageEvidence: "Step artifacts & sources",
+    nextStep: "Next step",
+    previousStep: "Previous step",
+    openData: "Browse all dataset items",
+    openQuality: "Open quality report",
+    openRun: "Open full run",
+    workflowNote: "Five steps organize actions and artifacts. Compose or revisit them as needed.",
+    chatNote: "Instructions use the existing DSH conversation and tools. Results come from persisted artifacts.",
+    sceneFirst: "Scenes first",
+    sceneFirstNote: "Reuse or generate scenes \u2192 capture RGB / depth / masks / trajectories \u2192 retain traceable evidence.",
+    evidencePolicy: "GT comes from official sources, programs or simulation. Model inference remains candidate annotation.",
+    qualityPolicy: "Completion, generation acceptance and verification are distinct. No IRT without response data.",
+    savedAt: "Draft saved at",
+    navigation: "BenchForge five steps",
+    liveRecords: "Actual artifacts in this session",
+    requiredGoal: "Enter an evaluation goal first.",
+    perTemplate: "items / template"
   };
+  var dictionaries = { en: english, zh: { ...english, ...stageCopy("zh") } };
 
   // src/ui/workbench/benchforge-logo.png
   var benchforge_logo_default = "data:image/png;base64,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";
@@ -1701,6 +1006,39 @@ var benchforgeClient = (() => {
 }
 `;
 
+  // src/dsh/production/legacy_input.mjs
+  var token = String.fromCodePoint;
+  var historic = Object.freeze({
+    scene: token(22330, 26223),
+    openQuote: token(12300),
+    closeQuote: token(12301),
+    semicolon: token(65307),
+    period: token(12290),
+    resume: token(32487, 32493),
+    resumeExecution: token(32487, 32493, 25191, 34892),
+    exclamation: token(65281),
+    executeOnce: token(35831, 23454, 38469, 25191, 34892, 19968, 27425),
+    productionTask: token(35780, 27979, 25968, 25454, 38598, 29983, 20135, 20219, 21153),
+    comma: token(65292),
+    applyRequirements: token(35831, 23558, 20197, 19979, 35201, 27714, 24212, 29992, 20110, 24403, 21069, 20250, 35805, 30340, 29983, 20135, 20219, 21153),
+    annotation: token(26631, 27880),
+    question: token(39064, 30446),
+    parentPublishes: token(29238, 20250, 35805, 32487, 32493, 36127, 36131, 21457, 24067),
+    returnFile: token(22238, 20132),
+    markedImage: token(26631, 35760, 22270),
+    numberedImage: token(32534, 21495, 22270),
+    annotatedAttachment: token(26631, 27880, 38468, 20214),
+    originalImage: token(23454, 25293, 21407, 22270),
+    original: token(21407, 22987),
+    rawCapture: token(21407, 22987, 37319, 38598, 22270),
+    officialScore: token(23448, 26041, 35780, 20998),
+    colon: token(65306),
+    evaluationPlan: token(35780, 27979, 35745, 21010),
+    evaluationSettings: token(35780, 27979, 37197, 32622),
+    collectionReceipt: token(37319, 38598, 39564, 25910, 22238, 25191),
+    openParen: token(65288)
+  });
+
   // src/capabilities/benchmark_design/resources/tool-names.json
   var tool_names_default = {
     pipeline_catalog: "benchforge_pipeline_catalog",
@@ -1756,22 +1094,22 @@ var benchforgeClient = (() => {
     const PLAN_TECHNICAL = /* @__PURE__ */ new Set(["id", "objective_id", "task_id", "run_id", "scene_id", "scene_design_id", "object_ids", "object_id", "source", "target", "evidence_directory", "previous_attempt", "selection_path", "source_directory", "program_path", "path", "artifact", "revision", "evidence"]);
     function sceneName(name2, index = 0) {
       const label = String(name2 || "");
-      if (/[\u4e00-\u9fff]/.test(label)) return label;
-      const rooms = { living_room: "\u5BA2\u5385", living: "\u5BA2\u5385", dining: "\u9910\u5385", storage: "\u50A8\u7269\u95F4", corridor: "\u8D70\u5ECA", study: "\u4E66\u623F", kitchen: "\u9910\u53A8", office: "\u529E\u516C\u5BA4", garden: "\u82B1\u56ED", yard: "\u5EAD\u9662", plaza: "\u5E7F\u573A", warehouse: "\u4ED3\u5E93" };
+      if (/\p{Script=Han}/u.test(label)) return label;
+      const rooms = { living_room: "Living Room", living: "Living Room", dining: "Dining Room", storage: "Storage Room", corridor: "Corridor", study: "Study", kitchen: "Kitchen/Dining", office: "Office", garden: "Garden", yard: "Courtyard", plaza: "Plaza", warehouse: "Warehouse" };
       const matched = Object.keys(rooms).find((key) => new RegExp("(?:^|_)" + key + "(?:_|$)").test(label));
-      if (!matched) return /^(?:sf_|[a-f0-9]{12,})/.test(label) ? "\u573A\u666F " + (index + 1) : label.replace(/_/g, " ");
+      if (!matched) return /^(?:sf_|[a-f0-9]{12,})/.test(label) ? "Scene " + (index + 1) : label.replace(/_/g, " ");
       const version = label.match(/(?:^|_)v(\d+)(?:_|$)/);
-      return rooms[matched] + (/probe/.test(label) ? " \xB7 \u6821\u51C6\u7248" : /archive/.test(label) ? " \xB7 \u5F52\u6863\u7248" : "") + (version ? " \xB7 \u7248\u672C " + version[1] : "");
+      return rooms[matched] + (/probe/.test(label) ? " \xB7 Calibrated version" : /archive/.test(label) ? " \xB7 Archived version" : "") + (version ? " \xB7 Version " + version[1] : "");
     }
     function questionText(text) {
-      return String(text || "").replace(/场景「([^」]+)」/g, (match, name2) => {
-        const label = sceneName(name2);
-        return label.startsWith("\u573A\u666F ") ? match : "\u573A\u666F\u300C" + label + "\u300D";
+      return String(text || "").replace(new RegExp(String.raw`(?:${historic.scene}${historic.openQuote}([^${historic.closeQuote}]+)${historic.closeQuote}|\bScene "([\w.-]+)")`, "g"), (match, legacyName, name2) => {
+        const label = sceneName(legacyName || name2);
+        return label.startsWith("Scene ") ? match : 'Scene "' + label + '"';
       });
     }
     function planValue(value, edit, path = [], labels = {}) {
       const key = path[path.length - 1];
-      if (key === "template_id") return labels[value] || "\u9898\u578B";
+      if (key === "template_id") return labels[value] || "Question Type";
       if (key === "stage") return stageName(value);
       const fixed = ["schema", "id", "objective_id", "template_id", "stage", "selection_path", "selected_scenes", "allow_new_scenes"].includes(key);
       const next = fixed ? null : edit;
@@ -1784,7 +1122,7 @@ var benchforgeClient = (() => {
           "aria-label": path.join("."),
           "data-plan-field": path.join("."),
           value: value ?? "",
-          /** 把数值编辑结果写回计划路径，空输入对应空值。 */
+          /** Write numeric edit results back to plan path; empty input corresponds to null value. */
           onChange: (event) => next(path, event.target.value === "" ? null : Number(event.target.value))
         });
       }
@@ -1796,13 +1134,13 @@ var benchforgeClient = (() => {
         "aria-multiline": true,
         "aria-label": path.join("."),
         "data-plan-field": path.join("."),
-        /** 把可编辑文本节点的正文写回对应计划路径。 */
+        /** Write back the body of editable text nodes to the corresponding plan path. */
         onInput: (event) => next(path, event.currentTarget.textContent)
       }, value);
       if (value === null || value === void 0 || value === "") return h("span", { className: "bfw-muted" }, "\u2014");
-      if (typeof value === "boolean") return value ? "\u662F" : "\u5426";
+      if (typeof value === "boolean") return value ? "Yes" : "No";
       if (Array.isArray(value)) {
-        if (!value.length) return h("span", { className: "bfw-muted" }, "\u65E0");
+        if (!value.length) return h("span", { className: "bfw-muted" }, "None");
         if (value.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
           const keys = [...new Set(value.flatMap((row) => Object.keys(row)))].filter((key2) => !PLAN_TECHNICAL.has(key2));
           if (keys.length <= 7 && key !== "designs") return table(keys.map((key2) => PLAN_FIELDS2[key2] || key2), value.map((row, index) => keys.map((key2) => planValue(row[key2], next, [...path, index, key2], labels))));
@@ -1815,10 +1153,10 @@ var benchforgeClient = (() => {
       return String(value).replace(/\b(?:C\d{2}|P\d{3})-T\d{2}\b/g, (id) => labels[id] || id);
     }
     function planMarkdown(plan) {
-      const format = (value, depth = 0) => Array.isArray(value) ? value.map((row, index) => "- " + (typeof row === "object" ? "\n" : "") + format(row, depth + 1)).join("\n") : value && typeof value === "object" ? Object.entries(value).map(([key, child]) => "  ".repeat(depth) + (PLAN_FIELDS2[key] || key) + ": " + (typeof child === "object" && child !== null ? "\n" + format(child, depth + 1) : child === true ? "\u662F" : child === false ? "\u5426" : child ?? "\u2014")).join("\n") : String(value ?? "\u2014");
+      const format = (value, depth = 0) => Array.isArray(value) ? value.map((row, index) => "- " + (typeof row === "object" ? "\n" : "") + format(row, depth + 1)).join("\n") : value && typeof value === "object" ? Object.entries(value).map(([key, child]) => "  ".repeat(depth) + (PLAN_FIELDS2[key] || key) + ": " + (typeof child === "object" && child !== null ? "\n" + format(child, depth + 1) : child === true ? "Yes" : child === false ? "No" : child ?? "\u2014")).join("\n") : String(value ?? "\u2014");
       const document2 = plan.assessment;
       if (typeof plan.user_markdown === "string") return plan.user_markdown;
-      if (!document2) return "# " + (plan.objective || "\u8BC4\u6D4B\u8BA1\u5212") + "\n\n\u6267\u884C\u6458\u8981\n\n```json\n" + JSON.stringify(plan, null, 2) + "\n```\n";
+      if (!document2) return "# " + (plan.objective || "Evaluation Plan") + "\n\nExecutive summary\n\n```json\n" + JSON.stringify(plan, null, 2) + "\n```\n";
       return "# " + document2.title + "\n\n" + document2.summary + "\n\n" + PLAN_SECTIONS2.filter(([key]) => document2[key]).map(([key, title]) => "## " + title + "\n\n" + format(document2[key])).join("\n\n") + "\n";
     }
     function planMarkdownView(markdown) {
@@ -1845,7 +1183,7 @@ var benchforgeClient = (() => {
           while (index < rows.length && !/^```\s*$/.test(rows[index])) code.push(rows[index++]);
           index++;
           const content = h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, h("code", null, code.join("\n")));
-          blocks.push(fence[1] === "assessment-yaml" ? h("details", { key: blocks.length }, h("summary", null, "\u53EF\u6267\u884C\u8BA1\u5212\u6570\u636E"), content) : h("div", { key: blocks.length }, content));
+          blocks.push(fence[1] === "assessment-yaml" ? h("details", { key: blocks.length }, h("summary", null, "Executable Plan Data"), content) : h("div", { key: blocks.length }, content));
           continue;
         }
         const list = line.match(/^\s*([-*+]|\d+[.)])\s+(.+)$/);
@@ -1883,7 +1221,7 @@ var benchforgeClient = (() => {
       return h("div", { className: "bfw-plan-markdown-view", "data-plan-markdown-view": true }, blocks);
     }
     function planEditInstruction(path) {
-      return "\u7528\u6237\u5DF2\u7F16\u8F91\u8BA1\u5212 Markdown\uFF0C\u5DF2\u4FDD\u5B58\u7684\u65B0\u7248\u672C\uFF1A" + path + '\n\u5FC5\u987B\u8BFB\u53D6\u8BE5 Markdown \u6B63\u6587\u4E0E edit_revision.base_plan \u6307\u5411\u7684\u539F\u8BA1\u5212\uFF0C\u9010\u9879\u843D\u5B9E\u6539\u52A8\u3002edit_revision.markdown_normalization=false \u65F6\uFF0C\u7ED3\u6784\u6570\u636E\u5DF2\u7ECF\u968F\u663E\u5F0F YAML \u4FEE\u6539\u4FDD\u5B58\uFF1A\u4FDD\u7559\u8BE5\u7248\u672C\u7684 assessment\u3001selections\u3001inputs \u548C\u5B8C\u6574 user_markdown\uFF0C\u4E0D\u8981\u6C42\u91CD\u65B0\u751F\u6210 markdown_resolution\u3002\u53EA\u6709 markdown_normalization=true \u65F6\uFF0C\u624D\u5C06\u6B63\u6587\u6539\u52A8\u540C\u6B65\u5230\u7ED3\u6784\u6570\u636E\u5E76\u63D0\u4F9B markdown_resolution\uFF0C\u683C\u5F0F\u4E3A {path, before, after, instruction}\uFF1Bpath \u4E3A assessment \u76F8\u5BF9\u70B9\u8DEF\u5F84\uFF0Cbefore/after \u4E3A\u51C6\u786E\u65E7\u65B0\u503C\uFF0Cinstruction \u9010\u5B57\u5F15\u7528\u6B63\u6587\u4E2D\u65B0\u6539\u7684\u539F\u53E5\u6216\u5DF2\u5220\u9664\u7684\u65E7\u53E5\u3002split \u4E0E\u573A\u666F\u9009\u62E9\u4FDD\u6301\u9501\u5B9A\u3002\n\u628A\u53EF\u6267\u884C\u5E94\u7528\u8BF7\u6C42\u4FDD\u5B58\u4E3A JSON \u6587\u4EF6\uFF0Capplies_edit="' + path + '"\uFF0C\u4F7F\u7528 ' + toolName("pipeline_plan") + "(request_path=\u6587\u4EF6\u8DEF\u5F84)\u3002\u65E7\u4F1A\u8BDD\u6309\u9884\u8BBE\u4E2D\u7684\u8BA1\u5212\u5E94\u7528\u65B9\u5F0F\u63D0\u4EA4\uFF0C\u91CD\u590D\u5E94\u7528\u4E0D\u91CD\u5F00\u9636\u6BB5\u7A97\u53E3\u3002\u4E0D\u8981\u91CD\u65B0\u8F93\u51FA\u6574\u4EFD\u5927\u6587\u6863\u3002\u5236\u4F5C\u89C4\u5219\u7684\u5B9E\u8D28\u4FEE\u6539\u5FC5\u987B\u843D\u5B9E\u5230\u4EFB\u52A1\u4EE3\u7801\u3001\u6267\u884C\u6B65\u9AA4\u6216\u8BC1\u636E\u8F93\u5165\uFF1B\u5E94\u7528\u540E\u4F7F\u7528\u65B0\u7684 run\uFF0C\u5E76\u590D\u7528\u4ECD\u7B26\u5408\u5408\u540C\u7684\u4EA7\u7269\u548C\u5DF2\u63D0\u4EA4\u91C7\u96C6\u3002";
+      return "The user edited the Markdown plan. Read the saved revision at " + path + '\nRead both the Markdown and the original plan at edit_revision.base_plan. Apply each change. When edit_revision.markdown_normalization=false, explicit YAML edits have already been saved. Preserve assessment, selections, inputs and the complete user_markdown. No new markdown_resolution is required. Only when edit_revision.markdown_normalization=true, synchronize the changes and provide markdown_resolution entries with {path, before, after, instruction}. Use a dotted path relative to assessment, exact old and new values, and quote the new or deleted sentence verbatim in instruction. Keep split and scene selection locked.\nSave the request as a JSON file with applies_edit="' + path + '". Submit it with ' + toolName("pipeline_plan") + "(request_path=<path to the JSON file>). Old sessions submit according to the planned application method in the preset; repeated applications do not reopen the stage window. Do not re-output the entire large document. Substantive modifications to creation rules must be implemented in task code, execution steps, or evidence inputs. After application, use a new run, reusing artifacts and submitted collections that still comply with the contract.";
     }
     function table(headers, rows) {
       return h("div", { className: "bfw-scroll" }, h(
@@ -1900,7 +1238,7 @@ var benchforgeClient = (() => {
           className: "bfw-select",
           "aria-label": label,
           value,
-          /** 把原生选择事件转换为选项字符串。 */
+          /** Convert native selection events into option strings. */
           onChange: (e) => onChange(e.target.value)
         },
         options.map(([id, text]) => h("option", { key: id, value: id }, text))
@@ -1925,6 +1263,13 @@ var benchforgeClient = (() => {
   }
 
   // src/ui/workbench/state.js
+  function legacyPreference(key) {
+    try {
+      return JSON.parse(localStorage.getItem(key) || "null");
+    } catch {
+      return null;
+    }
+  }
   function createWorkbenchState({ STAGES: STAGES2, sceneName }) {
     function initialState(sessionId) {
       const fallback = {
@@ -1946,7 +1291,7 @@ var benchforgeClient = (() => {
         versionListPage: 1,
         versionListSize: 12
       };
-      const saved = JSON.parse(localStorage.getItem("bfw:benchforge:" + sessionId) || "null");
+      const saved = legacyPreference("bfw:benchforge:" + sessionId);
       if (saved?.version === 3) {
         const { tab, ...route } = saved;
         const stage = { overview: "S1", runs: "S1", datasets: "S4", quality: "S5" }[tab] || saved.stage;
@@ -1977,7 +1322,7 @@ var benchforgeClient = (() => {
         executionMode: "production",
         quantityContract: "minimum"
       };
-      const saved = JSON.parse(localStorage.getItem("bfw:production-request:" + sessionId) || "null");
+      const saved = legacyPreference("bfw:production-request:" + sessionId);
       if (saved?.version !== 1) return fallback;
       return {
         ...fallback,
@@ -1988,39 +1333,39 @@ var benchforgeClient = (() => {
     }
     function sceneConstraint(selection) {
       if (!selection) return "";
-      return "\n\u573A\u666F\u4F7F\u7528\u7EA6\u675F\uFF08\u4EE5\u4FDD\u5B58\u7684\u573A\u666F\u9009\u62E9\u4E3A\u51C6\uFF09\uFF1A\n" + JSON.stringify({
+      return "\nScenario usage constraints (based on saved scenario selection):\n" + JSON.stringify({
         schema: selection.schema,
         selection_path: selection.selection_path,
         version: selection.version,
         selected_scenes: selection.sources || selection.selected,
         allow_new_scenes: selection.allow_new_scenes
-      }, null, 2) + "\n\u53EA\u5141\u8BB8\u590D\u7528 selected_scenes \u4E2D\u52FE\u9009\u7684\u573A\u666F\uFF0C\u4F7F\u7528\u6240\u5217 task_id \u4E0E revision \u7684\u91C7\u96C6\u3001\u6807\u6CE8\u548C\u573A\u666F\u7A0B\u5E8F\u3002\u672A\u52FE\u9009\u7684\u5DF2\u6709\u573A\u666F\u4E0D\u5F97\u7528\u4E8E\u672C\u6B21\u4EFB\u52A1\u3002" + (selection.allow_new_scenes ? "\u5141\u8BB8\u6309\u9700\u6C42\u751F\u6210\u65B0\u573A\u666F\uFF0C\u751F\u6210\u540E\u7EDF\u4E00\u767B\u8BB0\u5230\u573A\u666F\u5E93\u3002" : "\u4E0D\u5141\u8BB8\u901A\u8FC7\u65B0\u5EFA\u3001\u590D\u5236\u6216\u91CD\u65B0\u751F\u6210\u573A\u666F\u7ED5\u8FC7\u9009\u62E9\u3002") + "\u82E5\u6240\u9009\u573A\u666F\u4E0D\u8DB3\u4EE5\u6EE1\u8DB3\u8981\u6C42\uFF0C\u5982\u5B9E\u8BB0\u5F55\u7F3A\u53E3\uFF0C\u7B49\u5F85\u7528\u6237\u8C03\u6574\u573A\u666F\u9009\u62E9\u3002\n";
+      }, null, 2) + "\nOnly reuse scenarios checked in selected_scenes, using the collection, annotation, and scenario programs for the listed task_id and revision. Unchecked existing scenarios must not be used for this task." + (selection.allow_new_scenes ? "Allow generating new scenarios as needed, registering them uniformly to the scenario library after generation." : "Do not allow bypassing selection by creating, copying, or regenerating scenarios.") + "If selected scenarios are insufficient to meet requirements, record the gap truthfully and wait for the user to adjust scenario selection.\n";
     }
     function productionRequest(demand, selection) {
       if (demand.mode === "append") return [
-        "\u8BF7\u5C06\u4EE5\u4E0B\u8981\u6C42\u5E94\u7528\u4E8E\u5F53\u524D\u4F1A\u8BDD\u7684\u751F\u4EA7\u4EFB\u52A1\uFF0C\u4FDD\u7559\u5DF2\u6709\u4EA7\u7269\u548C\u5931\u8D25\u8BC1\u636E\uFF0C\u5E76\u7EE7\u7EED\u5B9E\u9645\u6267\u884C\u81F3\u5B8C\u6210\u3002",
+        "Apply these requirements to the current production task, retaining existing artifacts and failure evidence, and continue actual execution to completion.",
         "production_action=append",
-        "execution_mode=" + (demand.executionMode || "production") + "\uFF1Bquantity_contract=" + (demand.quantityContract || "minimum") + "\u3002",
+        "execution_mode=" + (demand.executionMode || "production") + ";quantity_contract=" + (demand.quantityContract || "minimum") + ".",
         demand.objective.trim()
       ].join("\n") + sceneConstraint(selection);
       return [
-        "\u8BF7\u5B9E\u9645\u6267\u884C\u4E00\u6B21 BenchForge \u8BC4\u6D4B\u6570\u636E\u96C6\u751F\u4EA7\u4EFB\u52A1\uFF0C\u5B8C\u6574\u5B8C\u6210\u4E94\u9636\u6BB5\uFF1A" + stageSummary() + "\u3002S3 \u91C7\u96C6\u5305\u542B\u6807\u6CE8\uFF1B\u4E0D\u8981\u53EA\u5199\u8BA1\u5212\u3002",
+        "Please run a BenchForge dataset production task, fully completing the five stages: " + stageSummary() + ". S3 collection includes annotations; do not write only the plan.",
         "production_action=new",
-        "execution_mode=" + (demand.executionMode || "production") + "\uFF1Bquantity_contract=" + (demand.quantityContract || "minimum") + "\u3002",
-        "\u751F\u4EA7\u9700\u6C42\uFF1A" + demand.objective.trim(),
-        "target_items=" + Number(demand.count) + "\u3002\u8FD9\u662F\u8BF7\u6C42\u76EE\u6807\uFF1B\u6309\u6570\u91CF\u5408\u540C\u5904\u7406\u77ED\u7F3A\uFF0C\u4E0D\u5F97\u628A\u6267\u884C\u5B8C\u6210\u8868\u8FF0\u4E3A\u6570\u91CF\u8FBE\u6807\u6216\u8D28\u91CF\u9A8C\u6536\u901A\u8FC7\u3002",
-        demand.capability.trim() ? "\u80FD\u529B\u4E0E\u6A21\u677F\u8981\u6C42\uFF1A" + demand.capability.trim() : "\u8BF7\u6839\u636E\u4E0A\u8FF0\u9700\u6C42\u4ECE\u73B0\u6709\u80FD\u529B\u56FE\u8C31\u548C\u51FA\u9898\u6A21\u677F\u4E2D\u62C6\u89E3\u5E76\u9009\u62E9\u9002\u7528\u6A21\u677F\u3002",
-        demand.sceneCount ? "\u76EE\u6807\u573A\u666F\u6570\uFF1A" + Number(demand.sceneCount) + " \u4E2A\u3002" : "",
-        demand.storageBudget ? "\u5B58\u50A8\u9884\u7B97\u4E0A\u9650\uFF1A" + Number(demand.storageBudget) + " GB\u3002" : "",
-        "\u4F7F\u7528\u5F53\u524D\u5DF2\u63A5\u5165\u5DE5\u5177\u3002S2 \u5148\u9009\u53D6\u6216\u65B0\u5EFA\u5E76\u9A8C\u6536\u573A\u666F\uFF0C\u9884\u89C8\u4E0D\u7B49\u4E8E\u5B8C\u6210\u6B63\u5F0F\u6570\u636E\u91C7\u96C6\u3002S3 \u5728\u5DF2\u9A8C\u6536\u573A\u666F\u4E2D\u91C7\u96C6\u8F68\u8FF9\u3001\u4F20\u611F\u5668\u6570\u636E\u4E0E\u72B6\u6001\uFF0C\u5305\u542B\u6807\u6CE8\u3001\u5BF9\u9F50\u4E0E\u6765\u6E90\u6821\u9A8C\u3002GT \u4EC5\u6765\u81EA\u5B98\u65B9\u3001\u7A0B\u5E8F\u6216\u4EFF\u771F\uFF0C\u516C\u5F00\u9898\u76EE\u4E0D\u6CC4\u9732\u7B54\u6848\u3002\u5C06\u5404\u9636\u6BB5\u771F\u5B9E\u56DE\u6267\u548C\u4EA7\u7269\u5173\u8054\u5230\u5F53\u524D\u4F1A\u8BDD\u3002"
+        "execution_mode=" + (demand.executionMode || "production") + ";quantity_contract=" + (demand.quantityContract || "minimum") + ".",
+        "Production requirements: " + demand.objective.trim(),
+        "target_items=" + Number(demand.count) + " This is the request target; handle shortages according to the quantity contract, and do not describe execution completion as meeting quantity targets or passing quality acceptance.",
+        demand.capability.trim() ? "Capabilities and template requirements: " + demand.capability.trim() : "Decompose and select applicable templates from the existing capability graph and question templates based on the above requirements.",
+        demand.sceneCount ? "Target scene count: " + Number(demand.sceneCount) + "." : "",
+        demand.storageBudget ? "Storage budget: " + Number(demand.storageBudget) + " GB." : "",
+        "Use currently integrated tools. S2 involves selecting or creating and validating a scene; preview does not equal completion of official data collection. S3 involves collecting trajectories, sensor data, and states within the validated scene, including annotation, alignment, and source verification. GT comes only from official, programmatic, or simulation sources; public tasks do not leak answers. Associate real receipts and artifacts from each stage with the current session."
       ].filter(Boolean).join("\n") + sceneConstraint(selection);
     }
     function productionContext(selection, template) {
-      return sceneConstraint(selection) + "\n\u4E94\u9636\u6BB5\uFF1A" + stageSummary() + "\u3002S3 \u91C7\u96C6\u5305\u542B\u6807\u6CE8\u3002\u6BCF\u9636\u6BB5\u5B8C\u6210\u540E\u5C55\u793A\u771F\u5B9E\u4EA7\u7269\uFF0C\u7531\u540E\u7AEF\u68C0\u67E5\u3002\u7531\u8BA1\u5212\u548C\u6267\u884C\u5668\u5EFA\u7ACB\u9636\u6BB5\u56DE\u6267\uFF0C\u4F7F\u7528 " + toolName("stage_review") + " \u8BFB\u53D6\u9636\u6BB5\u72B6\u6001\u3002\u9700\u4EBA\u7C7B\u786E\u8BA4\u65F6\u7B49\u5F85\u7528\u6237\u7EE7\u7EED\uFF0C\u5176\u4ED6\u751F\u4EA7\u6743\u9650\u5728\u68C0\u67E5\u901A\u8FC7\u540E\u81EA\u52A8\u7EE7\u7EED\u3002\u4FEE\u8865\u6CBF\u7528\u539F\u9636\u6BB5\u56DE\u6267\u3002\u5BA1\u6838\u671F\u95F4\u53EF\u8BFB\u8D44\u6599\u3001\u770B\u9884\u89C8\u548C\u7F16\u8F91\u51C6\u5907\u7A3F\uFF0C\u4E0D\u5F97\u63D0\u524D\u91C7\u96C6\u4F9D\u8D56\u8BE5\u9636\u6BB5\u7684\u6B63\u5F0F\u6570\u636E\u6216\u7ED5\u8FC7\u5BA1\u6838\u53E6\u8D77\u811A\u672C\u3002\n\n\u5236\u5B9A\u6216\u4FEE\u6539\u8BC4\u6D4B\u8BA1\u5212\u65F6\u5FC5\u987B\u9075\u5B88\u4EE5\u4E0B\u5B8C\u6574\u6A21\u677F\uFF1B\u5DF2\u6709\u5B8C\u6574\u8BA1\u5212\u4E14\u672C\u6B21\u53EA\u8981\u6C42\u7EE7\u7EED\u6267\u884C\u65F6\uFF0C\u590D\u7528\u5DF2\u6709\u8BA1\u5212\u3002\n" + qualifyToolNames(template.instructions) + "\n" + qualifyToolNames(template.scene_binding) + "\n\u5404\u7AE0\u8282\u8981\u6C42\uFF1A\n" + JSON.stringify(template.sections, null, 2) + (template.native_episode_contract ? "\n\u8FDE\u7EED\u8FD0\u52A8\u4E0E\u673A\u5668\u4EBA\u8F68\u8FF9\u9A8C\u6536\u5408\u540C\uFF1A\n" + JSON.stringify(template.native_episode_contract, null, 2) : "") + (template.annotation_source_contract ? "\n\u6807\u6CE8\u6765\u6E90\u4E0E\u590D\u7B97\u5408\u540C\uFF1A\n" + JSON.stringify(template.annotation_source_contract, null, 2) : "") + (template.scene_authoring ? "\n\u573A\u666F\u6807\u9898\u3001\u6458\u8981\u3001\u7A7A\u95F4\u5173\u7CFB\u4E0E\u53CC\u5411\u4FEE\u8BA2\u5408\u540C\uFF1A\n" + JSON.stringify(template.scene_authoring, null, 2) : "") + "\n\u4F20\u5165 " + toolName("pipeline_plan") + ".assessment \u7684\u586B\u5199\u7ED3\u6784\uFF1A\n" + JSON.stringify(template.assessment, null, 2);
+      return sceneConstraint(selection) + "\nFive stages: " + stageSummary() + ". S3 collection includes annotations. Display real artifacts after each stage for backend inspection. The planner and runner issue stage receipts. Read the current stage status with " + toolName("stage_review") + ". Wait for user continuation when human confirmation is required; other production permissions automatically continue after checks pass. Repairs reuse the original stage receipt. During review, materials can be read, previews viewed, and preparation drafts edited, but formal data collection dependent on this stage must not be advanced, nor can scripts be started separately to bypass review.\n\nWhen formulating or modifying evaluation plans, the following complete template must be followed; if a complete plan already exists and this request only requires continued execution, reuse the existing plan.\n" + qualifyToolNames(template.instructions) + "\n" + qualifyToolNames(template.scene_binding) + "\nSection requirements:\n" + JSON.stringify(template.sections, null, 2) + (template.native_episode_contract ? "\nContinuous motion and robot trajectory acceptance contract:\n" + JSON.stringify(template.native_episode_contract, null, 2) : "") + (template.annotation_source_contract ? "\nAnnotation source and recalculation contract:\n" + JSON.stringify(template.annotation_source_contract, null, 2) : "") + (template.scene_authoring ? "\nScenario title, summary, spatial relationships, and bidirectional revision contract:\n" + JSON.stringify(template.scene_authoring, null, 2) : "") + "\nUse the following structure for the assessment field of " + toolName("pipeline_plan") + ":\n" + JSON.stringify(template.assessment, null, 2);
     }
     function displayRef(value) {
       const parts = String(value || "").split(/[\\/]/).filter(Boolean);
-      if (parts[0] === "operations" && parts[1]) return "\u8FD0\u884C " + parts[1].slice(0, 8);
+      if (parts[0] === "operations" && parts[1]) return "Run" + parts[1].slice(0, 8);
       const visible = parts.filter((part) => !["steps", "questions", "dataset", "pipeline_run"].includes(part));
       return visible[visible.length - 1] || String(value || "\u2014");
     }
@@ -2046,7 +1391,7 @@ var benchforgeClient = (() => {
         ...(value.parallel_tasks || []).map((row) => lifecycle(row.state)),
         ...(value.scenes?.runs || []).map((row) => lifecycle(row.state)),
         ...(value.operations || []).map((row) => lifecycle(row.state)),
-        value.generation ? lifecycle(value.generation.state) : null
+        value.generation && value.generation.formal_stage_progress !== false ? lifecycle(value.generation.state) : null
       ].filter(Boolean);
       if (states.includes("running")) return "running";
       return states.length ? "idle" : "unknown";
@@ -2065,6 +1410,7 @@ var benchforgeClient = (() => {
           row.id,
           terminal(row.state),
           row.revision ?? null,
+          row.decision?.state_rev,
           artifacts(row),
           sorted((row.steps || []).filter((step) => terminal(step.state)).map((step) => [step.id, terminal(step.state), step.artifact_revision ?? null]))
         ])),
@@ -2080,7 +1426,7 @@ var benchforgeClient = (() => {
           value.current_collection.status,
           sorted((value.current_collection.rows || []).map((row) => [row.design_id, row.task_id, row.revision]))
         ],
-        value?.generation && value.generation.state !== "running" ? [
+        value?.generation && value.generation.formal_stage_progress !== false && value.generation.state !== "running" ? [
           value.generation.run_id || value.generation.plan_path,
           value.generation.state,
           value.generation.written_count,
@@ -2127,7 +1473,7 @@ var benchforgeClient = (() => {
           id: target.id,
           scene_id: row?.scene_id || target.scene_id,
           run_id: row?.run_id,
-          name: row?.name || sceneName(target.name) || "\u573A\u666F",
+          name: row?.name || sceneName(target.name) || "Scene",
           state: passed ? "completed" : "waiting",
           statusLabel: passed ? "scenePassed" : "scenePending",
           phase: passed ? "sceneNativeAccepted" : "scenePending"
@@ -2145,7 +1491,7 @@ var benchforgeClient = (() => {
       };
     }
     function currentGeneration(value) {
-      if (!value || !["current_applied_plan", "current_plan_path_after_save"].includes(value.association) || !Number.isSafeInteger(value.target_items) || value.target_items < 1 || !Number.isSafeInteger(value.written_count) || !Number.isSafeInteger(value.verified_count) || value.written_count < 0 || value.verified_count < 0 || value.written_count > value.target_items || value.verified_count > value.target_items) return null;
+      if (!value || value.formal_stage_progress === false || value.authority === "diagnostic_only" || !["current_applied_plan", "current_plan_path_after_save"].includes(value.association) || !Number.isSafeInteger(value.target_items) || value.target_items < 1 || !Number.isSafeInteger(value.written_count) || !Number.isSafeInteger(value.verified_count) || value.written_count < 0 || value.verified_count < 0 || value.written_count > value.target_items || value.verified_count > value.target_items) return null;
       const heartbeat = value.heartbeat_at ?? value.updated_at;
       const age = Date.now() / 1e3 - heartbeat;
       const fresh = value.fresh === true && Number.isFinite(age) && age >= 0 && age <= 30 && value.process_alive !== false;
@@ -2324,10 +1670,22 @@ var benchforgeClient = (() => {
     };
   }
 
+  // src/ui/workbench/record-snapshot.js
+  function sameSnapshot(left, right) {
+    if (Object.is(left, right)) return true;
+    if (left == null || right == null) return false;
+    try {
+      const content = (value) => JSON.stringify(value, (key, item) => key === "snapshot_at" ? void 0 : item);
+      return content(left) === content(right);
+    } catch {
+      return false;
+    }
+  }
+
   // src/ui/workbench/api.js
   function createWorkbenchRequest(remote) {
     return (
-      /** 按视图选用有类型的原生远程读取接口；写入统一使用工作台写方法并传播取消。 */
+      /** Select typed native remote read interfaces per view; use unified workbench write methods for writes and propagate cancellations. */
       async (params, { body, signal } = {}) => {
         const query = Object.fromEntries(new URLSearchParams(params));
         const methods = { stage_review: "stageReview", progress: "progress", stage_artifacts: "sceneArtifacts" };
@@ -2361,15 +1719,6 @@ var benchforgeClient = (() => {
     );
   }
   function createApiHooks({ React }) {
-    const sameSnapshot = (left, right) => {
-      if (Object.is(left, right)) return true;
-      if (left == null || right == null) return false;
-      try {
-        return JSON.stringify(left) === JSON.stringify(right);
-      } catch {
-        return false;
-      }
-    };
     function useRecord(requestWorkbench, params, revision, interval = 0, active = true) {
       const key = params ? new URLSearchParams(params).toString() : "";
       const [record, setRecord] = React.useState({ key: "", value: null, error: null, loading: false });
@@ -2379,7 +1728,7 @@ var benchforgeClient = (() => {
       const timerRef = React.useRef(null);
       const loadRef = React.useRef(null);
       React.useEffect(
-        /** 管理单次读取和定时刷新；卸载或查询变化时取消旧请求。 */
+        /** Manage single reads and periodic refreshes; cancel old requests on unmount or query changes. */
         () => {
           if (!key) return;
           let stopped = false, controller, inFlight = false;
@@ -2404,7 +1753,10 @@ var benchforgeClient = (() => {
                 let value = response;
                 if (response.scenes && old.key === key && old.value?.scenes) {
                   const prior = old.value.scenes.runs || [];
-                  const runs = response.scenes.status === "unavailable" ? prior : (response.scenes.runs || []).map((row) => row.error ? { ...prior.find((previous) => previous.run_id === row.run_id) || row, error: row.error } : row);
+                  const runs = response.scenes.status === "unavailable" ? prior : (response.scenes.runs || []).map((row) => row.error ? {
+                    ...prior.find((previous) => previous.run_id === row.run_id) || row,
+                    ...Object.fromEntries(["error", "diagnostic_id", "code", "error_type", "status", "partial", "stale"].filter((field) => field in row).map((field) => [field, row[field]]))
+                  } : row);
                   value = { ...response, scenes: { ...response.scenes, runs } };
                 }
                 const unchanged = old.key === key && sameSnapshot(old.value, value);
@@ -2426,7 +1778,7 @@ var benchforgeClient = (() => {
                   ...old,
                   key,
                   delayed: timedOut && Boolean(interval),
-                  error: timedOut ? interval ? null : "\u8BF7\u6C42\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002" : error.message,
+                  error: timedOut ? interval ? null : "Request timed out, please retry." : error.message,
                   loading: timedOut && Boolean(interval) && !old.value,
                   refreshing: false
                 };
@@ -2545,7 +1897,7 @@ var benchforgeClient = (() => {
             "aria-label": t("searchTemplates"),
             value: catalogQuery,
             placeholder: t("searchTemplates"),
-            /** 更新模板搜索词并返回第一页。 */
+            /** Update template search terms and return the first page. */
             onChange: (e) => {
               setCatalogQuery(e.target.value);
               setCatalogPage(1);
@@ -2746,6 +2098,11 @@ var benchforgeClient = (() => {
         { className: "bfw-muted", "data-production-activity": value.state, role: "status", "aria-live": "polite" },
         t("productionSystemStatus") + " \xB7 " + t(phase) + (value.stage ? " \xB7 " + value.stage : ""),
         silent ? " \xB7 " + t("productionAwaitingUpdate") : "",
+        value.stage === "S2" && value.sceneProgress && h(
+          "span",
+          { "data-accepted-scenes": true },
+          " \xB7 " + t("productionAcceptedScenes") + " " + value.sceneProgress.accepted + "/" + value.sceneProgress.total
+        ),
         value.pendingCaptures?.length > 0 && h(
           "div",
           { "data-pending-captures": true },
@@ -2834,6 +2191,15 @@ var benchforgeClient = (() => {
           "aria-label": t("stageProgress")
         },
         h(ProductionActivity, { value: activity, t }),
+        pipeline?.decision && ["S3", "S4", "S5", "execution"].includes(stage.id) && h(
+          "div",
+          { className: "bfw-progress-footer", role: "status" },
+          h("span", null, t("decisionCertified") + " " + pipeline.decision.certified),
+          h("span", null, t("decisionAuthored") + " " + pipeline.decision.authored + " / " + pipeline.decision.target),
+          h("span", null, t("decisionReleased") + " " + pipeline.decision.delivered),
+          pipeline.decision.workflow_state === "budget_exhausted" && h("span", null, t("productionBudgetExhausted")),
+          pipeline.decision.release_status === "released" && pipeline.decision.quantity_status === "partial_by_agreement" && h("span", null, t("partialDelivery"))
+        ),
         h(
           "div",
           { className: "bfw-progress-caption" },
@@ -3643,7 +3009,7 @@ var benchforgeClient = (() => {
       const [record, setRecord] = React.useState({ loading: type === "application/json", data: null, error: "" });
       const [attempt, setAttempt] = React.useState(0);
       React.useEffect(
-        /** 在公开观察地址或类型变化时重置内容，按需读取 JSON，并在卸载时取消旧请求。 */
+        /** Reset content when public observation addresses or types change, read JSON on demand, and cancel old requests on unmount. */
         () => {
           setRecord({ loading: type === "application/json", data: null, error: "" });
           if (type !== "application/json") return;
@@ -3676,7 +3042,7 @@ var benchforgeClient = (() => {
           src,
           alt: label,
           loading: compact ? "lazy" : void 0,
-          /** 将媒体加载失败转换为当前观察组件的可读错误状态。 */
+          /** Convert media loading failures into readable error states for the current observer component. */
           onError: () => setRecord({ loading: false, data: null, error: t("readFailed") })
         }) : type.startsWith("video/") ? h("video", {
           className: "bfw-observation",
@@ -3795,15 +3161,15 @@ var benchforgeClient = (() => {
         const related = resolve(presentation.image_display?.related || []);
         return { evaluation, related, assets: [...media, ...assets].filter((file) => !used.has(file)) };
       }
-      if (!/标记图|编号图|标注附件|annotated (?:image|view)|(?:marked|numbered) (?:image|view)/iu.test(stem)) {
+      if (!new RegExp(String.raw`${historic.markedImage}|${historic.numberedImage}|${historic.annotatedAttachment}|annotated (?:image|view)|(?:marked|numbered) (?:image|view)`, "iu").test(stem)) {
         return { evaluation: media, related: [], assets };
       }
       const images = assets.filter(({ label }) => /\.(?:png|jpe?g|webp)$/i.test(label) && !/(?:^|[_.-])(?:depth|range|normal|mask|valid|semantic|instance)(?:[_.-]|$)/i.test(label));
       const named = images.filter(({ label }) => /(?:^|[_.-])(?:numbered|annotated|marked|overlay)(?:[_.-]|$)/i.test(label));
-      const originalLabel = /实拍原图|原始\s*RGB|原始采集图|(?:original|unannotated|raw) (?:rgb|image|capture)/iu;
+      const originalLabel = new RegExp(String.raw`${historic.originalImage}|${historic.original}\s*RGB|${historic.rawCapture}|(?:original|unannotated|raw) (?:rgb|image|capture)`, "iu");
       const originals = media.filter((row) => row.type.startsWith("image/") && originalLabel.test(row.label));
       const marked = named.length ? named : originals.length > 0 && images.length === originals.length ? images : [];
-      const replaceOriginals = marked.length > 0 && marked.length === originals.length && /实拍原图|original (?:rgb|image|capture)/iu.test(stem);
+      const replaceOriginals = marked.length > 0 && marked.length === originals.length && new RegExp(String.raw`${historic.originalImage}|original (?:rgb|image|capture)`, "iu").test(stem);
       return {
         evaluation: [
           ...marked.map(({ src }, index) => ({
@@ -4093,7 +3459,7 @@ var benchforgeClient = (() => {
         project.scene_style === "simplified_geometry" && h(
           "p",
           { className: "bfw-muted" },
-          "\u7B80\u5316\u51E0\u4F55\u5B9E\u9A8C \xB7 " + (project.geometry_purpose || "\u6309\u8BA1\u5212\u6D4B\u91CF")
+          "Simplified geometry experiment \xB7" + (project.geometry_purpose || "Measure as planned")
         ),
         project.diffusion_reference?.url && h(
           "section",
@@ -4126,7 +3492,7 @@ var benchforgeClient = (() => {
           "details",
           { className: "bfw-scene-library-technical" },
           h("summary", null, t("technicalDetails")),
-          h("p", { className: "bfw-code" }, project.id + " \xB7 \u91C7\u96C6\u7248\u672C " + project.revision)
+          h("p", { className: "bfw-code" }, project.id + "\xB7 Acquisition version" + project.revision)
         )
       );
       const frameViews = project.frames.length ? h(
@@ -4153,7 +3519,7 @@ var benchforgeClient = (() => {
             setError("");
             setAttempt((value) => value + 1);
           }),
-          project.frames.length > 0 && h("span", { className: "bfw-muted" }, " \xB7 \u5DF2\u5207\u6362\u5230\u5B9E\u62CD\u89C6\u89D2")
+          project.frames.length > 0 && h("span", { className: "bfw-muted" }, "\xB7 Switched to real-world perspective")
         ),
         hasVideo ? h("video", {
           key: videoUrl + ":" + attempt,
@@ -4166,15 +3532,15 @@ var benchforgeClient = (() => {
           muted: true,
           playsInline: true,
           "aria-label": t("sceneTour"),
-          /** 视频成功加载后清除旧的媒体错误。 */
+          /** Clear old media errors after successful video loading. */
           onLoadedData: () => setError(""),
-          /** 记录巡览加载失败，使组件展示可用帧及重试入口。 */
+          /** Record tour loading failures so the component displays available frames and retry entry points. */
           onError: () => setError(t("artifactReadFailed"))
         }) : frameViews,
-        h("p", { className: "bfw-muted" }, project.interactivePreview ? "\u4EA4\u4E92\u9884\u89C8 \xB7 \u4EC5\u4F9B\u67E5\u770B" : t(project.video ? "sceneTour" : "sceneViews") + " \xB7 " + t("recordedViews") + ": " + project.frames.length)
+        h("p", { className: "bfw-muted" }, project.interactivePreview ? "Interactive Preview \xB7 View Only" : t(project.video ? "sceneTour" : "sceneViews") + " \xB7 " + t("recordedViews") + ": " + project.frames.length)
       );
     }
-    function SceneLibrary({ record, selection, saving, error, choose, query, search, origin, filter, page, refresh, preview, t }) {
+    function SceneLibrary({ record, selection, saving, submitting, error, choose, query, search, origin, filter, page, refresh, preview, t }) {
       const data = record.value;
       if (!data) return h(
         "div",
@@ -4183,14 +3549,14 @@ var benchforgeClient = (() => {
         button(t("retry"), refresh)
       );
       const selected = selection?.selected || [];
-      const busy = saving || record.loading;
+      const busy = submitting || !selection;
       const changePage = (checked) => {
         const ids = new Set(data.items.map((row) => row.id));
-        const kept = selected.filter((row) => !ids.has(row.id));
-        choose(
-          checked ? [...kept, ...data.items.filter((row) => row.available && row.production_eligible !== false).map((row) => ({ id: row.id, revision: row.revision }))] : kept,
-          selection.allow_new_scenes
-        );
+        choose((choice) => {
+          const kept = choice.selected.filter((row) => !ids.has(row.id));
+          const added = data.items.filter((row) => row.available && row.production_eligible === true).map(({ id, revision }) => ({ id, revision }));
+          return { ...choice, selected: checked ? [...kept, ...added] : kept };
+        });
       };
       return h(
         "section",
@@ -4211,7 +3577,7 @@ var benchforgeClient = (() => {
             "aria-label": t("sceneSearch"),
             placeholder: t("sceneSearch"),
             value: query,
-            /** 把场景库控件的当前值传给对应的查询或选择操作。 */
+            /** Pass current values of scene library controls to corresponding query or selection operations. */
             onChange: (event) => search(event.target.value)
           }),
           select(t("sceneOrigin"), origin, filter, [["all", t("all")], ["current", t("currentScenes")], ["history", t("historyScenes")]]),
@@ -4222,8 +3588,11 @@ var benchforgeClient = (() => {
           type: "checkbox",
           checked: !!selection?.allow_new_scenes,
           disabled: busy,
-          /** 把场景库控件的当前值传给对应的查询或选择操作。 */
-          onChange: (event) => choose(selected, event.target.checked)
+          /** Pass the current value of scene library controls to the corresponding query or selection operation. */
+          onChange: (event) => {
+            const allow_new_scenes = event.target.checked;
+            choose((choice) => ({ ...choice, allow_new_scenes }));
+          }
         }), t("allowNewScenes")),
         h("small", { className: "bfw-hint" }, t("sceneSelectionHelp")),
         selection?.notice && h("small", { className: "bfw-hint", role: "status" }, selection.notice),
@@ -4245,9 +3614,15 @@ var benchforgeClient = (() => {
               checked,
               disabled: busy || !row.available || row.production_eligible === false,
               "aria-label": t("useScene") + " " + name2,
-              /** 按当前行和修订号更新场景选择，避免同一场景重复登记。 */
-              onChange: (event) => choose(event.target.checked ? [...selected.filter((reference) => reference.id !== row.id), { id: row.id, revision: row.revision }] : selected.filter((reference) => reference.id !== row.id), selection.allow_new_scenes)
-            }), row.production_eligible === false ? "\u5F85\u7269\u7406\u4E0E\u751F\u6D3B\u5408\u7406\u6027\u9A8C\u6536" : t("useScene")),
+              /** Update scene selection by current row and revision number to avoid duplicate registration of the same scene. */
+              onChange: (event) => {
+                const checked2 = event.target.checked;
+                choose((choice) => {
+                  const remaining = choice.selected.filter((reference) => reference.id !== row.id);
+                  return { ...choice, selected: checked2 ? [...remaining, { id: row.id, revision: row.revision }] : remaining };
+                });
+              }
+            }), row.production_eligible === false ? "Pending Physics and Realism Acceptance" : t("useScene")),
             h(
               "header",
               { className: "bfw-scene-title" },
@@ -4295,7 +3670,7 @@ var benchforgeClient = (() => {
       const [error, setError] = React.useState("");
       const isSnapshot = item.kind === "json" && /^capture\/view_\d+\.json$/.test(item.file || "");
       React.useEffect(
-        /** 按预览内容设置模态焦点及可取消读取；清理时关闭对话框或结束旧请求。 */
+        /** Set modal focus and cancelable reading based on preview content; close dialogs or end old requests during cleanup. */
         () => {
           const dialog = ref.current;
           const trigger = document.activeElement;
@@ -4308,7 +3683,7 @@ var benchforgeClient = (() => {
         []
       );
       React.useEffect(
-        /** 按预览内容设置模态焦点及可取消读取；清理时关闭对话框或结束旧请求。 */
+        /** Set modal focus and cancelable reading based on preview content; close dialogs or end old requests during cleanup. */
         () => {
           if (item.data && !isSnapshot || !item.url || ["image", "video", "file"].includes(item.kind)) return;
           const controller = new AbortController();
@@ -4335,12 +3710,12 @@ var benchforgeClient = (() => {
           className: "bfw-preview-dialog bfw-asset-dialog" + (item.library ? " bfw-scene-library-dialog" : ""),
           "data-preview-type": viewType,
           "aria-label": t("preview") + " \xB7 " + item.title,
-          /** 使用组件关闭流程响应预览对话框的取消操作。 */
+          /** Use component shutdown flow to respond to preview dialog cancellation. */
           onCancel: (event) => {
             event.preventDefault();
             close();
           },
-          /** 仅在点击预览背景时关闭对话框。 */
+          /** Close the dialog only when clicking the preview background. */
           onClick: (event) => {
             if (event.target === ref.current) close();
           }
@@ -4382,8 +3757,8 @@ var benchforgeClient = (() => {
       if (!items.length) return empty(t("artifactPending"));
       return h("div", { className: "bfw-gallery" }, items.map((saved, index) => {
         const view = (saved.file || saved.title || "").match(/view[_-](\d+)/);
-        const kind = saved.image_url ? "\u6807\u6CE8" : saved.kind === "image" ? "\u573A\u666F\u56FE" : saved.kind === "video" ? "\u573A\u666F\u5DE1\u89C8" : "\u4EA7\u7269";
-        const item = { ...saved, title: view ? "\u89C6\u89D2 " + (Number(view[1]) + 1) + " \xB7 " + kind : saved.title || kind + " " + (index + 1) };
+        const kind = saved.image_url ? "Annotation" : saved.kind === "image" ? "Scene Graph" : saved.kind === "video" ? "Scene Walkthrough" : "Artifact";
+        const item = { ...saved, title: view ? "Viewpoint" + (Number(view[1]) + 1) + " \xB7 " + kind : saved.title || kind + " " + (index + 1) };
         if (compact && !["image", "video"].includes(item.kind) && !item.image_url) return h(
           "button",
           { type: "button", className: "bfw-artifact-row", key: item.url || item.title, onClick: () => preview(item) },
@@ -4402,7 +3777,7 @@ var benchforgeClient = (() => {
             {
               type: "button",
               className: "bfw-preview-open",
-              /** 打开当前产物卡片对应的详细预览。 */
+              /** Open the detailed preview for the current artifact card. */
               onClick: () => preview(item),
               "aria-label": t("preview") + " " + item.title
             },
@@ -4580,7 +3955,7 @@ var benchforgeClient = (() => {
                 row.name || labels[row.template_id] || row.capability || row.id || String(index + 1)
               ))
             ),
-            chapter[0] === "summary" && typeof value === "string" ? h("div", { className: "bfw-plan-overview-prose" }, value.split(/(?<=。)\s*|\n+/).filter(Boolean).map((paragraph, index) => h("p", { key: index }, paragraph))) : planValue(entries ? entries[selected] ?? entries[0] : value, null, [chapter[0]], labels)
+            chapter[0] === "summary" && typeof value === "string" ? h("div", { className: "bfw-plan-overview-prose" }, value.split(new RegExp(String.raw`(?<=${historic.period})\s*|(?<=[.!?])\s+(?=[A-Z])|\n+`)).filter(Boolean).map((paragraph, index) => h("p", { key: index }, paragraph))) : planValue(entries ? entries[selected] ?? entries[0] : value, null, [chapter[0]], labels)
           ) : planMarkdownView(planMarkdown(plan))
         )
       );
@@ -4607,7 +3982,7 @@ var benchforgeClient = (() => {
         } catch (error2) {
           message = error2.message;
         }
-        if (!ok) setError("\u8BA1\u5212\u5DF2\u4FDD\u5B58\uFF0C\u5236\u4F5C\u53D8\u66F4\u5C1A\u672A\u63D0\u4EA4\u3002" + (message || "\u8BF7\u70B9\u51FB\u201C\u5E94\u7528\u5DF2\u4FDD\u5B58\u4FEE\u6539\u201D\u91CD\u8BD5\u3002"));
+        if (!ok) setError("Plan saved; production changes not yet submitted." + (message || "Please click \u2019Apply Saved Changes\u2019 to retry."));
         else {
           setPending(null);
           setError("");
@@ -4646,7 +4021,7 @@ var benchforgeClient = (() => {
       const document2 = plan.assessment;
       const labels = Object.fromEntries((plan.template_contracts || []).map((row) => [row.id, row.title || row.task_name]));
       const sections = PLAN_SECTIONS2.filter(([key]) => document2?.[key]);
-      const operate = (text) => request("\u672C\u6B21\u64CD\u4F5C\u5BF9\u8C61\u662F\u5F53\u524D\u9875\u9762\u5C55\u793A\u7684\u5DF2\u4FDD\u5B58\u8BA1\u5212\uFF1A" + (source?.plan_path || source?.operation_id || source?.run_id || plan.objective) + "\n\u8BF7\u5148\u8BFB\u53D6\u8BE5\u8BA1\u5212\u53CA\u5176\u51C6\u786E\u5408\u540C\uFF0C\u518D\u5E94\u7528\u4EE5\u4E0B\u8981\u6C42\uFF1A\n" + text);
+      const operate = (text) => request("The current operation targets the saved plan displayed on the current page:" + (source?.plan_path || source?.operation_id || source?.run_id || plan.objective) + "\nPlease first read the plan and its exact contract, then apply the following requirements:\n" + text);
       const exports = [
         h(DownloadLink, {
           href: "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(plan, null, 2)),
@@ -4697,20 +4072,20 @@ var benchforgeClient = (() => {
           { className: "bfw-toolbar" },
           !compact && h("span", { className: "bfw-pill" }, t("persistedPlan")),
           !compact && document2 && h("span", { className: "bfw-pill" }, t("completePlan") + " \xB7 " + sections.length + "/" + PLAN_SECTIONS2.length),
-          !draft && (document2 ? save && button(t("revisePlan"), begin, { "data-plan-revise": true }) : request && button(t("completePlanRequest"), () => operate("\u8BF7\u6309\u7167\u5B8C\u6574\u8BC4\u6D4B\u8BA1\u5212\u6A21\u677F\u8865\u5168\u5E76\u4FDD\u5B58 assessment\uFF0C\u590D\u7528\u5F53\u524D\u573A\u666F\u7EA6\u675F\u3002"), { "data-plan-revise": true })),
+          !draft && (document2 ? save && button(t("revisePlan"), begin, { "data-plan-revise": true }) : request && button(t("completePlanRequest"), () => operate("Please complete and save the assessment according to the full evaluation plan template, reusing current scenario constraints."), { "data-plan-revise": true })),
           draft && button(t(busy ? "savingPlan" : "savePlan"), commit, { "data-plan-save": true, disabled: busy }),
           draft && button(t("cancelPlanEdit"), () => {
             setDraft(null);
             draftRef.current = null;
             setError("");
           }, { "data-plan-cancel": true, disabled: busy }),
-          !draft && (pending || plan.edit_revision && !plan.applies_edit) && applyEdit && button("\u5E94\u7528\u5DF2\u4FDD\u5B58\u4FEE\u6539", () => apply(pending || source.plan_path), { "data-plan-apply": true }),
-          !compact && !draft && !pending && !plan.edit_revision && document2 && request && button(t("continuePlan"), () => operate("\u8BF7\u4EE5\u5F53\u524D\u5DF2\u4FDD\u5B58\u7684\u5B8C\u6574\u8BC4\u6D4B\u8BA1\u5212\u7EE7\u7EED\u5B9E\u9645\u751F\u4EA7\u3002\u6838\u5BF9\u6700\u65B0\u573A\u666F\u9009\u62E9\uFF0C\u590D\u7528\u5DF2\u5B8C\u6210\u4EA7\u7269\uFF0C\u8865\u9F50\u5C1A\u672A\u5B8C\u6210\u7684\u9636\u6BB5\u5E76\u4EA4\u4ED8\u3002\u4E0D\u8981\u91CD\u590D\u63D0\u4EA4\u6B63\u5728\u8FD0\u884C\u7684\u573A\u666F\u4EFB\u52A1\u3002"), { "data-plan-continue": true }),
+          !draft && (pending || plan.edit_revision && !plan.applies_edit) && applyEdit && button("Apply Saved Changes", () => apply(pending || source.plan_path), { "data-plan-apply": true }),
+          !compact && !draft && !pending && !plan.edit_revision && document2 && request && button(t("continuePlan"), () => operate("Please continue actual production based on the currently saved complete evaluation plan. Verify the latest scene selection, reuse completed artifacts, complete unfinished stages, and deliver. Do not resubmit running scene tasks."), { "data-plan-continue": true }),
           compact ? h("details", { className: "bfw-timeline-export" }, h("summary", null, t("timelineExport")), ...exports) : exports
         ),
         error && h("p", { className: "bfw-error", role: "alert" }, error),
         draft && h("small", { className: "bfw-hint" }, t("planEditNote")),
-        draft && select("\u5236\u4F5C\u5206\u533A", draft.split, (value) => {
+        draft && select("Production Partition", draft.split, (value) => {
           draftRef.current = { ...draftRef.current, split: value };
           setDraft({ ...draftRef.current });
         }, ["train", "dev", "test", "sealed"].map((value) => [value, value])),
@@ -4725,12 +4100,12 @@ var benchforgeClient = (() => {
               type: "button",
               className: "bfw-plan-scene",
               key: row.id,
-              /** 打开计划所引用场景的预览。 */
+              /** Open a preview of the scene referenced in the plan. */
               onClick: () => preview(row.video ? { ...row.video, title: row.name, kind: "video" } : { ...row.frames[0], title: row.name, kind: "image" })
             },
             row.frames?.[0]?.url && h("img", { src: row.frames[0].url, alt: sceneName(row.name), loading: "lazy" }),
             h("span", null, sceneName(row.name)),
-            h("small", null, row.planCurrent ? "\u672C\u4F1A\u8BDD\u5DF2\u91C7\u96C6\u573A\u666F" : "\u5DF2\u91C7\u96C6\u53C2\u8003\u573A\u666F")
+            h("small", null, row.planCurrent ? "Scenes collected in this session" : "Collected Reference Scenes")
           )
         ))),
         draft ? h("textarea", {
@@ -4741,7 +4116,7 @@ var benchforgeClient = (() => {
           spellCheck: false,
           style: { minHeight: "min(70vh, 50rem)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: ".8rem", lineHeight: 1.55, whiteSpace: "pre", overflow: "auto" },
           value: draft.markdown,
-          /** 同步更新编辑草稿的引用与界面状态，保留最新 Markdown 正文。 */
+          /** Synchronously update edit draft references and UI state, preserving the latest Markdown body. */
           onChange: (event) => {
             const value = { ...draftRef.current, markdown: event.target.value };
             draftRef.current = value;
@@ -4813,7 +4188,7 @@ var benchforgeClient = (() => {
         t("split"),
         Object.entries(data.per_partition).map(([name2, count]) => name2 + " \xB7 " + count).join(" / ") + (data.requested_split && !data.per_partition[data.requested_split] ? "  /  " + t("timelineRequestedPartition", { split: data.requested_split }) : "")
       ]);
-      const scoring = files.find((row) => row.file === "official_scorer_report.json") || files.find((row) => row.file === "report.json" && /官方评分|official scor/i.test(row.title || ""));
+      const scoring = files.find((row) => row.file === "official_scorer_report.json") || files.find((row) => row.file === "report.json" && new RegExp(String.raw`${historic.officialScore}|official scor`, "i").test(row.title || ""));
       const [score, setScore] = React.useState(null);
       React.useEffect(() => {
         if (!scoring?.url) return;
@@ -4919,7 +4294,7 @@ var benchforgeClient = (() => {
       const [data, setData] = React.useState(item?.data || null);
       const [error, setError] = React.useState("");
       React.useEffect(
-        /** 优先使用内嵌报告，否则按链接读取；切换或卸载时取消旧请求。 */
+        /** Prefer embedded reports; otherwise fetch via link; cancel old requests upon switching or unloading. */
         () => {
           setError("");
           if (!item) {
@@ -4986,11 +4361,11 @@ var benchforgeClient = (() => {
         !data.body_markdown && h("dl", { className: "bfw-definition" }, Object.entries(data).filter(([key, value]) => ["requested", "accepted", "shortfall", "split", "scene_groups", "total", "count", "success_rate", "model_api_calls", "benchmark_approved", "state", "status"].includes(key) && (value === null || typeof value !== "object")).map(([key, value]) => h(
           "div",
           { key },
-          h("dt", null, key === "benchmark_approved" ? t("approval") : { total: "\u603B\u6570", count: "\u6570\u91CF", success_rate: "\u6210\u529F\u7387", model_api_calls: "\u6A21\u578B\u8C03\u7528\u6B21\u6570", status: "\u72B6\u6001" }[key] || t(key)),
+          h("dt", null, key === "benchmark_approved" ? t("approval") : { total: "Total count", count: "Quantity", success_rate: "Success Rate", model_api_calls: "Model invocation count", status: "State" }[key] || t(key)),
           h("dd", null, typeof value === "boolean" ? t(value ? "yes" : "no") : ["state", "status"].includes(key) ? t(value) : String(value ?? "\u2014"))
         ))),
-        !data.body_markdown && data.per_partition && table(["\u6570\u636E\u7528\u9014", "\u9898\u91CF"], Object.entries(data.per_partition).map(([split, count]) => [{ train: "\u8BAD\u7EC3", dev: "\u5F00\u53D1\u9A8C\u8BC1", test: "\u6D4B\u8BD5", sealed: "\u5C01\u5B58" }[split] || split, count])),
-        h("details", null, h("summary", null, "\u6570\u636E\u8BE6\u60C5"), json(data))
+        !data.body_markdown && data.per_partition && table(["Data Usage", "Problem count"], Object.entries(data.per_partition).map(([split, count]) => [{ train: "Training", dev: "Development Validation", test: "Testing", sealed: "Archived" }[split] || split, count])),
+        h("details", null, h("summary", null, "Data Details"), json(data))
       );
     }
     function Quality({ report, t, templateName = (id) => id }) {
@@ -5001,7 +4376,7 @@ var benchforgeClient = (() => {
         h(DeliveryReceipt, { receipt: report, t }),
         h("small", { className: "bfw-hint" }, t("reportNote")),
         h("div", { className: "bfw-stats" }, ["requested", "accepted", "shortfall", "scene_groups"].map((key) => h("div", { className: "bfw-stat", key }, t(key), h("strong", null, report[key] ?? "\u2014")))),
-        report.per_partition && table(["\u6570\u636E\u7528\u9014", "\u9898\u91CF"], Object.entries(report.per_partition).map(([split, count]) => [{ train: "\u8BAD\u7EC3", dev: "\u5F00\u53D1\u9A8C\u8BC1", test: "\u6D4B\u8BD5", sealed: "\u5C01\u5B58" }[split] || split, count])),
+        report.per_partition && table(["Data Usage", "Problem count"], Object.entries(report.per_partition).map(([split, count]) => [{ train: "Training", dev: "Development Validation", test: "Testing", sealed: "Archived" }[split] || split, count])),
         h("p", null, t("approval") + ": ", report.benchmark_approved === void 0 ? "\u2014" : t(report.benchmark_approved ? "yes" : "no")),
         card(t("coverage"), table([t("template"), t("accepted")], Object.entries(report.per_template || {}).map(([id, count]) => [templateName(id), count]))),
         card(t("rejections"), report.rejections?.length ? json(report.rejections) : empty(t("noRejections")))
@@ -5029,6 +4404,101 @@ var benchforgeClient = (() => {
       );
     }
     return { StageReviewPanel, PlanProduct, ReportProduct, Quality, DeliveryReceipt };
+  }
+
+  // src/ui/workbench/workbench-data.js
+  function createWorkbenchData({ useWorkbenchRecord, productionProductsRevision, pipelineForStage, sceneForStage }) {
+    return function useWorkbenchData({
+      requestWorkbench,
+      workspacePath,
+      sessionId,
+      revision,
+      visible,
+      conversationRunning,
+      route,
+      renderTimeline,
+      filters
+    }) {
+      const { catalogQuery, capability, catalogPage, sceneQuery, sceneOrigin, scenePage } = filters;
+      const useRecord = (params, revision2, interval, active) => useWorkbenchRecord(requestWorkbench, params, revision2, interval, active);
+      const progress = useRecord(workspacePath ? { view: "progress", workspace_path: workspacePath, session_id: sessionId } : null, revision, 3e3, visible);
+      const receiptsRevision = revision + ":" + productionProductsRevision(progress.value);
+      const summary = useRecord(workspacePath ? { view: "summary", workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
+      const rows = summary.value?.runs || [];
+      const example = summary.value?.example || progress.value?.example;
+      const pipelines = progress.value?.pipelines || [];
+      const explicitRunId = rows.find((row) => row.id === route.run)?.id || pipelines.find((row) => row.id === route.run)?.id;
+      const selectedRunId = example ? rows[0]?.id || "" : route.production && !route.run ? "" : explicitRunId || pipelineForStage(route.stage, pipelines)?.id || (["S2", "S3"].includes(route.stage) ? "" : rows[0]?.id || pipelines[0]?.id || "");
+      const datasetRunId = route.production && !route.run ? "" : explicitRunId || pipelineForStage("S4", pipelines)?.id || selectedRunId;
+      const datasets = (summary.value?.datasets || []).filter((row) => datasetRunId ? row.run_id === datasetRunId : !row.run_id);
+      const selectedDataset = datasets.find((row) => row.id === route.dataset);
+      const sceneJobs = progress.value?.scenes?.runs || [];
+      const scene = route.production ? sceneJobs.find((row) => row.run_id === route.production) : sceneForStage(route.stage, sceneJobs) || sceneForStage("S2", sceneJobs);
+      const sourceScene = selectedRunId ? null : scene;
+      const run = useRecord(workspacePath && selectedRunId ? { view: "run", run: selectedRunId, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 1e4, visible);
+      const automaticScene = !route.run && !route.production ? sceneForStage("S2", sceneJobs) : null;
+      const acceptedSceneIds = run.value?.id === selectedRunId ? run.value.scene_ids || [] : [];
+      const artifactScene = route.production || acceptedSceneIds[0] || sourceScene?.run_id || automaticScene?.run_id;
+      const artifactRunId = acceptedSceneIds.includes(artifactScene) ? selectedRunId : "";
+      const observedScene = sceneJobs.find((row) => row.run_id === artifactScene);
+      const activePreview = route.stage === "S2" && observedScene && !observedScene.terminal;
+      const sceneArtifacts = useRecord(
+        workspacePath && artifactScene ? { view: "stage_artifacts", scene: artifactScene, run: artifactRunId, session_id: sessionId, workspace_path: workspacePath } : null,
+        receiptsRevision,
+        activePreview ? 3e3 : 0,
+        visible && Boolean(activePreview)
+      );
+      const catalog = useRecord(route.stage === "S1" ? { view: "catalog", q: catalogQuery, capability, page: catalogPage, page_size: 12 } : null, revision);
+      const dataset = useRecord(workspacePath && ["S4", "S5"].includes(route.stage) && selectedDataset ? { view: "dataset", dataset: route.dataset, template: route.template, split: route.split, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
+      const sceneLibrary = useRecord(workspacePath && (!renderTimeline || route.stage === "S1") ? {
+        view: "scene_library",
+        workspace_path: workspacePath,
+        session_id: sessionId,
+        q: sceneQuery,
+        origin: sceneOrigin,
+        page: scenePage
+      } : null, receiptsRevision, 3e4, visible);
+      const planSceneLibrary = useRecord(workspacePath && route.stage === "S1" ? {
+        view: "scene_library",
+        workspace_path: workspacePath,
+        session_id: sessionId,
+        origin: "selected",
+        page_size: 24
+      } : null, receiptsRevision, 3e4, visible);
+      const reviewRecord = useRecord(
+        workspacePath ? { view: "stage_review", workspace_path: workspacePath, session_id: sessionId } : null,
+        revision,
+        3e3,
+        (record) => visible && (conversationRunning || ["waiting_user", "paused", "needs_input", "check_failed"].includes(record.value?.state))
+      );
+      return {
+        progress,
+        receiptsRevision,
+        summary,
+        rows,
+        example,
+        pipelines,
+        selectedRunId,
+        datasetRunId,
+        datasets,
+        selectedDataset,
+        sceneJobs,
+        scene,
+        sourceScene,
+        run,
+        artifactScene,
+        observedScene,
+        sceneArtifacts,
+        catalog,
+        dataset,
+        sceneLibrary,
+        planSceneLibrary,
+        reviewRecord,
+        activePreview,
+        acceptedSceneIds,
+        artifactRunId
+      };
+    };
   }
 
   // src/ui/workbench/components/workbench.js
@@ -5096,11 +4566,114 @@ var benchforgeClient = (() => {
       ReportProduct,
       Quality
     } = components;
+    const useWorkbenchData = createWorkbenchData({
+      useWorkbenchRecord,
+      productionProductsRevision,
+      pipelineForStage,
+      sceneForStage
+    });
+    function useSceneSelection({ sceneLibrary, requestWorkbench, workspacePath, sessionId, selectionSubmitLock, t }) {
+      const [sceneChoice, setSceneChoice] = React.useState(null);
+      const [sceneSaving, setSceneSaving] = React.useState(false);
+      const [sceneError, setSceneError] = React.useState("");
+      const sceneSaveLock = React.useRef(false);
+      const pendingSceneChoice = React.useRef(null);
+      const inFlightSceneChoice = React.useRef(null);
+      const lastSceneLibrary = React.useRef(null);
+      if (sceneLibrary.value) lastSceneLibrary.current = { workspacePath, sessionId, value: sceneLibrary.value };
+      const sceneLibraryView = sceneLibrary.value ? sceneLibrary : { ...sceneLibrary, value: lastSceneLibrary.current?.workspacePath === workspacePath && lastSceneLibrary.current.sessionId === sessionId ? lastSceneLibrary.current.value : null };
+      const savedSceneSelection = sceneLibraryView.value?.selection;
+      const currentSceneSelection = sceneChoice && (!savedSceneSelection || sceneChoice.version >= savedSceneSelection.version) ? sceneChoice : savedSceneSelection;
+      const chooseScenes = async (update) => {
+        if (selectionSubmitLock?.current || !currentSceneSelection) return;
+        const draft = update(pendingSceneChoice.current || inFlightSceneChoice.current || currentSceneSelection);
+        pendingSceneChoice.current = draft;
+        setSceneChoice(draft);
+        if (sceneSaveLock.current) return;
+        sceneSaveLock.current = true;
+        setSceneSaving(true);
+        setSceneError("");
+        let saved = currentSceneSelection;
+        try {
+          while (pendingSceneChoice.current) {
+            inFlightSceneChoice.current = pendingSceneChoice.current;
+            const { selected, allow_new_scenes } = inFlightSceneChoice.current;
+            pendingSceneChoice.current = null;
+            const value = await requestWorkbench(
+              { view: "scene_selection", workspace_path: workspacePath, session_id: sessionId },
+              { body: { version: saved.version, selected, allow_new_scenes } }
+            );
+            if (value.error) throw new Error(value.error);
+            saved = value;
+            if (!pendingSceneChoice.current) setSceneChoice(saved);
+          }
+        } catch (error) {
+          pendingSceneChoice.current = null;
+          setSceneChoice(saved);
+          setSceneError(t("sceneSaveFailed") + " " + error.message);
+        } finally {
+          inFlightSceneChoice.current = null;
+          sceneSaveLock.current = false;
+          setSceneSaving(false);
+        }
+      };
+      return { sceneLibraryView, currentSceneSelection, sceneSaving, sceneError, chooseScenes, sceneSaveLock, setSceneChoice };
+    }
+    function SceneLibraryPanel({ t, sessionId, useSessions, requestWorkbench }) {
+      const panelRef = React.useRef(null);
+      const visible = usePanelVisible(panelRef);
+      const workspacePath = useSessions((state) => state.byId[sessionId]?.cwd || "");
+      const [revision, setRevision] = React.useState(0);
+      const [query, search] = React.useState("");
+      const [origin, filter] = React.useState("all");
+      const [page, setPage] = React.useState(1);
+      const [preview, setPreview] = React.useState(null);
+      const sceneLibrary = useWorkbenchRecord(requestWorkbench, workspacePath ? {
+        view: "scene_library",
+        workspace_path: workspacePath,
+        session_id: sessionId,
+        q: query,
+        origin,
+        page
+      } : null, revision, 3e4, visible);
+      const { sceneLibraryView, currentSceneSelection, sceneSaving, sceneError, chooseScenes } = useSceneSelection({ sceneLibrary, requestWorkbench, workspacePath, sessionId, t });
+      return h(
+        "div",
+        { ref: panelRef, className: "bfw-root bfw-timeline-detail", "data-benchforge-workbench": "true" },
+        h("style", null, styles2),
+        h("style", null, workbenchPolish2),
+        h(
+          "div",
+          { className: "bfw-shell" },
+          h(SceneLibrary, {
+            record: sceneLibraryView,
+            selection: currentSceneSelection,
+            saving: sceneSaving,
+            error: sceneError,
+            choose: chooseScenes,
+            query,
+            search: (value) => {
+              search(value);
+              setPage(1);
+            },
+            origin,
+            filter: (value) => {
+              filter(value);
+              setPage(1);
+            },
+            page: setPage,
+            refresh: () => setRevision((value) => value + 1),
+            preview: setPreview,
+            t
+          }),
+          preview && h(PreviewDialog, { key: preview.url || preview.title, item: preview, close: () => setPreview(null), t })
+        )
+      );
+    }
     function Workbench({
       t,
       embedded = false,
       focusedTask,
-      sceneLibraryOnly,
       timelineRoute,
       renderTimeline,
       sessionId,
@@ -5135,12 +4708,7 @@ var benchforgeClient = (() => {
       const [sceneQuery, setSceneQuery] = React.useState("");
       const [sceneOrigin, setSceneOrigin] = React.useState("all");
       const [scenePage, setScenePage] = React.useState(1);
-      const [sceneChoice, setSceneChoice] = React.useState(null);
-      const [sceneSaving, setSceneSaving] = React.useState(false);
-      const [sceneError, setSceneError] = React.useState("");
-      const sceneSaveLock = React.useRef(false);
       const selectionSubmitLock = React.useRef(false);
-      const lastSceneLibrary = React.useRef(null);
       const submitLock = React.useRef(false);
       const pendingSubmission = React.useRef(null);
       const lastSubmitted = React.useRef("");
@@ -5149,63 +4717,50 @@ var benchforgeClient = (() => {
       const productionActivity = useProjection("benchforgeProduction");
       const update = actions.updateRoute;
       const workspacePath = useSessions((state) => state.byId[sessionId]?.cwd || "");
-      const productResource = useResource(productsResourceAddress2(sessionId, workspacePath));
+      const productResource = useResource(visible ? productsResourceAddress2(sessionId, workspacePath) : "");
       const conversationProductItems = (productResource.value?.items || []).filter((row) => row.status === "available").map((row) => ({ ...row, file: row.name }));
       const unassignedProductItems = conversationProductItems.filter((row) => !row.stage);
       const unavailableProductCount = (productResource.value?.items || []).filter((row) => row.status !== "available").length;
       const conversationRunning = sessionState.running;
       const attachments = inputState.attachmentIds || [];
       const hasComposerContent = Boolean(inputState.draft || attachments.length);
-      const progress = useRecord(workspacePath ? { view: "progress", workspace_path: workspacePath, session_id: sessionId } : null, revision, 3e3, visible);
-      const receiptsRevision = revision + ":" + productionProductsRevision(progress.value);
-      const summary = useRecord(workspacePath ? { view: "summary", workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
-      const rows = summary.value?.runs || [];
-      const example = summary.value?.example || progress.value?.example;
-      const pipelines = progress.value?.pipelines || [];
-      const explicitRunId = rows.find((row) => row.id === route.run)?.id || pipelines.find((row) => row.id === route.run)?.id;
-      const selectedRunId = example ? rows[0]?.id || "" : route.production && !route.run ? "" : explicitRunId || pipelineForStage(route.stage, pipelines)?.id || (["S2", "S3"].includes(route.stage) ? "" : rows[0]?.id || pipelines[0]?.id || "");
-      const datasetRunId = route.production && !route.run ? "" : explicitRunId || pipelineForStage("S4", pipelines)?.id || selectedRunId;
-      const datasets = (summary.value?.datasets || []).filter((row) => datasetRunId ? row.run_id === datasetRunId : !row.run_id);
-      const selectedDataset = datasets.find((row) => row.id === route.dataset);
-      const sceneJobs = progress.value?.scenes?.runs || [];
-      const scene = route.production ? sceneJobs.find((row) => row.run_id === route.production) : sceneForStage(route.stage, sceneJobs) || sceneForStage("S2", sceneJobs);
-      const sourceScene = selectedRunId ? null : scene;
-      const run = useRecord(workspacePath && selectedRunId ? { view: "run", run: selectedRunId, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 1e4, visible);
-      const automaticScene = !route.run && !route.production ? sceneForStage("S2", sceneJobs) : null;
-      const acceptedSceneIds = run.value?.id === selectedRunId ? run.value.scene_ids || [] : [];
-      const artifactScene = route.production || acceptedSceneIds[0] || sourceScene?.run_id || automaticScene?.run_id;
-      const artifactRunId = acceptedSceneIds.includes(artifactScene) ? selectedRunId : "";
-      const observedScene = sceneJobs.find((row) => row.run_id === artifactScene);
-      const activePreview = route.stage === "S2" && observedScene && !observedScene.terminal;
-      const sceneArtifacts = useRecord(
-        workspacePath && artifactScene ? { view: "stage_artifacts", scene: artifactScene, run: artifactRunId, session_id: sessionId, workspace_path: workspacePath } : null,
+      const {
+        progress,
         receiptsRevision,
-        activePreview ? 3e3 : 0,
-        visible && Boolean(activePreview)
-      );
-      const catalog = useRecord(route.stage === "S1" ? { view: "catalog", q: catalogQuery, capability, page: catalogPage, page_size: 12 } : null, revision);
-      const dataset = useRecord(workspacePath && ["S4", "S5"].includes(route.stage) && selectedDataset ? { view: "dataset", dataset: route.dataset, template: route.template, split: route.split, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
-      const sceneLibrary = useRecord(workspacePath && (!renderTimeline || sceneLibraryOnly || route.stage === "S1") ? {
-        view: "scene_library",
-        workspace_path: workspacePath,
-        session_id: sessionId,
-        q: sceneQuery,
-        origin: sceneOrigin,
-        page: scenePage
-      } : null, receiptsRevision, 3e4, visible);
-      const planSceneLibrary = useRecord(workspacePath && route.stage === "S1" ? {
-        view: "scene_library",
-        workspace_path: workspacePath,
-        session_id: sessionId,
-        origin: "selected",
-        page_size: 24
-      } : null, receiptsRevision, 3e4, visible);
-      const reviewRecord = useRecord(
-        workspacePath ? { view: "stage_review", workspace_path: workspacePath, session_id: sessionId } : null,
+        summary,
+        rows,
+        example,
+        pipelines,
+        selectedRunId,
+        datasetRunId,
+        datasets,
+        selectedDataset,
+        sceneJobs,
+        scene,
+        sourceScene,
+        run,
+        artifactScene,
+        observedScene,
+        sceneArtifacts,
+        catalog,
+        dataset,
+        sceneLibrary,
+        planSceneLibrary,
+        reviewRecord,
+        activePreview,
+        acceptedSceneIds,
+        artifactRunId
+      } = useWorkbenchData({
+        requestWorkbench,
+        workspacePath,
+        sessionId,
         revision,
-        3e3,
-        (record) => visible && (conversationRunning || ["waiting_user", "paused", "needs_input", "check_failed"].includes(record.value?.state))
-      );
+        visible,
+        conversationRunning,
+        route,
+        renderTimeline,
+        filters: { catalogQuery, capability, catalogPage, sceneQuery, sceneOrigin, scenePage }
+      });
       const reviewAction = async (action, instruction = "") => {
         const reviewId = reviewRecord.value?.review_id;
         const value = await requestWorkbench(
@@ -5216,31 +4771,7 @@ var benchforgeClient = (() => {
         setRevision((old) => old + 1);
         return value;
       };
-      if (sceneLibrary.value) lastSceneLibrary.current = sceneLibrary.value;
-      const sceneLibraryView = sceneLibrary.value ? sceneLibrary : { ...sceneLibrary, value: lastSceneLibrary.current };
-      const savedSceneSelection = sceneLibraryView.value?.selection;
-      const currentSceneSelection = sceneChoice && (!savedSceneSelection || sceneChoice.version >= savedSceneSelection.version) ? sceneChoice : savedSceneSelection;
-      const chooseScenes = async (selected, allow_new_scenes) => {
-        if (sceneSaveLock.current || selectionSubmitLock.current || !currentSceneSelection) return;
-        sceneSaveLock.current = true;
-        setSceneSaving(true);
-        setSceneError("");
-        setSceneChoice({ ...currentSceneSelection, selected, allow_new_scenes });
-        try {
-          const value = await requestWorkbench(
-            { view: "scene_selection", workspace_path: workspacePath, session_id: sessionId },
-            { body: { version: currentSceneSelection.version, selected, allow_new_scenes } }
-          );
-          if (value.error) throw new Error(value.error);
-          setSceneChoice(value);
-        } catch (error) {
-          setSceneChoice(currentSceneSelection);
-          setSceneError(t("sceneSaveFailed") + " " + error.message);
-        } finally {
-          sceneSaveLock.current = false;
-          setSceneSaving(false);
-        }
-      };
+      const { sceneLibraryView, currentSceneSelection, sceneSaving, sceneError, chooseScenes, sceneSaveLock, setSceneChoice } = useSceneSelection({ sceneLibrary, requestWorkbench, workspacePath, sessionId, selectionSubmitLock, t });
       const sampleId = sample?.row_index;
       const currentSample = sample ? dataset.value?.items.find((row) => row.row_index === sampleId && (row.item_id || row.id) === (sample.item_id || sample.id)) : null;
       const questionSceneTask = /^scene-v1:(sf_[a-zA-Z0-9_-]+\.scene\d+)$/.exec(currentSample?.scene_group_id || "")?.[1];
@@ -5256,28 +4787,28 @@ var benchforgeClient = (() => {
         session_id: sessionId
       } : null, revision);
       React.useEffect(
-        /** 切换数据集、分页或样本筛选后关闭旧题目，避免展示不属于当前列表的内容。 */
+        /** Close old questions after switching datasets, pagination, or sample filters to avoid displaying content not belonging to the current list. */
         () => {
           setSample(null);
         },
         [route.dataset, route.page, route.size, route.template, route.split, route.q]
       );
       React.useEffect(
-        /** 切换运行或来源场景时关闭旧产物预览，独立场景库预览可继续保留。 */
+        /** Close old artifact previews when switching running or source scenarios; independent scenario library previews may remain. */
         () => {
           setPreview((current) => current?.library ? current : null);
         },
         [selectedRunId, sourceScene?.run_id]
       );
       React.useEffect(
-        /** 数据集更新导致总页数减少时，将当前页调整到仍然存在的最后一页。 */
+        /** Adjust the current page to the last existing page if dataset updates reduce the total page count. */
         () => {
           if (dataset.value && route.page > Math.max(1, dataset.value.pages)) update({ page: Math.max(1, dataset.value.pages) });
         },
         [dataset.value, route.page]
       );
       React.useEffect(
-        /** 当前预览样本已不在最新数据中时关闭对话框，并提示样本已移除。 */
+        /** Close the dialog and indicate the sample has been removed if the current preview sample is no longer in the latest data. */
         () => {
           if (sample && dataset.value && !currentSample) {
             setSample(null);
@@ -5287,14 +4818,14 @@ var benchforgeClient = (() => {
         [dataset.value, sample, currentSample]
       );
       React.useEffect(
-        /** 离开数据集阶段时关闭样本详情，保持预览与当前阶段一致。 */
+        /** Close sample details when leaving the dataset stage; keep previews consistent with the current stage. */
         () => {
           if (route.stage !== "S4") setSample(null);
         },
         [sampleId, route.stage]
       );
       React.useEffect(
-        /** 摘要刷新后清除已消失的运行，并在当前数据集失效时选择首个可用数据集。 */
+        /** Clear vanished runs after summary refresh, and select the first available dataset if the current dataset becomes invalid. */
         () => {
           if (!summary.value) return;
           const patch = {};
@@ -5426,7 +4957,7 @@ var benchforgeClient = (() => {
           if (!payload.reviewContinued && ["waiting_user", "paused", "needs_input", "check_failed"].includes(reviewRecord.value?.state)) {
             await reviewAction("instruction", payload.text);
             if (conversationRunning) await stopExecution();
-            payload = { ...payload, text: "\u9636\u6BB5\u7B49\u5F85\u4E2D\u7684\u7528\u6237\u6307\u4EE4\u5DF2\u4FDD\u5B58\u3002\u5148\u8BFB\u53D6 stage_review(action=status)\uFF0C\u5E94\u7528\u4EE5\u4E0B\u8981\u6C42\u540E\u518D\u5904\u7406\u540E\u7EED\u9636\u6BB5\uFF1B\u4E0D\u8981\u7ED5\u8FC7\u7B49\u5F85\u5173\u53E3\u3002\n" + payload.text };
+            payload = { ...payload, text: "User instructions during stage waiting have been saved. First read stage_review(action=status), apply the following requirements, then process subsequent stages; do not bypass waiting gates.\n" + payload.text };
           }
           const value = await requestWorkbench({ view: "scene_selection", workspace_path: workspacePath, session_id: sessionId });
           if (value.error) throw new Error(value.error);
@@ -5492,8 +5023,8 @@ var benchforgeClient = (() => {
       const conversationPlan = !route.run && summary.value?.plan_source ? summary.value.plan : null;
       const plan = conversationPlan || run.value?.plan || (!selectedRunId ? summary.value?.plan : null);
       const collectionPlan = summary.value?.plan?.assessment?.scenes ? summary.value.plan : plan;
-      const templateName = (id) => plan?.template_contracts?.find((row) => row.id === id)?.title || "\u9898\u578B";
-      const versionOptions = [["", t("chooseDataset")], ...datasets.map((row, index) => [row.id, "\u6570\u636E\u96C6 " + (index + 1) + " \xB7 " + (row.report?.accepted ?? "\u2014") + " \u9898 \xB7 " + (row.updated_at || "").slice(0, 10)])];
+      const templateName = (id) => plan?.template_contracts?.find((row) => row.id === id)?.title || "Question Type";
+      const versionOptions = [["", t("chooseDataset")], ...datasets.map((row, index) => [row.id, "Dataset" + (index + 1) + " \xB7 " + (row.report?.accepted ?? "\u2014") + "Question \xB7" + (row.updated_at || "").slice(0, 10)])];
       const listControls = (listing, query, label, onQuery, onPage, pageSize, onPageSize) => h(
         "div",
         { className: "bfw-list-controls" },
@@ -5506,7 +5037,7 @@ var benchforgeClient = (() => {
             "aria-label": label,
             placeholder: label,
             value: query,
-            /** 把列表搜索框当前值传给对应筛选操作。 */
+            /** Pass the current value of the list search box to the corresponding filter operation. */
             onChange: (e) => onQuery(e.target.value)
           }),
           select(t("pageSize"), String(pageSize), (value) => onPageSize(Number(value)), [12, 24, 48].map((value) => [String(value), String(value)])),
@@ -5536,12 +5067,12 @@ var benchforgeClient = (() => {
           runListing,
           route.runFilter,
           t("runFilter"),
-          /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+          /** Generate list search, page size, and pagination controls, displaying the total match count. */
           (value) => update({ runFilter: value, runListPage: 1 }),
-          /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+          /** Generate list search, page size, and pagination controls, displaying the total match count. */
           (page) => update({ runListPage: page }),
           route.runListSize,
-          /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+          /** Generate list search, page size, and pagination controls, displaying the total match count. */
           (size) => update({ runListSize: size, runListPage: 1 })
         ),
         summary.loading ? empty(t("loading")) : summary.error && !summary.value ? readFailure() : runListing.total ? runTable(runListing.items) : empty(rows.length ? t("noMatchingRuns") : t("noRuns"))
@@ -5558,12 +5089,12 @@ var benchforgeClient = (() => {
             versionListing,
             route.versionFilter,
             t("versionFilter"),
-            /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+            /** Generate list search, page size, and pagination controls, displaying the total match count. */
             (value) => update({ versionFilter: value, versionListPage: 1 }),
-            /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+            /** Generate list search, page size, and pagination controls, displaying the total match count. */
             (page) => update({ versionListPage: page }),
             route.versionListSize,
-            /** 生成列表搜索、每页数量及前后页控制，并显示匹配总数。 */
+            /** Generate list search, page size, and pagination controls, displaying the total match count. */
             (size) => update({ versionListSize: size, versionListPage: 1 })
           ),
           versionListing.total ? table([t("workspace"), t("version"), t("generationAccepted"), t("state"), t("open")], versionListing.items.map((row) => [
@@ -5642,11 +5173,11 @@ var benchforgeClient = (() => {
             key: item.row_index,
             "data-sample-row": String(item.row_index),
             "aria-label": t("timelineQuestionNumber", { number: item.row_index + 1 }),
-            /** 打开当前样本的题目与公开观察预览。 */
+            /** Open the current sample’s problem statement and public observation preview. */
             onClick: () => openSample(item)
           },
-          firstImage(item) ? h(PublicObservation, { src: firstImage(item), compact: true, label: "\u9898\u76EE " + (item.row_index + 1), t }) : h("div", { className: "bfw-question-placeholder" }, "\u6587\u5B57\u9898"),
-          h("span", { className: "bfw-muted" }, "\u9898\u76EE " + (item.row_index + 1)),
+          firstImage(item) ? h(PublicObservation, { src: firstImage(item), compact: true, label: "Question " + (item.row_index + 1), t }) : h("div", { className: "bfw-question-placeholder" }, "Text Problem"),
+          h("span", { className: "bfw-muted" }, "Question " + (item.row_index + 1)),
           h("p", { className: "bfw-question-preview" }, item.question_presentation?.stem || questionText(item.question)),
           h("span", { className: "bfw-muted" }, templateName(item.template_id) + " \xB7 " + (item.split || ""))
         ))),
@@ -5665,7 +5196,7 @@ var benchforgeClient = (() => {
           answer: renderTimeline && !example ? answer : null,
           retryAnswer: () => setRevision((value) => value + 1),
           templateTitle: templateName(currentSample.template_id),
-          /** 关闭当前样本或产物预览，清除对应选择状态。 */
+          /** Close current sample or artifact preview and clear corresponding selection state. */
           close: () => setSample(null),
           t
         })
@@ -5678,7 +5209,7 @@ var benchforgeClient = (() => {
       const separatePlan = conversationPlan && JSON.stringify(conversationPlan) !== JSON.stringify(run.value?.plan);
       const plannedItems = plan?.selections?.length ? plan.selections.reduce((total, row) => total + row.count, 0) : plan?.inputs?.target_items;
       const filesError = sceneArtifacts.error || run.error;
-      const productFiles = stageFiles.filter((row) => (row.url || row.data) && !(separatePlan && (row.title === "\u8BC4\u6D4B\u8BA1\u5212" && row.stage === "S1" || row.title === "\u8BC4\u6D4B\u914D\u7F6E" && row.stage === "S4")));
+      const productFiles = stageFiles.filter((row) => (row.url || row.data) && !(separatePlan && (new RegExp(String.raw`^(?:Evaluation Plan|${historic.evaluationPlan})$`, "u").test(row.title) && row.stage === "S1" || new RegExp(String.raw`^(?:Evaluation Configuration|${historic.evaluationSettings})$`, "u").test(row.title) && row.stage === "S4")));
       const navigationState = (id) => example?.stages?.[id] || stageState(
         id,
         navigationPipeline(id),
@@ -5736,32 +5267,33 @@ var benchforgeClient = (() => {
         }),
         !renderTimeline && runHistory
       );
-      else if ((!renderTimeline ? !route.production : sceneLibraryOnly) && !example && stage.id === "S2" && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading)) product = h(SceneLibrary, {
+      else if (!renderTimeline && !route.production && !example && stage.id === "S2" && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading)) product = h(SceneLibrary, {
         record: sceneLibraryView,
         selection: currentSceneSelection,
-        saving: sceneSaving || sending,
+        saving: sceneSaving,
+        submitting: sending,
         error: sceneError,
         choose: chooseScenes,
         query: sceneQuery,
-        /** 更新场景搜索词并返回场景列表第一页。 */
+        /** Update the scene search term and return the first page of the scene list. */
         search: (query) => {
           setSceneQuery(query);
           setScenePage(1);
         },
         origin: sceneOrigin,
-        /** 更新场景来源筛选并重置分页。 */
+        /** Update scene source filters and reset pagination. */
         filter: (origin) => {
           setSceneOrigin(origin);
           setScenePage(1);
         },
         page: setScenePage,
-        /** 触发当前工作台查询重新读取最新快照。 */
+        /** Trigger the current workbench query to reload the latest snapshot. */
         refresh: () => setRevision((value) => value + 1),
         preview: setPreview,
         t
       });
       else if (renderTimeline && stage.id === "S3" && (captureMedia.length || captureReceipts.length)) {
-        const collectionReceipt = captureReceipts.find((row) => row.file === "result.json" && row.step_id) || captureReceipts.find((row) => row.title === "\u91C7\u96C6\u9A8C\u6536\u56DE\u6267");
+        const collectionReceipt = captureReceipts.find((row) => row.file === "result.json" && row.step_id) || captureReceipts.find((row) => new RegExp(String.raw`^(?:collection acceptance receipt|${historic.collectionReceipt})$`, "iu").test(row.title));
         product = h(
           "div",
           { className: "bfw-capture-overview" },
@@ -5823,15 +5355,15 @@ var benchforgeClient = (() => {
           h(
             "dl",
             { className: "bfw-definition" },
-            h("div", null, h("dt", null, t("version")), h("dd", null, selectedDataset ? "\u6570\u636E\u96C6 " + (datasets.indexOf(selectedDataset) + 1) : "\u2014")),
+            h("div", null, h("dt", null, t("version")), h("dd", null, selectedDataset ? "Dataset" + (datasets.indexOf(selectedDataset) + 1) : "\u2014")),
             h("div", null, h("dt", null, t("targetItems")), h("dd", null, dataset.value?.report?.requested ?? plannedItems ?? "\u2014")),
-            h("div", null, h("dt", null, t("sourceType")), h("dd", null, dataset.value?.report?.source ? "\u80FD\u529B\u56FE\u8C31\u6A21\u677F" : "\u2014"))
+            h("div", null, h("dt", null, t("sourceType")), h("dd", null, dataset.value?.report?.source ? "Capability map template" : "\u2014"))
           ),
           plan?.selections?.length > 0 && h(
             "details",
             null,
-            h("summary", null, "\u9898\u578B\u4E0E\u9898\u91CF\u5206\u914D \xB7 " + plan.selections.length + " \u9879"),
-            table([t("selectedTemplates"), t("selectionTotal")], plan.selections.map((row) => [row.template_ids.map(templateName).join("\u3001"), row.count]))
+            h("summary", null, "Question type and quantity allocation \xB7" + plan.selections.length + "Item"),
+            table([t("selectedTemplates"), t("selectionTotal")], plan.selections.map((row) => [row.template_ids.map(templateName).join(", "), row.count]))
           ),
           productFiles.length > 0 && h(ArtifactGallery, { items: productFiles, selected: [], preview: setPreview, t }),
           datasetDirectory
@@ -5881,7 +5413,7 @@ var benchforgeClient = (() => {
         const currentRevision = (row) => observedScene.tasks.some((task) => task.id === row.task_id && task.revision === row.revision);
         const layouts = (sceneArtifacts.value.layouts || []).filter(currentRevision);
         const media = route.production ? [] : (sceneArtifacts.value.items || []).filter((row) => currentRevision(row) && ["image", "video"].includes(row.kind));
-        const showingLibrary = (!renderTimeline || sceneLibraryOnly) && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading);
+        const showingLibrary = !renderTimeline && (sceneLibraryView.value || sceneLibraryView.error || sceneLibraryView.loading);
         const layoutProducts = layouts.map((layout) => h(components.SceneLayout, { key: layout.task_id, layout, t }));
         if (layouts.length || showingLibrary && media.length) product = h(
           React.Fragment,
@@ -5946,15 +5478,15 @@ var benchforgeClient = (() => {
       const reviewPanel = h(StageReviewPanel, {
         value: reviewRecord.value,
         t,
-        /** 进入原生输入框中的追加需求编辑流程。 */
+        /** Enter the append-requirement editing flow in the native input box. */
         change: () => prepare(""),
-        /** 处理复核暂停或继续操作；必要时停止执行，或为未被宿主接管的继续动作提交生产指令。 */
+        /** Handle review pause or resume operations; stop execution if necessary, or submit production instructions for resume actions not taken over by the host. */
         act: async (action) => {
           try {
             const result = await reviewAction(action);
             if (action === "pause" && conversationRunning) await stopExecution();
             if (action === "continue" && result.can_continue && !result.continuation_managed && !conversationRunning) {
-              await submitWithScenes({ text: "\u7528\u6237\u5DF2\u70B9\u51FB\u7ACB\u5373\u7EE7\u7EED\u3002\u8BFB\u53D6 benchforge_stage_review \u7684\u9636\u6BB5\u72B6\u6001\uFF0C\u590D\u7528\u5F53\u524D\u8BA1\u5212\u548C\u4EA7\u7269\u7EE7\u7EED\u751F\u4EA7\u3002", inserted: false, reviewContinued: true }, setDemandError);
+              await submitWithScenes({ text: "User has clicked \u2019Continue Immediately\u2019. Read the stage status from benchforge_stage_review, and reuse the current plan and artifacts to continue production.", inserted: false, reviewContinued: true }, setDemandError);
             }
           } catch (error) {
             setNotice(error.message);
@@ -5968,10 +5500,10 @@ var benchforgeClient = (() => {
         const stageSteps = (navigationPipeline(stage.id)?.steps || []).filter((row) => row.stage === stage.id);
         const step = stageSteps.find((row) => row.error);
         const issue = taskNote || step?.error || (reviewRecord.value?.stage === stage.id ? reviewRecord.value?.check_failure?.error : null);
-        const missingBinding = (issue?.match(/missing_binding\s+([^\s（)]+)/i) || [])[1];
-        const awaitingSceneAcceptance = stage.id === "S2" && (taskNote && /\bneeds_evidence\b.*(?:场景|scene)/i.test(taskNote) || !issue && stageSteps.some((row) => row.uses === "scene.acceptance" && row.state === "needs_evidence"));
+        const missingBinding = (issue?.match(new RegExp(String.raw`missing_binding\s+([^\s(${historic.openParen})]+)`, "i")) || [])[1];
+        const awaitingSceneAcceptance = stage.id === "S2" && (taskNote && new RegExp(String.raw`\bneeds_evidence\b.*(?:scene|${historic.scene})`, "i").test(taskNote) || !issue && stageSteps.some((row) => row.uses === "scene.acceptance" && row.state === "needs_evidence"));
         const reviewStage = ["waiting_user", "paused", "needs_input", "check_failed"].includes(reviewRecord.value?.state) ? reviewRecord.value.stage : null;
-        const title = focusedTask?.title.replace(/^S[1-5][\s·：:]+/i, "") || t(stage.id === "S5" ? "timelineDelivery" : stage.key + "Nav");
+        const title = focusedTask?.title.replace(new RegExp(String.raw`^S[1-5][\s·${historic.colon}:]+`, "i"), "") || t(stage.id === "S5" ? "timelineDelivery" : stage.key + "Nav");
         const showRawIssue = awaitingSceneAcceptance || missingBinding;
         const receiptRows = [.../* @__PURE__ */ new Set([taskNote, focusedTask?.description, focusedTask?.details, showRawIssue && issue])].filter((text) => text && (!blocked || showRawIssue || text !== issue));
         const files = stage.id === "S5" ? [...productFiles, ...unassignedProductItems] : stage.id === "S3" ? captureReceipts : productFiles;
@@ -6033,7 +5565,7 @@ var benchforgeClient = (() => {
           h(
             "div",
             { className: "bfw-shell" },
-            !sceneLibraryOnly && h(
+            h(
               "header",
               { className: "bfw-timeline-detail-header" },
               h("h2", null, title),
@@ -6044,7 +5576,7 @@ var benchforgeClient = (() => {
               }, t("refresh"))
             ),
             blocker,
-            !sceneLibraryOnly && reviewStage === stage.id && reviewPanel,
+            reviewStage === stage.id && reviewPanel,
             demandError && h("p", { className: "bfw-error", role: "alert" }, demandError),
             notice && h("div", { className: "bfw-notice", role: "status" }, notice),
             summary.error && !summary.value && h(
@@ -6055,7 +5587,7 @@ var benchforgeClient = (() => {
               button(t("retry"), () => setRevision((value) => value + 1))
             ),
             productBody,
-            !sceneLibraryOnly && diagnostics,
+            diagnostics,
             preview && h(PreviewDialog, { key: preview.url || preview.title, item: preview, close: () => setPreview(null), t })
           )
         );
@@ -6087,7 +5619,7 @@ var benchforgeClient = (() => {
             key: step.id,
             "data-stage": step.id,
             "aria-current": stage.id === step.id ? "step" : void 0,
-            /** 切换到用户选择的生产阶段，并清除上次操作提示。 */
+            /** Switch to the user-selected production stage and clear previous operation prompts. */
             onClick: () => {
               update({ stage: step.id });
               setNotice("");
@@ -6126,13 +5658,13 @@ var benchforgeClient = (() => {
         preview && h(PreviewDialog, {
           key: preview.url || preview.title,
           item: preview,
-          /** 关闭当前样本或产物预览，清除对应选择状态。 */
+          /** Close current sample or artifact preview and clear corresponding selection state. */
           close: () => setPreview(null),
           t
         })
       ));
     }
-    return { Workbench };
+    return { Workbench, SceneLibraryPanel };
   }
 
   // src/ui/workbench/components/timeline.js
@@ -6176,7 +5708,7 @@ var benchforgeClient = (() => {
     }));
     const branches = tasks.map((task) => {
       const { stage } = taskEvidence(task, tasks);
-      const title = stage ? task.title.replace(/^S[1-5][\s·：:]+/i, "") || task.title : task.title;
+      const title = stage ? task.title.replace(new RegExp(String.raw`^S[1-5][\s·${historic.colon}:]+`, "i"), "") || task.title : task.title;
       return { ...task, title, parent: ids.has(task.parent) ? task.parent : stage ? "@" + stage : "@other" };
     });
     if (branches.some((task) => task.parent === "@other")) {
@@ -6192,7 +5724,7 @@ var benchforgeClient = (() => {
     }
     return { ...tree, id: tree?.id || "benchforge-stages", tasks: [...stageRows, ...branches] };
   }
-  function createProductionTimelineComponents({ React, Workbench, STAGES: STAGES2, ui, sceneName, lifecycle }) {
+  function createProductionTimelineComponents({ React, Workbench, SceneLibraryPanel, STAGES: STAGES2, ui, sceneName, lifecycle }) {
     const h = React.createElement;
     const { Button, IconChevronRightOutlineRegular, Tag } = ui;
     function TimelineOverview({ tree, treeUI, t, running, openTaskControls }) {
@@ -6360,18 +5892,26 @@ var benchforgeClient = (() => {
           "div",
           { className: "bfw-timeline-content bfw-timeline-reports" },
           props.renderSlot("timeline.reports", {}, { fallback: h("p", { role: "status" }, t("timelineReportsUnavailable")) })
+        ) : library ? h(
+          "div",
+          { className: "bfw-timeline-content" },
+          h(SceneLibraryPanel, {
+            key: props.sessionId,
+            t,
+            sessionId: props.sessionId,
+            useSessions: props.useSessions,
+            requestWorkbench: props.requestWorkbench
+          })
         ) : h(Workbench, {
           ...props,
           t,
           embedded: true,
-          focusedTask: library ? null : task,
-          sceneLibraryOnly: library,
-          timelineRoute: library ? { stage: "S2", production: "", run: "" } : {
+          focusedTask: task,
+          timelineRoute: {
             stage,
             production: task ? evidence.scenes.find((id) => id === route.production) || evidence.scenes[0] || "" : route.production
           },
           renderTimeline: ({ detail, states, sceneJobs, selectedScene, acceptedSceneIds, artifactRunId, running, reviewStage }) => {
-            if (library) return h("div", { className: "bfw-timeline-content" }, detail);
             const projected = productionTree(tree, STAGES2, states, t);
             const facts = STAGES2.find((item) => item.id === stage);
             const runningStage = STAGES2.find((item) => states[item.id] === "running");
@@ -6473,9 +6013,13 @@ var benchforgeClient = (() => {
     srOnly: "composer_srOnly"
   };
 
+  // src/dsh/production/permissions.mjs
+  var writingPresets = /* @__PURE__ */ new Set(["workspace-write", "danger-full-access", "auto", "auto-review"]);
+  var permitsProductionPreset = (preset) => writingPresets.has(preset);
+
   // src/ui/workbench/production-permissions.js
   function canStartProduction(selection) {
-    return ["workspace-write", "danger-full-access"].includes(selection?.currentValue);
+    return permitsProductionPreset(selection?.currentValue);
   }
 
   // src/ui/workbench/production-input.js
@@ -6508,14 +6052,14 @@ var benchforgeClient = (() => {
       trigger: "@",
       name: PRODUCTION_SOURCE,
       showGroupTitle: false,
-      /** 生产配置仅由显式界面插入，因此不提供自动补全候选。 */
+      /** Production configuration is inserted only via explicit interfaces, so no auto-completion candidates are provided. */
       candidates: async () => [],
-      /** 保留输入来源的选择接口；生产配置由专门设置界面处理。 */
+      /** Retain the input source selection interface; production configuration is handled by a dedicated settings UI. */
       onPick: () => void 0,
       codec: {
-        /** 提供复制配置块时使用的简短本地化占位文本。 */
+        /** Provide short localized placeholder text used when copying configuration blocks. */
         clipboardText: () => "[" + t("productionSettings") + "]",
-        /** 验证配置块版本和字段，读取当前场景约束后生成真正发送的生产指令与上下文。 */
+        /** Validate configuration block versions and fields, read current scenario constraints, and generate production instructions and context for actual dispatch. */
         serialize: async (ref, signal) => {
           let value;
           try {
@@ -6564,7 +6108,7 @@ var benchforgeClient = (() => {
               const result2 = await binding.session.cancel();
               if (!result2.ok) throw new Error(result2.error.message);
             }
-            prefix = "\u9636\u6BB5\u7B49\u5F85\u4E2D\u7684\u7528\u6237\u6307\u4EE4\u5DF2\u4FDD\u5B58\u3002\u5148\u8BFB\u53D6 stage_review(action=status)\uFF0C\u5E94\u7528\u4EE5\u4E0B\u8981\u6C42\u540E\u518D\u5904\u7406\u540E\u7EED\u9636\u6BB5\uFF1B\u4E0D\u8981\u7ED5\u8FC7\u7B49\u5F85\u5173\u53E3\u3002\n" + prefix;
+            prefix = "User instructions during stage waiting have been saved. First read stage_review(action=status), apply the following requirements, then process subsequent stages; do not bypass waiting gates.\n" + prefix;
           }
           signal.throwIfAborted();
           return prefix + "\n\n";
@@ -6637,7 +6181,7 @@ var benchforgeClient = (() => {
         h(Input, {
           ...attributes,
           value: demand[key],
-          /** 把文本框当前值合并到指定生产需求字段。 */
+          /** Merge the current value of the text box into the specified production requirement field. */
           onChange: (event) => change({ [key]: event.target.value })
         })
       );
@@ -6646,7 +6190,7 @@ var benchforgeClient = (() => {
         "aria-label": t(label),
         title: t(label),
         value: demand[key],
-        /** 将用户选择写回对应生产设置字段。 */
+        /** Write user selections back to the corresponding production settings fields. */
         onChange: (event) => change({ [key]: event.target.value })
       }, options.map(([value, title]) => h("option", { key: value, value }, t(title))));
       const append = demand.mode === "append";
@@ -6683,7 +6227,7 @@ var benchforgeClient = (() => {
               variant: "ghost",
               "aria-expanded": advanced,
               "aria-controls": advancedId,
-              /** 切换高级生产设置的展开状态。 */
+              /** Toggle the expansion state of advanced production settings. */
               onClick: () => setAdvanced(!advanced)
             }, t("moreProductionSettings"))
           )
@@ -6721,28 +6265,28 @@ var benchforgeClient = (() => {
   // src/ui/workbench/composer-store.js
   function createWorkbenchViewStore(defineStore) {
     return defineStore({
-      /** 为会话构造初始路由、需求和初始化状态。 */
+      /** Construct initial routing, requirements, and initialization state for the session. */
       init: () => ({ route: null, demand: null }),
       persist: "bfw:workbench-view:v1",
       actions: {
-        /** 载入并保存指定会话的初始工作台状态。 */
+        /** Load and save the initial workbench state for the specified session. */
         initialize: (state, route, demand) => {
           state.route ??= route;
           state.demand ??= demand;
         },
-        /** 合并路由变化并持久化当前会话的浏览位置。 */
+        /** Merge routing changes and persist the current session's browsing position. */
         updateRoute: (state, patch) => {
           Object.assign(state.route, patch);
         },
-        /** 合并生产需求字段并写入当前会话的本地保存记录。 */
+        /** Merge production requirement fields and write to the local save record of the current session. */
         changeDemand: (state, patch) => {
           Object.assign(state.demand, patch);
         },
-        /** 切换需求编辑模式并保留现有生产上下文。 */
+        /** Switch to requirements editing mode while preserving the existing production context. */
         requestChange: (state) => {
           state.demand.mode = "append";
         },
-        /** 导航到场景选择界面并保留当前会话其他视图状态。 */
+        /** Navigate to the scene selection interface while preserving other view states of the current session. */
         openScenes: (state) => {
           state.route.timelineView = "library";
         }
@@ -6759,6 +6303,10 @@ var benchforgeClient = (() => {
     if (!result.ok) throw new Error(result.error?.message || failureMessage);
   }
 
+  // src/dsh/production/identities.mjs
+  var SESSION_ID = /^(?:session-[A-Za-z0-9-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$/;
+  var isSessionId = (value) => typeof value === "string" && SESSION_ID.test(value);
+
   // src/ui/workbench/products-resource.js
   var waitForRefresh = (signal, delay) => new Promise((resolve) => {
     const finish = () => {
@@ -6770,21 +6318,35 @@ var benchforgeClient = (() => {
     signal.addEventListener("abort", finish, { once: true });
     if (signal.aborted) finish();
   });
-  var SESSION_ID = /^(?:session-[A-Za-z0-9-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$/;
+  var waitForVisible = (signal) => {
+    if (typeof document === "undefined" || document.visibilityState !== "hidden" || signal.aborted)
+      return Promise.resolve();
+    return new Promise((resolve) => {
+      const finish = () => {
+        if (!signal.aborted && document.visibilityState === "hidden") return;
+        document.removeEventListener("visibilitychange", finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      document.addEventListener("visibilitychange", finish);
+      signal.addEventListener("abort", finish, { once: true });
+      finish();
+    });
+  };
   function failure(error) {
     return { ok: false, error: { message: error?.message || "Conversation products are unavailable" } };
   }
   function createProductsResource(remote) {
     return {
       protocol: "benchforge-workbench",
-      /** 校验资源地址中的会话身份，按序输出产物快照或可读错误并等待下一次刷新。 */
+      /** Validate session identity in resource addresses, output artifact snapshots or readable errors in order, and wait for the next refresh. */
       async *open(address, { signal }) {
         let query;
         try {
           const url = new URL(address);
           const segments = url.pathname.split("/");
           const [, resource, sessionId] = segments;
-          if (url.protocol !== "dsh-resource:" || url.host !== "benchforge-workbench" || segments.length !== 3 || resource !== "products" || !SESSION_ID.test(sessionId || "")) {
+          if (url.protocol !== "dsh-resource:" || url.host !== "benchforge-workbench" || segments.length !== 3 || resource !== "products" || !isSessionId(sessionId)) {
             yield failure(new Error("Conversation products address is invalid"));
             return;
           }
@@ -6793,12 +6355,20 @@ var benchforgeClient = (() => {
           yield failure(error);
           return;
         }
+        let previous;
         while (!signal.aborted) {
+          await waitForVisible(signal);
+          if (signal.aborted) return;
+          let result;
           try {
-            yield await remote.benchforgeWorkbench.products(query, signal);
+            result = await remote.benchforgeWorkbench.products(query, signal);
           } catch (error) {
             if (signal.aborted) return;
-            yield failure(error);
+            result = failure(error);
+          }
+          if (!sameSnapshot(previous, result)) {
+            previous = result;
+            yield result;
           }
           await waitForRefresh(signal, 4e3);
         }
@@ -6806,7 +6376,7 @@ var benchforgeClient = (() => {
     };
   }
   function productsResourceAddress(sessionId, workspacePath) {
-    if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId) || typeof workspacePath !== "string" || !workspacePath) return "";
+    if (typeof sessionId !== "string" || !isSessionId(sessionId) || typeof workspacePath !== "string" || !workspacePath) return "";
     const query = new URLSearchParams({ workspace_path: workspacePath });
     return `dsh-resource://benchforge-workbench/products/${encodeURIComponent(sessionId)}?${query}`;
   }
@@ -6962,18 +6532,6 @@ var benchforgeClient = (() => {
   };
 
   // src/dsh/remote/lib/typert.remote-client.js
-  var JsonValueRemoteCodec$schema$value;
-  var JsonValueRemoteCodec$schema = () => JsonValueRemoteCodec$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema()))]);
-  var JsonValueRemoteCodec$schema2$value;
-  var JsonValueRemoteCodec$schema2 = () => JsonValueRemoteCodec$schema2$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema2())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema2()))]);
-  var JsonValueRemoteCodec$schema3$value;
-  var JsonValueRemoteCodec$schema3 = () => JsonValueRemoteCodec$schema3$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema3())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema3()))]);
-  var JsonValueRemoteCodec$schema4$value;
-  var JsonValueRemoteCodec$schema4 = () => JsonValueRemoteCodec$schema4$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema4())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema4()))]);
-  var JsonValueRemoteCodec$schema5$value;
-  var JsonValueRemoteCodec$schema5 = () => JsonValueRemoteCodec$schema5$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))]);
-  var JsonValueRemoteCodec$schema6$value;
-  var JsonValueRemoteCodec$schema6 = () => JsonValueRemoteCodec$schema6$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema6())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema6()))]);
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0$schema$value ??= import_zod.z.object({
     "session_id": import_zod.z.string(),
@@ -7019,23 +6577,42 @@ var benchforgeClient = (() => {
       "workspace": import_zod.z.string(),
       "started_at": import_zod.z.union([import_zod.z.literal(null), import_zod.z.string()])
     })),
-    "pipelines": import_zod.z.array(import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))])),
-    "scenes": import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))]),
-    "current_collection": import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))]),
-    "generation": import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))]),
-    "parallel_tasks": import_zod.z.array(import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))])),
-    "sources": import_zod.z.array(import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema5())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema5()))])),
+    "pipelines": import_zod.z.array(import_zod.z.json()),
+    "scenes": import_zod.z.json(),
+    "current_collection": import_zod.z.json(),
+    "generation": import_zod.z.json(),
+    "parallel_tasks": import_zod.z.array(import_zod.z.json()),
+    "sources": import_zod.z.array(import_zod.z.json()),
     "snapshot_at": import_zod.z.string(),
     "scope": import_zod.z.union([import_zod.z.literal("explicit_workspace_history"), import_zod.z.literal("current_conversation_only")]),
     "association": import_zod.z.string(),
     "unassociated_records": import_zod.z.number()
   });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema$value ??= import_zod.z.intersection(import_zod.z.object({
-    "view": import_zod.z.union([import_zod.z.literal("runtime"), import_zod.z.literal("summary"), import_zod.z.literal("progress"), import_zod.z.literal("run"), import_zod.z.literal("stage_artifacts"), import_zod.z.literal("catalog"), import_zod.z.literal("dataset"), import_zod.z.literal("question_answer"), import_zod.z.literal("scene_library"), import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("plan_template"), import_zod.z.literal("execution_status"), import_zod.z.literal("synthesis_status"), import_zod.z.literal("products"), import_zod.z.literal("workspace_migration")])
-  }), import_zod.z.record(import_zod.z.string(), import_zod.z.string()));
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema$value ??= import_zod.z.object({
+    "workspace_path": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "session_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "view": import_zod.z.union([import_zod.z.literal("runtime"), import_zod.z.literal("summary"), import_zod.z.literal("progress"), import_zod.z.literal("run"), import_zod.z.literal("stage_artifacts"), import_zod.z.literal("catalog"), import_zod.z.literal("dataset"), import_zod.z.literal("question_answer"), import_zod.z.literal("scene_library"), import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("plan_template"), import_zod.z.literal("execution_status"), import_zod.z.literal("synthesis_status"), import_zod.z.literal("products"), import_zod.z.literal("workspace_migration")]),
+    "run": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "scene": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "task": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "revision": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "library": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "scope": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "q": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "origin": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "capability": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "page": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "page_size": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "dataset": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "template": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "split": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "item": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "item_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "batch_key": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional()
+  });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema()))]);
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema$value ??= import_zod.z.json();
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0$schema$value ??= import_zod.z.object({
     "scene": import_zod.z.string(),
@@ -7048,8 +6625,8 @@ var benchforgeClient = (() => {
   });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_result$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_result$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_result$schema$value ??= import_zod.z.intersection(import_zod.z.object({
-    "items": import_zod.z.array(import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema6())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema6()))]))
-  }), import_zod.z.record(import_zod.z.string(), import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema6())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema6()))])));
+    "items": import_zod.z.array(import_zod.z.json())
+  }), import_zod.z.record(import_zod.z.string(), import_zod.z.json()));
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_stageReview_parameter_0$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_stageReview_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_stageReview_parameter_0$schema$value ??= import_zod.z.object({
     "session_id": import_zod.z.string(),
@@ -7075,24 +6652,24 @@ var benchforgeClient = (() => {
     "wait_seconds": import_zod.z.number(),
     "remaining_seconds": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(null), import_zod.z.number()]).optional(),
     "continuation_mode": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal("timed"), import_zod.z.literal("manual"), import_zod.z.literal("automatic")]).optional(),
-    "rounds": import_zod.z.union([import_zod.z.undefined(), import_zod.z.array(import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema4())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema4()))]))]).optional(),
+    "rounds": import_zod.z.union([import_zod.z.undefined(), import_zod.z.array(import_zod.z.json())]).optional(),
     "check_pending": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(false), import_zod.z.literal(true)]).optional(),
-    "last_check": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema4())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema4()))]).optional(),
-    "check_failure": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema4())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema4()))]).optional(),
+    "last_check": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.json()), import_zod.z.record(import_zod.z.string(), import_zod.z.json())]).optional(),
+    "check_failure": import_zod.z.union([import_zod.z.undefined(), import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.json()), import_zod.z.record(import_zod.z.string(), import_zod.z.json())]).optional(),
     "checks_completed": import_zod.z.union([import_zod.z.undefined(), import_zod.z.number()]).optional(),
     "waits_completed": import_zod.z.union([import_zod.z.undefined(), import_zod.z.number()]).optional(),
     "next": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional()
   });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema$value ??= import_zod.z.intersection(import_zod.z.object({
-    "view": import_zod.z.union([import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("workspace_migration"), import_zod.z.literal("plan_edit"), import_zod.z.literal("execution_control"), import_zod.z.literal("synthesis_start")])
-  }), import_zod.z.record(import_zod.z.string(), import_zod.z.string()));
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema$value ??= import_zod.z.object({
+    "workspace_path": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "session_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "view": import_zod.z.union([import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("workspace_migration"), import_zod.z.literal("plan_edit"), import_zod.z.literal("execution_control"), import_zod.z.literal("synthesis_start"), import_zod.z.literal("session_search_index")])
+  });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema2())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema2()))]);
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema$value ??= import_zod.z.json();
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => JsonValueRemoteCodec$schema3())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => JsonValueRemoteCodec$schema3()))]);
-  var closed$JsonValueRemoteCodec$schema$value;
-  var closed$JsonValueRemoteCodec$schema = () => closed$JsonValueRemoteCodec$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => closed$JsonValueRemoteCodec$schema())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => closed$JsonValueRemoteCodec$schema()))]);
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema$value ??= import_zod.z.json();
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0_strict$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_products_parameter_0_strict$schema$value ??= import_zod.z.strictObject({
     "session_id": import_zod.z.string(),
@@ -7105,9 +6682,28 @@ var benchforgeClient = (() => {
     "workspace_path": import_zod.z.string()
   });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema$value ??= import_zod.z.object({
-    "view": import_zod.z.union([import_zod.z.intersection(import_zod.z.literal("runtime"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("summary"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("progress"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("run"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("stage_artifacts"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("catalog"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("dataset"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("question_answer"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("scene_library"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("scene_selection"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("stage_review"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("stage_release"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("plan_template"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("execution_status"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("synthesis_status"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("products"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("workspace_migration"), import_zod.z.string())])
-  }).catchall(import_zod.z.string());
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema$value ??= import_zod.z.strictObject({
+    "workspace_path": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "session_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "view": import_zod.z.union([import_zod.z.literal("runtime"), import_zod.z.literal("summary"), import_zod.z.literal("progress"), import_zod.z.literal("run"), import_zod.z.literal("stage_artifacts"), import_zod.z.literal("catalog"), import_zod.z.literal("dataset"), import_zod.z.literal("question_answer"), import_zod.z.literal("scene_library"), import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("plan_template"), import_zod.z.literal("execution_status"), import_zod.z.literal("synthesis_status"), import_zod.z.literal("products"), import_zod.z.literal("workspace_migration")]),
+    "run": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "scene": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "task": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "revision": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "library": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "scope": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "q": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "origin": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "capability": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "page": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "page_size": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "dataset": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "template": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "split": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "item": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "item_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "batch_key": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional()
+  });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0_strict$schema$value;
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_parameter_0_strict$schema$value ??= import_zod.z.strictObject({
     "scene": import_zod.z.string(),
@@ -7124,17 +6720,19 @@ var benchforgeClient = (() => {
     "workspace_path": import_zod.z.string()
   });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema$value ??= import_zod.z.object({
-    "view": import_zod.z.union([import_zod.z.intersection(import_zod.z.literal("scene_selection"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("stage_review"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("stage_release"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("workspace_migration"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("plan_edit"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("execution_control"), import_zod.z.string()), import_zod.z.intersection(import_zod.z.literal("synthesis_start"), import_zod.z.string())])
-  }).catchall(import_zod.z.string());
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema$value ??= import_zod.z.strictObject({
+    "workspace_path": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "session_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
+    "view": import_zod.z.union([import_zod.z.literal("scene_selection"), import_zod.z.literal("stage_review"), import_zod.z.literal("stage_release"), import_zod.z.literal("workspace_migration"), import_zod.z.literal("plan_edit"), import_zod.z.literal("execution_control"), import_zod.z.literal("synthesis_start"), import_zod.z.literal("session_search_index")])
+  });
   var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema$value;
-  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema$value ??= import_zod.z.union([import_zod.z.literal(null), import_zod.z.string(), import_zod.z.number(), import_zod.z.literal(false), import_zod.z.literal(true), import_zod.z.array(import_zod.z.lazy(() => closed$JsonValueRemoteCodec$schema())), import_zod.z.record(import_zod.z.string(), import_zod.z.lazy(() => closed$JsonValueRemoteCodec$schema()))]);
+  var _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema = () => _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema$value ??= import_zod.z.json();
   var TYPERT_REMOTE = createTypertRemoteInfo({
     package: "@eurecamoment/benchforge-workbench",
     methods: {
       "benchforgeWorkbench/products": {
         service: "benchforgeWorkbench",
-        description: "\u8BFB\u53D6\u5F53\u524D\u4F1A\u8BDD\u7684\u7ED3\u6784\u5316\u4EA7\u7269\u5217\u8868\u3002",
+        description: "Reads the structured artifact list for the current session.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7165,7 +6763,7 @@ var benchforgeClient = (() => {
       },
       "benchforgeWorkbench/progress": {
         service: "benchforgeWorkbench",
-        description: "\u8BFB\u53D6\u751F\u4EA7\u8FDB\u5EA6\uFF0C\u5E76\u68C0\u67E5\u64CD\u4F5C\u3001\u6D41\u6C34\u7EBF\u548C\u5FEB\u7167\u65F6\u95F4\u5B57\u6BB5\u3002",
+        description: "Read production progress and check operation, pipeline, and snapshot time fields.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7190,13 +6788,13 @@ var benchforgeClient = (() => {
           mode: "strict",
           typeSymbol: "@eurecamoment/benchforge-workbench/types#ProgressResult",
           create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_progress_result$schema,
-          jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+          jsonSchema: { "type": "object", "properties": { "operations": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "tool": { "type": "string" }, "state": { "type": "string" }, "stage": { "oneOf": [{ "type": "null", "const": null }, { "type": "string", "enum": ["S1", "S2", "S3", "S4", "S5"] }] }, "session_id": { "type": "string" }, "error": { "oneOf": [{ "type": "null", "const": null }, { "type": "string" }] }, "workspace": { "type": "string" }, "started_at": { "oneOf": [{ "type": "null", "const": null }, { "type": "string" }] } }, "required": ["id", "tool", "state", "stage", "error", "workspace", "started_at"], "additionalProperties": true } }, "pipelines": { "type": "array", "items": {} }, "scenes": {}, "current_collection": {}, "generation": {}, "parallel_tasks": { "type": "array", "items": {} }, "sources": { "type": "array", "items": {} }, "snapshot_at": { "type": "string" }, "scope": { "type": "string", "enum": ["explicit_workspace_history", "current_conversation_only"] }, "association": { "type": "string" }, "unassociated_records": { "type": "number" } }, "required": ["operations", "pipelines", "scenes", "current_collection", "generation", "parallel_tasks", "sources", "snapshot_at", "scope", "association", "unassociated_records"], "additionalProperties": true }
         },
         sourceLocation: { "file": "packages/workbench/src/index.ts", "line": 62, "column": 9 }
       },
       "benchforgeWorkbench/read": {
         service: "benchforgeWorkbench",
-        description: "\u628A\u539F\u751F\u8FDC\u7A0B\u8BFB\u53D6\u8BF7\u6C42\u548C\u53D6\u6D88\u4FE1\u53F7\u8F6C\u4EA4\u5DE5\u4F5C\u53F0\u5206\u53D1\u5668\u3002",
+        description: "Forward native remote read requests and cancellation signals to the workbench dispatcher.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7206,28 +6804,28 @@ var benchforgeClient = (() => {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#ReadQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema,
-              jsonSchemaError: "typert tool schema: selected dictionaries require string keys and unconstrained JSON values"
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "split": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": true }
             },
             strictCodec: {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#ReadQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema,
-              jsonSchemaError: "typert tool schema: selected dictionaries require string keys and unconstrained JSON values"
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "split": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": false }
             }
           }
         ],
         cancellation: { parameter: "signal" },
         result: {
           mode: "strict",
-          typeSymbol: "@eurecamoment/benchforge-workbench/types#JsonValue",
+          typeSymbol: "@deepseek-ai/dsh-util-values#JsonValue",
           create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_result$schema,
-          jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+          jsonSchema: {}
         },
         sourceLocation: { "file": "packages/workbench/src/index.ts", "line": 33, "column": 3 }
       },
       "benchforgeWorkbench/sceneArtifacts": {
         service: "benchforgeWorkbench",
-        description: "\u8BFB\u53D6\u573A\u666F\u9636\u6BB5\u4EA7\u7269\uFF0C\u5E76\u6821\u9A8C\u8FD4\u56DE\u6761\u76EE\u96C6\u5408\u3002",
+        description: "Read scene stage artifacts and validate the returned entry set.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7252,13 +6850,13 @@ var benchforgeClient = (() => {
           mode: "strict",
           typeSymbol: "@eurecamoment/benchforge-workbench/types#SceneArtifactsResult",
           create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_sceneArtifacts_result$schema,
-          jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+          jsonSchema: { "type": "object", "properties": { "items": { "type": "array", "items": {} } }, "required": ["items"], "additionalProperties": true }
         },
         sourceLocation: { "file": "packages/workbench/src/index.ts", "line": 73, "column": 9 }
       },
       "benchforgeWorkbench/stageReview": {
         service: "benchforgeWorkbench",
-        description: "\u8BFB\u53D6\u9636\u6BB5\u590D\u6838\u7ED3\u679C\uFF0C\u5E76\u9A8C\u8BC1\u72B6\u6001\u548C\u7EE7\u7EED\u6267\u884C\u6807\u8BB0\u7B26\u5408\u7EA6\u5B9A\u3002",
+        description: "Read phase review results and verify that status and continue-execution flags conform to conventions.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7283,13 +6881,13 @@ var benchforgeClient = (() => {
           mode: "strict",
           typeSymbol: "@eurecamoment/benchforge-workbench/types#StageReviewResult",
           create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_stageReview_result$schema,
-          jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+          jsonSchema: { "type": "object", "properties": { "state": { "type": "string", "enum": ["none", "waiting_user", "paused", "needs_input", "check_failed", "elapsed", "continued", "superseded"] }, "can_continue": { "type": "boolean" }, "review_id": { "type": "number" }, "stage": { "type": "string", "enum": ["S1", "S2", "S3", "S4", "S5"] }, "artifact": { "type": "string" }, "deadline": { "type": "number" }, "server_time": { "type": "number" }, "session": { "type": "string" }, "key": { "type": "string" }, "started": { "type": "number" }, "instruction": { "oneOf": [{ "type": "null", "const": null }, { "type": "string" }] }, "policy_version": { "type": "number" }, "revision": { "type": "number" }, "rounds_required": { "type": "number" }, "round_number": { "type": "number" }, "wait_seconds": { "type": "number" }, "remaining_seconds": { "oneOf": [{ "type": "null", "const": null }, { "type": "number" }] }, "continuation_mode": { "type": "string", "enum": ["timed", "manual", "automatic"] }, "rounds": { "type": "array", "items": {} }, "check_pending": { "type": "boolean", "enum": [false, true] }, "last_check": { "oneOf": [{ "type": "null", "const": null }, { "type": "string" }, { "type": "number" }, { "type": "boolean", "enum": [false, true] }, { "type": "array", "items": {} }, { "type": "object", "properties": {}, "required": [], "additionalProperties": true }] }, "check_failure": { "oneOf": [{ "type": "null", "const": null }, { "type": "string" }, { "type": "number" }, { "type": "boolean", "enum": [false, true] }, { "type": "array", "items": {} }, { "type": "object", "properties": {}, "required": [], "additionalProperties": true }] }, "checks_completed": { "type": "number" }, "waits_completed": { "type": "number" }, "next": { "type": "string" } }, "required": ["state", "can_continue", "wait_seconds"], "additionalProperties": true }
         },
         sourceLocation: { "file": "packages/workbench/src/index.ts", "line": 51, "column": 9 }
       },
       "benchforgeWorkbench/write": {
         service: "benchforgeWorkbench",
-        description: "\u628A\u539F\u751F\u8FDC\u7A0B\u5199\u5165\u8BF7\u6C42\u3001\u8BF7\u6C42\u4F53\u548C\u53D6\u6D88\u4FE1\u53F7\u8F6C\u4EA4\u5DE5\u4F5C\u53F0\u5206\u53D1\u5668\u3002",
+        description: "Hand off native remote write requests, request bodies, and cancellation signals to the workbench dispatcher.",
         invocation: { kind: "direct" },
         parameters: [
           {
@@ -7299,13 +6897,13 @@ var benchforgeClient = (() => {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#WriteQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0$schema,
-              jsonSchemaError: "typert tool schema: selected dictionaries require string keys and unconstrained JSON values"
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["scene_selection", "stage_review", "stage_release", "workspace_migration", "plan_edit", "execution_control", "synthesis_start", "session_search_index"] } }, "required": ["view"], "additionalProperties": true }
             },
             strictCodec: {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#WriteQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_0_strict$schema,
-              jsonSchemaError: "typert tool schema: selected dictionaries require string keys and unconstrained JSON values"
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["scene_selection", "stage_review", "stage_release", "workspace_migration", "plan_edit", "execution_control", "synthesis_start", "session_search_index"] } }, "required": ["view"], "additionalProperties": false }
             }
           },
           {
@@ -7313,24 +6911,24 @@ var benchforgeClient = (() => {
             source: "json",
             codec: {
               mode: "strict",
-              typeSymbol: "@eurecamoment/benchforge-workbench/types#JsonValue",
+              typeSymbol: "@deepseek-ai/dsh-util-values#JsonValue",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1$schema,
-              jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+              jsonSchema: {}
             },
             strictCodec: {
               mode: "strict",
-              typeSymbol: "@eurecamoment/benchforge-workbench/types#JsonValue",
+              typeSymbol: "@deepseek-ai/dsh-util-values#JsonValue",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_parameter_1_strict$schema,
-              jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+              jsonSchema: {}
             }
           }
         ],
         cancellation: { parameter: "signal" },
         result: {
           mode: "strict",
-          typeSymbol: "@eurecamoment/benchforge-workbench/types#JsonValue",
+          typeSymbol: "@deepseek-ai/dsh-util-values#JsonValue",
           create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_write_result$schema,
-          jsonSchemaError: "typert tool schema: recursive selected type requires a supported JSON value declaration"
+          jsonSchema: {}
         },
         sourceLocation: { "file": "packages/workbench/src/index.ts", "line": 39, "column": 3 }
       }
@@ -7344,114 +6942,114 @@ var benchforgeClient = (() => {
   var WORKBENCH_KIND = "benchforge-workbench";
   var NS = "benchforgeWorkbench";
   var PLAN_SECTIONS = [
-    ["objectives", "\u8BC4\u6D4B\u76EE\u6807\u4E0E\u8FB9\u754C"],
-    ["coverage", "\u80FD\u529B\u3001\u6A21\u677F\u4E0E\u9898\u91CF\u5206\u914D"],
-    ["scenes", "\u573A\u666F\u9009\u53D6\u4E0E\u65B0\u5EFA\u8BBE\u8BA1"],
-    ["annotations", "\u91C7\u96C6\u3001\u6807\u6CE8\u4E0E\u771F\u503C\u6765\u6E90"],
-    ["questions", "\u51FA\u9898\u89C4\u5219\u4E0E\u516C\u5F00\u6837\u4F8B"],
-    ["dataset", "\u6570\u636E\u96C6\u89C4\u6A21\u4E0E\u5206\u533A"],
-    ["scoring", "\u8BC4\u5206\u65B9\u6CD5\u4E0E\u5BF9\u7167"],
-    ["quality_gates", "\u8D28\u91CF\u68C0\u67E5\u4E0E\u9A8C\u6536"],
-    ["execution", "\u4E94\u9636\u6BB5\u6267\u884C\u5B89\u6392"],
-    ["delivery", "\u4EA4\u4ED8\u7269\u4E0E\u9A8C\u6536\u5165\u53E3"],
-    ["risks", "\u98CE\u9669\u4E0E\u5F85\u89E3\u51B3\u4E8B\u9879"]
+    ["objectives", "Evaluation goals and boundaries"],
+    ["coverage", "Capabilities, templates, and question volume allocation"],
+    ["scenes", "Scenario selection and new design"],
+    ["annotations", "Collection, annotation, and ground truth sources"],
+    ["questions", "Question rules and public samples"],
+    ["dataset", "Dataset Scale and Partitions"],
+    ["scoring", "Scoring methods and baselines"],
+    ["quality_gates", "Quality checks and acceptance"],
+    ["execution", "Five-phase execution plan"],
+    ["delivery", "Deliverables and Acceptance Entry Points"],
+    ["risks", "Risks and Open Issues"]
   ];
   var PLAN_FIELDS = {
-    id: "\u7F16\u53F7",
-    capability: "\u6D4B\u91CF\u80FD\u529B",
-    research_question: "\u5177\u4F53\u8BC4\u6D4B\u95EE\u9898",
-    success_criterion: "\u6210\u529F\u6761\u4EF6",
-    exclusions: "\u8303\u56F4\u8FB9\u754C",
-    objective_id: "\u76EE\u6807\u7F16\u53F7",
-    template_id: "\u6A21\u677F",
-    count: "\u9898\u6570",
-    difficulty: "\u96BE\u5EA6",
-    conditions: "\u6D4B\u91CF\u6761\u4EF6",
-    selection_reason: "\u9009\u62E9\u7406\u7531",
-    source_policy: "\u6765\u6E90\u7B56\u7565",
-    selection_path: "\u573A\u666F\u9009\u62E9\u8BB0\u5F55",
-    selected_scenes: "\u9009\u7528\u573A\u666F",
-    allow_new_scenes: "\u5141\u8BB8\u65B0\u589E\u573A\u666F",
-    target_scene_count: "\u76EE\u6807\u573A\u666F\u6570",
-    theme_quotas: "\u4E3B\u9898\u5E03\u5C40\u914D\u989D",
-    theme_id: "\u4E3B\u9898",
-    theme_ids: "\u4E3B\u9898",
-    layout_count: "\u72EC\u7ACB\u5E03\u5C40\u6570",
-    state_keys: "\u6BCF\u4E2A\u5E03\u5C40\u8981\u6C42\u7684\u72B6\u6001",
-    state_key: "\u573A\u666F\u72B6\u6001",
-    designs: "\u573A\u666F\u8BBE\u8BA1",
-    name: "\u573A\u666F\u540D\u79F0",
-    purpose: "\u6D4B\u91CF\u7528\u9014",
-    layout: "\u5E03\u5C40",
-    objects: "\u7269\u4F53\u914D\u7F6E",
-    cameras: "\u89C6\u89D2\u4E0E\u91C7\u96C6",
-    variation: "\u53D8\u5316\u7EF4\u5EA6",
-    artifact: "\u9884\u89C8\u4EA7\u7269",
-    reuse_constraints: "\u590D\u7528\u7EA6\u675F",
-    preview_policy: "\u89C6\u9891\u6216\u5168\u666F\u5C55\u793A",
-    authority_source: "\u771F\u503C\u6765\u6E90",
-    fields: "\u5B57\u6BB5\u4E0E\u5355\u4F4D",
-    derivation: "\u63A8\u5BFC\u65B9\u6CD5",
-    alignment: "\u5A92\u4F53\u4E0E\u6807\u6CE8\u5BF9\u9F50",
-    validation: "\u6821\u9A8C\u89C4\u5219",
-    public_observations: "\u516C\u5F00\u89C2\u6D4B",
-    answerability: "\u53EF\u56DE\u7B54\u6027",
-    output_contract: "\u8F93\u51FA\u683C\u5F0F",
-    difficulty_design: "\u96BE\u5EA6\u8BBE\u8BA1",
-    anti_shortcut_checks: "\u6377\u5F84\u4E0E\u6B67\u4E49\u68C0\u67E5",
-    example: "\u516C\u5F00\u9898\u76EE\u6837\u4F8B",
-    target_items: "\u76EE\u6807\u9898\u91CF",
-    split_policy: "\u5206\u533A\u7B56\u7565",
-    seed: "\u968F\u673A\u79CD\u5B50",
-    grouping: "\u5206\u7EC4\u5355\u4F4D",
-    deduplication: "\u53BB\u91CD\u89C4\u5219",
-    balance: "\u5206\u5E03\u5E73\u8861",
-    metrics: "\u9010\u6A21\u677F\u8BC4\u5206",
-    metric: "\u6307\u6807",
-    unit: "\u5355\u4F4D",
-    tolerance: "\u5BB9\u5DEE",
-    aggregation: "\u805A\u5408\u65B9\u5F0F",
-    missing_response: "\u7F3A\u5931\u4E0E\u65E0\u6548\u54CD\u5E94",
-    baselines: "\u5BF9\u7167\u57FA\u7EBF",
-    model_evaluation: "\u6A21\u578B\u8BC4\u6D4B\u5B89\u6392",
-    check: "\u68C0\u67E5\u5185\u5BB9",
-    threshold: "\u901A\u8FC7\u9608\u503C",
-    evidence: "\u8BC1\u636E\u4F4D\u7F6E",
-    on_failure: "\u5931\u8D25\u5904\u7406",
-    stage: "\u9636\u6BB5",
-    action: "\u6267\u884C\u52A8\u4F5C",
-    inputs: "\u8F93\u5165",
-    outputs: "\u8F93\u51FA",
-    completion_condition: "\u5B8C\u6210\u6761\u4EF6",
-    artifacts: "\u4EA4\u4ED8\u6587\u4EF6",
-    path: "\u4FDD\u5B58\u4F4D\u7F6E",
-    format: "\u683C\u5F0F",
-    contents: "\u5185\u5BB9",
-    acceptance: "\u4EA4\u4ED8\u9A8C\u6536",
-    issue: "\u98CE\u9669\u6216\u9650\u5236",
-    impact: "\u5F71\u54CD",
-    mitigation: "\u5E94\u5BF9\u65B9\u5F0F",
-    status: "\u72B6\u6001",
-    task_id: "\u573A\u666F\u4EFB\u52A1",
-    revision: "\u7248\u672C",
-    run_id: "\u8FD0\u884C",
-    program_path: "\u573A\u666F\u7A0B\u5E8F",
-    source_directory: "\u6765\u6E90\u76EE\u5F55",
-    geometry_exceptions: "\u7B80\u5316\u51E0\u4F55\u5B9E\u9A8C\u58F0\u660E",
-    reason: "\u7B80\u5316\u539F\u56E0",
-    simplifications: "\u7B80\u5316\u5185\u5BB9\u4E0E\u8303\u56F4",
-    retained_constraints: "\u4FDD\u7559\u7684\u7269\u7406\u4E0E\u5B9E\u9A8C\u7EA6\u675F",
-    excluded_claims: "\u80FD\u529B\u8FB9\u754C",
-    summary: "\u573A\u666F\u6458\u8981",
-    hard_requirements: "\u5FC5\u987B\u6EE1\u8DB3\u7684\u8981\u6C42",
-    object_roles: "\u7269\u4F53\u7528\u9014",
-    role: "\u7528\u9014\u4E0E\u4F4D\u7F6E",
-    relations: "\u7A7A\u95F4\u4E0E\u4F7F\u7528\u5173\u7CFB",
-    description: "\u5177\u4F53\u8BF4\u660E",
-    physical_assumptions: "\u7269\u7406\u5047\u8BBE\u4E0E\u9A8C\u8BC1\u8303\u56F4",
-    revision_history: "\u8BBE\u8BA1\u4FEE\u8BA2\u4F9D\u636E",
-    changes: "\u4FEE\u6539\u5185\u5BB9",
-    type: "\u5173\u7CFB"
+    id: "ID",
+    capability: "Measurement Capability",
+    research_question: "Specific evaluation questions",
+    success_criterion: "Success Criteria",
+    exclusions: "Scope Boundaries",
+    objective_id: "Target ID",
+    template_id: "Template",
+    count: "Question Count",
+    difficulty: "Difficulty",
+    conditions: "Measurement Conditions",
+    selection_reason: "Selection Rationale",
+    source_policy: "Source Strategy",
+    selection_path: "Scene selection records",
+    selected_scenes: "Selected Scenario",
+    allow_new_scenes: "Allow adding new scenes",
+    target_scene_count: "Target scene count",
+    theme_quotas: "Theme layout quota",
+    theme_id: "Topic",
+    theme_ids: "Topic",
+    layout_count: "Number of Independent Layouts",
+    state_keys: "Required state for each layout",
+    state_key: "Scenario Status",
+    designs: "Scenario Design",
+    name: "Scenario Name",
+    purpose: "Measurement Purpose",
+    layout: "Layout",
+    objects: "Object Configuration",
+    cameras: "Viewpoints and acquisition",
+    variation: "Variation Dimensions",
+    artifact: "Preview Artifacts",
+    reuse_constraints: "Reuse Constraints",
+    preview_policy: "Video or Panoramic Display",
+    authority_source: "Ground Truth Source",
+    fields: "Fields and units",
+    derivation: "Derivation Method",
+    alignment: "Media and Annotation Alignment",
+    validation: "Validation Rules",
+    public_observations: "Public Observations",
+    answerability: "Answerability",
+    output_contract: "Output Format",
+    difficulty_design: "Difficulty Design",
+    anti_shortcut_checks: "Shortcut and Ambiguity Checks",
+    example: "Public question samples",
+    target_items: "Target Question Count",
+    split_policy: "Partition Strategy",
+    seed: "Random Seed",
+    grouping: "Grouping Unit",
+    deduplication: "Deduplication Rules",
+    balance: "Distribution Balance",
+    metrics: "Per-template scoring",
+    metric: "Metric",
+    unit: "Unit",
+    tolerance: "Tolerance",
+    aggregation: "Aggregation Method",
+    missing_response: "Missing and Invalid Responses",
+    baselines: "Control Baseline",
+    model_evaluation: "Model evaluation schedule",
+    check: "Check Content",
+    threshold: "Pass Threshold",
+    evidence: "Evidence Location",
+    on_failure: "Failure handling",
+    stage: "Phase",
+    action: "Execution Action",
+    inputs: "Input",
+    outputs: "Output",
+    completion_condition: "Completion Condition",
+    artifacts: "Deliverable File",
+    path: "Save Location",
+    format: "Format",
+    contents: "Content",
+    acceptance: "Delivery Acceptance",
+    issue: "Risks or limitations",
+    impact: "Impact",
+    mitigation: "Response Strategy",
+    status: "State",
+    task_id: "Scenario Task",
+    revision: "Version",
+    run_id: "Run",
+    program_path: "Scene program",
+    source_directory: "Source Directory",
+    geometry_exceptions: "Simplified geometry experiment declaration",
+    reason: "Simplification Reason",
+    simplifications: "Simplify Content and Scope",
+    retained_constraints: "Retained physical and experimental constraints",
+    excluded_claims: "Capability Boundary",
+    summary: "Scenario Summary",
+    hard_requirements: "Mandatory Requirements",
+    object_roles: "Object Purpose",
+    role: "Usage and location",
+    relations: "Spatial and Usage Relationships",
+    description: "Specific Description",
+    physical_assumptions: "Physical assumptions and validation scope",
+    revision_history: "Design revision basis",
+    changes: "Modification Content",
+    type: "Relationship"
   };
   function createClient(React, defineStore, ui) {
     const h = React.createElement;
@@ -7464,8 +7062,8 @@ var benchforgeClient = (() => {
     const gallery = createGalleryComponents({ React, helpers, evidence });
     const components = { ...progress, ...gallery, ...evidence, ...createProductComponents({ React, helpers, components: { ...progress, ...gallery } }) };
     const composer = createComposerComponents({ React, helpers, ui });
-    const { Workbench } = createWorkbenchComponent({ React, helpers, components });
-    const { TimelinePanel } = createProductionTimelineComponents({ React, Workbench, STAGES, ui, sceneName: primitives.sceneName, lifecycle: state.lifecycle });
+    const { Workbench, SceneLibraryPanel } = createWorkbenchComponent({ React, helpers, components });
+    const { TimelinePanel } = createProductionTimelineComponents({ React, Workbench, SceneLibraryPanel, STAGES, ui, sceneName: primitives.sceneName, lifecycle: state.lifecycle });
     function ProductionEnvironment({ t, component: Component = Workbench, ...props }) {
       const permissions = props.useProjection("permissions");
       return h(Component, { ...props, t, canSubmit: canStartProduction(permissions) });
@@ -7477,7 +7075,7 @@ var benchforgeClient = (() => {
       registerBenchForgeBranding(ctx, React, t);
       ctx.inject(
         ["remote.benchforgeWorkbench", "remote.agentTeams", "resources"],
-        /** 在原生远程、团队与资源服务可用后注册工作台资源、按会话隔离的存储及界面插槽。 */
+        /** Register workbench resources, session-isolated storage, and UI slots once native remote, team, and resource services are available. */
         (workbenchCtx) => {
           const requestWorkbench = createWorkbenchRequest(workbenchCtx.remote);
           workbenchCtx.effect(
@@ -7503,16 +7101,16 @@ var benchforgeClient = (() => {
             actions.initialize(helpers.initialState(sessionId), helpers.initialDemand(sessionId));
             return {
               requestWorkbench,
-              /** 将当前会话身份附到生产配置更新操作。 */
+              /** Attach the current session identity to the production configuration update operation. */
               configureProduction: (demand, enabled) => production.configureProduction(sessionId, demand, enabled),
-              /** 用户打开数据生产时，通过原生团队接口启用当前对话协作。 */
+              /** When users open data production, enable current conversation collaboration via native team interfaces. */
               enableTeam: () => enableProductionTeam(workbenchCtx, sessionId, t("teamEnableFailed")),
-              /** 调用当前原生会话的取消接口，失败时向界面报告原因。 */
+              /** Call the cancellation interface of the current native session, reporting the reason to the UI on failure. */
               stopExecution: async () => {
                 const result = await workbenchCtx.sessions.binding(sessionId).session.cancel();
                 if (!result.ok) throw new Error(result.error?.message || t("stopFailed"));
               },
-              /** 切换工作台到场景选择，并展开右侧面板。 */
+              /** Switch the workbench to scene selection and expand the right panel. */
               openScenes: () => {
                 actions.openScenes();
                 sidebar.openTabIn(sessionId, WORKBENCH_KIND);
@@ -7522,13 +7120,13 @@ var benchforgeClient = (() => {
           workbenchCtx.effect(() => workbenchCtx.sidebarRightTabs.register({
             id: WORKBENCH_TAB,
             kind: WORKBENCH_KIND,
-            /** 按当前语言读取工作台标签页标题。 */
+            /** Read workbench tab titles in the current language. */
             title: () => t("panel"),
             keepMounted: true
           }));
           workbenchCtx.slots.inject(
             "sidebar.right.pane.tab",
-            /** 在插槽提供方作用域内注册对应工作台面板、输入设置或切换按钮，并随依赖卸载释放。 */
+            /** Register corresponding workbench panels, input settings, or toggle buttons within the slot provider scope, and release them upon dependency unmount. */
             () => workbenchCtx.slots.register(
               {
                 name: "sidebar.right.pane.tab",
@@ -7538,7 +7136,7 @@ var benchforgeClient = (() => {
                 inject: environment,
                 children: { "timeline.reports": { kind: "single", scope: "session" } }
               },
-              /** 仅为 BenchForge 预设会话渲染带权限环境的工作台面板。 */
+              /** Render the workbench panel with permission environments only for BenchForge preset sessions. */
               function WorkbenchPanel(props) {
                 const preset = props.useProjection("agentPreset");
                 if (preset !== PRESET_ID) return null;
@@ -7557,7 +7155,7 @@ var benchforgeClient = (() => {
           for (const slot of ["conversation.composer.dock", "conversation.input.dock"]) {
             workbenchCtx.slots.inject(
               slot,
-              /** 在插槽提供方作用域内注册对应工作台面板、输入设置或切换按钮，并随依赖卸载释放。 */
+              /** Register corresponding workbench panels, input settings, or toggle buttons within the slot provider scope, and release them upon dependency unmount. */
               () => workbenchCtx.slots.register(
                 {
                   name: slot,
@@ -7567,7 +7165,7 @@ var benchforgeClient = (() => {
                   store,
                   inject: environment
                 },
-                /** 在适用的输入插槽显示生产设置，首页形态仅用于空白会话。 */
+                /** Display production settings in applicable input slots; use the homepage form only for blank sessions. */
                 function WorkbenchComposer(props) {
                   const preset = props.useProjection("agentPreset");
                   const blank = props.useSessions((sessions) => sessions.byId[props.sessionId]?.blank);

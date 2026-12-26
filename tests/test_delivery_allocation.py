@@ -12,13 +12,13 @@ from pipelines.benchmark.execution.runner import run
 
 
 class DeliveryAllocationTests(unittest.TestCase):
-    # 建立计划、生产与打包步骤夹具，供实际交付配额核对。
+    # Establish fixtures for planning, production, and packaging steps for actual delivery quota verification.
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
-    # 验证生产分片完整覆盖计划配额，且每个分片都经过打包。
+    # Verify that production shards fully cover the planned quota and that each shard is packaged.
     def test_shards_must_cover_plan_and_each_be_packaged(self):
         selection = [{"template_ids": ["C01-T01"], "count": 2}]
         steps = [
@@ -34,6 +34,30 @@ class DeliveryAllocationTests(unittest.TestCase):
             {"id": "pack_two", "uses": "data.package", "arguments": {"dataset": "$two.dataset"}},
         ]
         self.assertEqual(len(step_allocations(steps, selection)), 2)
+
+    def test_instance_quotas_accept_declared_observation_identity(self):
+        from capabilities.task_catalog.allocation import instance_quotas
+
+        quota = {'layouts': 1, 'instances': 2, 'max_items_per_instance': 1,
+                 'instance_kind': 'observation'}
+        selections = [{'template_ids': ['C01-T01'], 'count': 2, 'instance_quota': quota}]
+        self.assertEqual(instance_quotas(selections)['C01-T01']['instance_kind'], 'observation')
+        quota['instance_kind'] = 'unknown'
+        with self.assertRaisesRegex(ValueError, 'instance_kind'):
+            instance_quotas(selections)
+
+    def test_plan_checks_static_supply_against_the_item_cap(self):
+        from pipelines.benchmark.design.planner import _validate_instance_supply
+
+        template = {'id': 'T', 'protocol': {'interaction_required': False}}
+        quota = {'items': 8, 'instances': 2, 'layouts': 1, 'max_items_per_instance': 2,
+                 'conditions': {}}
+        scenes = {'target_scene_count': 3}
+        with self.assertRaisesRegex(ValueError, '4 independent states exceed the planned 3'):
+            _validate_instance_supply({'T': quota}, scenes, [template], {'T': template})
+        _validate_instance_supply({'T': quota}, {'target_scene_count': 4}, [template], {'T': template})
+        _validate_instance_supply({'T': {**quota, 'instance_kind': 'observation'}},
+                                  scenes, [template], {'T': template})
 
     def test_match_instance_supply_prioritizes_coverage_over_ledger_order(self):
         from capabilities.task_catalog.allocation import coverage_ready, instance_progress, instance_quotas, match_instances
@@ -154,7 +178,9 @@ class DeliveryAllocationTests(unittest.TestCase):
              patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute):
             result = run(args, self.root)
             self.assertEqual(result['state'], 'needs_evidence')
-            self.assertEqual(calls, ['accepted_scenes', 'collection_1', 'collection_2', 'questions_2', 'package_2'])
+            self.assertEqual(calls[:1], ['accepted_scenes'])
+            self.assertCountEqual(calls[1:3], ['collection_1', 'collection_2'])
+            self.assertEqual(calls[3:], ['questions_2', 'package_2'])
             self.assertEqual(result['steps']['questions_2']['state'], 'completed')
             self.assertEqual(result['steps']['package_2']['state'], 'completed')
             revised = self.root / 'resubmitted.jsonl'
@@ -164,7 +190,7 @@ class DeliveryAllocationTests(unittest.TestCase):
             self.assertEqual(result['state'], 'needs_evidence')
             self.assertEqual(calls, ['collection_1'])
 
-    # 验证交付检查读取真实条目，不接受生产报告自报的请求数量。
+    # Verify that delivery checks read real entries and do not accept self-reported request counts from production reports.
     def test_delivery_reads_items_instead_of_trusting_producer_report(self):
         (self.root / "questions.jsonl").write_text('{"template_id":"C01-T01"}\n')
         plan = {"inputs": {"selections": [{"template_ids": ["C01-T01"], "count": 2}]}}
@@ -172,7 +198,7 @@ class DeliveryAllocationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "active S1"):
             verify_delivery(plan, outputs, "S5")
 
-    # 验证保存计划与运行计划不一致时，在问题生成前停止。
+    # Verify that execution stops before question generation if saved plans and run plans are inconsistent.
     def test_mismatched_saved_plan_stops_before_production(self):
         steps = complete_production_steps([
             {"id": "questions", "uses": "templates.produce", "arguments": {
@@ -195,19 +221,19 @@ class PlannedDifficultyTests(unittest.TestCase):
     def test_challenge_requires_structural_evidence(self):
         from capabilities.task_catalog.composed_templates import planned_difficulty
 
-        requirement = planned_difficulty([{'template_ids': ['x'], 'difficulty_band': '挑战'}])
+        requirement = planned_difficulty([{'template_ids': ['x'], 'difficulty_band': 'Challenge'}])
         with self.assertRaisesRegex(ValueError, 'different admitted template version'):
-            planned_difficulty([{'template_ids': ['x'], 'difficulty_band': band} for band in ('高级', '挑战')])
+            planned_difficulty([{'template_ids': ['x'], 'difficulty_band': band} for band in ('Advanced', 'Challenge')])
 
         profile = {'critical_step_count': 8, 'critical_dependency_depth': 4,
                    'required_reasoning': ['spatial_relation']}
         record = {'template_id': 'x', 'item_id': 'one',
-                  'difficulty': {**profile, 'structural_band': '挑战',
+                  'difficulty': {**profile, 'structural_band': 'Challenge',
                                  'verification': 'fixed_operator_program_and_omission_controls'}}
         catalog = {'templates': [{'id': 'x', 'reasoning_contract': {'critical_steps': ['distance']},
                                  'reasoning_profile': profile}]}
         with patch('pipelines.benchmark.execution.delivery_contract.read', return_value=catalog):
             verify_difficulty(Path('.'), [record], requirement)
             record['difficulty']['critical_dependency_depth'] = 2
-            with self.assertRaisesRegex(ValueError, 'missing verified 挑战 reasoning'):
+            with self.assertRaisesRegex(ValueError, 'missing verified Challenge reasoning'):
                 verify_difficulty(Path('.'), [record], requirement)

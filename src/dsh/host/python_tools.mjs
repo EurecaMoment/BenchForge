@@ -4,7 +4,7 @@ import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
 import {toolName, qualifyToolNames, qualifyDescriptions} from '../tools/benchmark/names.mjs';
-import {configuredRegistry, modelRole, providerEnvironment} from './tool_credentials.mjs';
+import {configuredRegistry, modelEnvironment, modelRole, providerEnvironment} from './tool_credentials.mjs';
 import {presentOperationCatalog} from '../tools/benchmark/catalog.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {releaseProcess, releaseProcesses} from './process_cleanup.mjs';
@@ -28,7 +28,7 @@ export const Config = Schema.object({
   cleanupTimeoutMs: Schema.number().min(1).default(5000),
 });
 
-/** 通过宿主进程服务执行 Python 工具，传入工作区及请求并确保进程最终被确认回收。 */
+/** Execute Python tools via the host process service, passing workspace and request, ensuring processes are eventually confirmed as reclaimed. */
 export async function invoke(subprocess, python, workspace, configPath, tool, request, signal, options = {}) {
   signal?.throwIfAborted();
   const cwd = path.resolve(workspace);
@@ -38,6 +38,7 @@ export async function invoke(subprocess, python, workspace, configPath, tool, re
   signal?.throwIfAborted();
   const argv = [executable, '-m', options.module, tool, '--workspace', cwd, '--input', '-'];
   if (configPath) argv.push('--config', path.resolve(configPath));
+  if (options.modelReceipt) argv.push('--model-receipt');
   const handle = subprocess.spawn({argv, cwd: pythonHostDirectory, env, signal, graceMs:options.graceMs ?? 1000,
     stdio:{stdin:{data:JSON.stringify(request)}, stdout:{maxBytes:options.maxOutputBytes ?? 16 * 1024 * 1024}, stderr:{maxBytes:65536}}});
   options.active?.add(handle);
@@ -77,8 +78,8 @@ export function modelToolReceipt(tool, args, value) {
   return value;
 }
 
-/** 注册 Python 工具定义、可信环境和会话访问凭据，并把取消及进程清理绑定到插件寿命。 */
-/** 保留顶层标量、步骤状态和审核快照标量，供生产投影在回执文本被截断时读取。 */
+/** Register Python tool definitions, trusted environments, and session access credentials, binding cancellation and process cleanup to the plugin lifecycle. */
+/** Preserve top-level scalars, step states, and audit snapshot scalars for production projection when receipt text is truncated. */
 function compactReceipt(value) {
   const scalars = object => Object.fromEntries(Object.entries(object || {})
     .filter(([, item]) => item === null || ['string','number','boolean'].includes(typeof item))
@@ -87,6 +88,8 @@ function compactReceipt(value) {
   for (const key of ['stage_review','review_revision'])
     if (value?.[key] && typeof value[key] === 'object') receipt[key] = scalars(value[key]);
   if (Array.isArray(value?.issues)) receipt.issues = value.issues.slice(0, 20).map(String);
+  if (value?.action === 'collect_trajectory_batch' && Array.isArray(value.routes))
+    receipt.routes = value.routes.map(scalars);
   if (value?.steps && typeof value.steps === 'object')
     receipt.steps = Object.fromEntries(Object.entries(value.steps).map(([name, step]) => [name,
       {state: String(step?.state || ''), result: typeof step?.result?.stage === 'string' ? {stage: step.result.stage} : {}}]));
@@ -105,23 +108,32 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
   const isaacCpuPython = snapshot.get('BENCHFORGE_ISAAC_CPU_PYTHON')?.value;
   if (isaacCpuPython !== undefined) environment.BENCHFORGE_ISAAC_CPU_PYTHON = isaacCpuPython;
   Object.assign(environment,config.environment);
-  Object.assign(environment,await databaseEnvironment(config.serviceConfig,snapshot,environment));
-  lifetime.signal.throwIfAborted();
-  const accessService = config.serviceConfig ? await loadServiceConfig(config.serviceConfig, {
-    /** 优先读取已配置的工具环境，再回退到宿主启动环境快照。 */
-    getEnvironmentValue: key => environment[key] ?? snapshot.get(key)?.value,
-  }) : null;
-  lifetime.signal.throwIfAborted();
-  if (config.serviceConfig) environment.BENCHFORGE_SERVICE_CONFIG = path.resolve(config.serviceConfig);
+  let accessService, registry;
+  try {
+    Object.assign(environment,await databaseEnvironment(config.serviceConfig,snapshot,environment));
+    if (lifetime.signal.aborted) return lifetime.signal;
+    accessService = config.serviceConfig ? await loadServiceConfig(config.serviceConfig, {
+      /** Prioritize reading the configured tool environment, falling back to the host startup environment snapshot. */
+      getEnvironmentValue: key => environment[key] ?? snapshot.get(key)?.value,
+    }) : null;
+    if (lifetime.signal.aborted) return lifetime.signal;
+    if (config.serviceConfig) environment.BENCHFORGE_SERVICE_CONFIG = path.resolve(config.serviceConfig);
+    registry = await configuredRegistry(config.configPath);
+  } catch (error) {
+    if (lifetime.signal.aborted) return lifetime.signal;
+    throw error;
+  }
+  // A rolling release can dispose the old plugin while dependency loading
+  // is pending. Disposed initialization should complete normally, leaving
+  // already-started tool executions governed by their abort signal.
+  if (lifetime.signal.aborted) return lifetime.signal;
   const output = {schema:{type:'object',properties:{},additionalProperties:true},
-    /** 将工具返回值序列化为模型可读取的文本结果。 */
+    /** Serialize tool return values into text results readable by the model. */
     render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]};
   const operationOutput = {...output,schema:{type:'object',properties:{operation_id:{type:'string',required:true},artifact_dir:{type:'string',required:true}},additionalProperties:true},
-    /** 在结果元数据中附带精简回执，宿主截断可见文本后生产投影仍能读取状态。 */
+    /** Attach concise receipts to result metadata; production projections can still read state even if the host truncates visible text. */
     presentationMeta:(_args,value)=>({benchforgeReceipt:compactReceipt(value)})};
   const statusOutput = {...output,schema:{type:'object',properties:{operations:{type:'array',required:true,items:{type:'object',properties:{id:{type:'string',required:true},tool:{type:'string',required:true},state:{type:'string',required:true}},additionalProperties:true}}},additionalProperties:true}};
-  const registry = await configuredRegistry(config.configPath);
-  lifetime.signal.throwIfAborted();
   const providers = registry.providers || {};
   const annotation = modelRole(providers, 'annotation');
   const configuredModels = registry.models || {};
@@ -139,7 +151,7 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
       parameters:{workspace:{type:'string',required:true,description:'Task workspace bound to the current conversation by the host.'},...qualifyDescriptions(schemas[tool])},
       output:{...(tool==='catalog'?output:tool==='status'?statusOutput:operationOutput),
         render:(args,value)=>[{type:'text',text:JSON.stringify(modelToolReceipt(tool,args,value))}]},
-      /** 校验会话工作区并选择对应服务环境，以当前可信访问作用域调用 Python 工具。 */
+      /** Validate the session workspace and select the corresponding service environment, invoking Python tools with the current trusted access scope. */
       execute:async (args,exec)=>{const {workspace,...request}=args; const signal=exec.signal ? AbortSignal.any([exec.signal,lifetime.signal]) : lifetime.signal;
         if (exec.agent?.session?.header?.cwd && await fs.realpath(workspace) !== await fs.realpath(exec.agent.session.header.cwd)) {
           throw new Error('Use this conversation workspace: ' + exec.agent.session.header.cwd + '. Save task files in its tasks/ subdirectory.');
@@ -151,11 +163,14 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
             ? modelRole(providers, 'dsh')
             : profiles.find(profile => profile.dsh_provider === route.review_provider && profile.model === route.review_model);
           if (route) request.context = route;
-          scoped = providerEnvironment(environment, snapshot, model?.token_env);
+          scoped = await modelEnvironment(environment, snapshot, ctx.get('credentials'), model?.token_env);
         }
         if (tool === 'model_eval') {
           const names = request.models?.length ? request.models : evaluationModels;
-          for (const name of names) scoped = providerEnvironment(scoped, snapshot, configuredModels[name]?.token_env);
+          const credentials = ctx.get('credentials');
+          for (const name of names) {
+            scoped = await modelEnvironment(scoped, snapshot, credentials, configuredModels[name]?.token_env);
+          }
         }
         const sessionEnvironment = {...scoped, BENCHFORGE_DSH_SESSION_ID: exec.agent?.session?.id || '', BENCHFORGE_DSH_CALL_ID: exec.callId || ''};
         if (tool === 'pipeline_plan') {
@@ -169,10 +184,12 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
           sessionEnvironment.BENCHFORGE_ACCESS_KEY = accessService.operatorToken;
         }
         const result = await invoke(ctx.subprocess,config.python || 'python3',workspace,config.configPath,tool,request,signal,{...config,environment:sessionEnvironment,active,module,
-          /** 将子进程回收异常写入专用宿主日志。 */
+          modelReceipt:module === 'server.cli' && ['pipeline_run', 'pipeline_status'].includes(tool),
+          /** Write subprocess reclamation exceptions to a dedicated host log. */
           onCleanupError: error => ctx.logger('benchforge-process-cleanup').error(error)});
         return tool === 'catalog' && result.workflow
           ? presentOperationCatalog(result, name => Boolean(ctx.tools.executable(name, exec.agent, exec.toolSet)))
           : result;}}));
   }
+  return lifetime.signal;
 }

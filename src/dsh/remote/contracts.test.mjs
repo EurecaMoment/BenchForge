@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {WorkbenchRemote} from './lib/types/index.js';
+import {TYPERT_REMOTE} from './lib/typert.remote-client.js';
 
-/** 创建具有指定调用方身份的原生远程服务实例，测试所有者访问限制。 */
+/** Create a native remote service instance with the specified caller identity to test owner access restrictions. */
 function service(dispatch, kind = 'owner') {
   const remote = new WorkbenchRemote(dispatch);
   remote.ctx = {invocation: {peer: {principal: {kind}}}};
   return remote;
 }
 
-test('typed workbench routes retain session identity, cancellation and backend state', /** 验证原生远程接口的身份与响应契约在该用例中的具体边界，完成准备、调用和结果断言。用例：typed workbench routes retain session identity, cancellation and backend state。 */ async () => {
+test('typed workbench routes retain session identity, cancellation and backend state', /** Verify specific boundaries for native remote interface identity and response contracts in this case; complete preparation, invocation, and result assertions. Case: typed workbench routes retain session identity, cancellation and backend state. */ async () => {
   const signal = new AbortController().signal;
   const review = {state: 'check_failed', can_continue: false, wait_seconds: 300,
     checks_completed: 1, check_failure: {error: 'Missing real evidence'}};
@@ -22,7 +23,7 @@ test('typed workbench routes retain session identity, cancellation and backend s
   assert.deepEqual(await remote.stageReview({session_id: 'session-owner', workspace_path: '/workspace'}, signal), review);
 });
 
-test('typed artifact and progress routes reject missing projections and require the owner', /** 验证原生远程接口的身份与响应契约在该用例中的具体边界，完成准备、调用和结果断言。用例：typed artifact and progress routes reject missing projections and require the owner。 */ async () => {
+test('typed artifact and progress routes reject missing projections and require the owner', /** Verify specific boundaries for native remote interface identity and response contracts in this case; complete preparation, invocation, and result assertions. Case: typed artifact and progress routes reject missing projections and require the owner. */ async () => {
   const query = {session_id: 'session-owner', workspace_path: '/workspace'};
   const remote = service(async () => ({state: 'completed'}));
   await assert.rejects(remote.sceneArtifacts({...query, scene: 'sf_one'}, undefined), /Invalid scene artifact/);
@@ -33,10 +34,10 @@ test('typed artifact and progress routes reject missing projections and require 
   assert.equal(called, false);
 });
 
-test('workspace migration is owner-only for both preview and explicit selection', /** 验证原生远程接口的身份与响应契约在该用例中的具体边界，完成准备、调用和结果断言。用例：workspace migration is owner-only for both preview and explicit selection。 */ async () => {
+test('workspace migration is owner-only for both preview and explicit selection', /** Verify specific boundaries for native remote interface identity and response contracts in this case; complete preparation, invocation, and result assertions. Case: workspace migration is owner-only for both preview and explicit selection. */ async () => {
   const query = {view: 'workspace_migration', session_id: 'session-legacy'};
   let calls = 0;
-  /** 断言会话查询参数保留后记录远程分发次数，并回显请求方法。 */
+  /** Assert session query parameter retention, record remote dispatch counts, and echo the request method. */
   const dispatch = async (url, request) => {
     calls++;
     assert.equal(url.searchParams.get('session_id'), 'session-legacy');
@@ -50,4 +51,21 @@ test('workspace migration is owner-only for both preview and explicit selection'
   assert.deepEqual(await owner.read(query), {method: 'GET'});
   assert.deepEqual(await owner.write(query, {source_revision: {cursor: 3}, selected: []}), {method: 'POST'});
   assert.equal(calls, 2);
+});
+
+test('all workbench routes project strict JSON input and output schemas', () => {
+  for (const descriptor of TYPERT_REMOTE.descriptors) {
+    assert.ok(descriptor.result.jsonSchema, descriptor.method);
+    for (const parameter of descriptor.parameters) {
+      assert.ok(parameter.codec.jsonSchema, descriptor.method + ': ' + parameter.name);
+    }
+  }
+
+  const read = TYPERT_REMOTE.descriptors.find(descriptor => descriptor.method === 'read');
+  const query = read.parameters[0].codec.create();
+  const sceneLibrary = {view: 'scene_library', session_id: 'session-owner', workspace_path: '/workspace',
+    origin: 'selected', q: 'kitchen', page: '1', page_size: '12'};
+  assert.deepEqual(query.parse(sceneLibrary), sceneLibrary);
+  const result = {items: [{revision: 0, metadata: {colors: ['blue', null]}}], total: 1};
+  assert.deepEqual(read.result.create().parse(result), result);
 });

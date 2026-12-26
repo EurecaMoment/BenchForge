@@ -6,6 +6,7 @@ import re
 
 import numpy as np
 
+from capabilities import legacy_input as historic
 from capabilities.scene_authoring.geometry.reference_layout import scene_camera_calibration
 
 
@@ -15,8 +16,8 @@ _AUTHORED_KINDS = {"box", "sphere", "cylinder", "container", "composite", "mesh"
 
 _NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
 _LAYOUT_POINT = re.compile(
-    rf"(?:^|[;；\n])\s*(?P<label>[\w-]+)\s*[（(]\s*"
-    rf"({_NUMBER})\s*[,，]\s*({_NUMBER})\s*[,，]\s*({_NUMBER})\s*[）)]"
+    rf"(?:^|[;{historic.semicolon}\n])\s*(?P<label>[\w-]+(?:[ \t]+[\w-]+)*)\s*[{historic.open_paren}(]\s*"
+    rf"({_NUMBER})\s*[,{historic.comma}]\s*({_NUMBER})\s*[,{historic.comma}]\s*({_NUMBER})\s*[{historic.close_paren})]"
 )
 
 
@@ -121,17 +122,21 @@ def _legacy_front_targets(brief, assumptions, groups, objects):
         label = point["label"]
         position = tuple(float(point[index]) for index in (2, 3, 4))
         front_view = re.search(
-            rf"(?<!\w){re.escape(label)}\s*正视(?:图|机位)?(?=$|[\s，,。；;、）)与和])",
+            f"(?<!\\w){re.escape(label)}\\s*{historic.front_view}(?:{historic.diagram}|{historic.viewpoint})?(?=$|[\\s{historic.comma},{historic.period}{historic.semicolon};{historic.list_separator}{historic.close_paren}){historic.and_connectors}])",
             brief["cameras"],
         )
+        if not front_view:
+            front_view = re.search(rf"(?<!\w){re.escape(label)}\s+front view\b", brief["cameras"], re.I)
         if not front_view or not all(math.isfinite(n) for n in position):
             continue
         center_pattern = re.compile(
-            rf"(?<!\w){re.escape(label)}[^，,；;、。\n]{{0,48}}?中心高(?:度)?\s*"
-            rf"({_NUMBER})\s*(?:m\b|米)"
+            f"(?<!\\w){re.escape(label)}[^{historic.comma},{historic.semicolon};{historic.list_separator}{historic.period}\\n]{{0,48}}?{historic.center_height}(?:{historic.degree})?\\s*"
+            f"({_NUMBER})\\s*(?:m\\b|{historic.meter})"
         )
+        english_center = re.compile(
+            rf"(?<!\w){re.escape(label)}[^,;\n]{{0,48}}?\bcent(?:er|re) height (?:of )?({_NUMBER})\s*m\b", re.I)
         matches = [match for line in assumptions if isinstance(line, str)
-                   for match in center_pattern.finditer(line)]
+                   for pattern in (center_pattern, english_center) for match in pattern.finditer(line)]
         if len(matches) != 1 or not math.isclose(float(matches[0][1]), position[2], abs_tol=1e-6):
             continue
         candidates = set()
@@ -140,7 +145,7 @@ def _legacy_front_targets(brief, assumptions, groups, objects):
             object_label = objects[parent].get("label")
             if not isinstance(object_label, str):
                 continue
-            authored = re.split(r"[（(]", object_label, maxsplit=1)[0].strip().casefold()
+            authored = re.split(rf"[{historic.open_paren}(]", object_label, maxsplit=1)[0].strip().casefold()
             name = label.casefold()
             named = authored == name or (
                 len(name) >= 3 and len(authored) == len(name) + 1
@@ -151,7 +156,7 @@ def _legacy_front_targets(brief, assumptions, groups, objects):
         if len(candidates) == 1:
             targets[candidates.pop()].append({
                 "brief_camera_statement": brief["cameras"],
-                "brief_layout_target": point[0].strip("；;\n "),
+                "brief_layout_target": point[0].strip(f"{historic.semicolon};\n "),
                 "program_center_height_declaration": matches[0][0],
                 "planned_center_m": position,
             })

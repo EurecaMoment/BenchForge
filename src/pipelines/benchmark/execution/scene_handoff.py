@@ -1,6 +1,7 @@
 """Recover verified scene handoffs for the same saved production plan."""
 
 import json
+from pathlib import Path
 from urllib.error import HTTPError
 
 from database.engine import engine_for
@@ -15,7 +16,9 @@ def production_bindings(bindings, plan):
     values = dict(bindings or {})
     nested = values.get('inputs')
     if plan.get('assessment') and isinstance(nested, dict):
-        fields = ('scene_sources', 'evidence', 's3_preflight_only')
+        fields = ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
+                  'question_evidence_by_step', 'item_repairs', 's3_preflight_only', 'replay_deficient_step', 'replay_deficient_steps',
+                  'candidate_evidence_by_step', 'candidate_fallback_by_step')
         for name in fields:
             if name in nested:
                 values.setdefault(name, nested[name])
@@ -25,6 +28,45 @@ def production_bindings(bindings, plan):
         else:
             values.pop('inputs')
     return values
+
+
+def compatible_scene_families(plan, workspace):
+    """Retain verified scene sources when a production revision leaves S2 unchanged.
+
+    Only the backend-authored plan lineage is followed. A new task, changed
+    scene selection/design, or unknown plan ends inheritance.
+    """
+    from storage.artifacts import read
+
+    root = Path(workspace).resolve()
+    families = []
+    seen = set()
+    current = plan
+    while current:
+        family = current.get('stage_review_key')
+        if family and family not in families:
+            families.append(family)
+        revision = current.get('review_revision') or {}
+        previous_name = revision.get('base_plan')
+        if (revision.get('kind') not in ('user_edit', 'execution_repair', 'contract_change')
+                or not isinstance(previous_name, str)):
+            break
+        previous_path = Path(previous_name).resolve()
+        if not previous_path.is_relative_to(root) or previous_path in seen:
+            break
+        seen.add(previous_path)
+        try:
+            previous = read(previous_path)
+        except (OSError, ValueError):
+            break
+        same_s2 = ((previous.get('assessment') or {}).get('scenes') == (current.get('assessment') or {}).get('scenes')
+                   and previous.get('inputs', {}).get('scene_selection') == current.get('inputs', {}).get('scene_selection'))
+        from pipelines.benchmark.execution.run_identity import scene_supply_contract_extension
+        if (previous.get('pipeline_id') != current.get('pipeline_id')
+                or not (same_s2 or scene_supply_contract_extension(previous, current))):
+            break
+        current = previous
+    return tuple(families)
 
 
 def discover_plan_scenes(plan_family, design_ids, *, engine=None):

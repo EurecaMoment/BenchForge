@@ -1,4 +1,4 @@
-"""完整请求文件与内联计划共享校验语义，控制开关不能变成业务字段冲突。"""
+"""Complete request files and inline plans share validation semantics; control switches must not become business field conflicts."""
 
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ from pipelines.benchmark.design.planner import plan
 
 class PlanFileInputTests(unittest.TestCase):
     def test_revision_defaults_preserve_policies_without_overriding_explicit_changes(self):
-        """省略字段继承活动计划；显式变更和独立新任务仍按原输入校验。"""
+        """Omitted fields inherit the active plan; explicit changes and independent new tasks are still validated against original inputs."""
         previous = {'objective': 'Existing task', 'inputs': {'execution_mode': 'production', 'seed': 7},
                     'selections': [{'template_ids': ['C43-T01'], 'count': 10, 'reason': 'Distance'}]}
         args = {'template_ids': ['C43-T01'], 'inputs': {'seed': 9}}
@@ -27,22 +27,22 @@ class PlanFileInputTests(unittest.TestCase):
         self.assertNotIn('selections', changed)
 
     def test_every_public_plan_field_is_accepted_by_the_file_transport(self):
-        """逐项对账 DSH 公开计划参数，新增参数不能再次遗漏文件传输白名单。"""
+        """Reconcile DSH public plan parameters item by item, ensuring new parameters do not again omit the file transfer whitelist."""
         source = Path(__file__).resolve().parents[1] / 'src/dsh/tools/benchmark/contracts.mjs'
         schemas, _ = json.JSONDecoder().raw_decode(source.read_text(encoding='utf-8').split('export const schemas =', 1)[1].lstrip())
         self.assertEqual(set(schemas['pipeline_plan']) - {'request_path'}, FIELDS | CONTROL_FIELDS)
 
     def setUp(self):
-        """创建仅包含当前测试计划的临时工作区。"""
+        """Create a temporary workspace containing only the current test plan."""
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.request = self.root / 'request.json'
-        self.body = {'objective': '无人机探索', 'template_ids': ['C43-T01'], 'validate_only': True}
+        self.body = {'objective': 'Drone exploration', 'template_ids': ['C43-T01'], 'validate_only': True}
         self.request.write_text(json.dumps(self.body), encoding='utf-8')
 
     def test_file_control_and_inline_override_preserve_the_saved_request(self):
-        """文件默认只校验；显式布尔开关可切换为保存，无需重写计划文件。"""
+        """Files are validated by default; an explicit boolean switch enables saving without rewriting plan files."""
         original = self.request.read_bytes()
         for inline, expected in (({}, True), ({'validate_only': True}, True), ({'validate_only': False}, False)):
             with self.subTest(inline=inline):
@@ -55,7 +55,7 @@ class PlanFileInputTests(unittest.TestCase):
         self.assertEqual(self.request.read_bytes(), original)
 
     def test_control_is_boolean_and_unknown_or_conflicting_fields_remain_rejected(self):
-        """兼容开关不会放宽字段白名单，也不接受字符串布尔值或伪造身份。"""
+        """Compatibility switches do not relax field whitelists and reject string booleans or forged identities."""
         for value in ('false', 0, None, []):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, 'validate_only must be a boolean'):
@@ -72,7 +72,7 @@ class PlanFileInputTests(unittest.TestCase):
             resolve_request({'request_path': str(self.request), 'objective': 'conflict'}, self.root)
 
     def test_file_validation_does_not_acquire_a_save_lock_or_publish_a_plan(self):
-        """实际规划入口识别文件内校验开关，返回缺项而不保存计划或开启评审。"""
+        """The actual planning entry point identifies in-file validation switches, returning missing items without saving plans or enabling reviews."""
         directory = self.root / 'operations' / 'validation'
         with (patch('pipelines.benchmark.design.planner.exclusive_run') as lock,
               patch('pipelines.benchmark.design.planner.current', return_value=None),
@@ -87,7 +87,7 @@ class PlanFileInputTests(unittest.TestCase):
         self.assertFalse((directory / 'plan.json').exists())
 
     def test_explicit_save_reads_the_file_once_and_uses_the_conversation_lock(self):
-        """保存只消费一次解析快照，并保留会话锁与输入来源。"""
+        """Save a parse snapshot consumed only once, preserving session locks and input sources."""
         with (patch('pipelines.benchmark.design.planner.resolve_request', wraps=resolve_request) as resolve,
               patch('pipelines.benchmark.design.planner.exclusive_run') as lock,
               patch('pipelines.benchmark.design.planner._plan', return_value={'state': 'planned'}) as submit):

@@ -96,7 +96,7 @@ def uncovered_rays(program, origin, rays, distances, *, sky, room_id=None):
     accepted = np.zeros(len(rays), dtype=bool)
     finite = np.isfinite(distances)
     hit_points = origin + rays * np.where(finite, distances, 0)[:, None]
-    for _ in rooms:
+    for iteration in range(len(rooms)):
         next_rooms = {}
         for key, entry_distance in active.items():
             lower, upper = rooms[key]
@@ -108,7 +108,12 @@ def uncovered_rays(program, origin, rays, distances, *, sky, room_id=None):
             inside_hit = (np.all(hit_points >= lower - EDGE_TOLERANCE, axis=1)
                           & np.all(hit_points <= upper + EDGE_TOLERANCE, axis=1))
             accepted |= mask & finite & inside_hit
-            crosses = mask & ~accepted & (exit_distance > entry_distance + 1e-8)
+            # The initial camera belongs to the closed room bounds. Allow
+            # an immediate exit through its portal when the origin is on that face.
+            forward_exit = exit_distance > entry_distance + 1e-8
+            if iteration == 0:
+                forward_exit |= exit_distance == 0
+            crosses = mask & ~accepted & forward_exit
             # A ray blocked before an opening cannot be rescued by another room.
             crosses &= ~finite | (distances >= exit_distance)
             if not crosses.any():

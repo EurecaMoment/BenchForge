@@ -1,4 +1,4 @@
-"""新场景规划不能绕过图像布局证据。"""
+"""New scene planning must not bypass image layout evidence."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

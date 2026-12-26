@@ -4,40 +4,40 @@
     {
       "id": "C01-T01",
       "task_id": "C01",
-      "title": "三维中心距离",
-      "prompt_template": "根据{media}，估计标记对象{A}与{B}几何中心之间的直线距离，单位米。",
+      "title": "3D center distance",
+      "prompt_template": "Based on {media}, estimate the straight-line distance between the geometric centers of marked objects {A} and {B}, in meters.",
       "parameters": [
         {
           "name": "media",
-          "domain_or_binding": "带尺度多视图或RGB-D",
+          "domain_or_binding": "Scale-aware multi-view or RGB-D",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "A",
-          "domain_or_binding": "唯一实体ID",
+          "domain_or_binding": "Unique entity ID",
           "binding_type": "runtime_parameter_not_filled_sample"
         },
         {
           "name": "B",
-          "domain_or_binding": "不同唯一实体ID",
+          "domain_or_binding": "Distinct unique entity IDs",
           "binding_type": "runtime_parameter_not_filled_sample"
         }
       ],
-      "measurement_variant": "答案仅为中心距离；对象尺寸变化不改变中心距离时构造配对题。",
+      "measurement_variant": "Answer is center-to-center distance only; construct paired questions where object size changes do not alter center distance.",
       "output_kind": "numeric",
       "output_schema": {
         "value": "finite number",
         "unit": "declared unit"
       },
       "protocol_id": "D89-C01-v1",
-      "protocol_inheritance": "任务协议+common；变体测量条件与答案定义同时生效",
-      "effective_measurement_conditions": "标定RGB-D或可恢复尺度的多视图；目标A/B唯一标记；声明米制单位及距离定义。单张无尺度RGB不准入绝对距离测量。；答案仅为中心距离；对象尺寸变化不改变中心距离时构造配对题。",
-      "effective_oracle": "中心距离为三维中心差的L2范数；最近表面距离由网格/解析碰撞体最近点求解；空间位置距离按指定点计算。；变体要求：答案仅为中心距离；对象尺寸变化不改变中心距离时构造配对题。",
-      "effective_scoring": "主报MAE米和相对误差；阈值由校准集冻结；近零距离只用绝对误差，不混合不同距离定义。；按output_schema解析，非唯一合法输出由约束验证。",
+      "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions are simultaneously effective",
+      "effective_measurement_conditions": "Calibrate RGB-D or recoverable-scale multi-view; unique markers for targets A/B; declare metric units and distance definitions. Single scale-less RGB images are not admitted for absolute distance measurement.; Answers are center-to-center distance only; construct paired questions when object size changes do not alter center distance.",
+      "effective_oracle": "Center distance is the L2 norm of the 3D center difference; nearest surface distance is solved via mesh/analytical collision body nearest point; spatial position distance is calculated based on specified points. Variant requirement: Answer is only center distance; construct paired questions when object size changes do not alter center distance.",
+      "effective_scoring": "Report primary MAE in meters and relative error; thresholds are frozen by the calibration set; near-zero distances use absolute error only, do not mix different distance definitions. Parse according to output_schema; non-unique valid outputs are handled by constraint validation.",
       "status": "authored_design_not_instantiated",
       "generator_implementation": "not_implemented_for_new_template",
       "oracle_implementation": "specified_not_executed_for_new_template",
-      "task_name": "实体间绝对距离估计",
+      "task_name": "Absolute distance estimation between entities",
       "operation": "estimate_metric_distance",
       "catalog_capability_links": [
         {
@@ -53,36 +53,36 @@
         "id": "D89-C01-v1",
         "version": "1.0.0-design",
         "status": "design_not_deployed",
-        "measurement_scope": "实体间绝对距离估计",
-        "input_conditions": "标定RGB-D或可恢复尺度的多视图；目标A/B唯一标记；声明米制单位及距离定义。单张无尺度RGB不准入绝对距离测量。",
+        "measurement_scope": "Absolute distance estimation between entities",
+        "input_conditions": "Calibrate RGB-D or recoverable-scale multi-view; uniquely mark targets A/B; declare metric units and distance definitions. Single scale-less RGB images are not accepted for absolute distance measurement.",
         "provided_information_policy": {
-          "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-          "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-          "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+          "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
-        "isolation_controls": "固定指代、相机和尺度；区分中心、表面最近点与目标位置距离；二维标尺变体单独报告。",
-        "reference_frame_rule": "场景三维坐标；距离定义须声明",
-        "oracle_contract": "中心距离为三维中心差的L2范数；最近表面距离由网格/解析碰撞体最近点求解；空间位置距离按指定点计算。",
-        "scoring_contract": "主报MAE米和相对误差；阈值由校准集冻结；近零距离只用绝对误差，不混合不同距离定义。",
+        "isolation_controls": "Fix references, camera, and scale; distinguish distances to center, nearest surface point, and target position; report 2D ruler variants separately.",
+        "reference_frame_rule": "Scene 3D coordinates; distance definition must be declared",
+        "oracle_contract": "Center distance is L2 norm of 3D center difference; nearest surface distance solved via mesh/analytic collision body nearest point; spatial position distance calculated at specified points.",
+        "scoring_contract": "Report MAE in meters and relative error; thresholds are frozen by the calibration set; near-zero distances use absolute error only, without mixing different distance definitions.",
         "difficulty_axes": [
-          "距离范围",
-          "表面形状",
-          "遮挡",
-          "尺度线索"
+          "Distance Range",
+          "Surface shape",
+          "Occlusion",
+          "Scale cues"
         ],
         "interaction_required": false,
         "history_access_required": false,
         "interactive_inheritance": null,
         "history_inheritance": null,
         "admission_checks": [
-          "公共准入规则全部通过",
-          "任务输入条件全部满足",
-          "变体oracle产出可验证答案/合法集合",
-          "测量精度和阈值冻结",
-          "协议差异与既有来源显式记录"
+          "All public access rules passed",
+          "All task input conditions are met",
+          "Variant oracle produces verifiable answers/valid sets",
+          "Measurement precision and threshold freezing",
+          "Explicitly record protocol differences and existing sources."
         ],
         "oracle_engine_class": "task_specific_geometry_or_rule_solver",
-        "threshold_binding": "common.proposed_thresholds仅为校准初值；实例需明确tolerance_config，不允许未配置即评分。"
+        "threshold_binding": "common.proposed_thresholds are only initial calibration values; instances must explicitly define tolerance_config; scoring without configuration is not allowed."
       },
       "execution": {
         "program_generator": true,
@@ -98,7 +98,7 @@
   "capability_policy": "Catalog links select candidates; task operation and measurement variant define measured scope.",
   "question_authoring": {
     "schema": "benchforge.question-writing/v1",
-    "instructions": "每题提交 question_spec：简短自然题干 stem、公开已知条件 context、必要作答规则 conditions、候选 options、作答说明 response、逐项媒体标题 media_labels，以及与 parameters 完全一致的 parameter_bindings。题干先说看什么和问什么；采集说明、坐标定义、单位和容差分别放在条件中，必要条件不能藏在技术详情。对象称呼必须对应公开图片中的真实名称或编号；禁止凭空命名物体。禁止把内部运行号、路径、相机代码、原始字典或列表拼进题干。中心、采样点、参照轴等若用于作答，必须在公开媒体中提供对应标记或可用条件。保留准确模板的目标、参照系、单位、容差、候选和输出合同；改表达不能改变问题。无需模型判断题目质量。程序检查字段与绑定，并逐模板实际看图检查代表题。",
+    "instructions": "For each item, submit a question_spec containing: a concise natural language stem, public known conditions (context), necessary response rules (conditions), candidate options, response instructions, per-item media labels, and parameter_bindings identical to the parameters. The stem must first state what to observe and what to ask. Collection instructions, coordinate definitions, units, and tolerances must be placed in the conditions; necessary conditions must not be hidden in technical details. Object names must correspond to actual names or IDs in the public images; inventing object names is prohibited. Do not include internal run IDs, paths, camera codes, raw dictionaries, or lists in the stem. If centers, sampling points, or reference axes are required for answering, corresponding markers or usable conditions must be provided in the public media. Preserve the accurate template's targets, reference frames, units, tolerances, candidates, and output contracts; rephrasing must not alter the problem. No model judgment on question quality is required. Programmatic checks verify fields and bindings, and representative questions are visually inspected against each template.",
     "evidence_field": "question_spec",
     "required_fields": [
       "stem",
@@ -111,22 +111,22 @@
     ],
     "example": {
       "schema": "benchforge.question-writing/v1",
-      "stem": "看图1，标记A的物体在标记B的哪一侧？",
+      "stem": "In Image 1, on which side of marker B is marker A?",
       "context": [
-        "图中编号用于识别物体。"
+        "Numbers in the image are used to identify objects."
       ],
       "conditions": [
-        "以画面为参照，按图中中心标记判断方向。"
+        "Using the image as reference, determine direction based on center markers in the figure."
       ],
       "options": [
-        "左侧",
-        "右侧",
-        "上方",
-        "下方"
+        "Left side",
+        "Right side",
+        "Above",
+        "Below"
       ],
-      "response": "按当前模板的输出合同提交一个方向。",
+      "response": "Submit one direction according to the current template's output contract.",
       "media_labels": [
-        "图1：场景与物体中心标记"
+        "Figure 1: Scene and object center markers."
       ],
       "parameter_bindings": "copy the exact evidence parameters object"
     },

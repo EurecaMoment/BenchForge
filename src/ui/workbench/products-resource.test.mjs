@@ -41,3 +41,36 @@ test('product addresses reject invalid identities and malformed resource routes 
   }
   assert.deepEqual(calls, []);
 });
+
+test('retained products pause in hidden documents and publish only changed frames', async t => {
+  const prior = globalThis.document, document = new EventTarget(), timers = [];
+  document.visibilityState = 'hidden';
+  globalThis.document = document;
+  t.mock.method(globalThis, 'setTimeout', (fn, delay) => {const timer = {fn, delay}; timers.push(timer); return timer;});
+  t.mock.method(globalThis, 'clearTimeout', timer => {if (timer) timer.cleared = true;});
+  const controller = new AbortController();
+  let calls = 0, revision = 1;
+  const reader = createProductsResource({benchforgeWorkbench: {
+    products: async () => {calls++; return {ok: true, value: {revision}};},
+  }}).open(productsResourceAddress('session-test', '/workspace'), {signal: controller.signal});
+  t.after(async () => {controller.abort(); await reader.return(); globalThis.document = prior;});
+  const first = reader.next();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 0);
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal((await first).value.value.revision, 1);
+  let settled = false;
+  const second = reader.next().then(value => {settled = true; return value;});
+  const tick = async () => {
+    timers.findLast(timer => !timer.cleared).fn();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await tick();
+  assert.equal(calls, 2);
+  assert.equal(settled, false);
+  revision = 2;
+  await tick();
+  assert.equal((await second).value.value.revision, 2);
+  assert.equal(calls, 3);
+});

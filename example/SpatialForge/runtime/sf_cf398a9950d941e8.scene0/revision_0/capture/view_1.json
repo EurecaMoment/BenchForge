@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "floor_a",
-      "label": "房间地面",
+      "label": "Room floor",
       "bbox_2d": {
         "xyxy": [
           196,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "wall_e_a",
-      "label": "东墙",
+      "label": "East wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "ceiling_a",
-      "label": "吊顶",
+      "label": "ceiling",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "wall_s_a",
-      "label": "南墙（含3米窗洞）",
+      "label": "South wall (including 3m window opening)",
       "bbox_2d": {
         "xyxy": [
           431,
@@ -90,7 +90,7 @@
     },
     {
       "object_id": "window_s_a",
-      "label": "南窗",
+      "label": "South Window",
       "bbox_2d": {
         "xyxy": [
           527,
@@ -110,7 +110,7 @@
     },
     {
       "object_id": "ground_ext_a",
-      "label": "窗外地面",
+      "label": "Ground outside window",
       "bbox_2d": {
         "xyxy": [
           453,
@@ -130,7 +130,7 @@
     },
     {
       "object_id": "wall_ext_a",
-      "label": "窗外邻近建筑墙面",
+      "label": "Adjacent building wall outside window",
       "bbox_2d": {
         "xyxy": [
           544,
@@ -150,7 +150,7 @@
     },
     {
       "object_id": "wall_sk_a_e",
-      "label": "东墙踢脚线",
+      "label": "East wall baseboard",
       "bbox_2d": {
         "xyxy": [
           215,
@@ -170,7 +170,7 @@
     },
     {
       "object_id": "wall_sk_a_s1",
-      "label": "南墙踢脚线段一",
+      "label": "South wall baseboard segment 1",
       "bbox_2d": {
         "xyxy": [
           453,
@@ -190,7 +190,7 @@
     },
     {
       "object_id": "wall_sk_a_s2",
-      "label": "南墙踢脚线段二",
+      "label": "South wall baseboard segment 2",
       "bbox_2d": {
         "xyxy": [
           871,
@@ -210,7 +210,7 @@
     },
     {
       "object_id": "desk_a",
-      "label": "办公桌",
+      "label": "office desk",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -230,7 +230,7 @@
     },
     {
       "object_id": "chair_a",
-      "label": "办公椅",
+      "label": "office chair",
       "bbox_2d": {
         "xyxy": [
           280,
@@ -250,7 +250,7 @@
     },
     {
       "object_id": "monitor_a",
-      "label": "显示器",
+      "label": "display",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -270,7 +270,7 @@
     },
     {
       "object_id": "mug_a1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "bbox_2d": {
         "xyxy": [
           150,
@@ -290,7 +290,7 @@
     },
     {
       "object_id": "mug_a2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "bbox_2d": {
         "xyxy": [
           90,
@@ -310,7 +310,7 @@
     },
     {
       "object_id": "books_a1",
-      "label": "书组1",
+      "label": "book group 1",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -330,7 +330,7 @@
     },
     {
       "object_id": "filecab_a",
-      "label": "文件柜",
+      "label": "file cabinet",
       "bbox_2d": {
         "xyxy": [
           121,
@@ -350,7 +350,7 @@
     },
     {
       "object_id": "books_a2",
-      "label": "书组2",
+      "label": "Book set 2",
       "bbox_2d": {
         "xyxy": [
           134,
@@ -370,7 +370,7 @@
     },
     {
       "object_id": "lamp_a",
-      "label": "台灯",
+      "label": "Desk lamp",
       "bbox_2d": {
         "xyxy": [
           46,
@@ -390,7 +390,7 @@
     },
     {
       "object_id": "cooler_a",
-      "label": "饮水机",
+      "label": "water dispenser",
       "bbox_2d": {
         "xyxy": [
           411,
@@ -410,7 +410,7 @@
     },
     {
       "object_id": "plant_a",
-      "label": "盆栽",
+      "label": "Potted plant",
       "bbox_2d": {
         "xyxy": [
           340,

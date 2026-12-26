@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from service_access.scene_service import service_read
 from service_access.scene_service import session_runs
 
-# 在给定字节上限内读取JSON，超限时拒绝继续解析。
+# Read JSON within a given byte limit, refusing to continue parsing if the limit is exceeded.
 def bounded_json(path, limit=2 * 1024 * 1024):
     with Path(path).open('rb') as handle:
         data = handle.read(limit + 1)
@@ -17,7 +17,7 @@ def bounded_json(path, limit=2 * 1024 * 1024):
     return json.loads(data)
 
 
-# 按冻结场景程序识别并归并重试版本，不依赖运行名称猜测。
+# Identify and merge retry versions based on the frozen scene program, avoiding guessing from run names.
 def saved_scene_identity(config, task):
     """Group retries by the frozen scene program, without guessing from run names."""
     if not config.get('artifacts') or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', task.get('id', '')):
@@ -137,7 +137,7 @@ def read_registered_episode(folder, identifier, task, revision, sessions):
     return value
 
 
-# 只允许已经产出的场景图像和面向操作者的标注摘要进入预览。
+# Allow only generated scene images and operator-facing annotation summaries into the preview.
 def preview_kind(name):
     """Only produced scene imagery and operator-visible annotation summaries."""
     if name == REFERENCE_IMAGE or PREVIEW_NAME.fullmatch(name):
@@ -252,7 +252,7 @@ def trajectory_preview(value):
     return {'capture_type': 'trajectory', 'dt': dt, 'samples': samples}
 
 
-# 为视图或阶段报告提取公开预览字段，排除私有答案和完整对象真值。
+# Extract public preview fields for view or stage reports, excluding private answers and full object ground truth.
 def public_preview(name, value):
     if re.fullmatch(r'capture/view_\d+\.json', name):
         return capture_view_preview(value)
@@ -265,7 +265,7 @@ def public_preview(name, value):
     return {key: value[key] for key in fields if key in value}
 
 
-# 读取可选服务证据，未找到时返回空结果，其他错误继续上报。
+# Read optional service evidence; return an empty result if not found, and propagate other errors.
 def optional_evidence(config, arguments):
     try:
         return service_read(config, '/evidence', arguments)
@@ -277,7 +277,7 @@ def optional_evidence(config, arguments):
         return {}
 
 
-# 验证场景属于当前会话后列出或读取允许公开的阶段产物。
+# Verify scene belongs to current session before listing or reading allowed public stage artifacts.
 def stage_artifacts(config, session, scene, task_id=None, revision=None, file=None, run_ids=(), sessions=()):
     # A caller-supplied run ID never grants cross-session access to scene artifacts.
     # run_ids are extracted server-side from the resolved workspace pipeline state.
@@ -462,7 +462,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
                 file = 'registered_trajectories/' + episode.name + '/episode.json'
                 if registered_episode_ref(file) and read_registered_episode(capture.parent, episode.name, task['id'], rev, (session, *sessions)):
                     items.append({'file': file, 'stage': 'S3', 'kind': 'json', 'purpose': 'trajectory',
-                                  'title': '原生观测轨迹', 'task_id': task['id'], 'revision': rev})
+                                  'title': 'Native observation trajectory', 'task_id': task['id'], 'revision': rev})
         for row in sorted(names, key=lambda row: not is_trajectory_file(row['file'])):
             if len(items) >= 96:
                 truncated = True
@@ -475,7 +475,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
                 if filename in frame_data and len(items) <= 24:
                     items[-1]['data'] = frame_data[filename]
                 if is_trajectory_file(row['file']):
-                    items[-1].update(purpose='trajectory', title='轨迹 · ' + filename.split('_')[1])
+                    items[-1].update(purpose='trajectory', title='Trajectory ·' + filename.split('_')[1])
         if not any(re.fullmatch(r'capture/view_\d+\.png', row['file']) for row in names):
             base = Path(config.get('artifacts', '')) / task['id']
             folder = base / f'revision_{rev}'
@@ -483,7 +483,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
             if preview:
                 items.append({'file': preview.relative_to(folder).as_posix(), 'stage': 'S2', 'kind': 'image',
                               'purpose': 'interactive_preview', 'non_production': True,
-                              'title': '交互预览（正式采集中）', 'task_id': task['id'], 'revision': rev,
+                              'title': 'Interactive preview (during formal collection)', 'task_id': task['id'], 'revision': rev,
                               'scene_name': task['unit'].get('intent', {}).get('name')})
             elif not any(row.get('kind') in {'image', 'video'} and row['task_id'] == task['id'] for row in items):
                 layout = program_layout(config, task)
@@ -498,7 +498,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
         if reference:
             items.append({**reference, 'kind': 'image', 'stage': 'S2', 'scene_name': task['unit'].get('intent', {}).get('name')})
     return {'scene': scene, 'state': observed['state'], 'items': items, 'layouts': layouts, 'truncated': truncated,
-            'plan': {'title': '场景生产计划', 'objective': '\n'.join(row['description'] or row['name'] or '' for row in briefs),
+            'plan': {'title': 'Scene production plan', 'objective': '\n'.join(row['description'] or row['name'] or '' for row in briefs),
                      'scenes': briefs, 'source': 'saved_scene_intents'},
             'config': {'scenes': [{key: row[key] for key in ('task_id', 'split', 'target_items')} for row in briefs],
                        'source': 'saved_scene_intents'},
@@ -525,5 +525,6 @@ if __name__ == '__main__':
                                  args.task, args.revision, args.file,
                                  json.loads(args.run_ids), json.loads(args.sessions))
     except Exception as error:
-        result = {'status': 'unavailable', 'error': type(error).__name__, 'runs': []}
+        from capabilities.scene_library.command_errors import failure
+        result = {'status': 'unavailable', 'runs': [], **failure(error)}
     print(json.dumps(result, ensure_ascii=False))

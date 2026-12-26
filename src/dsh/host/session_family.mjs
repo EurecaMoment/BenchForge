@@ -1,6 +1,6 @@
 // DSH owns the parent catalog and immutable session headers. Browser-supplied
 // session arrays never participate in this scope.
-/** 读取父会话的原生子 Agent 目录，并在提取后立即释放观察快照。 */
+/** Read native sub-agent directories from the parent session; release observation snapshots immediately after extraction. */
 export async function readChildCatalog(query, parentId, signal) {
   const observation = await query.observeSession(parentId, {signal});
   try {
@@ -12,10 +12,10 @@ export async function readChildCatalog(query, parentId, signal) {
   }
 }
 
-/** 创建有界的子会话读取器，优先观察活动或已验证会话并缓存其父子身份。 */
+/** Create bounded sub-session readers; prioritize observing active or verified sessions and cache their parent-child identities. */
 export function sessionFamilyReader(ctx) {
   const verified = new Map();
-  return /** 按父会话的原生子 Agent 目录选择有界观察集合，核验父子身份后返回活动摘要。 */ async (parentId, signal) => {
+  return /** Select a bounded observation set based on the parent session’s native sub-Agent directory, verify parent-child identity, and return an activity summary. */ async (parentId, signal) => {
     const query = ctx.get('sessionQuery');
     if (!query) return [];
     let entries;
@@ -33,7 +33,7 @@ export function sessionFamilyReader(ctx) {
     const result = [];
     for (let offset = 0; offset < candidates.length; offset += 8) {
       const batch = candidates.slice(offset, offset + 8);
-      result.push(...(await Promise.all(batch.map(/** 观察候选子会话的真实状态并验证父会话归属，读取后释放快照。 */ async ({entry, resident}) => {
+      result.push(...(await Promise.all(batch.map(/** Observe the actual state of candidate child sessions, verify parent session ownership, and release the snapshot after reading. */ async ({entry, resident}) => {
       signal?.throwIfAborted();
       let header = resident?.header || verified.get(entry.id)?.header;
       const agent = ctx.get('agents')?.get(entry.id);

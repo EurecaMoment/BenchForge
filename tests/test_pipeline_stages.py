@@ -19,7 +19,7 @@ from pipelines.benchmark.design.plan_versions import activate
 
 
 class PipelineStageTests(unittest.TestCase):
-    # 建立五阶段计划、原生来源、独立数据库及服务回执夹具。
+    # Establish fixtures for five-stage plans, native sources, independent databases, and service receipts.
     def setUp(self):
         self.database_url = use_postgres(self)
         self.temp = tempfile.TemporaryDirectory()
@@ -72,24 +72,24 @@ class PipelineStageTests(unittest.TestCase):
         source_policy = patch('capabilities.scene_library.source_policy.load_policy',
                               return_value={'execution_mode': 'production', 'enabled': True, 'enforce_realism': True})
         source_policy.start(); self.addCleanup(source_policy.stop)
-        # 为回执客户端注入本测试的固定原生证据来源。
+        # Inject fixed native evidence sources for this test into the receipt client.
         def initialize_receipts(instance, config_path, call=None):
             self.receipts(instance, config_path, self.native_source)
         receipt = patch('service_access.production_receipts.SceneReceipts.__init__', initialize_receipts)
         receipt.start(); self.addCleanup(receipt.stop)
 
-    # 记录实际使用的服务配置并返回生产模式策略。
+    # Record the actual service configuration used and return the production mode policy.
     def load_policy(self, _workspace, config):
         self.calls.append(config)
         return {'execution_mode': 'production'}
 
-    # 配置批量场景验收客户端夹具，生成与真实采集文件绑定的回执。
+    # Configure batch scenario acceptance client fixtures to generate receipts bound to actual collected files.
     @staticmethod
     def receipts(instance, config_path, native_source):
         instance.config_path = config_path
         instance.receipts = {}
         instance._claims = {}
-        # 按请求场景身份构造已验收且带真实来源文件的服务回执。
+        # Construct accepted service receipts with real source files based on the requested scenario identity.
         def accept(_route, args, _config):
             scenes = []
             for source in args['scene_sources']:
@@ -101,12 +101,12 @@ class PipelineStageTests(unittest.TestCase):
             return {'scenes': scenes}
         instance.call = accept
 
-    # 带当前会话及新增绑定推进一次流水线运行。
+    # Advance a pipeline run with the current session and new bindings.
     def advance(self, bindings=None):
         return run({'plan': str(self.plan), 'run': str(self.root / 'run'), '_workspace': str(self.root),
                     '_dsh_context': {'session_id': self.session}, 'bindings': bindings or {}}, self.root)
 
-    # 通过用户继续操作放行当前会话的阶段评审。
+    # Approve the current session's stage review via user continuation.
     def continue_review(self):
         return review(self.root, self.session, 'continue')
 
@@ -128,7 +128,7 @@ class PipelineStageTests(unittest.TestCase):
                    side_effect=preaudited_sample):
             return self.advance()
 
-    # 验证完整五阶段运行保留恢复绑定，逐阶段评审并打包真实文件。
+    # Verify that full five-stage runs preserve recovery bindings, review each stage, and package real files.
     def test_full_five_stage_review_retains_bindings_and_packages_real_files(self):
         result = self.advance({'service_config': 'test-client.json'})
         stages = [result['stage_review']['stage']]
@@ -145,6 +145,13 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(stages, ['S1', 'S2', 'S3', 'S4', 'S5'])
         self.assertEqual(result['state'], 'completed')
         self.assertTrue(Path(result['outputs']['package']['public_bundle']).is_file())
+        from capabilities.dataset_authoring.dataset_bank import open_bank, select_items
+
+        bank, source = open_bank(result['outputs']['package']['question_bank'])
+        self.assertEqual(str(source), result['outputs']['package']['dataset'])
+        self.assertEqual(bank['acceptance'], 'formal_s5')
+        self.assertEqual([row['template_id'] for row in select_items(bank, purpose='training')], ['C43-T01'])
+        self.assertEqual(select_items(bank, purpose='evaluation'), [])
         self.assertTrue(all(value == 'test-client.json' for value in self.calls))
         self.assertNotIn('stage_review', result)
         collection = result['outputs']['collection']
@@ -163,7 +170,118 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(state_file.stat().st_mtime_ns, version)
         self.assertEqual(status({'run': str(self.root/'run')})['source_plan'], str(self.plan))
 
-    # 验证旧保存计划中的注释验证操作保持原身份及产物路径。
+    # Verify that comment validation operations in old saved plans retain original identities and artifact paths.
+    def test_requirement_batch_releases_only_after_all_reviews(self):
+        self.requirement_batch('exact', 1)
+
+    def test_best_effort_can_deliver_a_reviewed_partial_batch(self):
+        self.requirement_batch('best_effort', 2)
+
+    def test_plan_activation_between_final_verification_and_signing(self):
+        self.requirement_batch('exact', 1, replace_during_signing=True)
+
+    def test_requirement_waits_for_evidence_without_repeating_validation(self):
+        plan = json.loads(self.plan.read_text())
+        plan['requirement_contract'] = {'revision': 1, 'quantity': {'mode': 'exact'},
+                                        'budget': {'attempts': 4}}
+        write(self.plan, plan)
+        self.advance({'service_config': 'test-client.json'})
+        self.continue_review()
+        self.advance()
+        self.continue_review()
+        waiting = self.advance()
+        self.assertEqual(waiting['state'], 'needs_evidence')
+        self.assertEqual(waiting['decision']['spent_attempts'], 1)
+        self.assertEqual(waiting['steps']['collection']['result']['wait_for'], 'input_revision')
+        with patch('pipelines.benchmark.execution.runner.execute_step', side_effect=AssertionError('Repeated validation')):
+            resumed = self.advance()
+        self.assertEqual(resumed['state'], 'needs_evidence')
+        self.assertEqual(resumed['decision']['spent_attempts'], 1)
+        result = self.advance({'evidence_by_step': {'collection': str(self.evidence)}})
+        self.assertEqual(result['stage_review']['stage'], 'S3')
+        self.assertEqual(result['decision']['certified'], 1)
+
+    def test_approved_budget_edit_resumes_without_reaccepting_scenes(self):
+        from pipelines.benchmark.execution.runner import execute_step
+
+        original = self.plan
+        plan = json.loads(original.read_text())
+        plan['stage_review_key'] = str(original)
+        plan['assessment']['dataset'] = {'production_budget': {'attempts': 1}}
+        plan['requirement_contract'] = {'revision': 1, 'quantity': {'mode': 'exact'},
+                                        'budget': {'attempts': 1}}
+        write(original, plan)
+        self.advance({'service_config': 'test-client.json'})
+        self.continue_review()
+        self.advance()
+        self.continue_review()
+        stopped = self.advance({'evidence': str(self.evidence)})
+        self.assertEqual(stopped['state'], 'budget_exhausted')
+        self.assertEqual(stopped['decision']['spent_attempts'], 1)
+        accepted = stopped['steps']['accepted_scenes']['artifact']['artifact_id']
+        plan['review_revision'] = {'kind': 'user_edit', 'base_plan': str(original), 'review_reused': True}
+        plan['requirement_contract'].update(revision=2, budget={'attempts': 4})
+        plan['assessment']['dataset']['production_budget'] = {'attempts': 4}
+        self.plan = self.root / 'budget-revision.json'
+        write(self.plan, plan)
+        with self.assertRaisesRegex(ValueError, 'current formally saved user plan'):
+            self.advance()
+        activate(self.root, self.session, str(self.plan), expected=str(original))
+        with patch('pipelines.benchmark.execution.runner.execute_step', wraps=execute_step) as executed:
+            resumed = self.advance()
+        self.assertEqual(resumed['stage_review']['stage'], 'S3')
+        self.assertEqual(resumed['decision']['spent_attempts'], 2)
+        self.assertEqual(resumed['decision']['contract_rev'], 2)
+        self.assertEqual(resumed['steps']['accepted_scenes']['artifact']['artifact_id'], accepted)
+        self.assertEqual([call.args[0]['uses'] for call in executed.call_args_list], ['collection.validate'])
+
+    def requirement_batch(self, mode, target, *, replace_during_signing=False):
+        from capabilities.dataset_authoring.dataset_bank import open_bank
+
+        plan = json.loads(self.plan.read_text())
+        plan['inputs']['quantity_contract'] = mode
+        plan['inputs']['selections'][0]['count'] = target
+        plan['assessment']['dataset'] = {'limits': {'scene': 1}}
+        plan['requirement_contract'] = {
+            'revision': 1, 'schema': 'benchforge.requirements/v2', 'limits': {'scene': 1},
+            'quantity': {'mode': mode}, 'budget': {'attempts': 10, 'concurrency': 2}}
+        write(self.plan, plan)
+        for bindings in ({'service_config': 'test-client.json'}, None, {'evidence': str(self.evidence)}, None):
+            progress = self.advance(bindings)
+            self.assertEqual(progress['decision']['delivered'], 0)
+            self.continue_review()
+        pending = self.packaging_after_quality_sample()
+        bank_path = pending['steps']['package']['result']['question_bank']
+        with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
+            open_bank(bank_path)
+        self.continue_review()
+        if replace_during_signing:
+            from storage.plan_versions import guard_release
+
+            replacement = self.root / 'replacement.json'
+            write(replacement, plan)
+
+            def replace_plan(*args):
+                activate(self.root, self.session, str(replacement), expected=str(self.plan))
+                return guard_release(*args)
+
+            with patch('storage.plan_versions.guard_release', side_effect=replace_plan):
+                blocked = self.advance()
+            self.assertEqual(blocked['state'], 'plan_superseded')
+            self.assertNotIn('release', blocked)
+            self.assertEqual(blocked['decision']['delivered'], 0)
+            with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
+                open_bank(bank_path)
+            return
+        complete = self.advance()
+        self.assertEqual(complete['decision']['delivered'], 1)
+        self.assertEqual(complete['decision']['release_status'], 'released')
+        self.assertEqual(complete['decision']['quantity_status'],
+                         'partial_by_agreement' if target > 1 else 'satisfied')
+        self.assertEqual(complete['release']['state_rev'], complete['state_rev'])
+        self.assertEqual(open_bank(bank_path)[0]['acceptance'], 'formal_s5')
+        self.assertEqual(self.advance()['state_rev'], complete['state_rev'])
+
     def test_saved_annotation_operation_keeps_its_identity_and_output_path(self):
         plan = json.loads(self.plan.read_text(encoding='utf-8'))
         step = plan['steps'][1]
@@ -184,7 +302,7 @@ class PipelineStageTests(unittest.TestCase):
         self.continue_review()
         self.assertEqual(self.advance()['state'], 'completed')
 
-    # 验证即使所有输入已齐，S1 与 S2 未放行仍阻止后续执行。
+    # Verify that subsequent execution is blocked if S1 and S2 are not released, even when all inputs are present.
     def test_s1_and_s2_reviews_block_downstream_steps_even_with_all_bindings(self):
         bindings = {'service_config': 'test-client.json', 'evidence': str(self.evidence),
                     'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}
@@ -223,7 +341,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertIn(message, collection['issues'][0]['issue'])
         self.assertNotIn('questions', result['steps'])
 
-    # 验证 S3 拒绝跨分区重命名来源及不满足模板配额的采集。
+    # Verify that S3 rejects cross-partition source renames and collections that do not meet template quotas.
     def test_s3_rejects_cross_partition_rename_and_missing_template_quantity(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
@@ -235,7 +353,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(result['state'], 'needs_evidence')
         self.assertEqual(result['steps']['collection']['result']['shortfall'], {'C43-T01': 1})
 
-    # 验证伪造来源不能仅借用已验收场景编号通过 S3。
+    # Verify that forged sources cannot pass S3 checks by merely borrowing accepted scenario IDs.
     def test_s3_rejects_a_fabricated_source_with_an_accepted_scene_id(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
@@ -247,7 +365,7 @@ class PipelineStageTests(unittest.TestCase):
         jsonl(self.evidence, [record])
         self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'covered by the service acceptance')
 
-    # 验证派生答案必须能由原生字段重放计算得到。
+    # Verify derived answers must be replayable from native fields.
     def test_derived_answer_must_replay_from_native_fields(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
@@ -257,7 +375,7 @@ class PipelineStageTests(unittest.TestCase):
         write(file, value)
         self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'does not match replay')
 
-    # 验证 S3 后派生证据的依赖文件也保持版本冻结。
+    # Verify that dependency files for evidence derived after S3 remain version-frozen.
     def test_derived_source_dependencies_remain_frozen_after_s3(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
@@ -266,7 +384,7 @@ class PipelineStageTests(unittest.TestCase):
         result = self.advance()
         self.assert_annotation_rejected(result, 'oracle_replay', 'match the public quantities')
 
-    # 验证要求机器人运动的任务缺少真实原生回合时停在采集阶段。
+    # Verify that tasks requiring robot motion halt at the collection stage if real native turns are missing.
     def test_robot_task_stops_at_s3_without_a_native_robot_episode(self):
         plan = json.loads(self.plan.read_text(encoding='utf-8'))
         plan['assessment']['annotations'] = {'require_robot_locomotion': True}
@@ -282,3 +400,25 @@ class PipelineStageTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_verified_artifact_index_is_reused_only_for_one_service_receipt(tmp_path):
+    from unittest.mock import Mock
+
+    from service_access.production_receipts import SceneReceipts, approved_artifact_paths
+
+    first, second = tmp_path / 'first.json', tmp_path / 'second.json'
+    source = {'task_id': 'scene', 'revision': 1}
+    authority = {**source, 'state': 'accepted', 'authority': 'production-service-task-record'}
+    call = Mock(side_effect=[{'scenes': [{**authority, 'artifacts': [str(first)]}]},
+                             {'scenes': [{**authority, 'artifacts': [str(second)]}]}])
+    receipts = SceneReceipts('test-service', call)
+    initial = receipts.require([source])[0]
+    index = approved_artifact_paths(initial)
+    assert index == {first}
+    assert approved_artifact_paths(receipts.for_record({'provenance': source})) is index
+    updated = receipts.require([{**source, 'native_episode_id': 'extra-claim'}])[0]
+    assert approved_artifact_paths(updated) == {second}
+    assert dict(updated)['artifacts'] == [str(second)]
+    assert index == {first}
+    assert call.call_count == 2

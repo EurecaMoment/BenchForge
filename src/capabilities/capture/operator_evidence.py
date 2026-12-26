@@ -8,7 +8,7 @@ PUBLIC_RELEASE_FILES = {'release/'+name for name in (
     'model_bundle.json', 'model_bundle.zip', 'scene_bundle.zip', 'interaction_bundle.zip')}
 
 
-# 判断请求文件是否属于可向操作者公开的采集证据类型。
+# Determine whether the requested file belongs to a collection evidence type that can be disclosed to the operator.
 def _allowed(name):
     return (name in {'program.json','submitted_program.json','program_handoff.json','proposal.json','repair_seed.json','scene_review.json','progress.json','geometry_preview.json','repair_context.json','repair_changes.json','data_selection.json','generation_stage.json','layout_estimate.json','layout_estimate_overlay.png',
                      'scene_preflight.json','scene_admission.json','scene_acceptance.json','scene_brief.json','scene_brief_alignment.json',
@@ -29,7 +29,36 @@ def _allowed(name):
             or bool(re.fullmatch(r'generation/[a-zA-Z0-9_-]+/(?:reference\.png|input_mask\.png)',name)))
 
 
-# 在任务、版本和工作区权限范围内列出或读取采集证据文件。
+def registered_public_sensor_asset(store, task_id, revision, folder, name):
+    """Resolve a published sensor file through its authorized native episode receipt."""
+    if not isinstance(name, str):
+        return False
+    match = re.fullmatch(r'registered_trajectories/(trajectory-[0-9a-f]{32})/public-sensors/[A-Za-z0-9_.-]+', name)
+    if not match:
+        return False
+    from capabilities.scene_library.acceptance import accepted_scene_source
+    from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
+    from service_access.access_scope import current_access
+
+    caller = current_access()
+    if caller is None:
+        raise PermissionError('Registered sensor evidence requires a verified conversation')
+    scene, _, producer = accepted_scene_source(store, task_id, revision)
+    if Path(scene['source_directory']) != folder:
+        raise PermissionError('Registered sensor evidence must use the accepted scene revision')
+    same_library = producer is None or (producer.scope.host_id, producer.scope.owner_id) == (
+        caller.scope.host_id, caller.scope.owner_id)
+    engine = getattr(getattr(store, 'repo', None), 'engine', None)
+    episodes = registered_native_episodes(
+        scene, [match.group(1)],
+        handoff_engine=engine if same_library and not caller.scene_assignment else None)
+    source = str(folder / name)
+    if not any(source in sensor['assets'] for episode in episodes for sensor in episode.get('public_sensors', [])):
+        raise PermissionError('Only the registered episode public sensor assets can be read')
+    return True
+
+
+# List or read collection evidence files within task, version, and workspace permission scopes.
 def evidence(store,task_id,revision=None,file=None,workspace_id=None, *, approved_artifacts=None):
     if file == '':
         file = None
@@ -95,8 +124,9 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None, *, approve
         return result
     if file == 'capture/native_geometry.usdc':
         raise ValueError('List file="capture" for the available scene.usda, scene.usdc or scene.usdz exports.')
-    if not isinstance(file,str) or not (_allowed(file) or file in stage_files):raise ValueError('only listed evidence and public export files may be read; authority answers, training answers and code are excluded')
-    if approved is not None and file not in approved:
+    public_sensor = registered_public_sensor_asset(store, task_id, revision, folder, file)
+    if not isinstance(file,str) or not (_allowed(file) or file in stage_files or public_sensor):raise ValueError('only listed evidence and public export files may be read; authority answers, training answers and code are excluded')
+    if approved is not None and file not in approved and not public_sensor:
         raise PermissionError('Only certified artifacts of the accepted scene revision can be read')
     source=(base/file if file.startswith('layout/') else folder/file).resolve()
     if approved is not None and source != folder / file:

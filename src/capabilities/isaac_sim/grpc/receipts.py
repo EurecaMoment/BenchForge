@@ -1,12 +1,17 @@
 """Cross-process ownership of one native request or artifact receipt."""
 import hashlib
 import json
+import time
+
+import grpc
+
+from service_access.request_context import RunCancelled
 from pathlib import Path
 from storage.file_lock import file_lock
 from storage.files import write_json
 
 
-# 跨进程串行化同一目录的回执读写，不阻塞独立场景的执行。
+# Serialize receipt read/write operations for the same directory across processes without blocking independent scene execution.
 def receipt_lock(directory):
     """Serialize one receipt across subprocesses, not independent scenes."""
     return file_lock(Path(directory) / '.lock')
@@ -50,3 +55,17 @@ def job_summary(job):
         **({'failure': {'code': failure.get('code', ''), 'message': failure.get('message', '')[:500]}}
            if failure.get('code') or failure.get('message') else {}),
     }
+
+
+def submit_frozen_request(submit, *, stop, timeout, transient):
+    """Only replay transient submissions with the caller's frozen request ID."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if stop is not None and stop.is_set():
+            raise RunCancelled('Isaac Sim request retained before submission')
+        try:
+            return submit()
+        except grpc.RpcError as error:
+            if error.code() not in transient or time.monotonic() >= deadline:
+                raise
+            time.sleep(.25)

@@ -26,7 +26,7 @@ _MAX_STATIC_COLLIDER_TRIANGLES = 100_000
 
 
 
-# 合并命名材质、父材质和对象外观，拒绝不能忠实映射的材质字段。
+# Merge named materials, parent materials, and object appearances, rejecting material fields that cannot be faithfully mapped.
 def material(program, obj, parent=None):
     named = next((item for item in program.get('materials', []) if item['id'] == obj.get('material_id')), {})
     settings = {**(parent or {}), **named, **obj.get('appearance', {})}
@@ -39,7 +39,7 @@ def material(program, obj, parent=None):
 
 
 
-# 写入 PhysX 使用的刚体、重力、阻尼和可选质量分布。
+# Write rigid body, gravity, damping, and optional mass distribution parameters for PhysX.
 def physics_lines(obj):
     settings = obj.get('physics', {})
     result = []
@@ -104,7 +104,7 @@ def _compact_corner_normals(normals, faces, vertex_count):
     return vertex_normals, 'vertex'
 
 
-# 每个可见分片只保留其面实际引用的顶点，并以同一索引同步 UV、法线和颜色。
+# Each visible fragment retains only the vertices actually referenced by its faces, synchronizing UVs, normals, and colors with the same index.
 def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, packed_meshes,
                 *, partition_static_collider):
     import numpy as np
@@ -134,7 +134,7 @@ def _mesh_parts(mesh, vertices, transform, name, identity, material_settings, pa
         else:
             normals = normals.copy()
             normals[valid] = transform_mesh_normals(normals[valid], transform['T_local_from_source'])
-            # 缺失法线用变换后的三角面法线补齐。零面积的面没有可见表面。
+            # Fill missing normals with transformed triangle face normals. Zero-area faces have no visible surface.
             triangles = vertices[faces]
             geometric = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
             lengths = np.linalg.norm(geometric, axis=1)
@@ -242,7 +242,7 @@ def mesh_geometry_parts(mesh, vertices, transform, name, obj, material_settings,
                'shading': shading, 'vertices': points}
 
 
-# 将场景程序编译为USD与显式输入清单，真实执行证据仍由后续原生回执提供。
+# Compile scene programs into USD and explicit input manifests; evidence of actual execution is provided by subsequent native receipts.
 def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_vertices=False, layers=None):
     """Return USD bytes plus declared inputs; only later native receipts are evidence."""
     from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
@@ -252,7 +252,7 @@ def compile_scene(program, assets_root, settings, *, packed_meshes=None, array_v
     environment = program.get('render_environment', {})
     spp = max(settings.get('samples_per_pixel', 256), environment.get('samples_per_pixel', 256))
     meshes = {}
-    # 按资产标识缓存已登记网格记录，避免编译时重复读取。
+    # Cache registered mesh records by asset ID to avoid redundant reads during compilation.
     def load(identity):
         if identity not in meshes:
             directory = Path(assets_root) / identity

@@ -1,37 +1,37 @@
-# 工具参数与调用示例
+# Tool parameters and invocation examples
 
-本文件说明 `benchforge_isaac_sim` 的使用合同。Host 自动绑定当前会话的工作区与访问身份，模型无需填写 `workspace` 或认证 token；下例的尖括号占位符仅替换为工具真实返回值。
+This file describes the usage contract for `benchforge_isaac_sim`. The Host automatically binds the current session's workspace and access identity; the model does not need to fill in `workspace` or authentication tokens; angle-bracket placeholders in the examples below should be replaced with actual tool return values.
 
-## 动作
+## Action
 
-| `action` | 额外参数 | 返回或限制 |
+| `action` | Additional Parameters | Return or Limit |
 | --- | --- | --- |
-| `guide` | 可选 `operation` 或 `feature_id` | 说明和实时摘要；`operation` 选中完整能力，`feature_id` 选中完整产品功能；名称不存在会报错 |
-| `capabilities` | 无 | `result.capabilities` 包含操作、可用性、范围和公开 schema |
-| `catalog` | 可选 `feature_id` | 产品域/功能及 `support`、`availability`、`request_schema`、`fixed_arguments`；过滤后为 `result.features` |
-| `assets` | 无 | 服务已上传资产的标识及相对文件名，不提供任意服务端文件浏览 |
-| `upload` | `source_path`；可选 `asset_id`、`relative_path` | 来源必须是当前工作区内已保存文件，返回 `asset` 中的标识与相对路径。发现 USD 格式问题时可附带 `warnings` |
-| `submit` | `request`；可选 `request_id` | `request` 是一个原生任务消息；返回 `job`、`receipt_path`，受理不代表完成 |
-| `invoke` | `feature_id`、`request`；可选 `request_id` | `request` 直接是该功能的参数，不再套 `extension`；返回持久作业 |
-| `status` | `job_id` | `job` 的状态、结果、失败原因和产物清单 |
-| `wait` | `job_id`；可选 `timeout_seconds` | 观察时间大于 0、至多 60 秒，默认 30 秒；超时仍返回同一作业，不重新提交 |
-| `cancel` | `job_id` | 服务确认是否取消；已运行的 GPU 作业可能拒绝取消 |
-| `download` | `job_id` | 仅接受成功作业，下载清单文件至当前工作区；返回 `files`、`artifacts` 和回执 |
-| `register_trajectory` | `request={task_id,revision,import_job_id,samples}` | 登记原会话已采集的移动相机轨迹，返回 `episode.id` 供 S3 引用 |
+| `guide` | Optional `operation` or `feature_id` | Description and real-time summary; `operation` selects the full capability, `feature_id` selects the full product feature; non-existent names trigger an error |
+| `capabilities` | None | `result.capabilities` includes operations, availability, scope, and public schema |
+| `catalog` | Optional `feature_id` | Product domain/features and `support`, `availability`, `request_schema`, `fixed_arguments`; filtered result is `result.features` |
+| `assets` | None | Identifiers and relative filenames for uploaded assets; no arbitrary server-side file browsing |
+| `upload` | `source_path`; optional `asset_id`, `relative_path` | Source must be a saved file within the current workspace; returns identifier and relative path in `asset`. May include `warnings` if USD format issues are detected |
+| `submit` | `request`; optional `request_id` | `request` is a native task message; returns `job` and `receipt_path`. Acceptance does not imply completion. |
+| `invoke` | `feature_id`, `request`; optional `request_id` | `request` contains the parameters for the feature directly, without an `extension` wrapper; returns a persistent job |
+| `status` | `job_id` | Status, results, failure reasons, and artifact manifest of the `job` |
+| `wait` | `job_id`; optional `timeout_seconds` | Observation time > 0, max 60 seconds, default 30 seconds; on timeout, return the same job without resubmission |
+| `cancel` | `job_id` | Service confirms cancellation; running GPU jobs may reject cancellation |
+| `download` | `job_id` | Accepts only successful jobs, downloads manifest files to the current workspace; returns `files`, `artifacts`, and receipts |
+| `register_trajectory` | `request={task_id,revision,import_job_id,samples}` | Registers the mobile camera trajectory collected in the original session, returning `episode.id` for S3 reference |
 
-`operation` 只用于 `guide` 过滤，不用于代替 `submit.request.extension.operation`。未指定 `request_id` 时，DSH 以会话与工具调用身份产生稳定提交身份；需显式恢复一次不确定提交时保留原身份和请求，不创建另一份相同工作。
+`operation` is used only for `guide` filtering and does not replace `submit.request.extension.operation`. When `request_id` is unspecified, DSH generates a stable submission identity based on the session and tool call identity. To explicitly recover an uncertain submission, preserve the original identity and request; do not create a duplicate of the same work.
 
-## 登记已有相机轨迹
+## Register existing camera trajectories
 
-在原会话中，按仿真时刻先后列出 3 至 64 组已成功的原生作业。下面以三个时刻为例。将占位符替换成实际作业 ID，`task_id` 和 `revision` 取自源场景验收回执，`import_job_id` 取自将该场景导入录制会话的 `asset.import` 作业。
+In the original session, list 3 to 64 successful native jobs in chronological order of simulation time. The following example shows three moments. Replace placeholders with actual job IDs; `task_id` and `revision` are taken from the source scene acceptance receipt, and `import_job_id` is taken from the `asset.import` job that imported the scene into the recording session.
 
 ```json
 {
   "action": "register_trajectory",
   "request": {
-    "task_id": "<已验收的场景任务 ID>",
+    "task_id": "<accepted scene task ID>",
     "revision": 0,
-    "import_job_id": "<导入作业 ID>",
+    "import_job_id": "<Import Job ID>",
     "samples": [
       {"camera_edit":"<edit-1>","physics_step":"<step-1>","state_observation":"<observe-1>","sensor_capture":"<capture-1>"},
       {"camera_edit":"<edit-2>","physics_step":"<step-2>","state_observation":"<observe-2>","sensor_capture":"<capture-2>"},
@@ -41,39 +41,39 @@
 }
 ```
 
-已有会话的工具菜单若只提供旧动作，可用 `action="invoke"`、`feature_id="benchforge.register_trajectory"` 并传入同一份 `request`。登记会复用已有作业，无需重渲染。取得返回的 `episode.id` 后再标注、生成 S3 候选，并将它写入相应记录的 `provenance.native_episode_id`。登记失败时，先根据返回的具体原因核对作业或源修订。
+If the tool menu for existing sessions only offers legacy actions, use `action="invoke"`, `feature_id="benchforge.register_trajectory"`, and pass the same `request`. Registration reuses existing jobs without re-rendering. After obtaining the returned `episode.id`, annotate, generate S3 candidates, and write it to `provenance.native_episode_id` in the corresponding record. If registration fails, first verify the job or source revision based on the specific reason returned.
 
-公开样本中使用轨迹帧时，`media` 指向对应的原生 RGB 图像。`provenance.retained_frames` 按 `media` 的顺序逐项填写，其中每个轨迹帧的 `batch_id` 取 `episode.id`，`job_id`、`view_id` 取 `episode.frames` 中该帧的返回值。
+In public samples using trajectory frames, `media` points to the corresponding native RGB images. `provenance.retained_frames` is populated item-by-item in the order of `media`, where each trajectory frame's `batch_id` is taken from `episode.id`, and `job_id` and `view_id` are taken from the return values of that frame in `episode.frames`.
 
-## 能力与产品入口
+## Capabilities and Product Entry Points
 
 ```json
 {"action":"guide"}
 ```
 
-下面读取的是能力名。如果在线列表没有它，选择任务所需的实际能力，不能臆造名称：
+The following reads capability names. If it is not in the online list, select the actual capability required for the task; do not fabricate names:
 
 ```json
 {"action":"guide","operation":"extension.asset.import"}
 ```
 
-产品目录先通过 `catalog` 获取；`feature_id` 是该目录的真实 ID：
+The product catalog is first retrieved via `catalog`; `feature_id` is the actual ID from this catalog:
 
 ```json
-{"action":"guide","feature_id":"<目录返回的功能ID>"}
+{"action":"guide","feature_id":"<feature ID returned by catalog>"}
 ```
 
-`guide` 的默认 `result.live.operations` 是摘要；选中 `operation` 后才包含对应能力的完整 `details.parameter_schema`。选中 `feature_id` 后，`result.live.features` 包含完整功能。细节不在摘要中不等于功能缺失。
+The default `result.live.operations` in `guide` is a summary; the full `details.parameter_schema` for a capability is included only after selecting an `operation`. After selecting a `feature_id`, `result.live.features` contains the complete feature. Absence of details in the summary does not indicate missing functionality.
 
-## 上传、提交、观察、下载
+## Upload, submit, observe, download
 
-先在当前工作区准备真实 USD 文件，并核对服务支持下述导入操作。
+Prepare real USD files in the current workspace and verify service support for the following import operations.
 
 ```json
 {"action":"upload","source_path":"tasks/example/work/scene.usda"}
 ```
 
-若 `warnings` 包含 `usd_display_color_scalar`，打开 `layer` 指定的图层，在 `path` 指定的属性中保留原 RGB 并改成单元素数组。
+If `warnings` contains `usd_display_color_scalar`, open the layer specified by `layer`, and in the attribute specified by `path`, retain the original RGB but change it to a single-element array.
 
 ```usda
 color3f[] primvars:displayColor = [(0.72, 0.68, 0.62)] (
@@ -81,14 +81,14 @@ color3f[] primvars:displayColor = [(0.72, 0.68, 0.62)] (
 )
 ```
 
-提示随上传回执返回。修正后上传工作区中的新版本，用新回执中的句柄导入，然后以 `scene.capture` 的实际图像确认效果。上面的写法用于整物体底色，逐顶点和逐面颜色继续使用对应插值方式的数组。
+Hints are returned with the upload receipt. After correction, upload the new version from the workspace, import using the handle in the new receipt, and then confirm the effect with the actual image from `scene.capture`. The above syntax is for base colors of entire objects; per-vertex and per-face colors continue to use arrays with the corresponding interpolation method.
 
-使用上传返回的 `asset.asset_id` / `asset.relative_path`：
+Use `asset.asset_id` / `asset.relative_path` returned from upload:
 
 ```json
 {
   "action":"submit",
-  "request_id":"<为本次导入保存的稳定身份>",
+  "request_id":"<stable identity saved for this import>",
   "request":{
     "extension":{
       "operation":"asset.import",
@@ -101,43 +101,43 @@ color3f[] primvars:displayColor = [(0.72, 0.68, 0.62)] (
 }
 ```
 
-`submit.request` 只选择一个原生任务字段。例如原生 `snapshot` 任务用 `{"snapshot":{}}`；扩展任务用上述 `extension` 结构。具体任务及字段均以在线合同为准。
+`submit.request` selects only one native task field. For example, use `{"snapshot":{}}` for native `snapshot` tasks; use the aforementioned `extension` structure for extended tasks. Specific tasks and fields are subject to the online contract.
 
 ```json
 {"action":"wait","job_id":"<job.job_id>","timeout_seconds":30}
 ```
 
-只有成功导入后，才使用其 `job.result` 中真实返回的场景 `session_id` 进行后续操作。不同操作的结果形状可能不同，不猜嵌套路径。
+Only use the actual scene `session_id` returned in `job.result` for subsequent operations after successful import. Result shapes may vary across operations; do not guess nested paths.
 
-产生图像或导出文件的作业成功后下载：
+Download after successful jobs producing images or export files:
 
 ```json
-{"action":"download","job_id":"<成功采集或导出作业的job_id>"}
+{"action":"download","job_id":"<job_id of successful collection or export job>"}
 ```
 
-下载只能访问该作业清单中的产物。后续读取和展示使用返回的 `source_path` 与 `artifacts`，不要拼接远端文件系统路径。`operation_id` 是一次 BenchForge 工具调用，`job_id` 是原生作业，`session_id` 是仿真场景；三者不能互换。
+Downloads can only access artifacts listed in the job manifest. Subsequent reads and displays use the returned `source_path` and `artifacts`; do not concatenate remote filesystem paths. `operation_id` represents a single BenchForge tool call, `job_id` represents the native job, and `session_id` represents the simulation scenario; these three are not interchangeable.
 
-## 产品功能调用的结构
+## Structure of product function calls
 
 ```json
 {
   "action":"invoke",
-  "feature_id":"<目录返回的功能ID>",
-  "request_id":"<为这组参数保存的稳定身份>",
+  "feature_id":"<feature ID returned by catalog>",
+  "request_id":"<stable identity saved for this parameter set>",
   "request":{}
 }
 ```
 
-上例仅展示外层结构。按该功能的 `request_schema` 填写 `request`，不要直接提交空对象，也不要再包 `arguments` 或 `extension`。`fixed_arguments` 是目录限定的操作映射，不是任意覆写入口。
+The example above shows only the outer structure. Fill `request` according to the feature's `request_schema`; do not submit an empty object directly, nor wrap it in `arguments` or `extension`. `fixed_arguments` are catalog-defined operation mappings, not arbitrary override entry points.
 
-## 失败恢复
+## Failure recovery
 
-| 情况 | 处理 |
+| Situation | Handling |
 | --- | --- |
-| 提交响应丢失、是否受理未知 | 保留相同 `request_id` 和完全相同参数恢复；不换身份重复提交 |
-| `wait` 返回仍运行 | 记录进度，继续观察同一作业；不要把超时写成作业失败 |
-| 参数被拒绝 | 对照完整实时 schema 与具体错误，批量修复已知输入问题；修改后的请求用新身份 |
-| schema 不足或能力不可用 | 保存准确接口/缺失字段/错误回执并报告，不读源码猜补或重复试同一错误 |
-| 作业成功但质量失败 | 按真实产物修复输入并重新执行必要阶段；成功状态不替代场景验收 |
-| 想停止远端作业 | 调用 `cancel` 并检查返回状态；断开观察不能证明已停止 |
-| 作业归属校验失败 | 确认当前会话与返回的作业 ID；不能借用另一会话的回执绕过校验 |
+| Submission response lost, acceptance status unknown | Resume with the same `request_id` and identical parameters; do not resubmit with a new identity. |
+| `wait` returns still running | Log progress and continue observing the same job; do not treat timeouts as job failures. |
+| Parameter Rejected | Compare against the complete real-time schema and specific errors; batch fix known input issues; use a new identity for modified requests |
+| Insufficient schema or unavailable capability | Save accurate interface/missing fields/error receipts and report; do not guess by reading source code or retry the same error. |
+| Job succeeded but quality failed | Fix inputs based on actual artifacts and re-execute necessary stages; success status does not substitute for scene acceptance |
+| To stop a remote job | Call `cancel` and check the returned status; disconnecting observation does not prove it has stopped |
+| Job ownership verification failed | Confirm the current session and returned job ID; do not borrow receipts from another session to bypass verification |

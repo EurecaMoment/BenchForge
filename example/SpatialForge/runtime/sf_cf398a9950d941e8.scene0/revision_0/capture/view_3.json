@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "floor_a",
-      "label": "房间地面",
+      "label": "Room floor",
       "bbox_2d": {
         "xyxy": [
           827,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "wall_w_a",
-      "label": "西墙",
+      "label": "West Wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "wall_sk_a_w",
-      "label": "西墙踢脚线",
+      "label": "Baseboard on west wall",
       "bbox_2d": {
         "xyxy": [
           829,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "bookcase_a",
-      "label": "书柜",
+      "label": "Bookshelf",
       "bbox_2d": {
         "xyxy": [
           25,

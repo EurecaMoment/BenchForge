@@ -1,8 +1,10 @@
+import json
 """Regression coverage for deriving answers and publishing a complete S5 bundle set."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from capabilities.dataset_authoring import production, question_controls
 from capabilities.dataset_authoring.source_binding import derive_source_answer, validate_source_binding
@@ -25,6 +27,7 @@ class BatchDeliveryTests(TestCase):
                              'columns': ['x_m', 'y_m', 'z_m'], 'pages': [page.name]})
             self.assertGreater(page.stat().st_size, 2 * 1024 * 1024)
             production.validate_public_assets([manifest, page])
+            self.assertEqual(set(production.validate_public_assets([str(manifest), str(page)])), {manifest, page})
             dataset = root / 'dataset'
             references = production.copy_public_assets({'assets': [manifest, page]}, dataset, {}, {})
             packaged = production.packaged_public_assets([{'assets': references}], dataset)
@@ -106,18 +109,65 @@ class BatchDeliveryTests(TestCase):
             answers = {'baseline': {'template_id': 'T'}, 'changed': {'template_id': 'T', 'quality_input': {
                 'base': str(capture_base), 'record': changed}}}
             variants, bases = delivery_quality.control_inputs(
-                shard, [], answers, {}, {'baseline': {'invariant': submitted}}, submitted_base)
+                shard, [], answers, {}, {'baseline': {'invariant': submitted}},
+                {'baseline': {'invariant': submitted_base}})
             self.assertEqual(variants['baseline'], {'changed': changed, 'invariant': submitted})
             self.assertEqual(bases['baseline'], {'changed': capture_base, 'invariant': submitted_base})
+
+    def test_submitted_controls_accept_inline_and_file_references(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            changed = {'template_id': 'T', 'provenance': {'path': 'changed.png'}}
+            invariant = {'template_id': 'T', 'provenance': {'path': 'invariant.png'}}
+            write(root / 'records' / 'changed.json', changed)
+            controls, bases = delivery_quality.load_submitted_controls({
+                'item': {'changed': {'path': 'records/changed.json'}, 'invariant': invariant},
+                'missing': {'changed': {'path': 'missing.json'}, 'invariant': invariant},
+            }, root)
+            self.assertEqual(controls, {
+                'item': {'changed': changed, 'invariant': invariant},
+                'missing': {'invariant': invariant},
+            })
+            self.assertEqual(bases['item'], {'changed': root / 'records', 'invariant': root})
+            write(root / 'records' / 'pair.json', {'changed': 'changed.json', 'invariant': invariant})
+            errors = {}
+            pairs, pair_bases = delivery_quality.load_submitted_controls({
+                'item': 'records/pair.json', 'unavailable': {'invariant': 'missing.json'},
+            }, root, errors)
+            self.assertEqual(pairs['item'], {'changed': changed, 'invariant': invariant})
+            self.assertEqual(pair_bases['item'], {'changed': root / 'records', 'invariant': root / 'records'})
+            self.assertIn('missing.json', errors['unavailable'][0])
+            replay = {'record': changed, 'base': str(root / 'accepted')}
+            refs, origins = delivery_quality.load_submitted_controls({
+                'item': {'changed': {'item_id': 'native'}, 'invariant': {'item_id': 'other-run'}},
+            }, root, errors, answers={'native': {'quality_input': replay}})
+            self.assertEqual(refs, {'item': {'changed': changed}})
+            self.assertEqual(origins['item']['changed'], root / 'accepted')
+            self.assertIn('this dataset', errors['item'][0])
+            write(root / 'controls.json', {'item': {'changed': changed, 'invariant': invariant}})
+            self.assertEqual(delivery_quality.load_submitted_controls(str(root / 'controls.json'), root)[0],
+                             {'item': {'changed': changed, 'invariant': invariant}})
 
     def test_challenge_uses_program_controls_with_redundant_public_observations(self):
         question = {'item_id': 'challenge', 'template_id': 'T', 'split': 'test',
                     'media': ['front', 'side', 'rear'], 'question_presentation': {'options': []}}
-        gold = {'parameters': {}, 'difficulty': {'structural_band': '挑战'}}
+        gold = {'parameters': {}, 'difficulty': {'structural_band': 'Challenge'}}
         template = {'reasoning_contract': {'shortcuts': [{'id': 'omit_spatial_fact'}]}}
         with patch.object(delivery_quality, 'requires_wording_review', return_value=False):
             work = delivery_quality.quality_work([question], {'challenge': gold}, {'T': template}, {'T'})
         self.assertEqual(work, {'challenge': {'review': True, 'ablation': False, 'control': False}})
+
+    def test_independent_review_preserves_structured_evidence_and_exact_context_indices(self):
+        result = {'evidence': {'observations': ['frame 2']}, 'findings': []}
+        normalized = delivery_quality.normalize_review_result(result)
+        self.assertEqual(json.loads(normalized['evidence']), result['evidence'])
+        self.assertEqual(delivery_quality.normalize_review_result({'evidence': {}}), {'evidence': {}})
+        targets = delivery_quality.finding_targets({'provided_information': ['first', 'second']})
+        self.assertIn('provided_information.1', targets)
+        self.assertNotIn('provided_information.2', targets)
+        self.assertNotIn('provided_information.0', delivery_quality.finding_targets({
+            'provided_information': 'one text field',
+        }))
 
     def test_explicit_observation_schema_drives_model_attachment_order(self):
         from PIL import Image
@@ -260,8 +310,55 @@ class BatchDeliveryTests(TestCase):
                     result = production.package({'dataset': dataset}, release)
                 self.assertEqual([call.args[0].name for call in resume.call_args_list],
                                  ['authority_bundle.zip'])
+                # A resumed archive with the same member names but different
+                # approved bytes must be rebuilt, with the other bundle intact.
+                with patch.object(production, 'archive_bundle', side_effect=fail_second):
+                    with self.assertRaisesRegex(OSError, 'interrupted packaging'):
+                        production.package({'dataset': dataset}, release)
+                staged = release / '.delivery-staging-resume/batch/public_bundle.zip'
+                with ZipFile(staged, 'w') as bundle:
+                    bundle.writestr('questions.jsonl', b'{"item_id":"wrong"}\n')
+                with patch.object(production, 'archive_bundle', wraps=archive) as resume:
+                    result = production.package({'dataset': dataset}, release)
+                self.assertEqual([call.args[0].name for call in resume.call_args_list],
+                                 ['public_bundle.zip', 'authority_bundle.zip'])
             verify_package(dataset, result, [question], [truth])
             self.assertEqual(Path(result['delivery_receipt']).parent, Path(result['public_bundle']).parent)
+            with ZipFile(result['public_bundle'], 'w') as bundle:
+                bundle.writestr('questions.jsonl', b'{"item_id":"wrong"}\n')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                verify_package(dataset, result, [question], [truth])
+
+    def test_production_template_directory_filters_before_pagination(self):
+        from pipelines.catalog import catalog
+
+        result = catalog({'section': 'templates', 'limit': 1000})
+        items = result['items']
+        executable = [row for row in items if row['production_readiness']['executable']]
+        self.assertEqual({row['task_id'] for row in executable}, {row['task_id'] for row in items})
+        first = catalog({'section': 'templates', 'limit': 1, 'executable_only': True})
+        self.assertEqual(first['total'], len(executable))
+        self.assertEqual(first['items'][0]['id'], executable[0]['id'])
+        blocked = next(row for row in items if not row['production_readiness']['executable'])
+        detail = catalog({'section': 'templates', 'item_id': blocked['id']})
+        self.assertEqual(detail['items'][0]['production_readiness'], blocked['production_readiness'])
+        self.assertIn('benchforge_template_review', blocked['production_readiness']['next_action'])
+
+    def test_blind_review_prioritizes_private_looking_references_without_a_new_gate(self):
+        from capabilities.dataset_authoring.question_writing import internal_reference_mentions
+
+        presentation = {'stem': 'Which side of desk_1 is the chair on?', 'context': [], 'conditions': [],
+                        'options': ['marker_b']}
+        parameters = {'anchor': {'id': 'desk_1'}, 'candidates': ['marker_b']}
+        self.assertEqual(internal_reference_mentions(presentation, parameters), ('desk_1',))
+        normal = {**presentation, 'stem': 'Which side is the chair near the wooden table?'}
+        self.assertEqual(internal_reference_mentions(normal, parameters), ())
+        questions = [{'item_id': item, 'template_id': 'T', 'split': 'test', 'question_presentation': value}
+                     for item, value in [('a', normal), ('b', presentation), ('c', normal)]]
+        answers = {row['item_id']: {'parameters': parameters} for row in questions}
+        with patch.object(delivery_quality, 'requires_wording_review', return_value=False):
+            work = delivery_quality.quality_work(questions, answers, {'T': {}}, {'T'})
+        self.assertEqual([item for item, flags in work.items() if flags['review']], ['b'])
 
     def test_exact_position_only_shortcut_is_a_template_batch_check(self):
         question = {'template_id': 'x', 'output_kind': 'choice',

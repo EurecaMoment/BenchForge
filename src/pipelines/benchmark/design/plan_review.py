@@ -9,7 +9,7 @@ CONTRACT_FIELDS = ('schema', 'pipeline_id', 'objective', 'inputs', 'steps', 'sel
                    'template_contracts', 'assessment', 'production_contract', 'user_markdown')
 
 
-# 提取决定生产评审身份的任务契约，排除执行路径及不改变测量要求的修复描述。
+# Extract the task contract determining production review identity, excluding execution paths and fix descriptions that do not alter measurement requirements.
 def _contract(plan):
     value = {key: deepcopy(plan[key]) for key in CONTRACT_FIELDS if key in plan}
     # Collected receipts and output locations are execution bindings. Their
@@ -24,7 +24,7 @@ def _contract(plan):
     return value
 
 
-# 仅将角色声明完全一致的一对一对象更名识别为机械修复。
+# Identify one-to-one objects with exactly matching role declarations as mechanical fixes only.
 def _object_renames(before, after):
     """Only a one-to-one rename with identical declared roles is mechanical."""
     old, new = before.get('object_roles', []), after.get('object_roles', [])
@@ -49,7 +49,7 @@ def _object_renames(before, after):
     return dict(zip(old_ids, new_ids))
 
 
-# 对齐前后场景声明中的机械对象更名，避免将标识修复误判为任务变更。
+# Align mechanical object renames in pre- and post-scenario declarations to avoid misidentifying identifier fixes as task changes.
 def _align_repairs(before, after):
     old = before.get('assessment', {}).get('scenes', {})
     new = after.get('assessment', {}).get('scenes', {})
@@ -100,7 +100,7 @@ def equivalent_scene_design(before, after):
     return before == after
 
 
-# 递归比较结构值，返回有差异的字段路径，供版本与评审变更说明使用。
+# Recursively compare structural values, returning differing field paths for use in version and review change descriptions.
 def _changes(before, after, prefix=''):
     if type(before) is type(after) and before == after:
         return []
@@ -117,7 +117,7 @@ def _changes(before, after, prefix=''):
     return [prefix]
 
 
-# 确保执行修复保留已有采集、机器人及对象要求，实质改任务须通过用户计划编辑。
+# Ensure execution fixes retain existing collection, robot, and object requirements; substantive task changes must go through user plan editing.
 def _preserve_requirements(before, after):
     old, new = before.get('assessment', {}), after.get('assessment', {})
     for flag in ('require_robot_locomotion', 'require_native_episode'):
@@ -135,7 +135,7 @@ def _preserve_requirements(before, after):
                     raise ValueError('Execution repairs cannot remove required asset identity: ' + role['object_id'])
 
 
-# 由领域契约决定计划谱系和评审身份，复用等价修复的评审并记录实质变更。
+# Domain contracts determine plan lineage and review identity, reusing reviews for equivalent repairs and recording substantive changes.
 def revision_review(plan, target, previous=None, base_plan=None, *, new_task=False, applied_edit=False, draft_edit=False):
     """Return domain-owned lineage and review identity; never accept a caller key."""
     key = str(Path(target).resolve())
@@ -144,8 +144,8 @@ def revision_review(plan, target, previous=None, base_plan=None, *, new_task=Fal
     before, after = _contract(previous), _contract(plan)
     _align_repairs(before, after)
     changed = _changes(before, after)
-    # 请求文件只是可移动的编写来源；只有显式新任务才能切断计划谱系。
-    # 更换路径或从文件改为内联提交，仍须比较契约并执行要求保留检查。
+    # Request files are merely movable authoring sources; only explicit new tasks can sever the plan lineage.
+    # Changing paths or switching from file to inline submission still requires contract comparison and enforcement of retention checks.
     if not new_task and not applied_edit and not draft_edit:
         _preserve_requirements(before, after)
     # applies_edit is trusted only after verification against the active pending

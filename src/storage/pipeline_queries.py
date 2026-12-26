@@ -14,7 +14,7 @@ from storage.access_identity import workspace_namespace
 
 
 def _summary_document():
-    """在 PostgreSQL 内裁出进度字段，不把步骤的大型结果或计划输入传到查询进程。"""
+    """Trim progress fields within PostgreSQL, avoiding passing large step results or plan inputs to the query process."""
     return literal_column("""
         CASE WHEN pipeline_documents.name = 'plan.json' THEN
           jsonb_build_object('steps', COALESCE((
@@ -71,7 +71,7 @@ def _summary_document():
 
 
 def query_pipeline_runs(workspace, runs, *, sessions=(), history=False, database_url=None, view='summary'):
-    """按宿主确认的工作区和会话批量读取计划与状态；副本缺失或被改动不影响结果。"""
+    """Batch read plans and states by workspace and session confirmed by the host; missing or modified copies do not affect results."""
     if not isinstance(runs, list) or len(runs) > 201:
         raise ValueError('Pipeline query accepts at most 201 run paths')
     if view not in ('summary', 'detail') or view == 'detail' and len(runs) != 1:
@@ -125,7 +125,7 @@ def query_pipeline_runs(workspace, runs, *, sessions=(), history=False, database
 
 
 def latest_production_execution(workspace, session, *, plan=None, plan_key=None):
-    """读取同会话最近的顶层生产执行，排除嵌套运行和可被编辑的文件投影。"""
+    """Read the most recent top-level production execution in the same session, excluding nested runs and editable file projections."""
     root = Path(workspace).resolve()
     engine = engine_for(resolve_workspace_url(root))
     namespace = workspace_namespace(engine, root, session_id=session)
@@ -181,9 +181,9 @@ def latest_production_execution(workspace, session, *, plan=None, plan_key=None)
     candidates = [result['state'].get('run_path')]
     if result['plan_key']:
         candidates.append(str(Path(result['plan_key']).parent / 'pipeline_run'))
-    # 兼容早期按操作目录存放的运行；路径由数据库操作索引提供，不扫描任务文件。
+    # Support early runs stored by operation directory; paths are provided by the database operation index, avoiding task file scanning.
     def matched(paths):
-        """仅采用当前工作区内、摘要与数据库运行身份一致的路径。"""
+        """Adopt only paths within the current workspace where the summary and database run identities match."""
         return next((str(Path(path).resolve()) for path in paths if path
                          and Path(path).resolve().is_relative_to(root)
                          and run_document_key(path) == result['run_id']), '')

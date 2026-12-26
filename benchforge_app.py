@@ -29,10 +29,11 @@ PYTHON_PATH = Path('venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/p
 write = settings.write
 
 
-# 合并 DSH、数据库投影与进程环境，并确保托管数据库及只读连接使用一致配置。
-def build_environment(*, database=True):
+# Merge the DSH and process environments with consistent database settings for both roles.
+def build_environment(*, database=True, projections=None):
     environment = settings.read_env(CONFIG / 'dsh.env', shell=True)
-    projected = settings.read_env(GENERATED / 'database.env') if database else {}
+    projected = (settings.read_env((projections or settings.configuration_snapshot(GENERATED, SERVER))['database'])
+                 if database else {})
     environment = {**environment, **projected, **os.environ}
     # Both services use the same checkout-local runner when the operator installs one.
     local_bin = ROOT / '.venv' / 'bin'
@@ -48,23 +49,23 @@ def build_environment(*, database=True):
     return environment
 
 
-# 返回本安装私有后端 Python 解释器的位置。
+# Locate this installation's private backend Python interpreter.
 def backend_python():
     return STATE / PYTHON_PATH
 
 
-# 读取并解析本地部署配置的当前有效值。
+# Load the effective local deployment settings.
 def _configuration():
     return settings.read_configuration(CONFIG)[0]
 
 
-# 以环境覆盖优先取得并校验 Web 监听端口。
+# Validate the web port, giving the environment override priority.
 def configured_web_port():
     value = os.environ.get('BENCHFORGE_WEB_PORT')
     return settings.port(value if value is not None else _configuration()['web']['port'],
                          'web.port')
 
-# 展开本地配置的默认工作区路径；未指定工作区时返回空值。
+# Expand the default workspace path if configured.
 def configured_default_workspace():
     value, _, environment = settings.read_configuration(CONFIG)
     workspace = value['web']['default_workspace']
@@ -73,26 +74,33 @@ def configured_default_workspace():
     return (CONFIG / Path(settings.expand_environment(workspace, environment)).expanduser()).resolve()
 
 
-# 根据当前数据库设置判断是否由本安装管理 PostgreSQL。
+# Check whether this installation manages PostgreSQL.
 def database_is_managed():
     return settings.database_is_managed(_configuration()['database'])
 
 
-# 把部署配置同步为服务、客户端和数据库使用的运行投影。
+# Synchronize the service, client and database configuration files.
 def sync_configuration(*, overrides=None):
     return settings.sync_configuration(CONFIG, GENERATED, SERVER, STATE, overrides=overrides)
 
 
-# 检查配置版本及必要投影，缺失或过期时重新同步。
+# Regenerate missing or outdated configuration files.
 def _ensure_runtime_configuration():
     config = settings.read_object(CONFIG / 'benchforge.local.json', optional=True)
-    projections = (SERVER, *(GENERATED / name for name in ('database.env', settings.CLIENT_CONFIG)))
-    if (config.get('config_version') != settings.CONFIG_VERSION or not all(path.is_file() for path in projections)
-            or not settings.read_object(SERVER, optional=True).get('reader_database_url_env')):
+    current = settings.configuration_is_current(GENERATED, SERVER)
+    if current and settings.committed_generation(GENERATED) is None:
+        current = False
+    if not current and settings.repair_configuration_projections(GENERATED):
+        current = settings.configuration_is_current(GENERATED, SERVER)
+    projections = settings.configuration_snapshot(GENERATED, SERVER) if current else None
+    if (config.get('config_version') != settings.CONFIG_VERSION or not current
+            or not settings.read_object(projections['server'], optional=True).get('reader_database_url_env')):
         sync_configuration()
+        projections = settings.configuration_snapshot(GENERATED, SERVER)
+    return projections
 
 
-# 只收集用户显式指定的端口和项目覆盖，再同步初始化配置。
+# Apply only explicit port and project overrides during initialization.
 def _init_configs(port=None, db_port=None, project=None, *, web_port=None):
     requested = {
         'web': {'port': web_port},
@@ -104,7 +112,7 @@ def _init_configs(port=None, db_port=None, project=None, *, web_port=None):
     sync_configuration(overrides=overrides)
 
 
-# 按命令行查询键读取当前运行设置，供启动脚本复用。
+# Look up runtime settings for the launcher by command-line key.
 def _setting(name):
     readers = {
         'web.port': configured_web_port,
@@ -119,11 +127,12 @@ def _setting(name):
     return readers[name]()
 
 
-# 按已保存项目身份启动或停止托管数据库，保留投影环境值的字面语义。
+# Start or stop the recorded database project using literal environment values.
 def _database_command(project, stop):
     env_file = GENERATED / 'database.env'
     if not stop:
-        _ensure_runtime_configuration()
+        projections = _ensure_runtime_configuration()
+        env_file = projections['database']
     projected = settings.read_env(env_file)
     managed = projected and projected.get(settings.MANAGED_MARKER) != 'false'
     if not managed and not (stop and project):
@@ -143,22 +152,22 @@ def _database_command(project, stop):
     subprocess.run(command, env=environment, check=True)
 
 
-# 临时合并启动环境来解析后端配置，完成后完整恢复原进程环境。
+# Restore the original environment after resolving the backend configuration.
 def _read_runtime_server():
-    _ensure_runtime_configuration()
+    projections = _ensure_runtime_configuration()
     # Reuse the backend's env/token/policy resolution without changing the
     # launcher's process environment or passing stale legacy values.
-    env = build_environment()
+    env = build_environment(projections=projections)
     original = os.environ.copy()
     try:
         os.environ.update(env)
-        return load_service_config(SERVER, required_tokens=('operator',))
+        return load_service_config(projections['server'], required_tokens=('operator',))
     finally:
         os.environ.clear()
         os.environ.update(original)
 
 
-# 向本机服务指定操作发送带操作者令牌的 JSON 请求。
+# Send an authenticated JSON request to the local service.
 def api(config, operation, value):
     return post_service_json(
         f'http://127.0.0.1:{config["port"]}', '/' + operation, value,
@@ -166,7 +175,7 @@ def api(config, operation, value):
     )
 
 
-# 管理私有环境安装、配置初始化、数据库、服务和客户端命令，统一使用部署投影。
+# Manage setup, configuration, database and application commands using the generated settings.
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
@@ -208,21 +217,21 @@ def main():
     elif args.command == 'db':
         _database_command(args.project, args.stop)
     elif args.command == 'serve':
-        _ensure_runtime_configuration()
-        environment = build_environment()
+        projections = _ensure_runtime_configuration()
+        environment = build_environment(projections=projections)
         paths = [str(SOURCE)]
         if environment.get('PYTHONPATH'):
             paths.append(environment['PYTHONPATH'])
         environment['PYTHONPATH'] = os.pathsep.join(paths)
-        subprocess.run([str(backend_python()), '-m', 'database', 'provision-reader', '--config', str(SERVER)],
+        subprocess.run([str(backend_python()), '-m', 'database', 'provision-reader', '--config', str(projections['server'])],
                        env=environment, check=True)
-        subprocess.run([str(backend_python()), '-m', 'server.http_api', '--config', str(SERVER)],
+        subprocess.run([str(backend_python()), '-m', 'server.http_api', '--config', str(projections['server'])],
                        env=environment, check=True)
     elif args.command.startswith('dsh-'):
         command = [sys.executable, str(ROOT / 'benchforge.py'), args.command.removeprefix('dsh-')]
         if args.command == 'dsh-setup':
             sync_configuration()
-            command += ['--benchforge-config', str(GENERATED / settings.CLIENT_CONFIG)]
+            command += ['--benchforge-config', str(settings.configuration_snapshot(GENERATED, SERVER)['client'])]
             if args.dsh_root:
                 command += ['--dsh-root', str(args.dsh_root)]
         else:

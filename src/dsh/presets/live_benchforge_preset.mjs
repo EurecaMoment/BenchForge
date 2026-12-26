@@ -1,4 +1,8 @@
+import {createReleaseBoundary, publishHostGeneration} from './release_runtime.mjs';
+import components from '../production/release-components.json' with {type: 'json'};
 import {isAbsolute} from 'node:path';
+import fs from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 
@@ -11,7 +15,7 @@ const {default: Schema} = await hostImport('@deepseek-ai/schemastery');
 
 const rowId = 'preset-benchforge';
 const presetModule = '@deepseek-ai/dsh-agent-preset';
-const hostRows = ['benchforge-session-operations', 'benchforge-workbench-ui'];
+const hostRows = components.host.map(component => component.id);
 
 function hostRow(patches, id) {
   const matches = patches.flatMap(patch => patch.insert ?? []).filter(row => row.id === id);
@@ -20,7 +24,6 @@ function hostRow(patches, id) {
   return matches[0];
 }
 
-
 function presetRow(patches) {
   const matches = patches.flatMap(patch => patch.insert ?? [])
     .filter(row => row.id === rowId && row.name === presetModule && row.config?.id === 'benchforge');
@@ -28,44 +31,94 @@ function presetRow(patches) {
   return matches[0];
 }
 
-// The CLI snapshots --patch at boot. Refresh only the BenchForge declaration
-// through the Loader, whose preset registry retains revisions bound to Agents.
+function normalizeRevisions(patches) {
+  for (const component of components.host) {
+    if (!component.revision_field) continue;
+    const row = hostRow(patches, component.id);
+    const value = row.config?.[component.revision_field];
+    if (typeof value === 'number') row.config[component.revision_field] = String(value);
+  }
+  return patches;
+}
+
+/** One manifest publishes both preset definitions and the shared Host services. */
 export default class LiveBenchForgePreset {
   static inject = ['hmr', 'profileContext'];
-  static Config = Schema.object({overlayPath: Schema.string().required(), hostOnly: Schema.boolean().default(false)});
+  static Config = Schema.object({overlayPath: Schema.string().required(), hostOnly: Schema.boolean().default(false),
+    receiptPath: Schema.string().default('')});
 
   constructor(ctx, config) {
     this.ctx = ctx;
     this.overlayPath = config.overlayPath;
     this.hostOnly = config.hostOnly;
+    this.receiptPath = config.receiptPath;
   }
 
   async *[Service.init]() {
     const {ctx, overlayPath} = this;
     if (!isAbsolute(overlayPath)) throw new Error('BenchForge overlay path must be absolute');
     const profile = ctx.profileContext;
-    const ids = this.hostOnly ? hostRows : [rowId];
-    const lookup = this.hostOnly ? hostRow : presetRow;
-    const rows = ids.map(id => lookup(profile.overlays, id));
+    const presetRows = components.preset.map(component => component.id);
+    const ids = this.hostOnly ? hostRows : [...hostRows, rowId, ...presetRows];
+    const presetPluginRow = (patches, id) => {
+      const matches = (presetRow(patches).config.plugins || []).filter(row => row.id === id);
+      if (matches.length !== 1) throw new Error('Expected one BenchForge preset plugin declaration for ' + id);
+      return matches[0];
+    };
+    const lookup = (patches, id) => id === rowId ? presetRow(patches)
+      : hostRows.includes(id) ? hostRow(patches, id) : presetPluginRow(patches, id);
     const root = ctx[Context.root];
-    const reconcile = () => reconcileProfilePatches(root, readProfilePatches('dsh', profile), 'dsh', ids);
-    yield await ctx.hmr.watchConfig(overlayPath, async () => {
-      const replacement = loadOverlayPatches('dsh', overlayPath);
-      const changes = rows.flatMap((row, index) => {
-        const next = lookup(replacement, ids[index]);
-        const before = {name: row.name, config: row.config};
-        const after = {name: next.name, config: next.config};
-        return JSON.stringify(before) === JSON.stringify(after) ? [] : [{row, before, after}];
-      });
-      if (!changes.length) return;
-      for (const {row, after} of changes) Object.assign(row, after);
+    const boundary = createReleaseBoundary(ctx);
+    let queue = Promise.resolve();
+    const record = async values => {
+      if (!this.receiptPath) return;
+      const temporary = this.receiptPath + '.' + process.pid + '.' + randomUUID() + '.tmp';
+      await fs.writeFile(temporary, JSON.stringify({pid: process.pid, module: import.meta.url, ...values}), {mode: 0o600});
+      await fs.rename(temporary, this.receiptPath);
+    };
+    const refresh = () => {
+      const task = queue.catch(() => {}).then(async () => {
+        const replacement = normalizeRevisions(loadOverlayPatches('dsh', overlayPath));
+        const before = normalizeRevisions(structuredClone(profile.overlays));
+        const after = structuredClone(before);
+        const changed = ids.filter(id => {
+          const old = lookup(after, id), next = lookup(replacement, id);
+          return JSON.stringify([old.name, old.config]) !== JSON.stringify([next.name, next.config]);
+        });
+        if (!changed.length) return;
+        for (const id of changed) {
+          const row = lookup(after, id), next = lookup(replacement, id);
+          Object.assign(row, {name: next.name, config: structuredClone(next.config)});
+        }
+        const domainOwners = components.host.filter(component =>
+          component.storage_domain && changed.includes(component.id));
+        const publish = overlays => publishHostGeneration({ctx, root, profile, overlays, domainOwners,
+          requiredIds: ids, retiredIds: changed.filter(id => id !== rowId),
+          readPatches: readProfilePatches, reconcile: reconcileProfilePatches});
+        await boundary(async () => {
+          try { await publish(after); }
+          catch (error) {
+            await publish(before);
+            throw error;
+          }
+        });
+        await record({adopted: true, changed,
+          preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins
+            ?.filter(row => row.id?.startsWith('benchforge') || row.id === 'spatial-learning-tools')
+            .map(row => [row.id, row.name])});
+      }).catch(async error => { await record({error: error.message}); throw error; });
+      queue = task;
+      return task;
+    };
+    yield await ctx.hmr.watchConfig(overlayPath, refresh);
+    const initial = setImmediate(async () => {
       try {
-        await reconcile();
-      } catch (error) {
-        for (const {row, before} of changes) Object.assign(row, before);
-        await reconcile();
-        throw error;
-      }
+        if (this.receiptPath) {
+          await record({ready: true});
+        }
+        await refresh();
+      } catch (error) { ctx.logger.error(error); }
     });
+    ctx.effect(() => () => clearImmediate(initial), 'benchforge-release-initial');
   }
 }

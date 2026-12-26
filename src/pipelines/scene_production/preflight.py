@@ -42,7 +42,7 @@ def has_code_first_reference(directory):
             and receipt['instance_analysis'].get('status') == 'deferred_until_first_scene_render')
 
 
-# 在通用程序检查上补充当前原生采集设置支持的能力约束。
+# Supplement capability constraints supported by current native collection settings on generic program checks.
 def inspect_capture_program(root, program, *, settings=None, capture_options=None,
                             reference_directory=None, reuse_reference_estimate=True,
                             check_design_binding=False, first_build_review_id=None, **options):
@@ -104,7 +104,7 @@ def inspect_capture_program(root, program, *, settings=None, capture_options=Non
                      'basis': 'live_isaac_sim_schema', 'severity': 'error', 'blocking': True,
                      'repair_owner': 'service_configuration_or_adapter', 'retry_unchanged': False}]
         if live:
-            # 保留原有完整静态诊断，服务错配明确归部署/适配器处理，不能指示模型删物理要求。
+            # Retain original complete static diagnostics; service mismatches are explicitly handled by deployment/adapters and must not instruct the model to delete physical requirements.
             diagnostics = SceneDiagnostics()
             diagnostics.issues = [*report['issues'], *live]
             diagnostics.skipped = report['skipped_checks']
@@ -128,7 +128,7 @@ def _submission_reader(reference_directory, first_build_review_id):
     return read
 
 
-# 读取并检查外部程序提交，注入采集设置但保留完整诊断报告。
+# Read and inspect external program submissions, injecting collection settings while preserving full diagnostic reports.
 def inspect_capture_submission(root, source_path, *, execution_mode=None, settings=None,
                                capture_options=None, reference_directory=None, reuse_reference_estimate=True,
                                prior_scene_directory=None, first_build_review_id=None):
@@ -142,7 +142,7 @@ def inspect_capture_submission(root, source_path, *, execution_mode=None, settin
                                                         prior_scene_directory=prior_scene_directory))
 
 
-# 要求程序提交通过采集预检后返回规范化提交对象。
+# Require programs to return a normalized submission object after passing collection pre-checks.
 def read_capture_submission(root, source_path, *, execution_mode=None, settings=None, capture_options=None,
                             reference_directory=None, reuse_reference_estimate=True, prior_scene_directory=None,
                             first_build_review_id=None):

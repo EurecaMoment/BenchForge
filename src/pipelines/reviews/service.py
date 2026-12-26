@@ -9,7 +9,7 @@ from storage.review_progress import check_reason
 from pipelines.reviews.checks import check_artifact
 
 
-# 驱动评审状态机，在每次需要时对实际产物执行有锁自检并按版本提交回执。
+# Drive the review state machine, performing locked self-checks on actual artifacts as needed and submitting receipts by version.
 def review(workspace, session, action="status", *, now=None, **options):
     clock = time.time() if now is None else now
     result = ledger.review(workspace, session, action, now=clock, **options)
@@ -36,6 +36,10 @@ def review(workspace, session, action="status", *, now=None, **options):
             except (ValueError, OSError, KeyError, TypeError) as error:
                 receipt = {"passed": False, "artifact": row["artifact"], "error": str(error),
                            "artifact_version": ledger.artifact_version(row["artifact"])}
+                from pipelines.benchmark.execution.delivery_contract import InvalidPackageShards
+
+                if isinstance(error, InvalidPackageShards):
+                    receipt["failed_package_shards"] = error.failures
             finished = time.time() if now is None else now
             receipt["checked_at"] = finished
             return ledger.complete_check(workspace, row, reason, receipt, now=finished)
@@ -53,6 +57,6 @@ def set_continuation(workspace, session, mode, *, workspace_mode=None, now=None)
     return {**result, **settings, "session_continuation_mode": settings["effective_mode"]}
 
 
-# 为指定生产阶段和真实产物开启或恢复统一评审门禁。
-def gate(workspace, session, stage, key, artifact):
-    return review(workspace, session, "open", stage=stage, key=key, artifact=artifact)
+# Enable or resume the unified review gate for the specified production stage and real artifact.
+def gate(workspace, session, stage, key, artifact, *, expected_plan=None):
+    return review(workspace, session, "open", stage=stage, key=key, artifact=artifact, expected_plan=expected_plan)

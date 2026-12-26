@@ -1,5 +1,7 @@
 """Catalog bindings for supported closed-loop programs."""
 
+LONG_HORIZON_STRUCTURED_SCHEMA = "benchforge.long-horizon/v2"
+
 SYMBOLIC_EPISODES = {
     'C70-T01': 'Public pipe board; derivation.actions and turn.',
     'C77-T01': 'Public category and budget; derivation.seed, actions and turn; STOP at a matching instance.',
@@ -17,3 +19,8 @@ NATIVE_EPISODES = {
     'C83-T01': 'Run a gripper and articulated lid in CPU PhysX; verify stable containment before lid closure.',
 }
 INTERACTIVE_PROGRAM_IDS = SYMBOLIC_EPISODES.keys() | NATIVE_EPISODES.keys()
+
+
+def controller_id(template):
+    """Return the registered execution adapter, preserving historic template aliases."""
+    return template.get('controller_id') or template.get('base_template_id') or template['id']

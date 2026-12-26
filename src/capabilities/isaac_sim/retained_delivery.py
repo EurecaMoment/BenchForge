@@ -10,7 +10,11 @@ import time
 
 import grpc
 from capabilities.isaac_sim.grpc import native_pb2
+from capabilities.isaac_sim.grpc.receipts import (
+    job_summary, refresh_receipt, request_id as frozen_request_id, retained_observation_timeout,
+)
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
+from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
 from capabilities.isaac_sim.grpc.unified_transport import TRANSIENT, document
 from capabilities.isaac_sim.retained_view_output import frame_output
 from storage.file_lock import file_lock
@@ -38,7 +42,42 @@ def _publish(path, data):
 
 
 def _retryable(error):
-    return isinstance(error, TimeoutError) or isinstance(error, grpc.RpcError) and error.code() in TRANSIENT
+    return (isinstance(error, TimeoutError)
+            or isinstance(error, grpc.RpcError) and error.code() in TRANSIENT
+            or isinstance(error, RemoteJobFailed) and retained_observation_timeout(error.job))
+
+
+def permanent_batch_failure(group):
+    marker_path = group / 'failure.json'
+    try:
+        marker = _read(marker_path)
+    except FileNotFoundError:
+        return None
+    if not marker.get('message', '').startswith('Retained batch failed: Isaac Sim job '):
+        return marker
+    directory = group / 'jobs' / 'capture'
+    try:
+        receipt = _read(directory / 'receipt.json')
+        request = _read(directory / 'request.json')
+    except FileNotFoundError:
+        return marker if marker_path.exists() else None
+    # Earlier releases persisted this observer deadline as a batch failure.
+    # Match both frozen job identities and the precise historical marker.
+    if (retained_observation_timeout(receipt) and receipt.get('operation') == 'extension.scene.capture'
+            and receipt.get('request_id') == request.get('request_id') == frozen_request_id(str(group), 'capture')
+            and receipt.get('job_id') and (request.get('payload') or {}).get('extension', {}).get('operation') == 'scene.capture'):
+        failure = receipt['failure']
+        native_message = f"Isaac Sim job {receipt['job_id']} FAILED: {failure['code']}: {failure['message']}"
+        if marker.get('message') == 'Retained batch failed: ' + native_message[:500]:
+            return None
+    # A different delivery worker may have cleared the marker before it advanced the receipt.
+    return marker if marker_path.exists() else None
+
+
+def _clear_legacy_failure(group):
+    if failure := permanent_batch_failure(group):
+        raise RetainedViewFailure(failure['message'])
+    (group / 'failure.json').unlink(missing_ok=True)
 
 
 def _projection(job, frame):
@@ -66,7 +105,7 @@ class RetainedDelivery:
             self.condition.notify_all()
 
     def receive(self, group, identity, members, request_id=None):
-        index, failure = group / 'frames.json', group / 'failure.json'
+        index = group / 'frames.json'
         selected = None
         if request_id is not None:
             number = next(i for i, member in enumerate(members) if member['request_id'] == request_id)
@@ -77,7 +116,8 @@ class RetainedDelivery:
         # camera finishes first. Separate service processes share the durable file lock.
         with self.condition:
             future = self.active.get(group)
-            if future is None and not failure.exists() and (not index.exists() or (group / 'ack-pending.json').exists()):
+            if (future is None and not permanent_batch_failure(group)
+                    and (not index.exists() or (group / 'ack-pending.json').exists())):
                 future = self.active[group] = Future()
                 Thread(target=copy_context().run, args=(self._work, group, identity, members, future),
                        name='retained-capture', daemon=True).start()
@@ -89,8 +129,8 @@ class RetainedDelivery:
                     return outputs if request_id is None else outputs[request_id]
                 if selected is not None and selected.with_suffix('.error.json').exists():
                     raise RetainedViewFailure(_read(selected.with_suffix('.error.json'))['message'])
-                if failure.exists():
-                    raise RetainedViewFailure(_read(failure)['message'])
+                if failure := permanent_batch_failure(group):
+                    raise RetainedViewFailure(failure['message'])
                 if future is not None and future.done():
                     future.result()
                     raise RetainedViewFailure('Native job ended without this camera receipt')
@@ -99,8 +139,7 @@ class RetainedDelivery:
     def _work(self, group, identity, members, future):
         try:
             with file_lock(group / '.render.lock'):
-                if (group / 'failure.json').exists():
-                    raise RetainedViewFailure(_read(group / 'failure.json')['message'])
+                _clear_legacy_failure(group)
                 index = group / 'frames.json'
                 pending = group / 'ack-pending.json'
                 if not index.exists() or pending.exists():
@@ -139,8 +178,6 @@ class RetainedDelivery:
         return tasks.submit('capture', {'extension': {'operation': 'scene.capture', 'arguments': arguments}})
 
     def job_status(self, group, identity, members, *, existing_only=False):
-        from capabilities.isaac_sim.grpc.receipts import job_summary, refresh_receipt, retained_observation_timeout
-
         receipt = group / 'jobs' / 'capture' / 'receipt.json'
         if (group / 'frames.json').exists():
             return job_summary(_read(receipt))
@@ -149,15 +186,24 @@ class RetainedDelivery:
             if receipt.is_file():
                 saved = _read(receipt)
                 job = document(client.get(saved['job_id']))
-                if job['request_id'] != saved['request_id'] or job['operation'] != 'extension.scene.capture':
+                if (job['job_id'] != saved['job_id'] or job['request_id'] != saved['request_id']
+                        or job['operation'] != 'extension.scene.capture'):
                     raise ValueError('Retained camera job differs from its frozen receipt')
-                if job['state'] in {'FAILED', 'CANCELLED', 'INTERRUPTED'} and not retained_observation_timeout(job):
+                if retained_observation_timeout(job):
+                    if (group / 'failure.json').exists():
+                        with file_lock(group / '.render.lock'):
+                            _clear_legacy_failure(group)
+                    tasks = DurableTasks(client, group / 'jobs', str(group))
+                    job = document(self._submit(tasks, identity, members))
+                elif job['state'] in {'FAILED', 'CANCELLED', 'INTERRUPTED'}:
                     job = refresh_receipt(receipt, job)
             elif existing_only:
                 raise ValueError('Existing retained job has no native receipt')
             else:
                 tasks = DurableTasks(client, group / 'jobs', str(group))
                 job = document(self._submit(tasks, identity, members))
+            if retained_observation_timeout(job):
+                return job_summary({**job, 'state': 'RUNNING'})
             return job_summary(job)
         finally:
             client.close()
@@ -170,7 +216,10 @@ class RetainedDelivery:
         with ThreadPoolExecutor(max_workers=len(members), thread_name_prefix='retained-view') as pool:
             def observe(snapshot):
                 terminal = snapshot.state == native_pb2.SUCCEEDED
-                result = document(snapshot).get('result', {})
+                current = document(snapshot)
+                if retained_observation_timeout(current):
+                    return
+                result = current.get('result', {})
                 frames = result.get('frames', [])
                 if not frames and not terminal:
                     return

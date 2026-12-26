@@ -11,12 +11,12 @@ from storage.scene_jobs.repair_history import repair_history
 
 
 def capture_ref(task_id, revision, token):
-    """用真实采集令牌区分同一工作项的重试。"""
+    """Use real collection tokens to distinguish retries for the same work item."""
     return {'task_id': task_id, 'revision': revision, 'token': token}
 
 
 def choose_baseline(history):
-    """只沿已确认有改善的链推进，并保留已经通过整体验收的版本。"""
+    """Advance only along chains confirmed to have improvements, retaining versions that have passed overall acceptance."""
     base = None
     accepted = False
     for row in history:
@@ -31,7 +31,7 @@ def choose_baseline(history):
 
 
 def load_baseline(store, task, acceptance):
-    """只读取有归属的既有原生图与回执；历史缺失时仍照常验收当前场景。"""
+    """Read only existing native graphs and receipts with ownership; proceed with current scenario acceptance even if history is missing."""
     if not acceptance.get('capture_token') or not acceptance.get('scene_brief'):
         return None
     base = None
@@ -82,14 +82,14 @@ def comparison_images(base, current_images):
     return additional, reused
 
 def relation_states(receipt):
-    """用对象关系的语义身份对齐两次物理检查，保留未知项。"""
+    """Align two physical checks using semantic identities of object relationships, preserving unknown items."""
     return {(r['type'], r['source'], r['target']): r['passed']
             for r in receipt.get('native_relation_checks', [])
             if all(isinstance(r.get(k), str) for k in ('type', 'source', 'target')) and type(r.get('passed')) is bool}
 
 
 def native_changes(before, after):
-    """区分明确的状态翻转与仅在本轮首次报告的问题。"""
+    """Distinguish between explicit state flips and issues reported for the first time in this round."""
     old, new = relation_states(before), relation_states(after)
     advisory_keys = {(row['type'], row['source'], row['target'])
                      for receipt in (before, after) for row in receipt.get('native_relation_checks', [])
@@ -105,26 +105,26 @@ def native_changes(before, after):
 
 
 def comparison_prompt(base, acceptance, *, reused_views=None):
-    """给现有视觉审查附上基线图顺序与待核实差异，不另起模型调用。"""
+    """Attach baseline image order and differences to be verified to existing visual reviews, without initiating additional model calls."""
     changes = native_changes(base['receipt'], acceptance)
     reference = base['ref']
-    return ('\n以上全部当前采集图及设计参考图已列完；随后附上的图全部来自修复基线，仅用于前后比较。'
-            '当前场景的验收和 life_review 仍只依据当前回执与当前实拍。基线图顺序：'
+    return ('\nAll current collection images and design reference images listed above are complete; subsequently attached images are all from the repair baseline, used only for before-and-after comparison.'
+            'Acceptance and life_review for the current scene rely solely on current receipts and current real captures. Baseline image order:'
             + json.dumps([p.name for p in base['images'] if p.name not in (reused_views or {})]) +
-            '\n与当前 PNG 字节完全相同的基线机位直接共用当前图：' + json.dumps(reused_views or {}) +
-            '\n基线原生问题：' + json.dumps(base['receipt'].get('physical_issues', []), ensure_ascii=False) +
-            '\n前后原生差异：' + json.dumps(changes, ensure_ascii=False) +
-            '\n另外返回 repair_comparison，含 baseline_token=' + json.dumps(reference['token']) +
-            '，complete（已检查改动及受影响区域），findings 数组。每项含 kind（fixed/regressed/preexisting/uncertain）、'
-            'before_view、after_view（各自实际视图文件名）、observation（具体前后事实）。'
-            'first_reported 中的每一项如果基线已可见同一缺陷，用 preexisting 并附 first_reported_index（从0开始）。'
-            '只比较影响当前任务的修复及回归。装饰、普通噪点和布景轻微瑕疵放入可选建议。仅凭保守交叠或部分支撑测量无法确认真实回归。'
-            '视角或遮挡使有实际影响的问题仍无法可靠判断时用 uncertain。逐项辨别新发现与新引入，保留独立改进。'
-            '当前实拍中可确认且影响任务的缺陷也须体现在当前场景的 acceptable 和 issues 中。')
+            '\nBaseline camera positions with PNG bytes identical to the current ones directly share the current image:' + json.dumps(reused_views or {}) +
+            '\nBaseline native issues:' + json.dumps(base['receipt'].get('physical_issues', []), ensure_ascii=False) +
+            '\nBefore-and-after native differences:' + json.dumps(changes, ensure_ascii=False) +
+            '\nAdditionally return repair_comparison, containing baseline_token=' + json.dumps(reference['token']) +
+            ', complete (changes and affected areas checked), findings array. Each item includes kind (fixed/regressed/preexisting/uncertain),'
+            'before_view, after_view (actual view filenames for each), and observation (specific pre/post facts).'
+            'For each item in first_reported, if the baseline already shows the same defect, mark as preexisting and include first_reported_index (0-based).'
+            'Compare only fixes and regressions affecting the current task. Place decorative elements, common noise, and minor scene flaws in optional suggestions. Do not confirm true regressions based solely on conservative overlap or partial support measurements.'
+            'Use ’uncertain’ when perspective or occlusion prevents reliable judgment of issues with actual impact. Distinguish new findings from newly introduced issues item by item, preserving independent improvements.'
+            'Defects confirmed in the current capture that impact the task must also be reflected in the current scene’s acceptable and issues fields.')
 
 
 def repair_decision(base, candidate, acceptance, review, current_views):
-    """验证对照依据，回归或证据不足时继续从保留的版本修复。"""
+    """Validate comparison baselines; if regression or evidence is insufficient, continue fixing from the retained version."""
     previous = base['ref']
     result = {'candidate': candidate, 'baseline': previous, 'round': base['round']}
     if review['passed']:

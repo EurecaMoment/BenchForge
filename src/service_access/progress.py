@@ -5,7 +5,7 @@ import time
 from uuid import uuid4
 
 
-# 定位当前修订目录并原子更新带纳秒时间的阶段进度；非修订目录不写入。
+# Locate the current revision directory and atomically update stage progress with nanosecond timestamps; do not write to non-revision directories.
 def record_progress(directory,stage,**details):
     folder=Path(directory)
     if not folder.name.startswith('revision_'):

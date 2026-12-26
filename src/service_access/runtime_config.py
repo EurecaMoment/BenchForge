@@ -12,14 +12,14 @@ from service_access.service_config import (
 )
 
 
-# 通过数据库包统一解析共享数据库地址，避免调用方自行拼接连接。
+# Resolve shared database addresses uniformly via the database package, avoiding caller-side connection string concatenation.
 def resolve_database_url(harness=None, database_url=None):
     """Resolve the one shared database URL through the database package."""
     from database.config import resolve_database_url as resolve
     return resolve(harness, database_url)
 
 
-# 读取模型配置的场景角色，并投影成运行时使用的模型端点与凭据引用。
+# Read scenario roles from model configuration and project them into runtime model endpoints and credential references.
 def _resolve_model_settings(config):
     reference = config.get('models_config')
     if not reference:
@@ -45,7 +45,7 @@ def _resolve_model_settings(config):
             config.pop(target, None)
 
 
-# 加载并合并引用配置，解析路径、环境变量、模型及凭据而不改动进程环境。
+# Load and merge reference configurations, resolving paths, environment variables, models, and credentials without modifying the process environment.
 def load_service_config(path, *, required_tokens=('operator',)):
     """Resolve one configuration without mutating process-wide environment."""
     config = load_common_config(path, require_operator_token='operator' in required_tokens)
@@ -82,7 +82,7 @@ def load_service_config(path, *, required_tokens=('operator',)):
     return config
 
 
-# 只在服务可执行入口把已解析配置投影到兼容旧调用的环境变量。
+# Project resolved configurations to environment variables compatible with legacy calls only at the service executable entry point.
 def apply_runtime_environment(config):
     """Install one service's legacy environment at its executable startup boundary."""
     mapping = {**_PATH_ENVIRONMENT, 'execution_mode': 'BENCHFORGE_EXECUTION_MODE',
@@ -95,3 +95,8 @@ def apply_runtime_environment(config):
             os.environ[variable] = str(config[key])
         else:
             os.environ.pop(variable, None)
+
+
+def optional_service_config(path):
+    """Load an explicit CLI configuration without requiring service tokens."""
+    return load_service_config(path, required_tokens=()) if path else {}

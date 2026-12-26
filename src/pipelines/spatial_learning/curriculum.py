@@ -5,7 +5,7 @@ import random
 from collections import defaultdict
 from pathlib import Path
 from capabilities.task_catalog.spatial import graph
-from capabilities.task_catalog.spatial import templates
+from capabilities.task_catalog.registry import synthetic_selection
 from storage.json_io import write_json
 
 DEFAULTS={'promotion_success':.9,'joint_success':.8,'parse_rate':.99,'retention_drop':.03,
@@ -14,7 +14,7 @@ DEFAULTS={'promotion_success':.9,'joint_success':.8,'parse_rate':.99,'retention_
 STAGE_FRACTIONS={'S1':(.85,.15,0),'S2':(.6,.4,0),'S3':(.3,.6,.1),'S4':(.25,.25,.5),'S5':(.25,.15,.6)}
 
 
-# 组合模板、输入模式、干预条件和难度，形成课程反馈分组键。
+# Combine templates, input modes, intervention conditions, and difficulty to form curriculum feedback grouping keys.
 def condition_key(row):
     return '|'.join([row['template_id'],row.get('input_mode','structured'),row.get('condition','natural'),str(row.get('difficulty',1))])
 
@@ -45,7 +45,7 @@ def curriculum_settings(settings):
     return cfg
 
 
-# 只用开发分区反馈按场景组汇总成功率及不确定度，避免泄漏测试集信号。
+# Aggregate success rates and uncertainty by scenario group using only dev split feedback; avoid leaking test set signals.
 def summarize(rows):
     bins=defaultdict(list)
     for row in rows:
@@ -73,7 +73,7 @@ def summarize(rows):
     return result
 
 
-# 幂等应用反馈窗口，更新掌握度、近期收益及退步信号并记录检查点。
+# Idempotently apply feedback windows, updating mastery, recent gains, and regression signals, and record checkpoints.
 def update_state(state,observations,checkpoint,window_id):
     if window_id in state.get('windows',[]):return state
     current=summarize(observations);cfg=curriculum_settings(state.get('config',{}));previous=state.get('mastery',{});reference=state.get('reference',{})
@@ -92,11 +92,16 @@ def update_state(state,observations,checkpoint,window_id):
             'windows':state.get('windows',[])+[window_id]}
 
 
-# 结合课程状态、预算、条件和可选模板范围生成训练采样配额。
-def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=None,stage=None):
+# Generate training sampling quotas based on curriculum state, budget, conditions, and optional template scope.
+def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=None,stage=None,*,capability_pool=None):
     validate_allocation(budget, condition, stage)
-    cfg=curriculum_settings(state.get('config',{}));mastery=state.get('mastery',{});pool=templates()
-    if eligible_ids is not None:pool=[t for t in pool if t['id'] in eligible_ids]
+    cfg=curriculum_settings(state.get('config',{}));mastery=state.get('mastery',{})
+    if capability_pool is None:
+        pool = [] if eligible_ids is not None and not eligible_ids else synthetic_selection(template_ids=eligible_ids)
+    else:
+        pool = [{'id': identity, 'primary_capabilities': capabilities}
+                for identity, capabilities in capability_pool.items()
+                if eligible_ids is None or identity in eligible_ids]
     if not pool:raise ValueError('No eligible training templates')
     if stage and (not isinstance(categories, dict)
                   or any(categories.get(t['id']) not in ('single','joint','interactive') for t in pool)):
@@ -131,6 +136,8 @@ def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=N
     capabilities=list(by_cap);rng.shuffle(capabilities)
     for cap in capabilities[:budget]:
         choices=by_cap[cap];i=rng.choices(choices,weights=[fractions[j] for j in choices])[0];quotas[i]+=1
+    coverage_quotas=list(quotas)
+    sampling_probabilities=fractions
     for i in rng.choices(range(len(pool)),weights=fractions,k=budget-sum(quotas)):quotas[i]+=1
     if stage:
         category_ids={kind:[i for i,t in enumerate(pool) if categories[t['id']]==kind] for kind in ['single','joint','interactive']}
@@ -145,20 +152,44 @@ def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=N
             if not indices or not f:continue
             normalizer=sum(fractions[i] for i in indices)
             for i in indices:stage_weights[i]=f*fractions[i]/normalizer/max(.01,reasons[pool[i]['id']]['cost'])
+        total_stage_weight=sum(stage_weights)
+        sampling_probabilities=[weight/total_stage_weight for weight in stage_weights]
+        coverage_quotas=[0]*len(pool)
         for i in rng.choices(range(len(pool)),weights=stage_weights,k=budget):quotas[i]+=1
-    return {'condition':condition,'budget':budget,'allocation':[{'template_id':t['id'],'count':n,'probability':f,**reasons[t['id']]} for t,n,f in zip(pool,quotas,fractions)],
+    return {'condition':condition,'budget':budget,'allocation':[{'template_id':t['id'],'count':n,'probability':f,
+        'coverage_count':coverage_count,'sampled_count':n-coverage_count,**reasons[t['id']]}
+        for t,n,f,coverage_count in zip(pool,quotas,sampling_probabilities,coverage_quotas)],
+        'sampling':{'eligible_ids':[t['id'] for t in pool],
+                    'probability_scope':'weighted_draws',
+                    'weighted_draws':budget-sum(coverage_quotas),'coverage_draws':sum(coverage_quotas)},
         'graph_role':'conditional prior; no prerequisite locks' if condition=='C' else 'unused for allocation',
         'source_windows':state.get('windows',[]),'sealed_test_used':False,'stage':stage,
         'missing_stage_categories':[k for k,v in category_ids.items() if not v] if stage else []}
 
 
-# 加载课程状态、按需吸收新反馈并保存，再输出本轮预算分配建议。
+# Load course state, absorb new feedback on demand, save, and output budget allocation recommendations for the current round.
 def curriculum(args,directory,config=None):
     budget=args.get('budget',1000);condition=args.get('condition','C')
     validate_allocation(budget, condition)
     state_path=Path(args['state']);state=json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {'config':args.get('settings',{})}
     if args.get('feedback'):
-        observations=[json.loads(line) for line in Path(args['feedback']).read_text(encoding='utf8').splitlines() if line]
+        from service_access.access_scope import current_access, workspace_path
+
+        access = current_access()
+        if access is None:
+            observations = [json.loads(line) for line in Path(args['feedback']).read_text(
+                encoding='utf8').splitlines() if line]
+        else:
+            from database.config import resolve_workspace_url
+            from database.engine import engine_for
+            from storage.access_documents import read_document, run_document_key
+
+            source = workspace_path(args['feedback'])
+            receipt = read_document(engine_for(resolve_workspace_url(access.root_path)), access.scope,
+                                    run_document_key(source), 'development-feedback.json')
+            if not receipt:
+                raise ValueError('Use a development feedback receipt from spatial evaluation in this workspace')
+            observations = receipt['document']['rows']
         state=update_state(state,observations,args['checkpoint'],args['window_id'])
     result=allocate(state,budget,condition,args.get('template_ids'))
     if args.get('feedback'):

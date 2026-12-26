@@ -101,17 +101,23 @@ def _edited_body(job_and_args, session, import_path, previous, step, body_path):
     if not _finite(created) or not previous['created'] < created <= step.created_at_unix:
         raise ValueError('Native body edit must precede the measured physics step in the same sample')
     changes = args.get('changes')
-    if not isinstance(changes, list) or len(changes) != 1 or result.get('changes_applied') != 1:
-        raise ValueError('A separate body edit requires one applied transform')
-    change = changes[0]
-    if (not isinstance(change, dict) or set(change) - {'op', 'path', 'translation', 'rotation_deg'}
-            or change.get('op') != 'transform' or not _vector(change.get('translation'), 3)
-            or ('rotation_deg' in change and not _vector(change['rotation_deg'], 3))):
-        raise ValueError('Native body edit must apply a finite rigid body transform')
-    path = change.get('path')
-    if not isinstance(path, str) or not path.startswith(import_path + '/') or body_path not in (None, path):
+    if not isinstance(changes, list) or not changes or result.get('changes_applied') != len(changes):
+        raise ValueError('Native body edit must report every applied transform')
+    paths = []
+    for change in changes:
+        if (not isinstance(change, dict) or set(change) - {'op', 'path', 'translation', 'rotation_deg'}
+                or change.get('op') != 'transform' or not _vector(change.get('translation'), 3)
+                or ('rotation_deg' in change and not _vector(change['rotation_deg'], 3))):
+            raise ValueError('Native body edit must apply a finite rigid body transform')
+        path = change.get('path')
+        if not isinstance(path, str) or not path.startswith(import_path + '/'):
+            raise ValueError('Native body edit must target the measured rigid body below the imported prim')
+        paths.append(path)
+    if len(set(paths)) != len(paths) or body_path is not None and body_path not in paths:
         raise ValueError('Native body edit must target the measured rigid body below the imported prim')
-    return path
+    if body_path is None and len(paths) != 1:
+        raise ValueError('Specify body_path to select the measured body in a batched native edit')
+    return body_path or paths[0]
 
 
 def _selected_sensors(stepped, observed, body_path, *, require_imu):
@@ -164,12 +170,17 @@ def _mounted_pose(frame, bodies, body_path):
     return pose @ np.asarray(relative)
 
 
-def _inventory(jobs, native, previous, import_path, step_time):
+def _inventory(jobs, native, previous, import_path, step_time, *, body_path=None):
     current = native['state_observation'].get('object_inventory')
     prior = previous.get('object_inventory')
     edit = jobs.get('lifecycle_edit')
-    if current is None and prior is None and edit is None:
-        return {}
+    if current is None and edit is None:
+        # A body-scoped native observer returns the requested rigid-body state
+        # without a global inventory. Do not invent an inventory for this tick;
+        # lifecycle replay still requires every original full inventory.
+        scoped = jobs['state_observation'][1].get('bodies')
+        if prior is None or (body_path is not None and isinstance(scoped, list) and body_path in scoped):
+            return {}
     if (not isinstance(current, list) or any(not isinstance(path, str)
             or not path.startswith(import_path + '/')
             or path.rsplit('/', 2)[-2] != 'Objects' for path in current)
@@ -197,7 +208,7 @@ def _inventory(jobs, native, previous, import_path, step_time):
 
 
 def sample_evidence(jobs, session, import_path, previous, *, camera_path=None, body_path=None,
-                    event_subject=None, require_imu=True):
+                    event_subject=None, reference_body_paths=(), require_imu=True):
     edit, capture = jobs.get('camera_edit'), jobs.get('sensor_capture')
     step, observation = jobs['physics_step'], jobs['state_observation']
     ordered = [pair for pair in (edit, step, observation, capture) if pair is not None]
@@ -214,7 +225,7 @@ def sample_evidence(jobs, session, import_path, previous, *, camera_path=None, b
         if args.get('session_id') != session or value.get('session_id') != session:
             raise ValueError('Native trajectory jobs must refer to the same imported session')
         native[name] = value
-    inventory = _inventory(jobs, native, previous, import_path, step_time)
+    inventory = _inventory(jobs, native, previous, import_path, step_time, body_path=body_path)
     edit_result, captured = native.get('camera_edit'), native.get('sensor_capture')
     stepped, observed = native['physics_step'], native['state_observation']
     tick, dt, steps = stepped.get('physics_tick'), stepped.get('dt'), stepped.get('steps')
@@ -235,6 +246,11 @@ def sample_evidence(jobs, session, import_path, previous, *, camera_path=None, b
         raise ValueError('Native step and observer must report the same rigid body state')
     if event_subject and event_subject != body_path and not any(body.get('prim_path') == event_subject for body in bodies):
         bodies = [*bodies, *_matching_body(stepped, observed, event_subject)]
+    # Historical relations need both measured entities at the same native tick.
+    # Keep the primary selected body first for existing trajectory consumers.
+    for reference_path in reference_body_paths:
+        if not any(body.get('prim_path') == reference_path for body in bodies):
+            bodies.extend(_matching_body(stepped, observed, reference_path))
     for body in bodies:
         if (not isinstance(body, dict) or not str(body.get('prim_path', '')).startswith(import_path + '/')
                 or not all(_vector(body.get(key), size) for key, size in (

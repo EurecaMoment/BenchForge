@@ -27,7 +27,7 @@ _DEFAULT_LAYOUT_CAMERA = {
 }
 
 
-# 按图像边界框面积和分数排序，并抑制重复检测框。
+# Sort by image bounding box area and score, and suppress duplicate detection boxes.
 def _select_detections(segments, prompt, count, excluded=()):
     candidates = []
     for segment in segments:
@@ -65,7 +65,7 @@ def _select_detections(segments, prompt, count, excluded=()):
     return selected
 
 
-# 将深度数组按有效像素权重缩放到原图尺寸，避免 NaN 污染插值结果。
+# Scale depth arrays to original image size by valid pixel weights, avoiding NaN contamination in interpolation results.
 def _align_depth(depth, image_size):
     width, height = image_size
     values = np.asarray(depth, dtype=np.float32)
@@ -95,7 +95,7 @@ def _align_depth(depth, image_size):
                      'method': 'validity-weighted bilinear resampling'}
 
 
-# 叠加 SAM3 遮罩与对象框，提供可视检查的布局证据图。
+# Overlay SAM3 masks and object boxes to provide layout evidence images for visual inspection.
 def _write_overlay(image_path, proposals, output):
     with Image.open(image_path) as image:
         base = image.convert('RGBA')
@@ -117,7 +117,7 @@ def _write_overlay(image_path, proposals, output):
     Image.alpha_composite(base, overlay).convert('RGB').save(output, format='PNG')
 
 
-# 注册单个可见实例的 TRELLIS 网格，并保留当前任务的资产访问范围。
+# Register a TRELLIS mesh for a single visible instance, preserving the asset access scope of the current task.
 def _reconstruct_instance(tools, image, mask_path, item, asset_work, stop, seed, *, context=None, model=None):
     spec = {
         'label': item['label'], 'prompt': item['label'],
@@ -139,7 +139,7 @@ def _reconstruct_instance(tools, image, mask_path, item, asset_work, stop, seed,
                                 review_context=context, review_model=model)
 
 
-# 并行调用 SAM3 和 FastDA3，在同一图像上建立对象遮罩及米制深度证据。
+# Invoke SAM3 and FastDA3 in parallel to establish object masks and metric depth evidence on the same image.
 def _run_image_analysis(tools, image, spec, work, stop, executor):
     from capabilities.asset_generation.generation import generation_defaults
 
@@ -249,7 +249,7 @@ def _retained_layout_matches(tools, result):
     return True
 
 
-# 以可复用的生产回执运行参考布局分析，登记网格并输出逐对象摆放建议。
+# Run reference layout analysis using reusable production receipts, register grids, and output per-object placement suggestions.
 def prepare_reference_layout(tools, image, spec, directory, stop, *, crop_model=None, context=None):
     image = Path(image).resolve(strict=True)
     directory = Path(directory).resolve()

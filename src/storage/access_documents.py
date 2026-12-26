@@ -2,17 +2,20 @@
 
 import hashlib
 import json
+import re
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import func, select
 from database.access import identifier, read_transaction, validate_scope
-from database.schema import pipeline_documents
+from database.schema import pipeline_documents, production_transitions
 from database.transactions import lock_entity
 
 
 DOCUMENT_LIMIT = 8 * 1024 * 1024
 CHUNK_CHARACTERS = 256 * 1024
 _CHUNKS = '$benchforge_pipeline_chunks'
+STEP_RECEIPTS = '$benchforge_step_receipts'
 
 
 class DocumentConflict(RuntimeError):
@@ -20,12 +23,12 @@ class DocumentConflict(RuntimeError):
 
 
 def run_document_key(root):
-    """用发布后的绝对运行路径生成文档键，执行器与只读查询共享同一身份规则。"""
+    """Generate document keys using absolute run paths post-publication, ensuring executors and read-only queries share the same identity rules."""
     from storage.operation_outputs import logical_path
     return hashlib.sha256(str(logical_path(Path(root).resolve())).encode()).hexdigest()
 
 
-# 校验运行编号与相对文档名，并补齐当前工作区和会话的复合身份。
+# Validate run numbers and relative document names, completing composite identities for the current workspace and session.
 def _identity(scope, run_id, name):
     identifier(run_id, "pipeline run")
     if (not isinstance(name, str) or not name or len(name) > 240 or "\\" in name or ":" in name
@@ -34,21 +37,35 @@ def _identity(scope, run_id, name):
     return dict(workspace_id=scope.workspace_id, session_id=scope.session_id, run_id=run_id, name=name)
 
 
-# 按完整文档身份构造精确查询，避免不同运行或会话的同名文档混用。
+# Construct precise queries using full document identities to avoid mixing same-named documents across different runs or sessions.
 def _query(identity):
     return select(pipeline_documents).where(*(pipeline_documents.c[key] == value for key, value in identity.items()))
 
 
-# 只对外返回文档版本、正文及摘要，隐藏数据库内部身份字段。
+# Expose only document version, body, and summary externally, hiding internal database identity fields.
 def _public(row):
     return {key: row[key] for key in ("revision", "document", "sha256")} if row else None
 
 
-# 将对象规范编码为有大小上限且禁止非有限数的 JSON，并计算内容摘要。
+# Encode objects as JSON with size limits and disallowing non-finite numbers, calculating content digests.
 def _serialize(document):
     if not isinstance(document, dict):
         raise ValueError("Pipeline document must be an object")
     return json.dumps(document, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+@dataclass(frozen=True)
+class PreparedDocument:
+    document: dict
+    contents: str
+    size: int
+    digest: str
+
+
+def prepare_document(document):
+    contents = _serialize(document)
+    raw = contents.encode('utf-8')
+    return PreparedDocument(document, contents, len(raw), hashlib.sha256(raw).hexdigest())
 
 
 def encode_document(document):
@@ -61,9 +78,25 @@ def encode_document(document):
 def summarize_step_result(result):
     keys = ('state', 'schema', 'stage', 'run_id', 'dataset', 'evidence', 'collection', 'annotations',
             'items', 'accepted', 'required', 'required_items', 'scene_count', 'layout_count', 'state_count',
-            'collection_path', 'item_quality', 'delivery_receipt', 'public_bundle', 'authority_bundle',
+            'collection_path', 'item_quality', 'delivery_receipt', 'public_bundle', 'authority_bundle', 'theme_quotas',
             'training_bundle', 'artifacts', 'next')
     value = {key: result[key] for key in keys if key in result}
+    if result.get('schema') == 'benchforge.collection-stage/v1':
+        value.update({key: result[key] for key in ('shortfall', 'per_template', 'submitted_evidence',
+                     'issue', 'instance_coverage', 'question_authoring_required', 'validation_contract',
+                     'quantity_status')
+                      if key in result})
+        if witness := result.get('selection_witness'):
+            value['selection_witness'] = {key: witness[key] for key in ('deficits', 'next', 'solver_status',
+                                           'eligible', 'upper_bound', 'labels_verified')}
+    if isinstance(result.get('candidate_pool'), dict):
+        value['candidate_pool'] = {key: summary for key, summary in result['candidate_pool'].items()
+                                   if key != 'diagnostics'}
+    if isinstance(result.get('steps'), dict):
+        value['steps'] = {key: {'result': {'dataset': child['result']['dataset']}}
+                          for key, child in result['steps'].items()
+                          if isinstance(child, dict) and isinstance(child.get('result'), dict)
+                          and isinstance(child['result'].get('dataset'), str)}
     if result.get('schema') == 'benchforge.scene-stage/v1':
         fields = ('state', 'authority', 'task_id', 'run_id', 'revision', 'scene_id')
         value['scenes'] = [{**{key: row[key] for key in fields if key in row},
@@ -73,6 +106,8 @@ def summarize_step_result(result):
 
 
 def document_summary(name, document):
+    if name == 'question-bank.json':
+        return {key: document[key] for key in ('dataset', 'source') if key in document}
     if name == 'plan.json':
         summary = {key: document[key] for key in ('schema', 'version', 'stage_review_key',
                    'pipeline_id', 'production_contract', 'steps') if key in document}
@@ -89,7 +124,8 @@ def document_summary(name, document):
     if name == 'state.json':
         return {**{key: document[key] for key in (
             'schema', 'state', 'run_id', 'run_path', 'source_plan', 'stage', 'step', 'next',
-            'total_steps', 'production_contract', 'stage_review', 'error', 'missing_binding'
+            'total_steps', 'production_contract', 'stage_review', 'error', 'missing_binding',
+            'state_rev', 'contract_rev', 'decision', 'release'
         ) if key in document},
             'steps': {key: {**{field: row[field] for field in ('state', 'error') if field in row},
                             'result': summarize_step_result(row.get('result') or {})}
@@ -105,34 +141,55 @@ def hydrate_document(connection, identity, document):
     if not isinstance(document, dict):
         raise DocumentConflict("Pipeline document storage contains a non-object record")
     count = document.get(_CHUNKS)
-    if count is None:
+    if count is not None:
+        prefix = _chunk_prefix(identity['name'])
+        query = select(pipeline_documents.c.name, pipeline_documents.c.document).where(
+            *(pipeline_documents.c[key] == val for key, val in identity.items() if key != 'name'),
+            pipeline_documents.c.name.startswith(prefix))
+        parts = {row.name: row.document['text'] for row in connection.execute(query)}
+        if len(parts) != count:
+            raise DocumentConflict("Pipeline document storage is incomplete")
+        document = json.loads(''.join(parts[prefix + str(i)] for i in range(count)))
+        if not isinstance(document, dict):
+            raise DocumentConflict("Pipeline document storage contains a non-object record")
+    references = document.get(STEP_RECEIPTS)
+    if references is None:
         return document
-    prefix = _chunk_prefix(identity['name'])
-    query = select(pipeline_documents.c.name, pipeline_documents.c.document).where(
-        *(pipeline_documents.c[key] == val for key, val in identity.items() if key != 'name'),
-        pipeline_documents.c.name.startswith(prefix))
-    parts = {row.name: row.document['text'] for row in connection.execute(query)}
-    if len(parts) != count:
-        raise DocumentConflict("Pipeline document storage is incomplete")
-    value = json.loads(''.join(parts[prefix + str(i)] for i in range(count)))
-    if not isinstance(value, dict):
-        raise DocumentConflict("Pipeline document storage contains a non-object record")
-    return value
+    if (not isinstance(references, dict) or any(not isinstance(name, str)
+            or not re.fullmatch(r'\.step-receipts/[0-9a-f]{32}\.json', name) for name in references.values())):
+        raise DocumentConflict('Pipeline step receipt references are invalid')
+    values = {}
+    if references:
+        query = select(pipeline_documents.c.name, pipeline_documents.c.document).where(
+            *(pipeline_documents.c[key] == val for key, val in identity.items() if key != 'name'),
+            pipeline_documents.c.name.in_(references.values()))
+        values = {row.name: row.document for row in connection.execute(query)}
+    missing = [step for step, name in references.items() if name not in values]
+    if missing:
+        raise DocumentConflict('Pipeline committed step receipt is missing: ' + ', '.join(missing))
+    result = {key: value for key, value in document.items() if key != STEP_RECEIPTS}
+    result['steps'] = {step: hydrate_document(connection, {**identity, 'name': name}, values[name])
+                       for step, name in references.items()}
+    return result
 
 
-# 在访问作用域内读取流水线文档；外部查询服务须启用独立读角色检查。
+# Read pipeline documents within the access scope; external query services must enable independent read role checks.
 def read_document(engine, scope, run_id, name, *, enforce_role=False):
     """Trusted pipeline read; external query services must enforce their reader role."""
     identity = _identity(scope, run_id, name)
     with read_transaction(engine, scope, enforce_role=enforce_role) as connection:
         row = _public(connection.execute(_query(identity)).mappings().first())
         if row:
+            references = row['document'].get(STEP_RECEIPTS) if isinstance(row['document'], dict) else None
             row['document'] = hydrate_document(connection, identity, row['document'])
+            if references is not None:
+                row['step_references'] = references
         return row
 
 
-# 以预期版本执行比较后写入；版本零只允许新建，冲突时拒绝覆盖。
-def write_document(engine, scope, run_id, name, document, *, expected_revision, split_large=False):
+# Perform compare-and-swap writes with expected versions; version zero allows only creation, rejecting overwrites on conflict.
+def write_document(engine, scope, run_id, name, document, *, expected_revision, split_large=False,
+                   prepared=None, transition=None):
     """Compare-and-swap a service-authored document; zero creates, never overwrites."""
     if type(expected_revision) is not int or expected_revision < 0:
         raise ValueError("expected_revision must be a non-negative integer")
@@ -141,12 +198,13 @@ def write_document(engine, scope, run_id, name, document, *, expected_revision, 
         raise ValueError("Pipeline document must be an object")
     if _CHUNKS in document or name.startswith('.chunks/'):
         raise ValueError('Reserved pipeline document storage field')
+    encoded = prepare_document(document) if prepared is None else prepared
+    if not isinstance(encoded, PreparedDocument) or encoded.document is not document:
+        raise ValueError('Prepared pipeline document belongs to a different value')
     if split_large:
-        contents = _serialize(document)
-        raw = contents.encode('utf-8')
-        digest = hashlib.sha256(raw).hexdigest()
+        contents, digest = encoded.contents, encoded.digest
         parts = ([contents[i:i + CHUNK_CHARACTERS] for i in range(0, len(contents), CHUNK_CHARACTERS)]
-                 if len(raw) > DOCUMENT_LIMIT else [])
+                 if encoded.size > DOCUMENT_LIMIT else [])
         value = {**document_summary(name, document), _CHUNKS: len(parts)} if parts else document
         if parts and len(_serialize(value).encode('utf-8')) > DOCUMENT_LIMIT:
             # Large design arrays can be recovered from the immutable chunks on demand.
@@ -154,7 +212,9 @@ def write_document(engine, scope, run_id, name, document, *, expected_revision, 
             if len(_serialize(value).encode('utf-8')) > DOCUMENT_LIMIT:
                 value = {_CHUNKS: len(parts)}
     else:
-        value, digest = encode_document(document)
+        if encoded.size > DOCUMENT_LIMIT:
+            raise ValueError('Pipeline document exceeds 8 MiB; store large products separately')
+        value, digest = document, encoded.digest
         parts = []
     with engine.begin() as connection:
         validate_scope(connection, scope)
@@ -164,6 +224,12 @@ def write_document(engine, scope, run_id, name, document, *, expected_revision, 
         if current != expected_revision:
             raise DocumentConflict("Pipeline document changed; reload the committed revision")
         revision = current + 1
+        if transition is not None:
+            if name != 'state.json' or transition['decision'] != document.get('decision'):
+                raise DocumentConflict('Transition must describe the committed pipeline state')
+            connection.execute(production_transitions.insert().values(
+                workspace_id=scope.workspace_id, session_id=scope.session_id, run_id=run_id,
+                state_rev=document['state_rev'], document_revision=revision, event=transition))
         if parts or (row and isinstance(row['document'], dict) and _CHUNKS in row['document']):
             prefix = _chunk_prefix(name)
             connection.execute(pipeline_documents.delete().where(

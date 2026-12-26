@@ -1,7 +1,7 @@
 import {ApiError} from '../../host/session_scope.mjs';
 import {runWithAccessScope} from '../../access/context.mjs';
 
-/** 在原生会话绑定内读取阶段快照，包括尚未发送第一条消息的会话。 */
+/** Read stage snapshots within native session bindings, including sessions that have not yet sent the first message. */
 export function createWorkbenchReviewReader(query, access, reviews) {
   return async (workspace, sessionId, signal) => {
     const observation = await query.observeSession(sessionId, {signal, projectionMode: 'none'});

@@ -2,6 +2,7 @@
 
 CHANNEL_ALIASES = {'rgb_marked': 'rgb', 'contact_records': 'contact', 'contacts': 'contact',
                    'point_cloud': 'rgbd_point_cloud'}
+MULTI_ROOM_CONTROLLER_VERSION = 'ovphysx-multi-room-gripper/v1'
 SENSOR_CHANNELS = frozenset({'imu', 'contact', 'rgbd_point_cloud'})
 
 

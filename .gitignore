@@ -81,3 +81,6 @@ config/generated/
 /src/dsh/client/workbench-live.js
 /third_party/Hunyuan3D-2-f8db63096c8282cb27354314d896feba5ba6ff8a/
 /third_party/hunyuan3d2-source.tar.gz.part
+
+# Local workbench browser regression output
+/logs/browser-*

@@ -21,15 +21,52 @@ class PublicMeasurementError(ValueError):
     pass
 
 
+def calibrated_intrinsics(value):
+    """Validate the same optical pinhole convention for projection and public replay."""
+    matrix = np.asarray(value, dtype=np.float64)
+    if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+            or matrix[0, 0] <= 0 or matrix[1, 1] <= 0
+            or not np.allclose(matrix[2], [0, 0, 1])
+            or not np.isclose(matrix[1, 0], 0)):
+        raise PublicMeasurementError("Expected finite calibrated pinhole intrinsics")
+    determinant = np.linalg.det(matrix)
+    if not np.isfinite(determinant) or determinant == 0:
+        raise PublicMeasurementError("Expected nonsingular calibrated pinhole intrinsics")
+    return matrix
+
+
+def optical_pose(frame):
+    """Read the rigid transform from optical camera to declared reference coordinates."""
+    transform = np.asarray(frame["T_reference_camera_optical"], dtype=np.float64)
+    if (transform.shape != (4, 4) or not np.isfinite(transform).all()
+            or not np.allclose(transform[3], [0, 0, 0, 1])
+            or not np.allclose(transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-4)
+            or np.linalg.det(transform[:3, :3]) <= 0):
+        raise PublicMeasurementError("Expected a calibrated optical pose")
+    return transform
+
+
+def pixel_center_offset(frame):
+    """Keep pixel-center sampling explicit and consistent across native and public data."""
+    value = frame.get("pixel_center_offset_px")
+    if value is None:
+        raise PublicMeasurementError("Pixel-center sampling is not declared")
+    offset = np.asarray(value, dtype=np.float64)
+    if (offset.shape != (2,) or not np.isfinite(offset).all()
+            or not np.all((0 <= offset) & (offset <= 1))):
+        raise PublicMeasurementError("Pixel-center sampling must contain two finite pixel offsets")
+    return offset
+
+
 _PUBLIC_IMAGES = _BoundedCache(512, 128*1024*1024)
 _METRIC_FRAMES = _BoundedCache(32, 256*1024*1024)
 
 
-# 只解码白名单中的公开图像，按文件版本缓存不可变像素数组。
+# Decode only whitelisted public images, caching immutable pixel arrays by file version.
 def _public_image(path, version=None):
     """Only decode whitelisted public image files; never open native sources."""
     key = version or _file_version(path)
-    # 从公开图像复制像素数组，并设为只读以保护共享缓存。
+    # Copy pixel arrays from public images and set them read-only to protect shared caches.
     def load():
         with Image.open(key[0]) as image:
             array = np.asarray(image).copy()
@@ -38,11 +75,11 @@ def _public_image(path, version=None):
     return _PUBLIC_IMAGES.load(key, load)
 
 
-# 按深度与有效掩码版本缓存米制深度和有效像素。
+# Cache metric depth and valid pixels by depth and valid mask version.
 def _public_metric_frame(depth_path, valid_path, unit_scale):
     depth_key, valid_key = _file_version(depth_path), _file_version(valid_path)
     key = depth_key, valid_key, float(unit_scale)
-    # 解码公开深度并换算为米，同时冻结深度数组和有效掩码。
+    # Decode public depth and convert to meters, freezing depth arrays and validity masks.
     def load():
         depth = np.asarray(_public_image(depth_path, depth_key), dtype=np.float64)*float(unit_scale)
         valid = _public_image(valid_path, valid_key) > 0
@@ -52,13 +89,13 @@ def _public_metric_frame(depth_path, valid_path, unit_scale):
     return _METRIC_FRAMES.load(key, load)
 
 
-# 汇总公开图像、米制帧及公开几何结果的缓存统计。
+# Aggregate cache statistics for public images, metric frames, and public geometry results.
 def cache_status():
     return {'public_images': _PUBLIC_IMAGES.stats(), 'metric_frames': _METRIC_FRAMES.stats(),
             'public_geometry_results': PUBLIC_GEOMETRY_RESULTS.stats()}
 
 
-# 从公开对象引用中提取编号标签，缺少合法标签时拒绝测量。
+# Extract numeric labels from public object references; reject measurement if valid labels are missing.
 def _tag(value):
     match = re.match(r"([ABC]\d{2})", str(value))
     if not match:
@@ -66,7 +103,7 @@ def _tag(value):
     return match.group(1)
 
 
-# 验证公开三维点和正交局部轴，计算表面极值形成的中心与尺寸。
+# Validate public 3D points and orthogonal local axes, calculating the center and dimensions formed by surface extrema.
 def geometry_from_points(points, local_axes):
     points = np.asarray(points, dtype=np.float64)
     axes = np.asarray(local_axes, dtype=np.float64)
@@ -80,9 +117,9 @@ def geometry_from_points(points, local_axes):
             "basis": "published metric-depth surface extremes in declared local axes"}
 
 
-# 根据多个公开相机中的标记像素观测求交三角化，忽略重复或越界帧。
+# Perform triangulation by intersecting marker pixel observations from multiple public cameras, ignoring duplicate or out-of-bounds frames.
 def triangulate_public_marker(frames, observations):
-    matrices, rhs = [], []
+    matrices, rhs, rays = [], [], []
     used = set()
     for observation in observations:
         index = int(observation["frame_index"])
@@ -90,19 +127,45 @@ def triangulate_public_marker(frames, observations):
             continue
         used.add(index)
         frame = frames[index]
-        k = np.asarray(frame["K"], dtype=np.float64)
-        transform = np.asarray(frame["T_reference_camera_optical"], dtype=np.float64)
-        u,v = map(float, observation["pixel_uv"])
+        k = calibrated_intrinsics(frame["K"])
+        transform = optical_pose(frame)
+        uv = np.asarray(observation["pixel_uv"], dtype=np.float64)
+        if uv.shape != (2,) or not np.isfinite(uv).all():
+            raise PublicMeasurementError("Expected finite image marker coordinates")
+        u, v = uv
         ray = transform[:3,:3]@np.linalg.solve(k,np.array([u,v,1.]))
         ray /= np.linalg.norm(ray)
         projector = np.eye(3)-np.outer(ray,ray)
         matrices.append(projector); rhs.append(projector@transform[:3,3])
+        rays.append((transform[:3, 3], transform[:3, 2]))
     if len(used) < 2:
         raise PublicMeasurementError("A 3D marker needs at least two public calibrated observations")
     matrix = sum(matrices)
     if np.linalg.cond(matrix) > 1e8:
         raise PublicMeasurementError("Public marker views do not establish useful triangulation")
-    return np.linalg.solve(matrix,sum(rhs))
+    point = np.linalg.solve(matrix,sum(rhs))
+    if any(np.dot(point-center, forward) <= 0 for center, forward in rays):
+        raise PublicMeasurementError("Triangulated marker is behind a source camera")
+    return point
+
+
+def backproject_center(observation, frame, *, reference=True):
+    """Recover an annotated center from its own axial depth and subpixel position."""
+    try:
+        uv = np.asarray(observation["pixel_uv"], dtype=np.float64)
+        depth = float(observation["axial_depth_m"])
+        k = calibrated_intrinsics(frame["K"])
+        if (observation.get("source") != "projected_native_aabb_center"
+                or uv.shape != (2,) or not np.isfinite(uv).all()
+                or not np.isfinite(depth) or depth <= 0):
+            raise PublicMeasurementError("Expected a calibrated projected object center and its axial depth")
+        point = depth * np.linalg.solve(k, [*uv, 1.])
+        if reference:
+            transform = optical_pose(frame)
+            point = transform[:3, :3] @ point + transform[:3, 3]
+        return point
+    except (KeyError, TypeError, np.linalg.LinAlgError) as error:
+        raise PublicMeasurementError("Incomplete object-center observation or calibration") from error
 
 
 def backproject_rgbd(depth, valid, frame, *, depth_kind='axial_depth', reference=True):
@@ -112,11 +175,9 @@ def backproject_rgbd(depth, valid, frame, *, depth_kind='axial_depth', reference
         raise PublicMeasurementError("Public mask and depth dimensions differ")
     valid = valid & np.isfinite(depth) & (depth > 0)
     y, x = np.nonzero(valid)
-    offset = frame.get("pixel_center_offset_px")
-    if offset is None:
-        raise PublicMeasurementError("Pixel-center sampling is not declared")
+    offset = pixel_center_offset(frame)
     uv = np.stack([x + float(offset[0]), y + float(offset[1]), np.ones(len(x))], axis=1)
-    k = np.asarray(frame["K"], dtype=np.float64)
+    k = calibrated_intrinsics(frame["K"])
     rays = uv @ np.linalg.inv(k).T
     if depth_kind == 'euclidean_range':
         rays /= np.linalg.norm(rays, axis=1, keepdims=True)
@@ -124,13 +185,13 @@ def backproject_rgbd(depth, valid, frame, *, depth_kind='axial_depth', reference
         raise PublicMeasurementError("Unsupported public depth convention")
     points = rays * depth[valid][:, None]
     if reference:
-        transform = np.asarray(frame["T_reference_camera_optical"], dtype=np.float64)
+        transform = optical_pose(frame)
         points = points @ transform[:3, :3].T + transform[:3, 3]
     return points, (y, x)
 
 
 class PublicReconstruction:
-    # 读取公开米制标定及局部轴，并建立本次重建的文件与几何缓存。
+    # Read public metric calibration and local axes, and establish file and geometry caches for this reconstruction.
     def __init__(self, calibration_file):
         self.path = Path(calibration_file).resolve()
         self.base = self.path.parent
@@ -144,7 +205,7 @@ class PublicReconstruction:
         self.point_cache, self.geometry_cache, self.frame_cache = {}, {}, {}
         self.geometry_point_counts, self.asset_version_cache = {}, {}
 
-    # 解析标定包内的公开资产路径，拒绝缺失引用及目录越界。
+    # Resolve public asset paths within the calibration package, rejecting missing references and directory escapes.
     def _asset(self, value):
         if not value:
             raise PublicMeasurementError("A required public asset is missing")
@@ -154,7 +215,7 @@ class PublicReconstruction:
         path.relative_to(self.base)
         return path
 
-    # 融合对象掩码内的有效公开深度点，统一变换到参考相机坐标。
+    # Fuse valid public depth points within object masks, transforming them uniformly to reference camera coordinates.
     def points(self, label):
         if label in self.point_cache: return self.point_cache[label]
         arrays = []
@@ -180,18 +241,18 @@ class PublicReconstruction:
         self.point_cache[label] = points
         return points
 
-    # 缓存公开资产的路径、大小和修改时间版本。
+    # Cache public asset paths, sizes, and modification time versions.
     def _public_asset_version(self, value):
         if value not in self.asset_version_cache:
             self.asset_version_cache[value] = _file_version(self._asset(value))
         return self.asset_version_cache[value]
 
-    # 根据公开点与声明局部轴重建几何，返回副本保护共享结果。
+    # Reconstruct geometry from public points and declared local axes, returning copies to protect shared results.
     def geometry(self,label):
         if label not in self.geometry_cache:
             if label not in self.axes: raise PublicMeasurementError("No public local axes for "+label)
             key = public_geometry_key(self.card, self.frames, self.axes[label], label, self._public_asset_version)
-            # 计算对象公开表面几何，并冻结结果及参与重建的点数。
+            # Compute public surface geometry for objects, freezing results and the number of points used for reconstruction.
             def reconstruct():
                 points = self.points(label)
                 return freeze_geometry(geometry_from_points(points,self.axes[label]),len(points))
@@ -203,18 +264,27 @@ class PublicReconstruction:
         return {"center": np.array(result.center,dtype=np.float64),
                 "size": np.array(result.size,dtype=np.float64), "basis": result.basis}
 
-    # 返回几何缓存中的点数，尚未重建时统计公开点云。
+    # Return the point count from the geometry cache; if not yet reconstructed, count the public point cloud.
     def point_count(self,label):
         if label in self.geometry_point_counts:
             return self.geometry_point_counts[label]
         return len(self.points(label))
 
-    # 按问题模板从公开传感器重建结果计算预测，拒绝隐藏真值字段。
+    # Compute predictions from public sensor reconstruction results according to the problem template, rejecting hidden ground-truth fields.
+    def center(self, label):
+        if self.card.get("center_basis") != "projected_native_aabb_center":
+            return self.geometry(label)["center"]
+        for frame in self.frames:
+            observation = frame.get("center_observations", {}).get(label)
+            if observation is not None:
+                return backproject_center(observation, frame)
+        raise PublicMeasurementError("No published center observation for object " + label)
+
     def predict(self,query):
         if any(name in query for name in ("answer","private","objects_gt","object_GT","point_world","settled_center_m","size_xyz_m")):
             raise PublicMeasurementError("Hidden truth is not a public query input")
         template = query["template_id"]
-        center = lambda label:self.geometry(label)["center"]
+        center = self.center
         distance = lambda a,b:float(np.linalg.norm(center(a)-center(b)))
         if template == "C01-T01": return distance(query["A"],query["B"])
         if template == "C01-T02":
@@ -234,7 +304,7 @@ class PublicReconstruction:
             camera=np.asarray(self.frames[int(query.get("camera_index",0))]["T_reference_camera_optical"],dtype=float)
             depth=lambda label:float((camera[:3,:3].T@(center(label)-camera[:3,3]))[2])
             delta=depth(query["A"])-depth(query["B"])
-            return "相同" if abs(delta)<=float(query["epsilon"]) else ("更小" if delta<0 else "更大")
+            return "Same" if abs(delta)<=float(query["epsilon"]) else ("Smaller" if delta<0 else "Larger")
         if template=="C07-T02": return float(self.geometry(query["object"])["size"].max()*100)
         if template=="C09-T01":
             a,b=query["A"],query["B"]
@@ -244,7 +314,7 @@ class PublicReconstruction:
         raise PublicMeasurementError("Unsupported frozen template "+template)
 
 
-# 仅从公开参数绑定构建测量查询，拒绝把裁判答案作为查询输入。
+# Construct measurement queries solely from declared public parameters, rejecting judge answers as query inputs.
 def public_query(template, parameters, calibration_file, marker_observations=()):
     """Construct a query from public parameter bindings; never accept oracle fields."""
     query={"template_id":template}

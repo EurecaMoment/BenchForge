@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from unittest import TestCase
 
+from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.answer_contracts import AnswerContractError
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.task_catalog.benchmark import builtin_templates
@@ -47,10 +48,10 @@ class AnswerScoringContracts(TestCase):
                          {'grid': grid, 'objects': {'a': [1, 2]}}),
             'boxes_and_text': (
                 {'objects': [{'id': 'a', 'box3d': {'center': [0, 0, 0], 'size': [1, 1, 1]},
-                              'description': '中心位于世界坐标（0,0,0）米'}]},
+                              'description': f'{historic.center_at}{historic.open_paren}0,0,0{historic.close_paren}{historic.meter}'}]},
                 {'objects': [{'id': 'a', 'box3d': {'center': [0, 0, 0], 'size': [1, 1, 1]},
-                              'description': '中心位于世界坐标（1,0,0）米'}]}),
-            'text': ({'text': '左'}, {'text': '右'}),
+                              'description': f'{historic.center_at}{historic.open_paren}1,0,0{historic.close_paren}{historic.meter}'}]}),
+            'text': ({'text': historic.left}, {'text': historic.right}),
         }
 
     def test_static_answer_kinds_have_correct_wrong_and_format_rejection(self):
@@ -72,7 +73,7 @@ class AnswerScoringContracts(TestCase):
             ('choice', {'choice_id': ['A']}, {'choice_id': 'A'}),
             ('ordered_groups', {'groups': [['a', 'b'], ['c']]},
                                {'groups': [['b', 'a'], ['c']]}),
-            ('text', {'text': '左'}, {'text': ' A 在 B 的左侧。 '}),
+            ('text', {'text': historic.left}, {'text': f' A {historic.at} B {historic.possessive_left_side}{historic.period} '}),
             ('angle', {'degrees': 180}, {'degrees': -180}),
             ('boxes2d', {'detections': [
                 {'class': 'chair', 'box': [0, 0, 1, 1]},
@@ -119,3 +120,38 @@ class AnswerScoringContracts(TestCase):
                 receipt = score({'answer': answer, 'tolerance': {'absolute': .1, 'relative': 0}},
                                 deepcopy(answer), self.templates[kind])
                 self.assertEqual(json.loads(json.dumps(receipt, allow_nan=False)), receipt)
+
+    def test_numeric_length_aliases_preserve_scale_and_tolerance(self):
+        template = self.templates['numeric']
+        gold = {'answer': {'value': 7.694459466254072, 'unit': 'm'},
+                'tolerance': {'absolute': .02, 'relative': .05}}
+        self.assertTrue(score(gold, {'value': 7.56, 'unit': 'meter'}, template)['success'])
+        self.assertTrue(score(gold, {'value': 7.56, 'unit': historic.meter}, template)['success'])
+        self.assertFalse(score(gold, {'value': 7.56, 'unit': 'cm'}, template)['success'])
+        self.assertFalse(score(gold, {'value': 6, 'unit': 'meter'}, template)['success'])
+        gold['answer'] = {'value': 1, 'unit': 'meter'}
+        self.assertTrue(score(gold, {'value': 1, 'unit': 'm'}, template)['success'])
+        self.assertFalse(score(gold, {'value': 1, 'unit': 'unknown'}, template)['success'])
+
+    def test_numeric_tolerance_includes_the_boundary(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        gold = {'answer': {'value': 1, 'unit': 'm'},
+                'tolerance': {'absolute': .125, 'relative': 0}}
+        for value, expected in [(1.124, True), (1.125, True), (1.126, False)]:
+            with self.subTest(value=value):
+                self.assertEqual(score(gold, {'value': value, 'unit': 'm'}, template)['success'], expected)
+
+    def test_route_without_reported_cost_must_still_be_shortest(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C71-T01')
+        gold = {'answer': {'path': [[0, 0], [0, 1], [1, 1]], 'cost': 2},
+                'parameters': {'grid': [[0, 0], [0, 0]], 'start': [0, 0], 'goal': [1, 1]}}
+        self.assertTrue(score(gold, {'path': [[0, 0], [1, 0], [1, 1]]}, template)['success'])
+        self.assertFalse(score(gold, {'path': [[0, 0], [0, 1], [0, 0], [1, 0], [1, 1]]},
+                               template)['success'])
+
+    def test_multiple_choice_requires_the_complete_set(self):
+        template = next(row for row in builtin_templates() if row['id'] == 'C02-T02')
+        gold = {'answer': {'choice_id': ['A', 'B']}}
+        self.assertTrue(score(gold, {'choice_id': ['B', 'A']}, template)['success'])
+        self.assertFalse(score(gold, {'choice_id': 'A'}, template)['success'])
+        self.assertFalse(score(gold, {'choice_id': ['A', 'B', 'C']}, template)['success'])

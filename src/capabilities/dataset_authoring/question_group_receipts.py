@@ -6,7 +6,7 @@ from pathlib import Path
 
 from capabilities.dataset_authoring.answer_contracts import scorer_for
 from capabilities.dataset_authoring.answer_scoring import score
-from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS
+from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
 from service_access.access_scope import current_access
 from service_access.production_receipts import retained_references
 from storage.artifacts import read, write
@@ -36,6 +36,26 @@ def _observations(scene, record, base):
     if not evidence:
         evidence.append({'kind': 'accepted_scene_state'})
     return [{**observation, 'capture_token': scene['capture_token']} for observation in evidence]
+
+
+def register_collection_evidence(records, base, environment):
+    """Project certified S3 observations into the existing request ledger."""
+    access = current_access()
+    if access is None or not environment.get('_run_key'):
+        return []
+    graph = ProductionGraph(access.root_path, run_id=environment['_run_key'])
+    grouped = defaultdict(dict)
+    for record, scene in records:
+        version = scene_version_id(scene['task_id'], scene['revision'])
+        for observation in _observations(scene, record, base):
+            grouped[version][_identity(observation)] = observation
+    requests, deferred = [], []
+    for version, observations in grouped.items():
+        if graph.scene_version(version) is None:
+            deferred.append(version)
+            continue
+        requests.extend(graph.certify_observations(version, observations.values()))
+    return {'request_ids': sorted(set(requests)), 'deferred_scene_versions': deferred}
 
 
 def planned_question_groups(value, allocation=None):
@@ -96,6 +116,22 @@ def validate_question_group_member(planned, record, scene):
     return tag['id'], tag['member_id']
 
 
+def in_question_group_scope(planned, record, group_ids):
+    """Assign shared-ledger rows to their frozen shard, including unknown-tag errors."""
+    if group_ids is None:
+        return True
+    tag = record.get('question_group')
+    if tag is None:
+        return not group_ids
+    template_groups = [group['id'] for group in planned
+                       if group['template_id'] == record.get('template_id')]
+    group_id = tag.get('id') if isinstance(tag, dict) else None
+    if group_id in template_groups:
+        return group_id in group_ids
+    # Keep a malformed tag visible to exactly one planned group validator.
+    return bool(template_groups and template_groups[0] in group_ids)
+
+
 def missing_question_group_members(planned, template_ids, admitted_tags):
     return [(group['id'], member['member_id']) for group in planned if group['template_id'] in template_ids
             for member in group['members'] if (group['id'], member['member_id']) not in admitted_tags]
@@ -104,7 +140,7 @@ def missing_question_group_members(planned, template_ids, admitted_tags):
 def _check_contrast(template, planned_id, baseline, contrast, relation):
     base_question, base_gold = baseline
     question, gold = contrast
-    base_id = template.get('base_template_id', template['id'])
+    base_id = execution_template_id(template)
     base_record = base_gold['quality_input']['record']
     record = gold['quality_input']['record']
     if base_id not in PUBLIC_PROGRAM_IDS:
@@ -117,6 +153,12 @@ def _check_contrast(template, planned_id, baseline, contrast, relation):
             and base_question['question_presentation']['options'] != question['question_presentation']['options']):
         raise ValueError(f'Question group {planned_id} must preserve the meaning of answer choices')
     if scorer_for(template['output_kind']) == 'executed_actions':
+        if base_gold.get('retained_interaction') or gold.get('retained_interaction'):
+            raise ValueError(
+                f'Question group {planned_id} requires verified executions of each action sequence in both scene states. '
+                'Retained execution receipts are bound to one item. Use replayable inline actions for this group '
+                'or allocate the retained items outside the cross-state group.'
+            )
         original = {'actions': base_record['provenance']['derivation']['actions']}
         variant = {'actions': record['provenance']['derivation']['actions']}
     else:
@@ -276,5 +318,7 @@ def settle_question_groups(dataset, review_path, directory, *, delivery=None):
             })
         result.append({**record, 'state': 'quality_passed' if complete else 'pending_validation'})
     path = Path(directory) / 'question_group_quality.json'
-    write(path, {'schema': 'benchforge.question-group-quality/v1', 'run_id': frozen['run_id'], 'groups': result})
+    report = {'schema': 'benchforge.question-group-quality/v1', 'run_id': frozen['run_id'], 'groups': result}
+    if not path.is_file() or read(path) != report:
+        write(path, report)
     return str(path.resolve())

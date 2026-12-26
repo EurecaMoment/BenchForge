@@ -1,4 +1,4 @@
-"""服务兼容性检查覆盖所有本体，在创建远端世界前批量定位参数错配。"""
+"""Service compatibility checks cover all ontologies, batch-locating parameter mismatches before creating remote worlds."""
 
 from copy import deepcopy
 import json
@@ -21,7 +21,7 @@ from test_scene_diagnostics import sample
 
 
 def capabilities():
-    """提供开放字段的协议夹具，单个用例可按真实旧服务收窄导入合同。"""
+    """Provide protocol fixtures with open fields, allowing individual test cases to narrow import contracts based on real legacy services."""
     return {'capabilities': [{'name': 'extension.' + name, 'availability': 'AVAILABLE',
         'details': {'parameter_schema': {'type': 'object', 'additionalProperties': True}}}
         for name in ('asset.import', 'physics.step', 'world.observe', 'scene.inspect',
@@ -29,7 +29,7 @@ def capabilities():
 
 
 def compiled():
-    """用不同名称和物理需求的本体复现同一接口问题，避免只为无人机特判。"""
+    """Reproduce the same interface issue with bodies having different names and physical requirements, avoiding drone-specific special cases."""
     return {'usd': '#usda 1.0\n', 'imports': [
         {'object': {'id': name, 'label': name, 'dynamic': True, 'mass_kg': mass,
                     'physics': {'static_friction': .6, 'dynamic_friction': .5}},
@@ -53,7 +53,7 @@ class CaptureServiceContractTests(unittest.TestCase):
         self.assertEqual(capture_service_issues(catalog, compiled(), scope, upload_sizes=sizes), [])
 
     def test_old_schema_reports_all_native_objects_and_fields_without_mutation(self):
-        """一次报告旧网关对每个本体拒绝的全部字段，不建议删除硬要求。"""
+        """Report all fields rejected by the legacy gateway for each ontology in one go, without recommending removal of hard requirements."""
         catalog, scene = capabilities(), compiled()
         catalog['capabilities'][0]['details']['parameter_schema'] = {'additionalProperties': False,
             'properties': {key: {} for key in ('session_id', 'source', 'path', 'fix_base')}}
@@ -68,7 +68,7 @@ class CaptureServiceContractTests(unittest.TestCase):
         self.assertEqual(scene, original)
 
     def test_open_metadata_and_unknown_schema_keywords_do_not_add_restrictions(self):
-        """开放的物理元数据继续透传，适配器不擅自收窄服务端声明。"""
+        """Open physical metadata continues to pass through; adapters do not arbitrarily narrow server-side declarations."""
         schema = {'additionalProperties': False, 'properties': {'physics': {'additionalProperties': True}}}
         self.assertEqual(unsupported_fields(schema, {'physics': {'custom_metadata': {}}}), [])
         self.assertEqual(unsupported_fields({}, {'future_parameter': {}}), [])
@@ -81,7 +81,7 @@ class CaptureServiceContractTests(unittest.TestCase):
         self.assertEqual(request['physics']['static_friction'], .6)
 
     def test_optional_render_and_export_do_not_block_physics_only_work(self):
-        """未请求的输出能力不构成阻断；实际请求时才逐项报告缺失接口。"""
+        """Unrequested output capabilities do not constitute blockers; report missing interfaces item by item only when actually requested."""
         catalog = capabilities()
         catalog['capabilities'] = [row for row in catalog['capabilities']
                                    if row['name'] not in ('extension.scene.capture', 'extension.scene.export')]
@@ -111,7 +111,7 @@ class CaptureServiceContractTests(unittest.TestCase):
         client.upload.assert_not_called()
 
     def test_closed_edit_items_report_all_fields_without_guessing_union_branches(self):
-        """编辑数组的明确拒绝一次报告，含值域分支的组合合同交由服务校验。"""
+        """Report explicit array rejections once; combined contracts with value-range branches are delegated to service validation."""
         catalog = capabilities()
         edit = next(row for row in catalog['capabilities'] if row['name'] == 'extension.scene.edit')
         edit['details']['parameter_schema'] = {'properties': {'changes': {'items': {
@@ -126,7 +126,7 @@ class CaptureServiceContractTests(unittest.TestCase):
             {'view_indices': [], 'scene_export_requested': False}), [])
 
     def test_incompatible_capture_stops_before_upload_or_remote_submission(self):
-        """实际采集入口必须在上传前完成接口核对，不能留下失败世界或重复作业。"""
+        """Actual collection entry points must complete interface verification before upload, leaving no failed worlds or duplicate jobs."""
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
             (directory / 'program.json').write_text(json.dumps(sample()), encoding='utf-8')
@@ -148,7 +148,7 @@ class CaptureServiceContractTests(unittest.TestCase):
             store.publish_capture.assert_not_called()
 
     def test_preflight_reports_live_service_failure_without_claiming_simulation(self):
-        """只读预检把服务错配作为部署问题呈现，同时保留静态几何诊断。"""
+        """Read-only prechecks present service mismatches as deployment issues while retaining static geometry diagnostics."""
         with TemporaryDirectory() as temporary:
             issue = {'code': 'service_contract_mismatch', 'path': '', 'message': 'wrong service',
                      'basis': 'live_isaac_sim_schema', 'severity': 'error', 'blocking': True,

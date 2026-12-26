@@ -1,0 +1,146 @@
+"""Open, mount and launch independent native trajectory plans in one scoped batch."""
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+import json
+from pathlib import Path
+import re
+
+import grpc
+
+from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
+from capabilities.isaac_sim.tool_api import execute
+from capabilities.scene_library.registered_trajectory import verified_mount_offsets
+from capabilities.scene_library.trajectory_collection import _plan, collect_trajectories
+from service_access.access_scope import current_access
+from storage.confined_files import read_bytes
+from storage.files import safe_path, write_json
+
+
+def _prepare_route(store, config, directory, root, context, route):
+    request_id = route['request_id']
+    plan_path = safe_path(root, route['plan_path'], must_exist=True)
+    plan = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+    _plan({key:value for key,value in plan.items() if key not in ('import_job_id','mount_job_id')},
+          validate_only=True)
+    output = directory / request_id
+    output.mkdir(parents=True, exist_ok=True)
+
+    def native(action, name, **kwargs):
+        stage = output / name
+        stage.mkdir(exist_ok=True)
+        result = execute({'action':action, '_dsh_context':context, **kwargs}, stage, config,
+                         capture_store=lambda: store)
+        job = result['job']
+        if job['state'] in ('RUNNING', 'QUEUED', 'PENDING'):
+            result = execute({'action':'wait','job_id':job['job_id'],'timeout_seconds':15,
+                              '_dsh_context':context}, stage, config, capture_store=lambda:store)
+            job = result['job']
+        return job
+
+    placement = route.get('placement') or ('sensor_history' if plan.get('public_sensors') else 'retained_interaction')
+    source = {'task_id':plan['task_id'],'revision':plan['revision'],'placement':placement}
+    imported = native('open_scene','import',request_id=request_id+':import',request=source)
+    if imported['state'] != 'SUCCEEDED':
+        return {'action':'prepare_trajectory','request_id':request_id,
+                'state':'PREPARING' if imported['state'] in ('RUNNING','QUEUED','PENDING') else 'BLOCKED',
+                'stage':'import','job_id':imported['job_id'],'failure':imported.get('failure',{})}
+    import_id = imported['job_id']
+    port = imported['result']
+    session, prim_root = port['session_id'], port['path']
+    if plan.get('import_job_id') not in (None, 'PENDING_OPEN_SCENE', 'PENDING_AUTHORIZED_IMPORT', import_id):
+        raise ValueError('Draft already references a different original import; use that existing checkpoint')
+    plan['import_job_id'] = import_id
+
+    if mount_path := route.get('mount_path'):
+        if not plan.get('sensor_mount_contract'):
+            raise ValueError('Sensor mounting requires the frozen embodied sensor contract')
+        mount = json.loads(read_bytes(root,mount_path,limit=2*1024*1024))
+        if mount.get('operation') != 'scene.edit' or not isinstance(mount.get('arguments'),dict):
+            raise ValueError('Provide the approved native scene.edit mounting operation')
+        arguments = dict(mount['arguments'])
+        if arguments.get('session_id') not in (None,'PENDING_SESSION','PENDING_AUTHORIZED_SESSION',session):
+            raise ValueError('Mount draft already refers to a different native world')
+        arguments['session_id'] = session
+        changes = arguments.get('changes') or []
+        if not isinstance(changes,list) or any(not isinstance(change,dict) for change in changes):
+            raise ValueError('Invalid camera mounting edit')
+        intended = {track['camera_path']:track['body_path'] for track in plan['tracks']}
+        mapped = {}
+        for change in changes:
+            if change.get('op') == 'mount_camera':
+                camera = change.get('path','')
+                body = change.get('carrier_path','')
+                mapped[body.rstrip('/')+'/'+camera.rsplit('/',1)[-1]]=body
+                if not camera.startswith(prim_root.rstrip('/')+'/'):
+                    raise ValueError('Mount camera must belong to the imported world')
+            elif change.get('op') != 'transform' or change.get('path') not in intended:
+                raise ValueError('A mounting draft may change only the declared fixed cameras')
+        if intended != mapped:
+            raise ValueError('Every declared sensor carrier must have its own mounting edit')
+        mounted = native('submit','mount',request_id=request_id+':mount',
+                         request={'extension':{'operation':'scene.edit','arguments':arguments}})
+        if mounted['state'] != 'SUCCEEDED':
+            return {'action':'prepare_trajectory','request_id':request_id,
+                    'state':'PREPARING' if mounted['state'] in ('RUNNING','QUEUED','PENDING') else 'BLOCKED',
+                    'stage':'mount','job_id':mounted['job_id'],'failure':mounted.get('failure',{})}
+        verified_mount_offsets(plan['tracks'],session,prim_root,mounted['result'],arguments)
+        mount_id = mounted['job_id']
+        if plan.get('mount_job_id') not in (None,'PENDING_AUTHORIZED_MOUNT',mount_id):
+            raise ValueError('Draft already references a different original mounting job')
+        plan['mount_job_id'] = mount_id
+    _plan(plan)
+    prepared = plan_path.parent / 'bound' / (request_id+'.plan.json')
+    relative = str(prepared.relative_to(root).as_posix())
+    prepared = safe_path(root,relative)
+    prepared.parent.mkdir(exist_ok=True)
+    if prepared.is_file():
+        if json.loads(prepared.read_text('utf-8')) != plan:
+            raise ValueError('The native trajectory was already bound to different inputs')
+    else:
+        write_json(prepared,plan)
+    return collect_trajectories(store,config,{'plan_path':relative,'background':True},request_id)
+
+
+def prepare_trajectory_batch(store, config, directory, args):
+    access = current_access()
+    if access is None:
+        raise PermissionError('Preparing native trajectories requires the original conversation scope')
+    context = args.get('_dsh_context') or {}
+    if context.get('session_id') != access.scope.session_id:
+        raise PermissionError('The trajectory batch must belong to this original conversation')
+    value = args.get('request')
+    if not isinstance(value,dict) or set(value) != {'routes'}:
+        raise ValueError('Provide routes with stable request_id, plan_path and optional mount_path')
+    routes = value['routes']
+    if not isinstance(routes,list) or not 1 <= len(routes) <= 8:
+        raise ValueError('One preparation batch supports one to eight original native worlds')
+    identifiers=set()
+    for route in routes:
+        if (not isinstance(route,dict) or not {'request_id','plan_path'} <= set(route)
+                or set(route)-{'request_id','plan_path','mount_path','placement'}
+                or not isinstance(route['request_id'],str)
+                or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}',route['request_id'])
+                or route['request_id'] in identifiers
+                or not isinstance(route['plan_path'],str)
+                or ('mount_path' in route and not isinstance(route['mount_path'],str))):
+            raise ValueError('Each route needs distinct stable native preparation identity and workspace paths')
+        identifiers.add(route['request_id'])
+    root=Path(access.root_path).resolve()
+    def prepare(route):
+        try:
+            return _prepare_route(store,config,Path(directory),root,context,route)
+        except grpc.RpcError as error:
+            transient = error.code() in (grpc.StatusCode.RESOURCE_EXHAUSTED, grpc.StatusCode.UNAVAILABLE,
+                                         grpc.StatusCode.DEADLINE_EXCEEDED)
+            return {'action':'prepare_trajectory','request_id':route['request_id'],
+                    'state':'PREPARING' if transient else 'BLOCKED',
+                    'issue':str(error.details() or error)[:500], 'code':error.code().name}
+        except (OSError,ValueError,PermissionError,RemoteJobFailed) as error:
+            return {'action':'prepare_trajectory','request_id':route['request_id'],'state':'BLOCKED','issue':str(error)[:500]}
+    with ThreadPoolExecutor(max_workers=min(4,len(routes)),thread_name_prefix='native-world-preparation') as workers:
+        pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
+        result=[work.result() for work in pending]
+    waiting=sum(row['state']=='PREPARING' for row in result)
+    return {'action':'collect_trajectory_batch','routes':result,'preparation_pending':waiting,
+            'state':'RUNNING' if waiting or any(row['state']=='RUNNING' for row in result)
+            else 'SUCCEEDED' if all(row['state']=='SUCCEEDED' for row in result) else 'BLOCKED'}

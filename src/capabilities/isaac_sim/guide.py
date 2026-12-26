@@ -1,7 +1,7 @@
 """Model-readable tool usage joined with the simulator's live public discovery."""
 
 
-# 结合实时能力目录生成调用指引，保持实时模式权威并区分发现能力与执行验收。
+# Generate invocation guidance combined with the real-time capability catalog, maintaining real-time mode authority and distinguishing capability discovery from execution acceptance.
 def usage(capabilities, catalog, *, operation=None, feature_id=None):
     """Keep live schemas authoritative and distinguish discovery from acceptance."""
     operations = capabilities.get('capabilities', [])
@@ -30,6 +30,10 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 'action': 'invoke', 'feature_id': 'benchforge.open_scene',
                 'request': {'task_id': '<accepted task ID>', 'revision': 0},
             },
+            'benchforge.prepare_trajectory_batch': {
+                'description': 'Prepare up to eight independent accepted worlds in the current original conversation. Each route holds request_id, workspace plan_path, and optional camera mount_path. The service opens the original scene, submits the declared native mounting job, verifies actual receipts, binds the trajectory plan and schedules native capture. Reuse the identical batch to resume any preparation_pending worlds. All ready routes continue under their original request IDs.',
+                'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+            },
             'benchforge.collect_trajectories': {
                 'description': 'Submit a coherent trajectory plan to the Host using a stable request_id. '
                                'Before opening a world, use request={plan_path, validate_only:true} to audit the saved route. '
@@ -38,7 +42,7 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                'Continue independent work and use the terminal notification to retrieve the registered episode. '
                                'An exact compatible request on the same owned import returns the existing request_id; use the returned ID to resume. '
                                'Use one fresh owned import per independent plan and keep its world open. '
-                               'For camera-only tracks omit body_path. New sensor benchmark plans bind every channel, including RGB-D, to the same movable embodied camera carrier. Mount the camera under an enabled dynamic or kinematic-controlled rigid body using scene.edit mount_camera. Read scene.inspect sensor_mount to confirm carrier_motion and use its camera_mounts path and carrier body_path. Pass sensor_mount_contract from the frozen plan to collect_trajectories or register_trajectory. The carrier may be stationary at an observation. A separate event subject can be observed without using it as the sensor carrier.',
+                               'For camera-only tracks omit body_path. For relative-body measurements, add explicit reference_body_paths to the track; all body paths are requested from the same native physics step and world observation. Dynamic nonmoving references belong in clearance.parked_paths. New sensor benchmark plans bind every channel, including RGB-D, to the same movable embodied camera carrier. Mount the camera under an enabled dynamic or kinematic-controlled rigid body using scene.edit mount_camera. Read scene.inspect sensor_mount to confirm carrier_motion and use its camera_mounts path and carrier body_path. Pass sensor_mount_contract from the frozen plan to collect_trajectories or register_trajectory. The carrier may be stationary at an observation. A separate event subject can be observed without using it as the sensor carrier.',
                 'action': 'invoke', 'feature_id': 'benchforge.collect_trajectories',
                 'request': {'task_id': '<accepted task ID>', 'revision': 0, 'import_job_id': '<asset.import job ID>',
                             'tracks': [{'camera_path': '<camera prim>', 'body_path': '<rigid body prim>'}],
@@ -51,6 +55,13 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                             'clearance': {'bounds': {'x': ['<min x>', '<max x>'], 'y': ['<min y>', '<max y>']},
                                           'margin_m': 0.05, 'body_radius_m': 0., 'camera_radius_m': 0.05,
                                           'parked_paths': [], 'static_obstacles': []}},
+            },
+            'independent_camera_observation_sequence': {
+                'description': 'Only for non-embodied history questions C72, C73 and C76. Set camera_observation_sequence=true in collect_trajectories. Each sample explicitly edits authored, unmounted camera poses and captures the exact native physics tick; optional body_path/reference_body_paths are passive native measurements. Do not use navigation, world/body edits, contact/IMU sensor capture or mounted carriers. The accepted source envelope and native transforms are verified, and the episode is marked physical_route_certified=false. Use this sequence for independent historical observation viewpoints, never to establish collision-free execution or a physical route.',
+                'plan_fields': {'camera_observation_sequence': True,
+                    'clearance': {'bounds': {'x': ['minimum x', 'maximum x'], 'y': ['minimum y', 'maximum y']},
+                                  'margin_m': 0., 'body_radius_m': 0., 'camera_radius_m': 0.,
+                                  'parked_paths': [], 'static_obstacles': []}},
             },
             'critical_event_evidence': {
                 'description': 'Add event to a collect_trajectories plan for body_displacement, body_speed, body_region or contact. For a paired contact use other_path and phase=contact or separation. Use normal_force_n in N and integrate force over the native tick duration for N·s. '
@@ -104,7 +115,7 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                'edited the camera, advanced physics, observed the world and captured that tick. '
                                'When a separate scene.edit moved the measured body before the step, include its '
                                'job ID as body_edit in the corresponding sample. For a combined edit or '
-                               'multi-camera capture, include camera_path. Add body_path when measuring a native rigid body.',
+                               'multi-camera capture, include camera_path. Add body_path when measuring a native rigid body; add reference_body_paths for extra bodies present in both same-tick native readouts.',
                 'action': 'invoke', 'feature_id': 'benchforge.register_trajectory',
                 'request': {'task_id': '<accepted task ID>', 'revision': 0, 'import_job_id': '<asset.import job ID>',
                             'samples': [{'camera_edit': f'<scene.edit job {n}>', 'physics_step': f'<physics.step job {n}>',

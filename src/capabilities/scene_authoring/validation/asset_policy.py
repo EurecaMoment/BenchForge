@@ -3,6 +3,7 @@ import json
 import math
 import re
 
+from capabilities import legacy_input as historic
 from capabilities.scene_authoring.geometry.parts import part_bounds
 
 
@@ -20,12 +21,12 @@ _STRUCTURE_TEXT = re.compile(
     r'ceiling|roof|foundation|terrain|pavement|asphalt|road|beam|column|pillar|'
     r'stairs?|staircase|ramp|retaining wall|door\s+(?:frame|opening)|'
     r'window\s+(?:frame|opening)|facade|curb)\b|'
-    r'^\s*(?:地板|地面|墙体|墙壁|隔墙|天花板|天花|顶棚|屋顶|屋面|地基|基础|承重梁|横梁|'
-    r'立柱|承重柱|承重墙|楼梯|台阶|坡道|道路|路面|地形|挡土墙|门洞|窗洞|门框|窗框|建筑立面|建筑外壳|路缘)', re.I)
+    f'^\\s*(?:{historic.floor}|{historic.ground}|{historic.wall_structure}|{historic.wall}|{historic.partition}|{historic.ceiling}|{historic.ceiling_short}|{historic.canopy}|{historic.roof}|{historic.roof_surface}|{historic.foundation}|{historic.base}|{historic.load_beam}|{historic.beam}|'
+    f'{historic.post}|{historic.bearing_column}|{historic.bearing_wall}|{historic.stairs}|{historic.steps}|{historic.ramp}|{historic.road}|{historic.pavement}|{historic.terrain}|{historic.retaining_wall}|{historic.doorway}|{historic.window_opening}|{historic.door_frame}|{historic.window_frame}|{historic.facade}|{historic.building_shell}|{historic.curb})', re.I)
 _NONSTRUCTURAL_MOUNTED_OBJECT = re.compile(
     r'wall[- ]?(?:lamp|light|art|clock|shelf|cabinet|mounted tv)|ceiling[- ]?(?:lamp|light|fan)|'
-    r'floor[- ]?(?:lamp|mat|rug)|road[- ]?sign|墙灯|墙面灯|墙上装饰|吊灯|落地灯|'
-    r'地毯|地垫|路牌|交通标志', re.I)
+    f'floor[- ]?(?:lamp|mat|rug)|road[- ]?sign|{historic.wall_light}|{historic.mounted_light}|{historic.wall_decor}|{historic.pendant}|{historic.floor_lamp}|'
+    f'{historic.carpet}|{historic.mat}|{historic.road_sign}|{historic.traffic_sign}', re.I)
 
 
 GUIDANCE = '''
@@ -79,15 +80,15 @@ def layout_native_reason(label, *, requires_articulation=False):
         return None
     normalized = re.sub(r'[_-]+', ' ', text).strip()
     normalized = re.sub(r'^(?:the|a|an)\s+', '', normalized, flags=re.I)
-    if normalized.casefold() in {'floor', 'ground', 'baseboard', 'skirting board', '地板', '地面', '踢脚线'} or _STRUCTURE_TEXT.match(normalized):
+    if normalized.casefold() in {'floor', 'ground', 'baseboard', 'skirting board', 'Flooring', 'Ground', 'Baseboard'} or _STRUCTURE_TEXT.match(normalized):
         return 'fixed architectural geometry needs authored dimensions and openings'
     return None
 
 
-# 按有限原生例外分类；普通可见对象始终优先交给 FastTrellis。
+# Classify by limited native exceptions; always prioritize FastTrellis for standard visible objects.
 def layout_representation(item):
     """Choose native only for authored structure or explicitly articulated function."""
-    if re.fullmatch(r'(?:sky|open sky|clouds?|sky and clouds|天空|云层|云彩)', item.get('label', '').strip(), re.I):
+    if re.fullmatch(f'(?:sky|open sky|clouds?|sky and clouds|{historic.sky}|{historic.cloud_layer}|{historic.clouds})', item.get('label', '').strip(), re.I):
         return 'environment', 'sky and clouds belong to the lighting and background'
     reason = layout_native_reason(
         item.get('label'), requires_articulation=item.get('requires_articulation', False))
@@ -113,15 +114,15 @@ def registered_mesh_status(root, asset_id):
     return None
 
 
-_VESSEL_LABEL = re.compile(r'\b(?:basin|bird bath|bowl|cup|trough)\b|盆|碗|水槽|杯', re.I)
+_VESSEL_LABEL = re.compile(f'\\b(?:basin|bird bath|bowl|cup|trough)\\b|{historic.basin}|{historic.bowl}|{historic.sink}|{historic.cup}', re.I)
 _VESSEL_FUNCTION = re.compile(
     r'\b(?:hold|holds|holding|contain|contains|containing|retain|retains)\s+'
     r'(?:shallow\s+)?(?:water|liquid)\b|'
-    r'\b(?:water|liquid)\s+(?:visible\s+)?(?:inside|within|in the basin)\b|'
-    r'(?:盆|碗|槽|盘)(?:里|中|内)(?:有|可见)?(?:浅)?水|(?:能|可)盛水', re.I)
+    r'\b(?:water|liquid)\s+(?:visible\s+)?(?:inside|within|in the basin|on (?:the )?(?:dish|disk))\b|'
+    f'(?:{historic.basin}|{historic.bowl}|{historic.trough}|{historic.plate})(?:{historic.inside}|{historic.in_middle}|{historic.within})(?:{historic.has_item}|{historic.visible})?(?:{historic.shallow})?{historic.water}|(?:{historic.can}|{historic.may}){historic.hold_water}', re.I)
 
 
-# 只有部件完整落在同一个水平实心盘面内时，才能证明该构造缺少凹盆开口。
+# Prove that a construction lacks a concave basin opening only if the part lies entirely within the same horizontal solid disk.
 def _solid_basin_top(parts):
     profiles = []
     for part in parts:
@@ -144,7 +145,7 @@ def _solid_basin_top(parts):
     return None
 
 
-# 从冻结设计、参考裁剪和上次实拍程序定位主体资产的几何替代。
+# Locate geometric substitutes for subject assets from frozen designs, reference crops, and the last live capture procedure.
 def check_reference_asset_substitutions(objects, indexes, brief, reference_estimate, diagnostics,
                                         *, simplified=(), previous_program=None, accepted_source=None, enforce=False):
     """Require a mesh or retained evidence for a documented prop reconstruction."""

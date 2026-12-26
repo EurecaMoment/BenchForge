@@ -3,26 +3,25 @@ from hashlib import sha256
 from pathlib import Path
 
 from storage.artifacts import read
+from storage.file_versions import collection_source_versions, matches_version
 from pipelines.benchmark.execution.review_artifacts import require_stage_artifact
 
 
-# 逐项复核已验证来源文件的大小与时间版本，拒绝检查后被修改的采集或注释。
+# Re-verify size and time version of each validated source file, rejecting collections or annotations modified after inspection.
 def _source_versions(outputs):
     count = 0
+    cache = {}
     for output in outputs:
         result = output['result']
-        versions = dict(result.get('source_versions', {}))
-        if result.get('evidence_version'):
-            versions[result['evidence']] = result['evidence_version']
+        versions = collection_source_versions(result)
         for name, version in versions.items():
-            file = Path(name)
-            if not file.is_file() or [file.stat().st_size, file.stat().st_mtime_ns] != version:
+            if not matches_version(name, version, cache=cache):
                 raise ValueError('Validated collection or annotation source changed: ' + name)
             count += 1
     return count
 
 
-# 重新检查真实保存的阶段回执及当前计划身份，不接受模型提供的通过标志。
+# Re-check actual saved stage receipts and current plan identity, rejecting pass flags provided by the model.
 def check_artifact(workspace, session, row):
     """Revalidate actual saved receipts; model-supplied pass flags are ignored."""
     root = Path(workspace).resolve()

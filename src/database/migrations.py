@@ -5,7 +5,7 @@ from weakref import WeakSet
 from sqlalchemy import BigInteger, Column, Integer, MetaData, Table, inspect, select, text
 
 from database.engine import engine_for
-from database.schema import metadata
+from database.schema import ix_work_items_queue_phase_id, metadata
 
 
 versions = Table(
@@ -16,10 +16,10 @@ versions = Table(
 )
 _initialized = WeakSet()
 _initialization_lock = RLock()
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
-# 在锁保护下初始化或升级数据库结构，并阻止较旧程序连接更新的结构版本。
+# Initialize or upgrade database schema under lock protection, preventing older programs from connecting to updated schema versions.
 def initialize_schema(engine=None):
     engine = engine or engine_for()
     with _initialization_lock:
@@ -32,7 +32,7 @@ def initialize_schema(engine=None):
                                              .order_by(versions.c.version.desc())).scalar()
                 if current and current > SCHEMA_VERSION:
                     raise RuntimeError("Database schema is newer than this BenchForge version")
-                if current == SCHEMA_VERSION:
+                if current == SCHEMA_VERSION and 'production_transitions' in tables:
                     _initialized.add(engine)
                     return
         with engine.begin() as connection:
@@ -54,7 +54,7 @@ def initialize_schema(engine=None):
                 from database.migration_documents import upgrade
                 upgrade(connection)
             if current < 7:
-                # 一个项目目录可有多个会话；保留工作区和会话的联合外键。
+                # A project directory may have multiple sessions; retain the composite foreign key of workspace and session.
                 connection.exec_driver_sql("ALTER TABLE workspace_sessions "
                                            "DROP CONSTRAINT IF EXISTS workspace_sessions_workspace_id_key")
             if current < 9:
@@ -66,6 +66,8 @@ def initialize_schema(engine=None):
                     "workspace_mode VARCHAR NOT NULL DEFAULT 'manual' "
                     "CONSTRAINT ck_stage_review_workspace_mode CHECK (workspace_mode IN ('manual','automatic'))"
                 )
+            if current < 11:
+                ix_work_items_queue_phase_id.create(connection, checkfirst=True)
             from time import time
             for version in range(current + 1, SCHEMA_VERSION + 1):
                 connection.execute(versions.insert().values(version=version, applied_at=int(time())))

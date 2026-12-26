@@ -2,11 +2,15 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+from threading import Lock
 import time
 import uuid
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.exc import DBAPIError
 from database.transactions import lock_entity
-from database.schema import request_keys
+from database.access import validate_scope
+from storage.access_identity import bind_existing_run
+from database.schema import request_keys, work_item_phase, work_item_queue_states
 from storage.scene_jobs.metadata import Repository
 from storage.scene_jobs.metadata import runs
 from storage.scene_jobs.metadata import tasks
@@ -21,12 +25,12 @@ from storage.scene_jobs.capture_budget import (
 )
 
 
-# 生成带业务前缀的随机短编号，区分不同实体类型。
+# Generate random short IDs with business prefixes to distinguish different entity types.
 def uid(prefix): return prefix+'_'+uuid.uuid4().hex[:16]
 
 
 class Store:
-    # 绑定任务生命周期、工作目录和数据库仓库，准备幂等请求索引。
+    # Bind task lifecycle, working directory, and database repository, preparing an idempotent request index.
     def __init__(self, root, harness=None, database_url=None, *, lifecycle, default_view_render_mode=None,
                  artifact_free_reserve=0):
         if default_view_render_mode not in (None, 'hybrid', 'path_trace'):
@@ -37,8 +41,17 @@ class Store:
         self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True)
         self.repo=Repository(resolve_database_url(harness,database_url))
         self.keys=request_keys
+        self._dirty_runs = set()
+        self._dirty_lock = Lock()
+        self._settle_after = 0
+        self._queue_cursors = {}
 
-    # 校验场景意图与调用上下文，按请求键幂等提交运行和工作项。
+    def _mark_run_changed(self, run_id):
+        lock = self.__dict__.setdefault('_dirty_lock', Lock())
+        with lock:
+            self.__dict__.setdefault('_dirty_runs', set()).add(run_id)
+
+    # Validate scenario intent and invocation context, idempotently submitting runs and work items by request key.
     def submit(self,key,intents,workflow='scene',submitted_programs=None,context=None):
         if workflow == 'dataset':
             raise ValueError('Legacy dataset jobs are retired. Use data.capability or submit a scene with target_items.')
@@ -72,10 +85,14 @@ class Store:
         identity = (capture_identity(intents, submitted_programs, design)
                     if access is not None and not external_context.parent_run_id else None)
         with self.repo.transaction() as c:
+            if access is not None:
+                validate_scope(c, access.scope)
             lock_entity(c, 'scene-request', key)
             old=c.execute(select(self.keys).where(self.keys.c.id==key)).mappings().first()
             if old:
                 prior=c.execute(select(runs).where(runs.c.id==old['run_id'])).mappings().one()
+                if access is not None:
+                    bind_existing_run(c, access.scope, old['run_id'])
                 prior_context = prior['plan'].get('context') or {}
                 context_matches = all(
                     prior_context.get(field) == getattr(external_context, field)
@@ -113,7 +130,7 @@ class Store:
             scope_fields = {}
             if identity:
                 plan['capture_identity'] = identity
-            if access is not None and workflow == 'scene':
+            if access is not None:
                 scope_fields = {'session_id': access.scope.session_id, 'workspace_id': access.scope.workspace_id}
             c.execute(runs.insert().values(id=rid,state='PENDING',plan=plan,created_at=str(time.time()),code_revision='benchforge-0.2.0',**scope_fields))
             for i,intent in enumerate(intents):
@@ -128,9 +145,10 @@ class Store:
                 c.execute(tasks.insert().values(id=tid,run_id=rid,task_id=f'scene{i}',unit=unit,state='PENDING',attempt=0,ready_at=0))
             c.execute(self.keys.insert().values(id=key,run_id=rid))
             self.repo.event(c,rid,None,'benchforge.submitted',{'intents':intents})
+            self._mark_run_changed(rid)
             return rid
 
-    # 读取并确认 BenchForge 运行快照，误传工作项编号时提供纠正提示。
+    # Read and confirm the BenchForge run snapshot, providing corrective prompts if a work item number is mistakenly passed.
     def snapshot(self,rid):
         if isinstance(rid,str) and '.scene' in rid and rid.startswith('sf_'):
             raise ValueError(f'Expected run_id, received task_id {rid}; use run_id={rid.split(".")[0]} for status/wait/inspect/cancel, and the full task_id for evidence/retry')
@@ -140,11 +158,17 @@ class Store:
         return value
 
     def run_state(self, rid):
-        """取消轮询只读取运行状态，避免反复加载完整场景及全部工作项。"""
+        """Cancellation polling reads only run status, avoiding repeated loading of full scenarios and all work items."""
         with self.repo.engine.connect() as connection:
             return connection.execute(select(runs.c.state).where(runs.c.id == rid)).scalar_one()
 
-    # 锁定工作项后按预期状态和租约所有者更新字段，拒绝过期执行者写入。
+    def record_stage_diagnostic(self, diagnostic):
+        """Record an execution/persistence failure under its exact run and lease."""
+        with self.repo.transaction() as connection:
+            self.repo.event(connection, diagnostic['run_id'], diagnostic['task_id'],
+                            'benchforge.stage_outcome_uncertain', diagnostic)
+
+    # Update fields based on expected state and lease owner after locking work items, rejecting writes from expired executors.
     def update(self,tid,*,expected_state=None,expected_owner=None,**fields):
         with self.repo.transaction() as c:
             old=c.execute(select(tasks).where(tasks.c.id==tid).with_for_update()).mappings().one()
@@ -181,9 +205,10 @@ class Store:
                         'unit': {key: unit[key] for key in ('revision', 'intent', 'run_context', 'scene_assignment') if key in unit},
                         'acceptance': acceptance,
                     })
+        self._mark_run_changed(old['run_id'])
 
 
-    # 原子领取待执行阶段或恢复租约已过期阶段，确保同一时刻仅有一个有效所有者。
+    # Atomically claim pending stages or stages with expired recovery leases, ensuring only one valid owner at any given time.
     def claim_stage(self, tid, owner, lease_seconds=60):
         """Atomically claim or recover any pipeline stage for a single owner."""
         now = time.time()
@@ -233,9 +258,10 @@ class Store:
                 'benchforge.stage_claimed',
                 {'phase': unit.get('phase'), 'attempt_id': owner},
             )
-            return dict(claimed)
+        self._mark_run_changed(task['run_id'])
+        return dict(claimed)
 
-    # 只为仍在运行且尚未过期的本所有者租约续期，返回是否成功。
+    # Renew leases only for those still running and not expired for the current owner, returning success status.
     def renew_stage(self, tid, owner, lease_seconds=60):
         now = time.time()
         with self.repo.transaction() as c:
@@ -279,7 +305,7 @@ class Store:
                 and (current['state'] != 'FAILED_FINAL' or unit != expected)
                 and all(unit.get(key) == expected.get(key) for key in ('revision', 'capture_token')))
 
-    # 保留历史尝试并重试失败阶段，按指定模式恢复或重启采集，保留成功产物。
+    # Preserve historical attempts and retry failed stages, resuming or restarting collection per specified mode while retaining successful artifacts.
     def retry(self,tid,feedback=None,capture_mode='auto',*,context=None):
         """Retain old attempts and retry the failed stage; never mutate successful products."""
         context = RunContext.from_request(context)
@@ -336,11 +362,12 @@ class Store:
             c.execute(runs.update().where(runs.c.id==run['id']).values(state='PENDING'))
             c.execute(tasks.update().where(tasks.c.id==tid).values(state='READY',unit=unit,failure=None,result=None,ready_at=0,lease_owner=None,lease_expires_at=None))
             self.repo.event(c,run['id'],tid,'benchforge.retry',{'phase':unit['phase'],'revision':unit['revision'],'operator_feedback':feedback,'capture_mode':capture_mode})
+        self._mark_run_changed(task['run_id'])
         return {'task_id':tid,'revision':unit['revision'],'phase':unit['phase'],
                 **({'capture_recovery_mode':unit['capture_recovery_mode']} if phase=='capture' and 'capture_recovery_mode' in unit else {}),
                 **({'capture_recovery_mode':'review_only','state':'READY'} if capture_mode=='review_only' else {})}
 
-    # 查询当前代码协议下未终结运行的所有工作项，可复用调用方事务。
+    # Query all unfinished work items under the current code protocol, optionally reusing the caller's transaction.
     def all_work(self, connection=None):
         query=select(tasks).join(runs,tasks.c.run_id==runs.c.id).where(runs.c.code_revision=='benchforge-0.2.0',runs.c.state.notin_(['CANCELED','SUCCEEDED','FAILED_FINAL']))
         if connection is not None:
@@ -348,7 +375,53 @@ class Store:
         with self.repo.engine.connect() as c:
             return [dict(r) for r in c.execute(query).mappings()]
 
-    # 安全创建并返回指定工作项及修订号的产物目录。
+    def runnable_work(self, *, limit=16, now=None, exclude=()):
+        """Bound each phase independently and rotate pages so scarce lanes stay visible."""
+        if type(limit) is not int or not 1 <= limit <= 128:
+            raise ValueError('Runnable work limit must be an integer in 1..128')
+        now = time.time() if now is None else now
+        available = and_(func.coalesce(tasks.c.ready_at, 0) <= now,
+                         or_(tasks.c.state.in_(['PENDING', 'READY']),
+                             and_(tasks.c.state == 'RUNNING',
+                                  func.coalesce(tasks.c.lease_expires_at, 0) <= now)))
+        base = select(tasks).join(runs, tasks.c.run_id == runs.c.id).where(
+            runs.c.code_revision == 'benchforge-0.2.0',
+            runs.c.state.notin_(['CANCELED', 'SUCCEEDED', 'FAILED_FINAL']),
+            work_item_queue_states(tasks.c.state), available)
+        if exclude:
+            base = base.where(tasks.c.id.notin_(exclude))
+        result = []
+        with self.repo.engine.connect() as connection:
+            for phase in ('capture', 'review', 'plan', 'asset', 'layout', 'generation'):
+                query = base.where(work_item_phase(tasks.c.unit) == phase).order_by(tasks.c.id).limit(limit)
+                cursor = self._queue_cursors.get(phase)
+                rows = list(connection.execute(query.where(tasks.c.id > cursor) if cursor else query).mappings())
+                if not rows and cursor:
+                    rows = list(connection.execute(query).mappings())
+                self._queue_cursors[phase] = rows[-1]['id'] if rows else None
+                result.extend(dict(row) for row in rows)
+        return result
+
+    def capture_queue_counts(self, *, now=None, exclude=()):
+        """Admission needs counts of foreign leases, never their complete scene payloads."""
+        now = time.time() if now is None else now
+        live = and_(tasks.c.state == 'RUNNING', tasks.c.lease_expires_at > now)
+        ready = and_(func.coalesce(tasks.c.ready_at, 0) <= now,
+                     or_(tasks.c.state.in_(['PENDING', 'READY']),
+                         and_(tasks.c.state == 'RUNNING', func.coalesce(tasks.c.lease_expires_at, 0) <= now)))
+        query = select(func.sum(case((live, 1), else_=0)).label('running'),
+                       func.sum(case((ready, 1), else_=0)).label('waiting')).join(
+            runs, tasks.c.run_id == runs.c.id).where(
+                runs.c.code_revision == 'benchforge-0.2.0',
+                runs.c.state.notin_(['CANCELED', 'SUCCEEDED', 'FAILED_FINAL']),
+                work_item_phase(tasks.c.unit) == 'capture', work_item_queue_states(tasks.c.state))
+        if exclude:
+            query = query.where(tasks.c.id.notin_(exclude))
+        with self.repo.engine.connect() as connection:
+            row = connection.execute(query).mappings().one()
+            return {'running': row['running'] or 0, 'waiting': row['waiting'] or 0}
+
+    # Safely create and return the artifact directory for the specified work item and revision number.
     def directory(self,tid,revision):
         directory=safe_path(self.root,f'{tid}/revision_{revision}')
         directory.mkdir(parents=True,exist_ok=True)
@@ -446,7 +519,7 @@ class Store:
                 raise RunCancelled('Capture lease expired before native submission')
             connection.execute(tasks.update().where(tasks.c.id == tid).values(unit={**unit, 'capture_budget': budget}))
 
-    # 在有效任务租约保护下发布采集文件并推进阶段，防止过期执行者覆盖结果。
+    # Publish collection files and advance stages under valid task leases, preventing expired executors from overwriting results.
     def publish_capture(self, tid, token, incoming, *, expected_owner):
         """Fence filesystem publication and stage transition with the task lease."""
         with self.repo.transaction() as connection:
@@ -469,34 +542,69 @@ class Store:
                 state='READY', unit=unit, lease_owner=None, lease_expires_at=None))
             self.repo.event(connection, task['run_id'], tid, 'benchforge.capture_committed',
                             {'report': report, 'protocol': report.get('protocol'), 'revision': unit['revision']})
+        self._mark_run_changed(task['run_id'])
 
-    # 逐个锁定并汇总运行内工作项状态，更新终态且避免丢失并发重试。
+    # Lock and aggregate work item statuses within a run individually, updating terminal states while avoiding loss of concurrent retries.
     def settle_runs(self):
         terminal = {'CANCELED', 'SUCCEEDED', 'FAILED_FINAL'}
-        with self.repo.engine.connect() as c:
-            active = list(c.execute(select(runs.c.id).where(
-                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(terminal))).scalars())
-        for rid in active:
-            with self.repo.transaction() as c:
-                # Match retry/cancel lock ordering and commit each run separately.
-                # A retry can change tasks while leaving the run state unchanged;
-                # comparing only the previous run state would lose that retry.
-                states = list(c.execute(select(tasks.c.state).where(tasks.c.run_id == rid)
-                                        .order_by(tasks.c.id).with_for_update()).scalars())
-                previous = c.execute(select(runs.c.state).where(runs.c.id == rid)
-                                     .with_for_update()).scalar_one()
-                if previous in terminal:
-                    continue
-                if all(state in terminal for state in states):
-                    state = 'SUCCEEDED' if all(state == 'SUCCEEDED' for state in states) else 'FAILED_FINAL'
-                elif 'RUNNING' in states:
-                    state = 'RUNNING'
-                else:
-                    continue
-                if state != previous:
-                    c.execute(runs.update().where(runs.c.id == rid).values(state=state))
+        with self._dirty_lock:
+            changed, self._dirty_runs = self._dirty_runs, set()
+        now = time.monotonic()
+        try:
+            if now >= self._settle_after:
+                with self.repo.engine.connect() as c:
+                    changed.update(c.execute(select(runs.c.id).where(
+                        runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(terminal))).scalars())
+                self._settle_after = now + 60
+            self._settle_changed_runs(changed, terminal)
+        except BaseException:
+            with self._dirty_lock:
+                self._dirty_runs.update(changed)
+            raise
 
-    # 按统一锁顺序标记运行取消并取消未开始工作项，追加取消事件。
+    def _settle_changed_runs(self, changed, terminal):
+        for rid in sorted(changed):
+            with self.repo.engine.connect() as c:
+                counts = dict(c.execute(select(tasks.c.state, func.count()).where(tasks.c.run_id == rid)
+                                        .group_by(tasks.c.state)).all())
+            if not counts:
+                continue
+            try:
+                if any(state not in terminal for state in counts):
+                    if 'RUNNING' in counts:
+                        with self.repo.transaction() as c:
+                            previous = c.execute(select(runs.c.state).where(runs.c.id == rid)
+                                                 .with_for_update(nowait=True)).scalar_one()
+                            if previous == 'PENDING':
+                                c.execute(runs.update().where(runs.c.id == rid).values(state='RUNNING'))
+                    continue
+                with self.repo.transaction() as c:
+                    # Match retry/cancel lock ordering and commit each run separately.
+                    # A retry can change tasks while leaving the run state unchanged;
+                    # comparing only the previous run state would lose that retry.
+                    states = list(c.execute(select(tasks.c.state).where(tasks.c.run_id == rid)
+                                            .order_by(tasks.c.id).with_for_update(nowait=True)).scalars())
+                    previous = c.execute(select(runs.c.state).where(runs.c.id == rid)
+                                         .with_for_update(nowait=True)).scalar_one()
+                    if previous in terminal:
+                        continue
+                    if all(state in terminal for state in states):
+                        state = 'SUCCEEDED' if all(state == 'SUCCEEDED' for state in states) else 'FAILED_FINAL'
+                    elif 'RUNNING' in states:
+                        state = 'RUNNING'
+                    else:
+                        continue
+                    if state != previous:
+                        c.execute(runs.update().where(runs.c.id == rid).values(state=state))
+            except DBAPIError as error:
+                code = getattr(error.orig, 'sqlstate', None) or getattr(error.orig, 'pgcode', None)
+                if code != '55P03':
+                    raise
+                # Another retry/cancel transaction owns this run. Reconcile it
+                # on a later turn while independent completed runs can advance.
+                self._mark_run_changed(rid)
+
+    # Mark run cancellation and cancel unstarted work items according to unified lock order, appending cancellation events.
     def cancel(self,rid):
         self.snapshot(rid)
         with self.repo.transaction() as c:

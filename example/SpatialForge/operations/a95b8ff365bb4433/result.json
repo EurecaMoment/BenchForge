@@ -10,70 +10,70 @@
         "C01-T01"
       ],
       "count": 10,
-      "reason": "三维中心距离是 N01 主测变体，模板带程序生成器；室内家具对丰富，均分基线 10 题"
+      "reason": "3D center distance is the primary metric variant for N01, with a template-based program generator; rich indoor furniture pairs, with a baseline of 10 evenly distributed questions."
     },
     {
       "template_ids": [
         "C01-T02"
       ],
       "count": 10,
-      "reason": "表面间距与中心距离分开报告，是距离感知核心混淆项；带程序生成器"
+      "reason": "Report surface distance and center distance separately; this is a core confusion item for distance perception; includes program generator"
     },
     {
       "template_ids": [
         "C01-T03"
       ],
       "count": 10,
-      "reason": "考察点-对象距离泛化；模板带程序生成器，GT 由 authored 坐标直接给出"
+      "reason": "Assessment point - object distance generalization; template includes program generator, GT provided directly from authored coordinates"
     },
     {
       "template_ids": [
         "C03-T01"
       ],
       "count": 10,
-      "reason": "相机参照系测距是室内空间理解基本操作；无程序生成器，由程序 oracle 按仿真相机与实体中心绑定证据"
+      "reason": "Distance measurement in the camera reference frame is a fundamental operation for indoor spatial understanding; no procedural generator is used, as the program oracle binds evidence from the simulation camera and entity centers."
     },
     {
       "template_ids": [
         "C04-T01"
       ],
       "count": 10,
-      "reason": "锚点最近对象是 N01/N11 关系判别主测变体；带程序生成器"
+      "reason": "The nearest object to the anchor is the primary test variant for N01/N11 relationship discrimination; includes a procedural generator"
     },
     {
       "template_ids": [
         "C04-T02"
       ],
       "count": 10,
-      "reason": "全排序比二选一更能区分排序捷径；带程序生成器"
+      "reason": "Full ranking distinguishes ranking shortcuts better than binary choice; includes a procedural generator."
     },
     {
       "template_ids": [
         "C05-T01"
       ],
       "count": 10,
-      "reason": "光轴深度与欧氏距离的口径分离是协议要求的主测切片"
+      "reason": "Separation of optical axis depth and Euclidean distance metrics is a primary test slice required by the protocol"
     },
     {
       "template_ids": [
         "C07-T02"
       ],
       "count": 10,
-      "reason": "尺寸感知主测变体，与真实资产测量直接绑定；避免世界轴 AABB 捷径"
+      "reason": "Dimension-aware primary test variant, directly bound to real asset measurements; avoid world-axis AABB shortcuts"
     },
     {
       "template_ids": [
         "C09-T01"
       ],
       "count": 10,
-      "reason": "透视干扰是 N02 协议的关键难度轴，室内场景易构造"
+      "reason": "Perspective interference is a key difficulty axis in the N02 protocol, easily constructed in indoor scenes"
     },
     {
       "template_ids": [
         "C11-T01"
       ],
       "count": 10,
-      "reason": "条件计数直接检验场景级空间整合；整数答案对 GT 依赖最清晰"
+      "reason": "Condition counting directly tests scene-level spatial integration; integer answers provide the clearest dependency on GT"
     }
   ],
   "evidence_required_for": [

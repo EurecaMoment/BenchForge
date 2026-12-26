@@ -21,7 +21,7 @@ const server=createServer((request,response)=>{
   response.setHeader('Cache-Control','no-store');
   if(request.url==='/'){
     response.setHeader('Content-Type','text/html;charset=utf-8');
-    response.end('<!doctype html><html lang="zh"><meta charset="utf-8"><title>BenchForge isolated browser tests</title><body><div id="root"></div><pre id="results"></pre><script src="/app.js"></script></body></html>');
+    response.end('<!doctype html><html lang="en"><meta charset="utf-8"><title>BenchForge isolated browser tests</title><body><div id="root"></div><pre id="results"></pre><script src="/app.js"></script></body></html>');
   }else if(request.url==='/app.js'){
     response.setHeader('Content-Type','application/javascript');response.end(bundle);
   }else if(request.url==='/sensor.json'){

@@ -11,7 +11,7 @@ from pipelines.reviews.service import review, set_continuation
 
 
 class StageReviewControlTests(unittest.TestCase):
-    # 创建当前活动计划、独立会话和操作目录，供评审权限边界测试。
+    # Create current active plans, independent sessions, and operation directories for review permission boundary tests.
     def setUp(self):
         self.database_url = use_postgres(self)
         self.temp = tempfile.TemporaryDirectory()
@@ -25,11 +25,11 @@ class StageReviewControlTests(unittest.TestCase):
         activate(self.root, self.session, str(self.plan))
         set_continuation(self.root, self.session, 'manual')
 
-    # 把测试参数与固定 DSH 会话绑定后调用阶段评审工具。
+    # Bind test parameters to a fixed DSH session before invoking the stage review tool.
     def tool(self, **args):
         return call({'_dsh_context': {'session_id': self.session}, **args}, self.directory)
 
-    # 验证工具调用不能冒充用户提前继续或提交用户指令。
+    # Verify that tool calls cannot impersonate users to prematurely continue or submit user instructions.
     def test_only_the_user_can_continue_early_or_submit_a_user_instruction(self):
         pending = review(self.root, self.session, 'open', stage='S1', key=str(self.plan.resolve()), artifact=str(self.plan))
         with self.assertRaisesRegex(ValueError, 'Only the user'):
@@ -40,7 +40,7 @@ class StageReviewControlTests(unittest.TestCase):
         review(self.root, self.session, 'continue', review_id=pending['review_id'])
         self.assertTrue(self.tool(action='status')['can_continue'])
 
-    # 验证模型手写轨迹摘要不能作为 S2 的真实阶段产物。
+    # Verify that model-handwritten trajectory summaries cannot serve as true S2 stage artifacts.
     def test_model_cannot_open_s2_with_a_handwritten_trajectory_summary(self):
         summary = self.root / 'trajectory-summary.json'
         write(summary, {'stage': 'S2', 'state': 'completed', 'trajectories': 100})
@@ -48,7 +48,7 @@ class StageReviewControlTests(unittest.TestCase):
             self.tool(action='open', stage='S2', key='100-trajectories', artifact=str(summary))
         self.assertEqual(self.tool(action='status')['state'], 'none')
 
-    # 验证 S1 评审必须引用当前已保存计划，不能改为任意草稿。
+    # Verify that S1 reviews must reference the currently saved plan and cannot switch to arbitrary drafts.
     def test_s1_must_reference_the_current_saved_plan(self):
         draft = self.root / 'draft.json'
         write(draft, {'status': 'done'})
@@ -57,7 +57,7 @@ class StageReviewControlTests(unittest.TestCase):
         result = self.tool(action='open', stage='S1', key='current', artifact=str(self.plan))
         self.assertEqual(result['state'], 'waiting_user')
 
-    # 验证模型自造评审键不能重新开启已放行的同一任务评审。
+    # Verify that model-forged review keys cannot reopen reviews for the same task that have already been cleared.
     def test_model_cannot_restart_a_released_review_by_inventing_another_key(self):
         first = self.tool(action='open', stage='S1', key='first-key', artifact=str(self.plan))
         review(self.root, self.session, 'continue', review_id=first['review_id'])
@@ -67,7 +67,7 @@ class StageReviewControlTests(unittest.TestCase):
         self.assertTrue(repeated['can_continue'])
         self.assertNotIn('action=wait', repeated['next'])
 
-    # 验证领域新键不能覆盖用户暂停或尚未处理的指令。
+    # Verify that new domain keys cannot override user-paused or unprocessed instructions.
     def test_domain_cannot_replace_a_pause_or_pending_instruction_with_a_new_key(self):
         for action in ('pause', 'instruction'):
             session = 'domain-' + action
@@ -77,7 +77,7 @@ class StageReviewControlTests(unittest.TestCase):
                 review(self.root, session, 'open', stage='S1', key='different', artifact=str(self.plan))
             self.assertEqual(review(self.root, session)['review_id'], first['review_id'])
 
-    # 验证执行器阶段回执须与实际完成的计划成员一致。
+    # Verify that executor stage receipts must match the actually completed plan members.
     def test_runner_receipt_is_checked_against_actual_completed_members(self):
         run = self.root / 'run'
         step = {'id': 'scenes', 'uses': 'scene.acceptance'}

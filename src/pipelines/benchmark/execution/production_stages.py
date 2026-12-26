@@ -5,8 +5,10 @@ import re
 from pathlib import Path
 from urllib.error import HTTPError
 import json
+from uuid import uuid4
 
 from storage.artifacts import rows, write
+from storage.file_versions import file_version
 from storage.dataset_partitions import claim_partitions
 from capabilities.benchmark_design.scene_quotas import quota_progress
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
@@ -16,10 +18,10 @@ from pipelines.benchmark.design.plan_review import equivalent_scene_design
 from pipelines.benchmark.execution.capture_index import (
     STATIC_ADAPTERS, bind_index_row, capture_observation, capture_origin, declared_template, frame_keys,
 )
-from service_access.access_scope import current_access
+from service_access.access_scope import current_access, workspace_path
 from capabilities.dataset_authoring.production import DERIVED_ANSWER_SELECTOR, PARTITIONS, bind_record, counts_for, validate_public_media, validate_public_assets
-from capabilities.dataset_authoring.collection_recovery import prepare_parameters, freeze_collection, record_identity
-from capabilities.dataset_authoring.replay_cache import with_replay_cache
+from capabilities.dataset_authoring.collection_recovery import candidate_identity, prepare_parameters, freeze_collection, record_identity
+from capabilities.dataset_authoring.replay_cache import CollectionReplay, with_replay_cache
 from capabilities.dataset_authoring.question_group_receipts import (
     missing_question_group_members, validate_question_group_member,
 )
@@ -27,20 +29,21 @@ from capabilities.scene_library.source_policy import check_source
 from capabilities.dataset_authoring.question_writing import validate_spec, validate_difficulty
 from capabilities.dataset_authoring.answer_contracts import validate_answer
 from capabilities.dataset_authoring.quality import validate_choice
-from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.source_binding import MissingObservation, derive_source_answer, observation_sources, validate_source_binding
 from capabilities.task_catalog.allocation import coverage_ready, instance_progress, instance_quotas, match_instances
 from capabilities.task_catalog.benchmark import all_templates
-from capabilities.task_catalog.execution_support import supports, episode_requirements, TRAJECTORY_PROGRAM_INPUTS
+from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id, supports
 
 
-# 核对复用场景与新采集设计均属于已保存评估计划，禁止越过用户场景选择。
-def validate_planned_scenes(accepted, assessment, *, plan_family=None):
+# Verify that both reused scenes and new collection designs belong to saved evaluation plans, prohibiting bypassing user scene selection.
+def validate_planned_scenes(accepted, assessment, *, plan_family=None, compatible_families=()):
     """Keep reused identities and newly captured designs bound to the saved plan."""
     scenes = assessment.get('scenes', {})
     selected = {(row.get('task_id', row.get('id')), row.get('revision'))
                 for row in scenes.get('selected_scenes', [])}
     designs = {row['id']: row for row in scenes.get('designs', [])}
+    families = {plan_family, *compatible_families} if plan_family else set()
     for receipt in accepted:
         identity = (receipt['task_id'], receipt['revision'])
         if identity in selected:
@@ -49,10 +52,10 @@ def validate_planned_scenes(accepted, assessment, *, plan_family=None):
             raise ValueError('S2 scene is outside the saved user selection')
         design = receipt.get('scene_design') or {}
         planned = designs.get(design.get('id'))
-        if plan_family and (receipt.get('plan_family') or receipt.get('plan_path')) != plan_family:
+        if families and (receipt.get('plan_family') or receipt.get('plan_path')) not in families:
             # A retained review can be issued under a sibling revision of the
             # capture plan. Its certified design must exactly match this plan.
-            if receipt.get('capture_plan_family') != plan_family or not equivalent_scene_design(design, planned):
+            if receipt.get('capture_plan_family') not in families or not equivalent_scene_design(design, planned):
                 raise ValueError('This capture belongs to another plan. Capture this design for the current S1 '
                                  'plan or select the existing revision in the workbench.')
         if equivalent_scene_design(design, planned):
@@ -62,7 +65,7 @@ def validate_planned_scenes(accepted, assessment, *, plan_family=None):
         raise ValueError('S2 capture does not match a saved scene design; capture the planned scene or explicitly select an accepted revision')
 
 
-# 收集并验证源场景生产验收回执，缺少真实来源时返回需要证据的阶段状态。
+# Collect and verify source scene production acceptance receipts, returning a stage state requiring evidence when true sources are missing.
 def scene_acceptance(arguments, directory, environment, client, *, preparation=False):
     sources = arguments.get('scene_sources') or []
     evidence = arguments.get('evidence')
@@ -98,11 +101,13 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
         unique[task_id, revision] = {**source, 'task_id': task_id}
     accepted = read_scene_candidates(scene_receipts, list(unique.values()), rejected)
     plan_family = environment.get('_plan_family') if scene_plan.get('selection_path') else None
+    compatible_families = environment.get('_compatible_scene_families', ()) if plan_family else ()
     if assessment:
         qualified = []
         for receipt in accepted:
             try:
-                validate_planned_scenes([receipt], assessment, plan_family=plan_family)
+                validate_planned_scenes([receipt], assessment, plan_family=plan_family,
+                                        compatible_families=compatible_families)
             except ValueError as error:
                 rejected.append({'task_id': receipt['task_id'], 'revision': receipt['revision'],
                                  'kind': 'plan_binding', 'reason': str(error)})
@@ -114,8 +119,11 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     if discovery_family and scene_plan.get('allow_new_scenes') is not False:
         missing = {row['id'] for row in scene_plan.get('designs', [])} - occupied
         candidates = {}
-        for candidate in discover_plan_scenes(discovery_family, missing):
-            candidates.setdefault(candidate['design_id'], []).append(candidate)
+        for family in dict.fromkeys((discovery_family, *compatible_families)):
+            for candidate in discover_plan_scenes(family, missing):
+                choices = candidates.setdefault(candidate['design_id'], [])
+                if candidate not in choices:
+                    choices.append(candidate)
         # One request per wave of independent designs. Try an older candidate
         # only for a design whose newest receipt was rejected.
         pending = {design: iter(choices) for design, choices in candidates.items()}
@@ -127,7 +135,8 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
             for receipt in verified:
                 design = expected_design[receipt['task_id'], receipt['revision']]
                 try:
-                    validate_planned_scenes([receipt], assessment, plan_family=plan_family)
+                    validate_planned_scenes([receipt], assessment, plan_family=plan_family,
+                                        compatible_families=compatible_families)
                     if (receipt.get('scene_design') or {}).get('id') != design:
                         raise ValueError('Production receipt belongs to a different scene design')
                 except ValueError as error:
@@ -172,7 +181,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
                **({'rejected_scene_sources': rejected} if rejected else {})}
     path = Path(directory) / 'accepted-scenes.json'
     write(path, receipt)
-    return {**receipt, 'scenes': progress, 'artifacts': [{'path': str(path.resolve()), 'title': '场景验收回执', 'stage': 'S2'}]}
+    return {**receipt, 'scenes': progress, 'artifacts': [{'path': str(path.resolve()), 'title': 'Scene acceptance receipt', 'stage': 'S2'}]}
 
 
 def annotation_repair_contract(template_ids):
@@ -191,9 +200,41 @@ def annotation_repair_contract(template_ids):
                           'media_consistent', 'no_answer_leakage']}
 
 
-# 验证实际采集证据与注释来源及计划契约；缺失数据时明确要求补齐。
+# Verify actual collection evidence against annotation sources and plan contracts; explicitly require data completion if missing.
 @with_replay_cache
 def validate_collection(arguments, directory, environment, client, *, legacy=False, preflight=False):
+    from pipelines.benchmark.execution.source_collection import certify_collection_sources, requires_question_authoring
+
+    source = arguments.get('evidence')
+    if (source and Path(source).is_file() and (arguments.get('validation_contract') ==
+            'benchforge.observation-collection/v1' or requires_question_authoring(source, environment))):
+        return certify_collection_sources(arguments, directory, environment, client, preflight=preflight,
+                                          receipts_factory=SceneReceipts, episode_validator=validate_native_episode)
+    return validate_question_collection(arguments, directory, environment, client, legacy=legacy, preflight=preflight)
+
+
+def _replay_inputs(template, record, base, receipt, dependencies, *, require_episode,
+                   require_locomotion, derive_answer):
+    """Pin every input of static replay before it runs; complex paths validate fresh."""
+    if (derive_answer or record.get('assets') or 'retained_interaction' in record
+            or template.get('reasoning_contract') or template['protocol']['interaction_required']
+            or record['provenance'].get('native_episode_id')
+            or episode_requirements(template, {'require_robot_locomotion': require_locomotion,
+                                               'require_native_episode': require_episode})['registered_trajectory']):
+        return None
+    try:
+        answer = base / record['provenance']['path']
+        if str(answer) not in receipt.get('artifacts', ()):
+            answer = workspace_path(answer)
+        media = [base / name for name in record.get('media', ())]
+        return {str(path): file_version(path) for path in
+                {Path(name).resolve() for name in [answer, *dependencies, *media]}}
+    except (OSError, ValueError, TypeError, PermissionError):
+        return None
+
+
+@with_replay_cache
+def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False):
     """Validate actual collected sources; this operation does not acquire missing data."""
     source = arguments.get('evidence')
     evidence_template = arguments.get('evidence_template')
@@ -220,27 +261,15 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
     collect_issues = preflight or bool(environment.get('_collection_issue_report'))
     candidates = []
     syntax = []
-    cache = environment.setdefault('_collection_index', {}) if evidence_template else {}
-    version = source.stat()
-    key = (source, version.st_size, version.st_mtime_ns)
-    if key not in cache:
-        indexed, total = {}, 0
-        with source.open(encoding='utf-8-sig') as stream:
-            for index, line in enumerate(stream, 1):
-                if not line.strip():
-                    continue
-                try:
-                    value = json.loads(line)
-                except json.JSONDecodeError as error:
-                    syntax.append({'record': index, 'check': 'jsonl_syntax',
-                                   'issue': f'Invalid JSON on line {index}, column {error.colno}: {error.msg}'})
-                    continue
-                tid = value.get('template_id') if isinstance(value, dict) else None
-                tid = tid if evidence_template and isinstance(tid, str) else None
-                indexed.setdefault(tid, []).append((index, value))
-                total += 1
-        cache[key] = (indexed, syntax, total)
-    indexed, syntax, submitted_rows = cache[key]
+    from pipelines.benchmark.execution.source_collection import collection_rows
+
+    parsed, syntax = collection_rows(source, environment)
+    indexed = {}
+    for index, value in parsed:
+        tid = value.get('template_id') if isinstance(value, dict) else None
+        tid = tid if evidence_template and isinstance(tid, str) else None
+        indexed.setdefault(tid, []).append((index, value))
+    submitted_rows = len(parsed)
     issues.extend(syntax)
     records = deepcopy(indexed.get(None, []))
     if evidence_template:
@@ -269,6 +298,18 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
                     continue
             elif group_id not in group_ids:
                 continue
+        # S4 checked the frozen observation identity before enabling additions.
+        # The ordinary public asset admission still checks every resulting file.
+        if environment.get('_allow_question_assets') and 'question_assets' in identity:
+            added = identity.pop('question_assets')
+            original = identity.get('assets', [])
+            if (not isinstance(added, list) or not isinstance(original, list)
+                    or any(not isinstance(path, str) or not path for path in original + added)):
+                issues.append({'record': index, 'template_id': identity.get('template_id'),
+                               'check': 'question_assets',
+                               'issue': 'S4 question_assets must be an explicit list of public file paths'})
+                continue
+            identity['assets'] = list(dict.fromkeys(original + added))
         origin = identity.get('provenance')
         from_index = not isinstance(origin, dict) and isinstance(identity.get('s3_provenance'), dict)
         if from_index:
@@ -347,6 +388,12 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
     totals, groups, versions, episodes, media_files = Counter(), {}, {}, {}, set()
     partition_claims = {}
     admitted_rows, answers, repairs, asset_checks = [], {}, [], {}
+    camera_labels = {}
+    from pipelines.benchmark.design.supply_solver import constrained, shard_quantity, solve_supply, supply_slot
+
+    contract = environment.get('_requirement_contract', {})
+    joint = constrained(contract)
+    slots, supply = [], []
     task_identities, public_identities, difficulty_slots = set(), set(), set()
     instance_candidates, instance_cache = {}, {}
     index_checks = {}
@@ -363,6 +410,15 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
                          and not sensor_channels((environment.get('_template_observation_requirements', {}).get(
                              tid, templates[tid].get('observation_requirements')) or {}).get('channels', ()))])
     seed = environment['inputs'].get('seed', 20261013)
+    replay = CollectionReplay(directory, environment)
+    calibration_output = None
+    if environment.get('_allow_question_assets'):
+        from capabilities.dataset_authoring.camera_publication import publish_claimed_calibration
+
+        access = current_access()
+        workspace = Path(access.root_path) if access else Path(environment.get('_workspace') or directory)
+        calibration_output = workspace / '.benchforge-collections' / uuid4().hex / 'public-calibration'
+    published_calibrations = {}
     for index, record in candidates:
         identity = {'record': index, 'template_id': record.get('template_id'), 'item_id': record.get('item_id')}
         from_index = index in capture_index_rows
@@ -454,10 +510,9 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         if template['id'] in frozen_observations:
             template = {**template, 'observation_requirements': frozen_observations[template['id']]}
         interactive = template['protocol']['interaction_required']
-        trajectory = template.get('base_template_id', template['id']) in TRAJECTORY_PROGRAM_INPUTS
         required_episode = episode_requirements(template, annotations)
-        require_registered = required_episode['registered_trajectory']
-        trajectory = trajectory or 'event' in required_episode or (require_registered and required_episode['motion_source'] == 'body')
+        trajectory = (episode_requirements(template, {})['registered_trajectory']
+                      or (required_episode['registered_trajectory'] and required_episode['motion_source'] == 'body'))
         try:
             files, media_dependencies = observation_sources(record, source.parent, receipt)
         except (MissingObservation, FileNotFoundError) as error:
@@ -491,99 +546,151 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         except ValueError as error:
             issues.append({**identity, 'check': 'template_parameters', 'issue': str(error)})
             continue
-        retained_interaction = 'retained_interaction' in record
-        try:
-            if (template.get('observation_requirements') or {}).get('long_horizon_controller') and not retained_interaction:
-                raise ValueError('This template requires the frozen native long-horizon skill graph and control receipts')
-            separate_trajectory = trajectory or require_locomotion
-            episode = None if retained_interaction and not separate_trajectory else validate_native_episode(
-                record, receipt, required=require_registered or interactive,
-                                              interaction=interactive, robot_locomotion=require_locomotion,
-                                              require_registered=require_registered,
-                                              required_event=required_episode.get('event'))
-        except (ValueError, KeyError, TypeError) as error:
-            issues.append({**identity, 'check': 'native_episode', 'issue': str(error)})
-            continue
-        try:
-            if derive_answer:
-                answer, dependencies = derive_source_answer(template, record, source.parent, receipt)
-                sample = bind_record(template, record, source.parent, receipt, derived_answer=answer,
-                                     verified_admission={'template_id': template['id'],
-                                         'protocol_id': template['protocol_id'],
-                                         'oracle_executed': True})
-            else:
-                sample = bind_record(template, record, source.parent, receipt)
-        except (ValueError, FileNotFoundError, KeyError, IndexError, TypeError) as error:
-            if auto_static:
-                index_checks[index] = str(error)
-            else:
-                issues.append({**identity, 'check': 'derived_annotation' if derive_answer else 'annotation_source',
-                               'issue': str(error)})
-            continue
-        if retained_interaction and derive_answer:
-            issues.append({**identity, 'check': 'oracle_replay',
-                           'issue': 'Retained interaction requires an executed example answer'})
-            continue
-        if not derive_answer:
+        if calibration_output is not None:
             try:
-                if retained_interaction:
-                    from capabilities.dataset_authoring.retained_interaction import (
-                        CONTROL_EVIDENCE_VERSION, execution_dependencies, validate_control_evidence,
-                    )
-
-                    validate_control_evidence(record, template, receipt, sample['oracle'],
-                                              environment.get('_operation_config'))
-                    dependencies = {Path(sample['source_provenance']['path']).resolve()}
-                    for outcome in ('success', 'budget_failure'):
-                        dependencies.update(execution_dependencies(environment.get('_operation_config'),
-                                                                   record['retained_controls'][outcome]))
-                else:
-                    dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
-            except (ValueError, KeyError, IndexError, TypeError, PermissionError) as error:
-                issues.append({**identity, 'check': 'oracle_replay', 'issue': str(error)})
+                media_dependencies.update(publish_claimed_calibration(
+                    record, template, source.parent, receipt, calibration_output, published_calibrations))
+            except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as error:
+                issues.append({**identity, 'check': 'public_calibration', 'issue': str(error)})
                 continue
-        try:
-            presentation = validate_spec(sample.get('question_spec'), sample['parameters'], len(sample['media']), sample['assets'])
-            validate_answer(template, sample['oracle'])
-            validate_choice(template, sample['oracle'], presentation)
-            if template.get('reasoning_contract'):
-                from capabilities.task_catalog.composed_templates import require_prompt_matches
-                from capabilities.dataset_authoring.composed_execution import REASONING_AUDIT_VERSION, audit_reasoning_shortcuts
+        replay_versions = (_replay_inputs(template, record, source.parent, receipt, media_dependencies,
+                                         require_episode=require_episode, require_locomotion=require_locomotion,
+                                         derive_answer=derive_answer) if replay.key is not None else None)
+        replay_key = replay.key_for(template, record, source.parent, receipt, seed) if replay_versions else None
+        cached = replay.get(replay_key, replay_versions)
+        if cached is None:
+            try:
+                candidate_keys = candidate_identity(template, record, source.parent)
+                if candidate_keys[0] in task_identities or candidate_keys[1] in public_identities:
+                    raise ValueError('Duplicate question/evidence binding within the collection')
+            except ValueError as error:
+                if auto_static:
+                    index_checks[index] = str(error)
+                else:
+                    issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error)})
+                continue
+            retained_interaction = 'retained_interaction' in record
+            try:
+                requirements = template.get('observation_requirements') or {}
+                if (requirements.get('long_horizon_controller') or requirements.get('retained_sensor_channels')) and not retained_interaction:
+                    raise ValueError('This template requires native retained control receipts')
+                episode_options = item_episode_options(template, retained=retained_interaction,
+                                                      require_registered=require_episode,
+                                                      robot_locomotion=require_locomotion)
+                episode = validate_native_episode(record, receipt, **episode_options) if episode_options is not None else None
+            except (ValueError, KeyError, TypeError) as error:
+                issues.append({**identity, 'check': 'native_episode', 'issue': str(error)})
+                continue
+            try:
+                if derive_answer:
+                    answer, dependencies = derive_source_answer(template, record, source.parent, receipt)
+                    sample = bind_record(template, record, source.parent, receipt, derived_answer=answer,
+                                         verified_admission={'template_id': template['id'],
+                                             'protocol_id': template['protocol_id'],
+                                             'oracle_executed': True})
+                else:
+                    sample = bind_record(template, record, source.parent, receipt)
+            except (ValueError, FileNotFoundError, KeyError, IndexError, TypeError) as error:
+                if auto_static:
+                    index_checks[index] = str(error)
+                else:
+                    issues.append({**identity, 'check': 'derived_annotation' if derive_answer else 'annotation_source',
+                                   'issue': str(error)})
+                continue
+            if retained_interaction and derive_answer:
+                issues.append({**identity, 'check': 'oracle_replay',
+                               'issue': 'Retained interaction requires an executed example answer'})
+                continue
+            if not derive_answer:
+                try:
+                    if retained_interaction:
+                        from capabilities.dataset_authoring.retained_interaction import (
+                            CONTROL_EVIDENCE_VERSION, execution_dependencies, validate_control_evidence,
+                        )
 
-                require_prompt_matches(template, presentation, sample['parameters'])
-                record['_validated_reasoning_audit'] = audit_reasoning_shortcuts(
-                    template, record, source.parent, receipt, sample['oracle'],
-                    oracle_version=sample['oracle_version'], source_provenance=sample['source_provenance'],
-                    tolerance=template.get('candidate_tolerance'), dependencies=dependencies)
-                record['_reasoning_audit_version'] = REASONING_AUDIT_VERSION
-            difficulty = validate_difficulty(sample['question_spec'], template['id'], seed, template=template)
-            slot = (template['id'], difficulty['slot']) if difficulty is not None else None
-            if slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
-                                     or slot in difficulty_slots):
-                raise ValueError('Difficulty slot must be unique and inside the saved allocation')
-            task_identity, public_identity = record_identity(template, record, source.parent, presentation)
-            if task_identity in task_identities or public_identity in public_identities:
-                raise ValueError('Duplicate question/evidence binding within the collection')
-        except ValueError as error:
-            if auto_static:
-                index_checks[index] = str(error)
-            else:
-                issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error)})
-            continue
-        row_versions = {}
-        try:
-            validate_public_media(sample['media'], sample['source_provenance'].get('path'))
-            validate_public_assets(sample['assets'], sample['source_provenance'].get('path'), asset_checks)
-            episode_source = [episode['path']] if episode and episode.get('path') else []
-            if episode and episode.get('event'):
-                episode_source.append(episode['event']['evidence']['path'])
-            for name in [*dependencies, *media_dependencies, *sample['media'], *sample['assets'], *episode_source]:
-                file = Path(name).resolve()
-                stat = file.stat()
-                row_versions[str(file)] = [stat.st_size, stat.st_mtime_ns]
-        except (FileNotFoundError, ValueError) as error:
-            issues.append({**identity, 'check': 'public_files', 'issue': str(error)})
-            continue
+                        validate_control_evidence(record, template, receipt, sample['oracle'],
+                                                  environment.get('_operation_config'))
+                        dependencies = {Path(sample['source_provenance']['path']).resolve()}
+                        for outcome in ('success', 'budget_failure'):
+                            dependencies.update(execution_dependencies(environment.get('_operation_config'),
+                                                                       record['retained_controls'][outcome]))
+                    else:
+                        dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
+                except (ValueError, KeyError, IndexError, TypeError, PermissionError) as error:
+                    issues.append({**identity, 'check': 'oracle_replay', 'issue': str(error)})
+                    continue
+            try:
+                presentation = validate_spec(sample.get('question_spec'), sample['parameters'], len(sample['media']), sample['assets'])
+                validate_answer(template, sample['oracle'])
+                validate_choice(template, sample['oracle'], presentation)
+                if template.get('reasoning_contract'):
+                    from capabilities.task_catalog.composed_templates import require_prompt_matches
+                    from capabilities.dataset_authoring.composed_execution import REASONING_AUDIT_VERSION, audit_reasoning_shortcuts
+
+                    require_prompt_matches(template, presentation, sample['parameters'])
+                    record['_validated_reasoning_audit'] = audit_reasoning_shortcuts(
+                        template, record, source.parent, receipt, sample['oracle'],
+                        oracle_version=sample['oracle_version'], source_provenance=sample['source_provenance'],
+                        tolerance=template.get('candidate_tolerance'), dependencies=dependencies,
+                        config=environment.get('_operation_config'))
+                    record['_reasoning_audit_version'] = REASONING_AUDIT_VERSION
+                difficulty = validate_difficulty(sample['question_spec'], template['id'], seed, template=template)
+                slot = (template['id'], difficulty['slot']) if difficulty is not None else None
+                if slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
+                                         or slot in difficulty_slots):
+                    raise ValueError('Difficulty slot must be unique and inside the saved allocation')
+                task_identity, public_identity = record_identity(template, record, source.parent, presentation)
+                if task_identity in task_identities or public_identity in public_identities:
+                    raise ValueError('Duplicate question/evidence binding within the collection')
+            except ValueError as error:
+                if auto_static:
+                    index_checks[index] = str(error)
+                else:
+                    issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error)})
+                continue
+            row_versions = {}
+            try:
+                validate_public_media(sample['media'], sample['source_provenance'].get('path'))
+                validate_public_assets(sample['assets'], sample['source_provenance'].get('path'), asset_checks)
+                episode_source = [episode['path']] if episode and episode.get('path') else []
+                if episode and episode.get('event'):
+                    episode_source.append(episode['event']['evidence']['path'])
+                for name in [*dependencies, *media_dependencies, *sample['media'], *sample['assets'], *episode_source]:
+                    file = Path(name).resolve()
+                    row_versions[str(file)] = file_version(file)
+            except (FileNotFoundError, ValueError) as error:
+                issues.append({**identity, 'check': 'public_files', 'issue': str(error)})
+                continue
+            if replay_key is not None:
+                answer_path = sample['source_provenance']['path']
+                replay.remember(replay_key, replay_versions, row_versions, {
+                    'candidate': candidate_keys, 'identity': [task_identity, public_identity],
+                    'slot': slot, 'row_versions': row_versions, 'sample': {
+                        'source_provenance': {'path': answer_path},
+                        'source': sample['source'] if answer_path not in receipt.get('artifacts', ()) else None,
+                    },
+                })
+        else:
+            candidate_keys = cached['candidate']
+            task_identity, public_identity = cached['identity']
+            slot = tuple(cached['slot']) if cached['slot'] is not None else None
+            candidate_duplicate = candidate_keys[0] in task_identities or candidate_keys[1] in public_identities
+            final_duplicate = task_identity in task_identities or public_identity in public_identities
+            invalid_slot = (slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
+                                                  or slot in difficulty_slots))
+            if candidate_duplicate or invalid_slot or final_duplicate:
+                issue = ('Difficulty slot must be unique and inside the saved allocation'
+                         if invalid_slot and not candidate_duplicate
+                         else 'Duplicate question/evidence binding within the collection')
+                if auto_static:
+                    index_checks[index] = issue
+                else:
+                    issues.append({**identity, 'check': 'question_and_answer', 'issue': issue})
+                continue
+            row_versions = cached['row_versions']
+            sample = cached['sample']
+            episode = None
+            retained_interaction = False
         if template['id'] in quotas:
             from capabilities.dataset_authoring.collection_recovery import certified_instance
 
@@ -591,7 +698,7 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
 
             try:
                 coverage_episode = episode
-                if retained_interaction and not episode:
+                if retained_interaction:
                     from capabilities.dataset_authoring.retained_interaction import retained_instance_key
 
                     coverage_episode = {'decision_instance_key': retained_instance_key(record['retained_interaction'])}
@@ -626,6 +733,9 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         if derive_answer:
             record.pop('derive_answer')
             record['answer_selector'] = DERIVED_ANSWER_SELECTOR
+        if trajectory and execution_template_id(template) == 'C15-T01':
+            # Record what the native replay measured, independently of author labels.
+            camera_labels[id(record)] = sample['oracle']['label']
         # Only the service generates this receipt, after replay, answer,
         # presentation and attachment validation have all succeeded.
         record['_collection_admission'] = {
@@ -649,7 +759,12 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
             used_tags.add(tag)
         if from_index:
             joined.add(index)
-        if template['id'] in quotas:
+        if joint:
+            slots.append(supply_slot(template['id'], origin, receipt_layout(receipt),
+                                     label=sample['oracle'].get('label'), instance=record.get('_instance_evidence'),
+                                     required=bool(tag)))
+            supply.append((entry, row_versions, tag, joined))
+        elif template['id'] in quotas:
             instance_candidates.setdefault(template['id'], []).append((entry, row_versions, tag, joined))
         else:
             admitted_rows.append(entry)
@@ -662,8 +777,28 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         public_identities.add(public_identity)
         if slot is not None:
             difficulty_slots.add(slot)
+    replay.flush()
     instance_rows = {}
-    for tid, quota in quotas.items():
+    witness = None
+    if joint:
+        witness = solve_supply(contract, slots, counts, quotas, global_scope=counts == counts_for(selections))
+        totals.clear()
+        for index in witness['selected']:
+            entry, dependencies, tag, joined = supply[index]
+            tid = slots[index]['template']
+            admitted_rows.append(entry)
+            totals[tid] += 1
+            versions.update(dependencies)
+            bound_index.update(joined)
+            if tag:
+                admitted_tags.add(tag)
+            if tid in quotas:
+                instance_rows.setdefault(tid, []).append(slots[index]['instance'])
+        if any(key.startswith(('layout/', 'layouts/', 'label/')) for key in witness['deficits']):
+            issues.append({'template_id': evidence_template, 'check': 'distribution',
+                           'issue': 'Certified candidates do not satisfy the requested distribution',
+                           'deficits': witness['deficits']})
+    for tid, quota in (() if joint else quotas.items()):
         pool = instance_candidates.get(tid, ())
         observations = [entry[0]['_instance_evidence'] for entry, _, _, _ in pool]
         required = [index for index, (_, _, tag, _) in enumerate(pool) if tag]
@@ -699,31 +834,58 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
                        'template_shortfalls': shortfall})
     coverage_report = instance_progress(quotas, instance_rows)
     for tid, row in coverage_report.items():
-        row['valid_candidates'] = len(instance_candidates.get(tid, ()))
+        row['valid_candidates'] = (sum(slot['template'] == tid for slot in slots) if joint
+                                   else len(instance_candidates.get(tid, ())))
         row['missing_items'] = shortfall.get(tid, 0)
     for tid, row in coverage_report.items():
         if not coverage_ready({tid: row}):
             issues.append({'template_id': tid, 'check': 'instance_quota',
                            'issue': 'Certified evidence does not cover the frozen instance quota'})
+    camera_motion = {}
+    for record, _ in admitted_rows:
+        label = camera_labels.get(id(record))
+        if label:
+            camera_motion.setdefault(record['template_id'], Counter())[label] += 1
+    motion_report = {tid: {'labels': dict(labels), **(
+        {'next': 'Existing certified windows only give one direction. Reuse an accepted fixed-orientation '
+                 'episode with a different direction, or plan only the missing motion on this scene.'}
+        if sum(labels.values()) > 1 and len(labels) == 1 else {})}
+        for tid, labels in camera_motion.items()}
     admitted = sum(totals.values())
     submitted = source
-    if not preflight and not shortfall and not issues:
+    quantity = shard_quantity(environment, counts, totals)
+    complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
+    if not preflight and complete:
         if partition_claims:
             claim_partitions(environment['_workspace'], partition_claims)
         workspace = environment.get('_workspace') or (current_access().root_path if current_access() else source.parent)
         source, versions = freeze_collection(workspace, source, admitted_rows, answers, versions)
+        # Newly frozen answer copies use the same exact identity as native files.
+        versions = {name: version if len(version) == 5 else file_version(name)
+                    for name, version in versions.items()}
+    coverage_progress = {tid: {key: row[key] for key in (
+        'layouts', 'instances', 'eligible_slots', 'missing_conditions', 'valid_candidates'
+    )} for tid, row in coverage_report.items()}
+    repair_progress = json.dumps({
+        'shortfall': shortfall, 'checks': Counter(row['check'] for row in issues),
+        'coverage': coverage_progress, 'bound_capture_rows': len(bound_index),
+        'admitted_group_members': len(admitted_tags),
+    }, sort_keys=True, separators=(',', ':'))
     value = {'schema': 'benchforge.annotation-stage/v1' if legacy else 'benchforge.collection-stage/v1', 'stage': 'S3',
-             'state': 'needs_evidence' if shortfall or issues else 'completed', 'evidence': str(source),
-             'evidence_version': [source.stat().st_size, source.stat().st_mtime_ns],
+             'state': 'completed' if complete else 'needs_evidence', 'evidence': str(source),
+             'quantity_status': quantity['quantity_status'],
+             **({'selection_witness': witness} if witness is not None else {}),
+             'evidence_version': file_version(source),
              'source_versions': versions,
              'submitted_evidence': str(submitted), 'parameter_repairs': repairs,
              'items': admitted, 'required_items': sum(counts.values()), 'per_template': dict(totals), 'shortfall': shortfall,
-             'repair_progress': json.dumps([sorted(shortfall.items()), sorted(Counter(row['check'] for row in issues).items())], separators=(',', ':')),
+             'repair_progress': repair_progress,
              'collection': {'records': admitted, 'scenes': len(groups), 'media_files': len(media_files),
                             'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
              'annotations': {'items': admitted, 'per_template': dict(totals)},
              'submitted_rows': submitted_rows, 'accepted_scene_rows': len(candidates),
              **({'instance_coverage': coverage_report} if quotas else {}),
+             **({'camera_motion_coverage': motion_report} if motion_report else {}),
              'observations_without_bindings': len(unresolved),
              **({'capture_index': {'rows': len(capture_index_rows), 'bound': len(bound_index)}}
                 if capture_index_rows else {}),
@@ -740,13 +902,15 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
 
         value['validation_contract'] = COLLECTION_VALIDATION
         value['replay_contracts'] = {tid: collection_replay_contract(templates[tid]) for tid in totals}
-    if shortfall or issues:
+    if not complete:
         affected_templates = set(shortfall) | {row['template_id'] for row in issues
                                                if isinstance(row.get('template_id'), str) and row['template_id'] in counts}
         value.update(annotation_repair=annotation_repair_contract(affected_templates),
-                     next='Use annotation_repair and plan_template.annotation_source_contract to repair the listed '
-                          'records and fill each template shortfall. Run pipeline_run with '
-                          'bindings.s3_preflight_only=true and bindings.evidence before resubmission.')
+                     next='Call benchforge_prepare action=deficits with the original plan_path and run to dispatch '
+                          'template repairs asynchronously. Reuse certified observations and call benchforge_task_code '
+                          'action=screen with lightweight evidence JSONL before creating attachments. '
+                          'Use annotation_repair and plan_template.annotation_source_contract for the listed records. '
+                          'Run pipeline_run with bindings.s3_preflight_only=true and bindings.evidence before resubmission.')
         if capture_index_rows and not bound_index and not any(index not in capture_index_rows for index, _ in candidates):
             value['next'] = capture_index_hint
         elif require_episode and issues and all(row['check'] == 'native_episode' for row in issues):
@@ -768,9 +932,3 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
     path = Path(directory) / ('annotations.json' if legacy else 'collection.json')
     write(path, value)
     return {**value, 'annotations_path' if legacy else 'collection_path': str(path.resolve())}
-
-
-# 兼容已保存旧配方中的证据验证操作，同时复用当前采集验证规则。
-def validate_evidence(arguments, directory, environment, client):
-    """Retain the operation and artifact location of already-saved S3 plans."""
-    return validate_collection(arguments, directory, environment, client, legacy=True)

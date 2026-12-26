@@ -20,7 +20,7 @@ DEFAULT_RENDER = {'fov_degrees': 50.0, 'seed': 0, 'image_size': 768, 'samples_pe
 PROTOCOL = 'isaacsim_rpc.v1.SimulationService'
 
 
-# 构造带字段路径与对象标识的阻断问题。
+# Construct blocking issue with field path and object identifier.
 def _issue(path, message, object_id=None):
     return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
             'basis': 'isaacsim_rpc.v1', 'severity': 'error', 'blocking': True,
@@ -44,7 +44,7 @@ def _rotate_xy(offset, yaw_deg):
             offset[2]]
 
 
-# 按支撑依赖计算对象声明的世界中心与顶面高度，不读取网格内容。
+# Calculate world centers and top surface heights for object declarations based on support dependencies, without reading mesh content.
 def placements(program):
     by_id = {}
     for obj in objects_in_support_order(program['objects']):
@@ -57,7 +57,7 @@ def placements(program):
     return by_id
 
 
-# 解析对象或部件的显示颜色，仅使用协议能表达的基础色。
+# Parse display colors for objects or parts, using only base colors expressible by the protocol.
 def body_color(program, obj, part=None):
     if isinstance(part, dict) and part.get('color') is not None:
         return [float(value) for value in part['color']]
@@ -90,7 +90,7 @@ def _body(identity, shape, position, yaw, color, *, size=None, radius=None,
     return body
 
 
-# 容器外壳按现有拆分规则生成五块盒壁。
+# Generate five box walls for the container shell according to existing splitting rules.
 def _container_parts(size, color):
     x, y, z = size
     thickness = min(.008, min(size) / 8)
@@ -102,7 +102,7 @@ def _container_parts(size, color):
                 ([x - 2 * thickness, thickness, z - thickness], [0, (y - thickness) / 2, thickness / 2])]]
 
 
-# 把单个对象（或复合对象的部件）转换为一个或多个 BodySpec。
+# Convert a single object (or a component of a composite object) into one or more BodySpecs.
 def _object_bodies(obj, index, row, program, settings, issues):
     identity, kind, yaw = obj['id'], obj['kind'], float(obj.get('yaw_deg', 0))
     path = f'/objects/{index}'
@@ -186,7 +186,7 @@ def _object_bodies(obj, index, row, program, settings, issues):
     return []
 
 
-# 把 SceneProgram 光源映射到 LightingSpec；无法表达的灯型明确拒绝。
+# Map SceneProgram light sources to LightingSpec; explicitly reject light types that cannot be expressed.
 def _lighting(program, issues):
     lights = [light for light in program.get('lights') or [{'kind': 'environment', 'intensity': 1}]
               if light.get('enabled', True)]
@@ -227,7 +227,7 @@ def _lighting(program, issues):
     return lighting or None
 
 
-# 由相机世界位姿重建协议可表达的方位角、仰角、距离和目标点。
+# Reconstruct azimuth, elevation, distance, and target points expressible by the protocol from camera world poses.
 def camera_view(index, camera, issues):
     position = [float(value) for value in camera['position']]
     target = [float(value) for value in camera['target']]
@@ -242,7 +242,7 @@ def camera_view(index, camera, issues):
             'azimuth': azimuth, 'elevation': elevation, 'distance': distance}
 
 
-# 解析 capture_options 与配置，得到固定/自适应采样间隔与显式帧。
+# Parse capture_options and configuration to determine fixed/adaptive sampling intervals and explicit frames.
 def capture_sampling(steps, settings, scope, issues):
     simulation = {**DEFAULT_SIMULATION, **(settings.get('simulation') or {})}
     options = scope.get('capture_frames') or {}
@@ -273,7 +273,7 @@ def capture_sampling(steps, settings, scope, issues):
             'target_frames': int(simulation.get('capture_target_frames', 24))}
 
 
-# 生成完整的仿真计划；任何无法忠实表达的要求汇总后一次性拒绝。
+# Generate complete simulation plans; aggregate and reject all requirements that cannot be faithfully expressed in a single step.
 def simulation_plan(program, settings, scope):
     issues = []
     simulation = {**DEFAULT_SIMULATION, **(settings.get('simulation') or {})}
@@ -316,7 +316,7 @@ def simulation_plan(program, settings, scope):
     render_payload = {'size': size, 'spp': spp,
                       'fov_degrees': float(render.get('fov_degrees', 50))}
     if seed_value is not None:
-        # 配置允许 seed=null（让服务端自动选种子），此时不要写入请求。
+        # Allow seed=null (server auto-selects seed); do not include it in the request when null.
         render_payload['seed'] = int(seed_value)
     return {'bodies': bodies, 'entities': entities, 'views': views, 'steps': steps, 'dt': dt,
             'gravity': float(simulation['gravity']), 'ground': bool(simulation['ground']),

@@ -1,4 +1,6 @@
 """Object-level generation profiles for native TRELLIS.2 quality."""
+from capabilities import legacy_input as historic
+
 NATIVE1024_SETTINGS = {
     "resolution": 1024,
     "cascade": False,
@@ -25,7 +27,7 @@ def select_profile(row, *, supports_objects=False):
     requirements = str(evidence.get("task_requirements", "")).strip().casefold()
     box = row.get("reference_box")
     if (supports_objects or row.get("requires_articulation") or
-            requirements not in {"none", "\u65e0", "\u65e0\u7279\u6b8a\u8981\u6c42"} or
+            requirements not in {"none", historic.none, historic.no_special_requirements} or
             not isinstance(box, (list, tuple)) or len(box) != 4):
         return "native1024"
     width, height = box[2] - box[0], box[3] - box[1]

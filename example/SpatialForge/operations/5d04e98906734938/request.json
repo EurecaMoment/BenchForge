@@ -9,7 +9,7 @@
         "bench-office100/captures/sf_study_pantry_corner.capture.json"
       ],
       "evidence": "bench-office100/evidence/evidence.jsonl",
-      "gt_policy": "官方资产测量 + SceneProgram authored 几何 + Isaac capture 回执 settled_center/相机标定 + 程序oracle；模型预测不作GT",
+      "gt_policy": "Official asset measurements + SceneProgram authored geometry + Isaac capture receipts settled_center/camera calibration + program oracle; model predictions are not GT",
       "scene_groups": [
         "sf_office_work_area",
         "sf_lounge_meeting_corner",
@@ -29,78 +29,78 @@
       },
       "seed": 20261105,
       "split": "test",
-      "split_policy": "按场景分组：sf_office_work_area→train(34)、sf_lounge_meeting_corner→dev(33)、sf_study_pantry_corner→test(33)；每题 evidence 记录携带显式 split，场景组与分区一一对应"
+      "split_policy": "Group by scene: sf_office_work_area→train(34), sf_lounge_meeting_corner→dev(33), sf_study_pantry_corner→test(33); each question's evidence record carries an explicit split, with a one-to-one correspondence between scene groups and splits."
     },
-    "objective": "室内场景空间理解评测集生产（目标100题）：按 C01-T01/T02/T03、C03-T01、C04-T01/T02、C05-T01、C07-T02、C09-T01、C11-T01 十个精确模板各10题，在新建的三个室内仿真场景（办公室工作区、起居会客角、阅览茶水角）上完成 S1计划→S2场景采集与验收→S3标注与真值→S4按模板出题→S5质检打包 五阶段；场景选择为空且允许新建，GT 仅来自官方资产测量、SceneProgram authored 几何与 Isaac 仿真回执，公开题目不泄露答案。v13b：阅览角台灯从边柜顶移至办公桌1桌面（真实评审\"底座悬空\"项修复），其余配额/seed/split/评分/硬要求不变。",
+    "objective": "Indoor scene spatial understanding evaluation set production (target: 100 questions): Complete the five stages—S1 Planning → S2 Scene Capture & Acceptance → S3 Annotation & Ground Truth → S4 Template-based Question Generation → S5 Quality Check & Packaging—on three newly created indoor simulation scenes (Office Work Area, Lounge Meeting Corner, Study Pantry Corner), using 10 questions each for the ten precise templates: C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01. Scene selection is empty and new creation is allowed. GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation receipts. Public questions must not leak answers. v13b: Move the study corner desk lamp from the side cabinet top to Office Desk 1 surface (real review).\"Base floating\"Item fixes), other quotas/seeds/splits/scoring/hard requirements remain unchanged.",
     "pipeline_id": "data.capability",
     "seed": 20261105,
     "selections": [
       {
         "count": 10,
-        "reason": "N01主测变体三维中心距离；模板带程序生成器；10模板×10题均分（余数0）",
+        "reason": "3D center distance for N01 primary measurement variant; template with procedural generator; 10 templates × 10 questions evenly distributed (remainder 0)",
         "template_ids": [
           "C01-T01"
         ]
       },
       {
         "count": 10,
-        "reason": "表面最短间距与中心距离口径分离，距离感知核心混淆项",
+        "reason": "Separation of surface minimum spacing and center distance metrics; core confusion item for distance perception",
         "template_ids": [
           "C01-T02"
         ]
       },
       {
         "count": 10,
-        "reason": "对象到标记点距离泛化，GT由authored坐标直接给出",
+        "reason": "Generalization of object-to-marker distance; GT is directly provided by authored coordinates.",
         "template_ids": [
           "C01-T03"
         ]
       },
       {
         "count": 10,
-        "reason": "相机光心到对象中心距离；程序oracle绑定仿真相机与实体中心",
+        "reason": "Distance from the camera optical center to the object center; the program oracle binds the simulated camera to the physical center.",
         "template_ids": [
           "C03-T01"
         ]
       },
       {
         "count": 10,
-        "reason": "共同锚点最近对象关系判别主测变体；带程序生成器",
+        "reason": "Main test variant for nearest-object relationship discrimination using common anchors; includes a procedural generator",
         "template_ids": [
           "C04-T01"
         ]
       },
       {
         "count": 10,
-        "reason": "远近全排序区分排序捷径，输出ID序列+Kendall tau",
+        "reason": "Full ranking across near and far distances distinguishes ranking shortcuts; output ID sequence + Kendall tau",
         "template_ids": [
           "C04-T02"
         ]
       },
       {
         "count": 10,
-        "reason": "相机光轴深度二对象比较，与欧氏距离口径分离的主测切片",
+        "reason": "Comparison of two objects along the camera optical axis depth, a primary measurement slice separated from the Euclidean distance metric",
         "template_ids": [
           "C05-T01"
         ]
       },
       {
         "count": 10,
-        "reason": "N02主测局部包围盒最长边（厘米），绑定官方资产测量",
+        "reason": "N02 measures the longest edge of the local bounding box (in cm), bound to official asset measurements",
         "template_ids": [
           "C07-T02"
         ]
       },
       {
         "count": 10,
-        "reason": "真实长度二选一含像素/真实反转干扰对，N02关键难度轴",
+        "reason": "Real-length binary choice includes pixel/real inversion distractor pairs; N02 key difficulty axis",
         "template_ids": [
           "C09-T01"
         ]
       },
       {
         "count": 10,
-        "reason": "距离范围内条件计数，检验场景级空间整合，整数GT最清晰",
+        "reason": "Conditional counting within a distance range, testing scene-level spatial integration; integer ground truth is clearest",
         "template_ids": [
           "C11-T01"
         ]

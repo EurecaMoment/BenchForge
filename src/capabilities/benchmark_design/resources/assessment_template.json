@@ -1,62 +1,62 @@
 {
   "schema": "benchforge.assessment-template/v1",
-  "scene_binding": "如果请求包含保存的场景选择，将该约束对象一并传入 pipeline_plan.inputs.scene_selection，服务端将校验 assessment.scenes 的勾选场景、版本、selection_path 和 allow_new_scenes；设计新场景写入 designs，不写成已采集场景。",
-  "instructions": "你负责撰写可执行、可审阅的评测计划，前端只展示与操作真实落盘内容。先读取用户需求、保存的场景选择及 pipeline_catalog 中准确的模板合同，再填写下面 assessment 的所有章节。用用户的语言写具体内容，不得照抄空值、占位符或泛泛而谈。计划中的目标和阈值是设计值，不得写成已完成结果；无法确定的事项在 risks 中列出影响、解决方式和待确认状态。coverage 必须逐模板填写实际分配题数，严格对应 selections 的均分和余数分配规则；总数必须等于 dataset.target_items。场景来源严格遵守 selected_scenes、revision 和 allow_new_scenes，不得绕过用户勾选。公开观测必须足以作答，不能把隐藏 GT 当公开条件。给出不含真实答案的公开题目示例、输出格式、每模板评分规则和可执行验收条件。execution 覆盖 S1 到 S5，delivery 为每一阶段声明可查看的产物。先将完整 assessment 保存为 JSON 文件，用 assessment_path 提交并传入一致的 objective、selections 和 inputs；完整请求也可保存后仅传 request_path。先用 validate_only=true 一次获取缺项清单，只修改原文件中列出的字段，再以同一路径提交，禁止为补字段重写整份大对象；保存后引用返回的计划路径继续已有生产流程。修改计划时重新保存新版本并保留原产物。没有实际采集、验收或模型响应时不得编造其结果，也不得调用未授权的目标模型评测接口。 通用展示要求：计划、场景、采集（包含标注）、题目和报告以真实图像、可直接播放的视频或可操作全景及有效文字为主体；使用可读题型、场景名称和用途，技术ID与路径留在详情。参考图必须来自已保存的真实采集并注明参考性质，不能把未执行设计当作完成场景。 文字长度是写作建议，明确简洁的角色、关系和描述允许短写；真实性依据实际图像与物理回执，不能靠凑字数证明。",
+  "scene_binding": "Pass saved scene constraints in pipeline_plan.inputs.scene_selection. The server checks the selected scenes, revisions, selection_path and allow_new_scenes against assessment.scenes. Record new scene designs in designs and reserve captured scenes for existing observations.",
+  "instructions": "You are responsible for writing executable and reviewable evaluation plans; the frontend only displays and operates on content actually persisted to disk. First, read user requirements, saved scene selections, and accurate template contracts from pipeline_catalog, then fill in all sections of the assessment below. Write specific content in the user's language; do not copy empty values, placeholders, or generic statements. Goals and thresholds in the plan are design values and must not be written as completed results; list uncertain items in risks with their impact, resolution methods, and pending confirmation status. Coverage must specify the actual number of questions allocated per template, strictly adhering to the equal distribution and remainder allocation rules of selections; the total must equal dataset.target_items. Scene sources must strictly follow selected_scenes, revision, and allow_new_scenes, without bypassing user selections. Public observations must be sufficient to answer questions; do not treat hidden ground truth as public conditions. Provide public question examples without real answers, output formats, scoring rules per template, and executable acceptance criteria. Execution covers S1 to S5; delivery declares viewable artifacts for each stage. First, save the complete assessment as a JSON file, submit it using assessment_path, and pass consistent objective, selections, and inputs; the complete request can also be saved and submitted via request_path only. Use validate_only=true once to obtain a list of missing fields, modify only the fields listed in the original file, and resubmit using the same path; do not rewrite the entire large object to fill in fields. After saving, reference the returned plan path to continue the existing production workflow. When modifying the plan, save a new version and retain the original artifacts. Do not fabricate results for actual collection, acceptance, or model responses if they have not occurred, and do not call unauthorized target model evaluation interfaces. General display requirements: Plans, scenes, collection (including annotation), questions, and reports should primarily feature real images, directly playable videos, operable panoramas, and valid text; use readable question types, scene names, and purposes, keeping technical IDs and paths in details. Reference images must come from saved real collections and note their reference nature; do not treat unexecuted designs as completed scenes. Text length is a writing suggestion; clear and concise roles, relationships, and descriptions allow for brevity; authenticity is based on actual images and physical receipts, not on word count.",
   "sections": [
     {
       "key": "objectives",
-      "title": "评测目标与边界",
-      "guidance": "逐项说明测量的能力、具体问题、成功条件及不覆盖的范围。"
+      "title": "Evaluation goals and boundaries",
+      "guidance": "Detail measured capabilities, specific issues, success conditions, and out-of-scope areas for each item."
     },
     {
       "key": "coverage",
-      "title": "能力、模板与题量分配",
-      "guidance": "逐模板绑定目标、分配题数、难度、测量条件和选择理由，遵守准确模板合同。"
+      "title": "Capabilities, templates, and question volume allocation",
+      "guidance": "Bind targets, assign question counts, difficulty, measurement conditions, and selection rationale per template, adhering to the accurate template contract."
     },
     {
       "key": "scenes",
-      "title": "场景选取与新建设计",
-      "guidance": "S2 选取允许复用的场景或按设计新建，声明选择约束、版本、布局、物体及场景验收。预览视角和视频用于验收场景；正式轨迹、传感器观测与标注归 S3，不用轨迹条数代替场景数。"
+      "title": "Scenario selection and new design",
+      "guidance": "S2 selects reusable scenes or creates new ones by design, declaring selection constraints, versions, layouts, objects, and scene acceptance. Preview views and videos are used for scene acceptance; formal trajectories, sensor observations, and annotations belong to S3; do not substitute trajectory count for scene count."
     },
     {
       "key": "annotations",
-      "title": "采集、标注与真值来源",
-      "guidance": "S3 采集包含标注：在 execution 的 S3 行明确采集对象、传感器、轨迹或观测数量、时间与坐标对齐、输出和验收条件；在本节定义标注字段、单位坐标、真值来源、推导与复算。复用采集也须符合相同要求，模型预测不可充当 GT。存储键 annotations 保持兼容。"
+      "title": "Collection, annotation, and ground truth sources",
+      "guidance": "S3 collection includes annotation: In the S3 row of the execution, explicitly define collection objects, sensor, trajectory, or observation counts, time and coordinate alignment, outputs, and acceptance criteria; define annotation fields, unit coordinates, ground truth sources, derivation, and recalculation in this section. Reused collections must meet the same requirements; model predictions cannot serve as GT. Storage key annotations remain compatible."
     },
     {
       "key": "questions",
-      "title": "出题规则与公开样例",
-      "guidance": "说明公开条件、可回答性、输出格式、难度与捷径检查，给出具体题目样例，不能泄露真实答案。"
+      "title": "Question rules and public samples",
+      "guidance": "Specify public conditions, answerability, output format, difficulty, and shortcut checks, provide specific question examples, and do not leak real answers."
     },
     {
       "key": "dataset",
-      "title": "数据集规模与分区",
-      "guidance": "声明目标题量、随机种子、场景分组分区、去重与分布平衡策略。"
+      "title": "Dataset Scale and Partitions",
+      "guidance": "Declare target question count, random seed, scene grouping partitions, deduplication, and distribution balancing strategies."
     },
     {
       "key": "scoring",
-      "title": "评分方法与对照",
-      "guidance": "逐模板定义指标、单位、容差和聚合方式，处理无效或缺失响应，说明基线及本次是否实际评测模型。"
+      "title": "Scoring methods and baselines",
+      "guidance": "Define metrics, units, tolerances, and aggregation methods per template, handle invalid or missing responses, and explain baselines and whether the model was actually evaluated this time."
     },
     {
       "key": "quality_gates",
-      "title": "质量检查与验收",
-      "guidance": "给出可执行检查、具体阈值、证据路径和失败处置，覆盖可回答性、GT、覆盖量、分区泄漏与媒体有效性。"
+      "title": "Quality checks and acceptance",
+      "guidance": "Provide executable checks, specific thresholds, evidence paths, and failure handling, covering answerability, GT, coverage volume, partition leakage, and media validity."
     },
     {
       "key": "execution",
-      "title": "五阶段执行安排",
-      "guidance": "遵循 execution_contract：S1 计划，S2 场景选取或新建并验收，S3 采集（含轨迹、传感器、状态、标注与对齐），S4 出题，S5 质检与交付。逐阶段写清动作、输入、输出、完成条件及审核依赖；正式采集须等 S2 审核放行，场景预览不能代表整批采集完成。"
+      "title": "Five-phase execution plan",
+      "guidance": "Follow execution_contract: S1 Planning, S2 Scene selection or creation and acceptance, S3 Collection (including trajectories, sensors, states, annotations, and alignment), S4 Question generation, S5 Quality inspection and delivery. Clearly specify actions, inputs, outputs, completion conditions, and review dependencies for each stage; formal collection must wait for S2 review approval, and scene previews cannot represent completion of the entire batch collection."
     },
     {
       "key": "delivery",
-      "title": "交付物与验收入口",
-      "guidance": "每阶段至少一个可查看的产物，明确格式、内容、相对保存位置和交付条件。"
+      "title": "Deliverables and Acceptance Entry Points",
+      "guidance": "At least one viewable artifact per stage, specifying format, content, relative save location, and delivery conditions."
     },
     {
       "key": "risks",
-      "title": "风险与待解决事项",
-      "guidance": "列出具体限制、影响、应对方式与状态；无已知风险也应明确检查范围。"
+      "title": "Risks and Open Issues",
+      "guidance": "List specific limitations, impacts, mitigations, and status; explicitly state the inspection scope even if no known risks exist."
     }
   ],
   "assessment": {
@@ -207,72 +207,72 @@
     ]
   },
   "scene_authoring": {
-    "default": "真实可辨识资产；简化几何用于计划明确声明的空间实验。",
-    "optional_field": "assessment.scenes.geometry_exceptions (省略或空数组均可)",
+    "default": "Real recognizable assets; simplified geometry for spatial experiments explicitly declared in the plan.",
+    "optional_field": "assessment.scenes.geometry_exceptions (omission or empty array is acceptable)",
     "declaration": {
-      "scene_design_id": "对应 scenes.designs[].id",
-      "scene_id": "对应 SceneProgram.scene_id",
+      "scene_design_id": "Corresponds to scenes.designs[].id",
+      "scene_id": "Corresponds to SceneProgram.scene_id",
       "object_ids": [
-        "精确对应简化物体的 id"
+        "Precisely corresponds to the simplified object's id"
       ],
-      "purpose": "具体测量目的",
-      "reason": "该测量为何需要简化",
-      "simplifications": "简化内容及使用范围",
-      "retained_constraints": "保留的物理规律及实验布局约束",
-      "excluded_claims": "不声称的实景、生活真实性等能力"
+      "purpose": "Specific measurement purpose",
+      "reason": "Why this measurement requires simplification",
+      "simplifications": "Simplification content and scope of use",
+      "retained_constraints": "Preserved physical laws and experimental layout constraints",
+      "excluded_claims": "Do not claim real-world or life-like authenticity capabilities."
     },
     "program_reference": {
       "kind": "scene_plan",
-      "path": "保存计划的绝对路径",
-      "scene_design_id": "对应的设计 id"
+      "path": "Absolute path to save the plan",
+      "scene_design_id": "Corresponding Design ID"
     },
-    "instructions": "每项说明填写具体内容（至少8字符）。SceneProgram.provenance.sources 引用保存的计划；口头声明或只在程序中写用途不构成例外。前端优先展示目的、简化范围和约束，标识放在技术详情。",
+    "instructions": "Use at least eight characters per description. Reference the saved plan in SceneProgram.provenance.sources. Verbal claims and purpose labels alone do not qualify for an exception. Show purpose, simplifications and constraints first, with identifiers in technical details.",
     "scene_brief": {
       "location": "assessment.scenes.designs[]",
-      "name": "清晰的场景标题",
-      "summary": "先写200到400字的详细段落，说明用途、空间、物体、朝向、支撑、光照、动线和取用关系。",
-      "spatial_reference": "使用前后左右先明确世界/使用者参照和对象原点。桌面前沿是靠使用者侧，使用者前方是其面朝方向，二者不得混用；不按相机画面上下左右判定。可填写具体说明文本，或按 spatial_reference_example 给出可解析的参照。方向关系用 reference_frame 与 expected_direction 显式绑定；支撑与朝向仍需实图和原生回执共同检查。",
+      "name": "Clear scene titles",
+      "summary": "First write a detailed 200-400 word paragraph describing purpose, space, objects, orientation, support, lighting, traffic flow, and retrieval relationships.",
+      "spatial_reference": "Use front/back/left/right to explicitly define world/user references and object origins. The front edge of the desk is the user side; the user's front is their facing direction. Do not mix these. Do not determine orientation based on camera image up/down/left/right. Provide specific descriptive text or a parseable reference per spatial_reference_example. Bind directional relationships explicitly using reference_frame and expected_direction. Support and orientation still require verification via actual images and native receipts.",
       "hard_requirements": [
-        "用户原始硬要求，自动修复不得降低或删去"
+        "User's original hard requirements; automatic fixes must not reduce or remove them"
       ],
       "object_roles": [
         {
-          "object_id": "实际物体 id",
-          "role": "物体在场景中的作用与位置"
+          "object_id": "Actual object IDs",
+          "role": "Role and position of the object in the scene"
         }
       ],
       "relations": [
         {
-          "source": "实际物体 id",
+          "source": "Actual object IDs",
           "type": "supported_by|mounted_to|clearance|near|facing|inside",
-          "target": "实际物体 id 或 ground",
-          "description": "具体空间关系与使用理由"
+          "target": "Actual object ID or ground",
+          "description": "Specific spatial relationships and usage rationale"
         }
       ],
       "physical_assumptions": [
-        "明确质量、摩擦、支撑、固定安装的先验与验证限制"
+        "Define priors and validation constraints for quality, friction, support, and fixed mounting."
       ],
-      "previous_capture_directory": "修订已有场景时填写上一版实际采集目录；继承该目录冻结的全部硬要求",
+      "previous_capture_directory": "When revising an existing scenario, fill in the actual collection directory of the previous version; inherit all hard requirements frozen in that directory.",
       "revision_history": [
         {
           "revision": 1,
           "changes": [
-            "根据实拍或回执发现的问题修改具体设计"
+            "Modify specific design based on issues found in real shots or receipts"
           ],
-          "evidence_directory": "实际依据目录",
+          "evidence_directory": "Actual evidence directory",
           "evidence_refs": [
             {
               "path": "capture/view_0.png",
-              "observation": "实际视图中可见的空间或使用问题"
+              "observation": "Spatial or usage issues visible in the actual view."
             },
             {
               "path": "capture/evidence.json",
-              "observation": "原生支撑、姿态或物理回执中的具体发现"
+              "observation": "Specific findings in native support, pose, or physics receipts"
             }
           ]
         }
       ],
-      "iteration": "按摘要生产并比对实拍；发现遗漏可基于实拍修订软设计与摘要。每次保存新版本、依据、改动和待解问题；硬要求受保护。修订记录必须同时引用旧版真实视角图片和原生物理/验收回执。修订摘要不能代替修正程序、重新采集和验收。",
+      "iteration": "Produce based on the summary and compare with real captures; if omissions are found, revise the soft design and summary based on real captures. Save a new version, basis, changes, and open issues with each save; hard requirements are protected. Revision records must reference both the old version's real-view images and native physical/acceptance receipts. Revised summaries cannot replace program corrections, re-collection, and acceptance.",
       "spatial_reference_example": {
         "schema": "benchforge.review-reference/v1",
         "world_up": [
@@ -295,14 +295,14 @@
         "source": "lamp_c",
         "type": "supported_by",
         "target": "desk_c1",
-        "description": "台灯底座由桌面支撑，并位于靠使用者的右前区域。",
+        "description": "The desk lamp base is supported by the desktop and located in the front-right area closer to the user.",
         "reference_frame": "left_work_surface_user",
         "expected_direction": [
           "right",
           "front"
         ]
       },
-      "optional_direction_fields": "只有含前后左右/上下要求的关系填写 reference_frame 与 expected_direction，其余关系省略；不把方向例子套给全部支撑关系。"
+      "optional_direction_fields": "Fill reference_frame and expected_direction only for relations requiring front/back/left/right/up/down; omit for other relations; do not apply directional examples to all support relations."
     }
   }
 }

@@ -1,23 +1,29 @@
-/** Recognize the composer's explicit execution contract, never incidental task keywords. */
-/** 检查用户消息是否同时包含规范的执行模式、数量契约和实际生产指令。 */
+import {historic} from './legacy_input.mjs';
+
+// Match explicit composer contracts only. Archived requests can resume their
+// original production round even when they predate the action field.
+const modeLine = new RegExp(String.raw`^execution_mode=(production|exploration)[${historic.semicolon};]quantity_contract=(exact|minimum|best_effort)[${historic.period}.]?\s*$`, 'm');
+const create = `(?:${historic.executeOnce} BenchForge ${historic.productionTask}|Please actually execute one BenchForge evaluation dataset production task|Please run a BenchForge dataset production task)[${historic.comma},]`;
+const append = `(?:${historic.applyRequirements}|Apply the following requirements to the current session’s production task|Apply these requirements to the current production task)[${historic.comma},]`;
+const existing = new RegExp('^' + create, 'm');
+const newAction = new RegExp(String.raw`^${create}[^\n]*\r?\nproduction_action=new\r?\nexecution_mode=`);
+const appendAction = new RegExp(String.raw`^${append}[^\n]*\r?\nproduction_action=append\r?\nexecution_mode=`);
+
+function contractText(message) {
+  if (message?.source?.kind !== 'user') return '';
+  const text = (message.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
+  return modeLine.test(text) ? text : '';
+}
+
 export function isProductionRequest(message) {
-  if (message?.source?.kind !== 'user') return false;
-  const text = (message.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
-  return /^execution_mode=(production|exploration)[；;]quantity_contract=(exact|minimum|best_effort)[。.]?\s*$/m.test(text)
-    && (/^请实际执行一次 BenchForge 评测数据集生产任务[，,]/m.test(text) ||
-      /^请将以下要求应用于当前会话的生产任务[，,][^\n]*\r?\nproduction_action=append\r?\nexecution_mode=/.test(text.trimStart()));
+  const text = contractText(message);
+  return existing.test(text) || appendAction.test(text.trimStart());
 }
 
-/** 用户通过新建入口发出的显式动作；已有会话历史中的普通生产请求只恢复进度。 */
 export function isNewProductionRequest(message) {
-  if (!isProductionRequest(message)) return false;
-  const text = (message.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
-  return /^请实际执行一次 BenchForge 评测数据集生产任务[，,][^\n]*\r?\nproduction_action=new\r?\nexecution_mode=/.test(text.trimStart());
+  return newAction.test(contractText(message).trimStart());
 }
 
-/** Existing production round receives an explicit user append request. */
 export function isAppendProductionRequest(message) {
-  if (!isProductionRequest(message)) return false;
-  const text = (message.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
-  return /^请将以下要求应用于当前会话的生产任务[，,][^\n]*\r?\nproduction_action=append\r?\nexecution_mode=/.test(text.trimStart());
+  return appendAction.test(contractText(message).trimStart());
 }

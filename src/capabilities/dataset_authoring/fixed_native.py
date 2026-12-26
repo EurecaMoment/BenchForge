@@ -6,8 +6,12 @@ import numpy as np
 
 from storage.artifacts import read
 from storage.capture_arrays import load_capture_array
+from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.replay_cache import cached_file
 from service_access.production_receipts import retained_references
+from capabilities.data_acquisition.measurements.public_measurements import (
+    PublicMeasurementError, calibrated_intrinsics, pixel_center_offset,
+)
 
 
 class Capture:
@@ -36,27 +40,25 @@ class Capture:
         file = self.file('evidence.json')
         return cached_file(file, 'native_json', lambda: read(file))['entities']
 
-    def view(self, index):
+    def view(self, index, *, camera_only=False):
         if type(index) is not int or not 0 <= index < len(self.media):
             raise ValueError('Select a zero-based index of a public image')
         if index in self.views:
             return self.views[index]
         if self.references and self.references[index]:
-            view = self.retained_view(index)
+            view = self.retained_view(index, camera_only=camera_only)
         else:
             image = self.media[index]
             file = self.file(image.stem + '.json')
             view = cached_file(file, 'native_json', lambda: read(file))
             if view['frame_id'] != image.stem or self.file(view['image']) != image:
                 raise ValueError('Camera record must match the public RGB image')
-        self.views[index] = view
+        if not camera_only:
+            self.views[index] = view
         return view
 
-    def retained_view(self, index):
-        source_binding = __import__(
-            'capabilities.dataset_authoring.source_binding', fromlist=['_certificate', 'observation_sources']
-        )
-        _certificate, observation_sources = source_binding._certificate, source_binding.observation_sources
+    def retained_view(self, index, *, camera_only=False):
+        from capabilities.dataset_authoring.evidence_contract import _certificate, observation_sources
 
         files, dependencies = observation_sources(self.record, self.base, self.receipt)
         self.dependencies.update(files | dependencies)
@@ -75,6 +77,8 @@ class Capture:
                            'convention': 'USD camera -Z forward +Y up',
                            'K': calibration.tolist(), 'pixel_center_offset_px': [.5, .5]},
                 '_retained_certificate': cert}
+        if camera_only:
+            return view
         # A retained frame's native labels and pixels describe visibility in that
         # specific view, rather than the S2 cameras.
         if {'labels.json', 'annotations.npz'} <= cert.get('private_inputs', {}).keys():
@@ -89,10 +93,27 @@ class Capture:
                 # Older receipts may certify only depth. Camera/depth oracles
                 # can use them, while visibility oracles fail explicitly.
                 return view
+            # Accepted program entities use /World/Scene/Objects while an
+            # original certified scene export is often imported as
+            # /World/Scene/Scene/Objects. Bind the exact runtime root from the
+            # certified authored camera and only map known accepted entity IDs.
+            entities = self.entities()
+            native_camera = frame.get('native_camera')
+            from capabilities.scene_library.registered_episode_receipts import authored_camera_id
+
+            if authored_camera_id(native_camera) and '/Cameras/' in native_camera:
+                runtime_root = native_camera.rsplit('/Cameras/', 1)[0]
+                prefix = runtime_root + '/Objects/'
+                for code, path in instances.items():
+                    if isinstance(path, str) and path.startswith(prefix):
+                        identifier, separator, remainder = path[len(prefix):].partition('/')
+                        if identifier in entities:
+                            authored = entities[identifier].get('prim_path', '/World/Scene/Objects/' + identifier)
+                            instances[code] = authored + separator + remainder
             codes, counts = np.unique(native_ids, return_counts=True)
             areas = dict(zip(codes.tolist(), counts.tolist()))
             objects = []
-            for identifier, entity in self.entities().items():
+            for identifier, entity in entities.items():
                 prim = entity.get('prim_path', '/World/Scene/Objects/' + identifier)
                 area = sum(areas.get(int(key), 0) for key, value in instances.items()
                            if isinstance(value, str) and (value == prim or value.startswith(prim + '/')))
@@ -102,9 +123,7 @@ class Capture:
         return view
 
     def retained_file(self, cert, name):
-        retained_artifact = __import__(
-            'capabilities.dataset_authoring.source_binding', fromlist=['retained_artifact']
-        ).retained_artifact
+        from capabilities.dataset_authoring.evidence_contract import retained_artifact
 
         path = retained_artifact(cert, name)
         self.dependencies.add(path)
@@ -170,6 +189,84 @@ def transform(camera):
     return matrix
 
 
+def center_projections(capture, index, identifiers):
+    """Project certified native centers and describe the distinct surface sample."""
+    view = capture.view(index)
+    camera = view['camera']
+    matrix = transform(camera)
+    intrinsics = calibrated_intrinsics(camera['K'])
+    entities = capture.entities()
+    try:
+        offset = pixel_center_offset(camera)
+    except PublicMeasurementError:
+        offset = None
+    depth = valid = instance = labels = None
+    if offset is not None and view.get('depth_kind') == 'optical_axis_z_m':
+        try:
+            depth, valid = (capture.array(view, key) for key in ('depth', 'valid'))
+            if depth.ndim != 2 or depth.shape != valid.shape:
+                depth = valid = None
+        except (ValueError, KeyError, FileNotFoundError):
+            depth = valid = None
+        if depth is not None:
+            try:
+                instance = capture.array(view, 'instance')
+                labels = view['instance_info']['idToLabels']
+                if instance.shape != depth.shape or instance.dtype.kind not in 'ui' or not isinstance(labels, dict):
+                    instance = labels = None
+            except (ValueError, KeyError, FileNotFoundError):
+                instance = labels = None
+    if depth is not None:
+        height, width = depth.shape
+    else:
+        # The accepted image defines the projection viewport even without a depth channel.
+        from PIL import Image
+        with Image.open(capture.file(view['image'])) as image:
+            width, height = image.size
+    rows = []
+    for identity in identifiers:
+        row = {'object_id': identity}
+        rows.append(row)
+        try:
+            location = center(entities, identity)
+        except (KeyError, ValueError, TypeError):
+            row['status'] = 'missing_native_center'
+            continue
+        optical = (matrix[:3, :3] @ (location - matrix[3, :3])) * [1, -1, -1]
+        if optical[2] <= 0:
+            row['status'] = 'behind_camera'
+            continue
+        uv = (intrinsics @ optical)[:2] / optical[2]
+        if not np.isfinite(uv).all() or not (0 <= uv[0] < width and 0 <= uv[1] < height):
+            row['status'] = 'outside_view'
+            continue
+        row['center_observation'] = {'pixel_uv': uv.tolist(), 'axial_depth_m': float(optical[2]),
+                                     'source': 'projected_native_aabb_center'}
+        if depth is None:
+            row['status'] = 'surface_depth_unavailable'
+            continue
+        x, y = np.floor(uv - offset + .5).astype(int)
+        if not (0 <= x < width and 0 <= y < height):
+            row['status'] = 'outside_pixel_grid'
+            continue
+        row['pixel'] = {'row': int(y), 'column': int(x)}
+        value = float(depth[y, x])
+        if not valid[y, x] or not math.isfinite(value) or value <= 0:
+            row['status'] = 'missing_surface_depth'
+            continue
+        same_object = None
+        if instance is not None:
+            label = labels.get(str(int(instance[y, x])))
+            prim = entities[identity].get('prim_path', '/World/Scene/Objects/' + identity)
+            same_object = isinstance(label, str) and (label == prim or label.startswith(prim + '/'))
+        row['status'] = ('visibility_unverified' if same_object is None else
+                         'visible' if same_object else 'occluded_or_outside_silhouette')
+        row['surface_observation'] = {'pixel_uv': [float(x + offset[0]), float(y + offset[1])],
+                                      'axial_depth_m': value, 'matches_object': same_object,
+                                      'source': 'native_rgbd_surface'}
+    return rows
+
+
 def cameras(capture, p):
     if p['A'] == p['B']:
         raise ValueError('Use two distinct public views')
@@ -187,10 +284,10 @@ def dominant_direction(delta, labels, *, epsilon=1e-6):
 
 def camera_position(capture, p):
     a, b = cameras(capture, p)
-    if p['axes'] != '右、上、后':
+    if p['axes'] not in (f'{historic.right}{historic.list_separator}{historic.up}{historic.list_separator}{historic.back}', 'right, up, back'):
         raise ValueError('Specify the USD camera axes as right, up, back')
     return dominant_direction(a[:3, :3] @ (b[3, :3] - a[3, :3]),
-                              (('左', '右'), ('下', '上'), ('前', '后')))
+                              (('left', 'right'), ('down', 'up'), ('in front', 'behind')))
 
 
 def camera_angle(capture, p):
@@ -199,7 +296,7 @@ def camera_angle(capture, p):
 
 
 def camera_roll(capture, p):
-    if p['convention'] != '绕相机后向轴按右手定则':
+    if p['convention'] not in (historic.right_hand_rule, 'right-hand rule about the camera back axis'):
         raise ValueError('Specify right-handed roll about the camera back axis')
     matrix = transform(capture.view(0)['camera'])
     right, up, back = matrix[:3, :3]
@@ -209,7 +306,7 @@ def camera_roll(capture, p):
 
 
 def world_direction(capture, p):
-    if p['frame'] != '世界XYZ':
+    if p['frame'] not in (f'{historic.world}XYZ', 'world XYZ'):
         raise ValueError('This binding uses the scene world XYZ axes')
     entities = capture.entities()
     return dominant_direction(center(entities, p['A']) - center(entities, p['B']),
@@ -227,13 +324,13 @@ def viewer_direction(capture, p):
     right = np.array([forward[1], -forward[0]])
     displacement = (target - origin)[:2]
     return dominant_direction([forward @ displacement, right @ displacement],
-                              (('后', '前'), ('左', '右')))
+                              (('behind', 'in front'), ('left', 'right')))
 
 
 def displacement(capture, p):
     entities = capture.entities()
     vector = center(entities, p['B']) - center(entities, p['A'])
-    return {'vector': vector.tolist(), 'unit': 'm', 'frame': '世界XYZ'}
+    return {'vector': vector.tolist(), 'unit': 'm', 'frame': 'world XYZ'}
 
 
 NATIVE_PROGRAMS = {

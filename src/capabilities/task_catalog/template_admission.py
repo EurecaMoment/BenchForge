@@ -8,7 +8,8 @@ import math
 import re
 from pathlib import Path
 
-from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_IDS
+from capabilities.task_catalog.catalog_source import composition_anchor
+from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_IDS, controller_id
 from service_access.access_scope import current_access
 from storage.confined_files import read_bytes
 
@@ -18,9 +19,9 @@ _PLANNED_TEMPLATES = ContextVar("planned_templates", default={})
 
 
 def candidate(base, design, *, allow_legacy=False):
-    from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, SCHEMA, composed_candidate
+    from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, SCHEMA, V3_SCHEMA, composed_candidate
 
-    if isinstance(design, dict) and design.get('schema') in {SCHEMA, LEGACY_SCHEMA}:
+    if isinstance(design, dict) and design.get('schema') in {SCHEMA, LEGACY_SCHEMA, V3_SCHEMA}:
         return composed_candidate(base, design, allow_legacy=allow_legacy)
     if not isinstance(design, dict) or set(design) != {
         'base_template_id', 'title', 'prompt_template', 'measurement_gap',
@@ -35,8 +36,8 @@ def candidate(base, design, *, allow_legacy=False):
         raise ValueError('Use the registered parameter bindings and document a distinct variant')
     return {**base, 'title': design['title'], 'prompt_template': design['prompt_template'],
             'base_template_id': base['id'], 'candidate_design': design,
-            'measurement_variant': base['measurement_variant'] + '。新增测量条件：' + design['measurement_gap'],
-            'effective_measurement_conditions': base['effective_measurement_conditions'] + '。' + design['evidence_requirements']}
+            'measurement_variant': base['measurement_variant'] + '. New Measurement Condition:' + design['measurement_gap'],
+            'effective_measurement_conditions': base['effective_measurement_conditions'] + '. ' + design['evidence_requirements']}
 
 
 def _sign(access, data):
@@ -57,7 +58,6 @@ def approved_templates(bases, template_id=None):
     folder = root / CANDIDATE_DIR
     if not folder.is_dir() or folder.resolve() != folder:
         return []
-    indexed = {row['id']: row for row in bases}
     result = []
     paths = sorted(folder.glob('*.json')) if template_id is None else [folder / (template_id + '.json')]
     for path in paths:
@@ -69,11 +69,17 @@ def approved_templates(bases, template_id=None):
             value = json.loads(payload)
             if value['id'] != path.stem:
                 continue
-            base = indexed[value['design']['base_template_id']]
-            if value['base_contract'] == base_contract(base):
-                template = candidate(base, value['design'], allow_legacy=True)
-                result.append({**template, 'id': value['id'],
-                               'candidate_tolerance': value.get('tolerance')})
+            design = value['design']
+            base = resolve_anchor(design, bases)
+            if value['base_contract'] != approval_contract(base):
+                continue
+            template = candidate(base, design, allow_legacy=True)
+            if 'composition_anchor' in template:
+                _, _, revision = value['id'].partition('-X-')
+                if candidate_id(template, revision) != value['id']:
+                    continue
+            result.append({**template, 'id': value['id'],
+                           'candidate_tolerance': value.get('tolerance')})
         except (ValueError, KeyError, TypeError, OSError):
             continue
     return result
@@ -85,15 +91,32 @@ def planned_templates():
 
 KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}')
 
-def design_for(value, bases):
+def resolve_anchor(value, bases):
+    from capabilities.task_catalog.composed_templates import V3_SCHEMA
+
     if not isinstance(value, dict):
         raise ValueError('Candidate design must be an object')
+    if value.get('schema') == V3_SCHEMA:
+        return composition_anchor(value, bases)
     base = next((row for row in bases if row['id'] == value.get('base_template_id')), None)
     if base is None:
         raise ValueError('Unknown registered parent template')
+    return base
+
+
+def approval_contract(base):
+    if 'composition_anchor' not in base:
+        return base_contract(base)
+    fields = ('composition_anchor', 'protocol', 'catalog_capability_links', 'operation',
+              'controller_id', 'parameters', 'output_kind', 'output_schema')
+    return {key: base[key] for key in fields if key in base}
+
+
+def design_for(value, bases):
+    base = resolve_anchor(value, bases)
     template = candidate(base, value)
     if ('operator_program' in template and base['protocol']['interaction_required']
-            and base['id'] not in INTERACTIVE_PROGRAM_IDS):
+            and controller_id(template) not in INTERACTIVE_PROGRAM_IDS):
         raise ValueError('Select the executable closed-loop adapter for this task')
     return template
 
@@ -102,7 +125,8 @@ def candidate_id(template, key):
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise ValueError('Invalid candidate revision key')
     separator = '-X-' if 'operator_program' in template else '-V-'
-    return template['base_template_id'] + separator + key
+    anchor = template['task_id'] if 'composition_anchor' in template else template['base_template_id']
+    return anchor + separator + key
 
 
 def check_tolerance(template, tolerance):
@@ -117,6 +141,8 @@ def check_tolerance(template, tolerance):
 
 @contextmanager
 def planned_template_scope(declarations, bases=()):
+    if not isinstance(declarations, list):
+        raise ValueError('Template candidates must be a list of version declarations')
     pending = {}
     for declaration in declarations:
         if not isinstance(declaration, dict) or set(declaration) - {'design', 'candidate_key', 'tolerance'}:
@@ -127,6 +153,10 @@ def planned_template_scope(declarations, bases=()):
             raise ValueError('Planned candidates must be distinct executable composed templates')
         tolerance = declaration.get('tolerance')
         check_tolerance(template, tolerance)
+        existing = next(iter(approved_templates(bases, tid)), None)
+        if existing and (existing['candidate_design'] != template['candidate_design']
+                         or existing.get('candidate_tolerance') != tolerance):
+            raise ValueError(f'{tid}: a published version is immutable; use a new revision key')
         pending[tid] = {**template, 'id': tid, 'candidate_tolerance': tolerance}
     token = _PLANNED_TEMPLATES.set(pending)
     try:

@@ -111,6 +111,69 @@ class RetainedCollectionTests(unittest.TestCase):
             return validate_collection({'evidence': str(evidence), 'scene_sources': [self.scene_ref]},
                                        self.root / 'run', self.environment, service)
 
+    def test_observation_collection_isolates_invalid_siblings_and_keeps_source_frozen(self):
+        good = deepcopy(self.record)
+        del good['question_spec']
+        invalid = [
+            {**good, 'provenance': 'bad'},
+            {**good, 'provenance': {**good['provenance'], 'retained_frames': 'bad'}},
+            {**good, 'template_id': ['unhashable']},
+            {**good, 'split': ['dev']},
+            {**good, 'split': 'test'},
+            {**good, 'split': 'test', 'non_production': True, 'provenance': {**good['provenance'],
+                'capture_batch': 'trajectory-' + 'a' * 32}},
+            {**good, 'production_eligible': False},
+        ]
+        original = self.source.read_bytes()
+        with patch('pipelines.benchmark.execution.source_collection.claim_partitions') as claim:
+            result = self.collect([*invalid, good])
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 1))
+        self.assertEqual(len(result['collected_observations']), 1)
+        self.assertEqual([issue['record'] for issue in result['issues']], list(range(1, 8)))
+        self.assertIn('partition', result['issues'][4]['issue'])
+        self.assertIn('Non-production', result['issues'][5]['issue'])
+        self.assertIn('Non-production', result['issues'][6]['issue'])
+        self.assertEqual(len(self.calls), 1)
+        accepted, = self.calls[0]['scene_sources']
+        self.assertEqual(accepted['retained_frames'], [self.claim])
+        self.assertEqual(self.source.read_bytes(), original)
+        claim.assert_not_called()
+
+    def test_observation_collection_recovers_after_bad_json_line(self):
+        from pipelines.benchmark.execution.production_stages import validate_collection
+
+        row = deepcopy(self.record)
+        del row['question_spec']
+        source = self.workspace / 'mixed.jsonl'
+        source.write_text('invalid json\n' + json.dumps(row) + '\n', encoding='utf-8')
+        with access_context(self.owner), patch('capabilities.scene_library.acceptance.task_access', return_value=self.owner):
+            result = validate_collection({'evidence': str(source), 'scene_sources': [self.scene_ref]},
+                self.root / 'run', self.environment,
+                lambda route, args, config: accepted_scenes(self.store, args['scene_sources']))
+        self.assertEqual((result['state'], result['items']), ('needs_evidence', 1))
+        self.assertEqual((result['issues'][0]['record'], result['issues'][0]['check']), (1, 'jsonl_syntax'))
+
+    def test_repeated_admission_reuses_only_unchanged_successful_replay(self):
+        from pipelines.benchmark.execution import production_stages
+
+        self.environment['inputs']['selections'][0]['count'] = 2
+        with patch.object(production_stages, 'validate_source_binding',
+                          wraps=production_stages.validate_source_binding) as replay:
+            first = self.collect([self.record])
+            second = self.collect([self.record])
+            self.assertEqual(first['shortfall'], {'C43-T01': 1})
+            self.assertEqual(second['shortfall'], first['shortfall'])
+            self.assertEqual(replay.call_count, 1)
+            self.assertEqual(len(self.calls), 2)
+
+            sibling = self.copy.with_suffix('.replacement')
+            sibling.write_bytes(self.copy.read_bytes())
+            sibling.replace(self.copy)
+            third = self.collect([self.record])
+            self.assertEqual(third['shortfall'], first['shortfall'])
+            self.assertEqual(replay.call_count, 2)
+            self.assertEqual(len(self.calls), 3)
+
     def test_unknown_source_kind_preserves_valid_records_for_repair(self):
         invalid = deepcopy(self.record)
         invalid['provenance']['kind'] = 'source_bound_gt'

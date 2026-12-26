@@ -10,6 +10,7 @@ import socket
 import subprocess
 import time
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 # The adapter name must not shadow the CARLA SDK during direct script execution.
@@ -19,7 +20,7 @@ import carla
 import numpy as np
 
 
-# 解析CARLA连接、地图、相机和采集数量等命令行配置。
+# Parse command-line configurations for CARLA connection, map, camera, and collection count.
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Collect RGB frames from one or more CARLA maps."
@@ -37,6 +38,10 @@ def parse_args():
         "--all-maps", action="store_true", help="Iterate all drivable Town maps."
     )
     parser.add_argument("--frames-per-map", type=int, default=30)
+    parser.add_argument(
+        "--max-missing-samples", type=int, default=5,
+        help="Abort after this many consecutive samples with unavailable synchronized sensor data.",
+    )
     parser.add_argument(
         "--save-every", type=int, default=1, help="Save one frame every N world ticks."
     )
@@ -126,14 +131,14 @@ def parse_args():
     return parser.parse_args()
 
 
-# 从CARLA地图资源路径中提取短地图名。
+# Extract short map names from CARLA map resource paths.
 def normalize_map_name(name):
     if "/" in name:
         return name.rsplit("/", 1)[-1]
     return name
 
 
-# 按全部地图、显式列表或当前世界的优先级确定待采集地图。
+# Determine maps to collect based on priority: all maps, explicit list, or current world.
 def resolve_maps(client, world, args):
     if args.all_maps:
         maps = []
@@ -149,7 +154,7 @@ def resolve_maps(client, world, args):
     return [normalize_map_name(world.get_map().name)]
 
 
-# 轮询等待服务端口可连接，超过指定时间后报错。
+# Poll until the service port is connectable; error out after the specified timeout.
 def wait_for_port(host, port, timeout):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -161,7 +166,7 @@ def wait_for_port(host, port, timeout):
     raise TimeoutError(f"Timed out waiting for {host}:{port} to listen")
 
 
-# 用短连接检查端口是否已有服务监听。
+# Use a short connection to check if a service is listening on the port.
 def port_is_listening(host, port):
     try:
         with socket.create_connection((host, port), timeout=0.5):
@@ -170,7 +175,7 @@ def port_is_listening(host, port):
         return False
 
 
-# 按固定步长寻找连续未监听端口，供CARLA服务启动使用。
+# Find consecutive unmonitored ports with fixed steps for CARLA service startup.
 def reserve_port_block(host, start_port, block_size=2, step=10, attempts=200):
     candidate = start_port
     for _ in range(attempts):
@@ -185,7 +190,7 @@ def reserve_port_block(host, start_port, block_size=2, step=10, attempts=200):
     raise RuntimeError(f"Could not find a free port block starting from {start_port}")
 
 
-# 重试建立CARLA客户端，直到世界RPC可用或就绪等待超时。
+# Retry CARLA client connection until world RPC is available or readiness wait times out.
 def connect_client(host, port, ready_timeout):
     deadline = time.time() + ready_timeout
     last_error = None
@@ -203,7 +208,7 @@ def connect_client(host, port, ready_timeout):
     )
 
 
-# 以独立运行目录和日志启动CARLA实例，并等待客户端就绪。
+# Launch a CARLA instance with an isolated run directory and logs, waiting for client readiness.
 def start_server(args, rpc_port, map_name):
     log_dir = os.path.abspath(args.output_dir)
     os.makedirs(log_dir, exist_ok=True)
@@ -233,7 +238,7 @@ def start_server(args, rpc_port, map_name):
         raise
 
 
-# 终止CARLA实例，超时后强制结束，并关闭日志句柄。
+# Terminate CARLA instances, force-kill on timeout, and close log handles.
 def stop_server(process, log_handle):
     if process.poll() is None:
         process.terminate()
@@ -245,7 +250,7 @@ def stop_server(process, log_handle):
     log_handle.close()
 
 
-# 临时启动CARLA获取地图列表，并确保探测实例被关闭。
+# Temporarily launch CARLA to retrieve the map list, ensuring the probe instance is closed.
 def bootstrap_maps(args):
     rpc_port = reserve_port_block(args.host, args.port)
     bootstrap_args = argparse.Namespace(**vars(args))
@@ -261,7 +266,7 @@ def bootstrap_maps(args):
         stop_server(process, log_handle)
 
 
-# 仅在目标地图不同时加载世界，并等待地图稳定。
+# Load the world only if the target map differs, and wait for map stability.
 def ensure_map_loaded(client, map_name, wait_seconds, load_world_timeout):
     world = client.get_world()
     current_map = normalize_map_name(world.get_map().name)
@@ -274,7 +279,7 @@ def ensure_map_loaded(client, map_name, wait_seconds, load_world_timeout):
     return world
 
 
-# 批量销毁非空CARLA角色，释放车辆及传感器资源。
+# Batch destroy non-empty CARLA roles, releasing vehicle and sensor resources.
 def destroy_actors(client, actors):
     actor_ids = [actor.id for actor in actors if actor is not None]
     if actor_ids:
@@ -283,12 +288,12 @@ def destroy_actors(client, actors):
         )
 
 
-# 从相机配置表中提取RGB传感器角色。
+# Extract RGB sensor role from camera configuration table.
 def sensor_actors(camera_sensors):
     return [info["actor"] for info in camera_sensors.values()]
 
 
-# 计算两个CARLA三维位置间的欧氏距离。
+# Calculate the Euclidean distance between two CARLA 3D positions.
 def location_distance(a, b):
     dx = a.x - b.x
     dy = a.y - b.y
@@ -296,14 +301,14 @@ def location_distance(a, b):
     return (dx * dx + dy * dy + dz * dz) ** 0.5
 
 
-# 将三维速度向量转成米每秒的标量速率。
+# Convert a 3D velocity vector into a scalar speed in meters per second.
 def speed_mps(velocity):
     return (
         velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z
     ) ** 0.5
 
 
-# 将位置转换为保留六位小数的JSON兼容坐标。
+# Convert positions to JSON-compatible coordinates with six decimal places.
 def serialize_location(location):
     return {
         "x": round(location.x, 6),
@@ -312,7 +317,7 @@ def serialize_location(location):
     }
 
 
-# 将俯仰、偏航和滚转角转换为JSON兼容记录。
+# Convert pitch, yaw, and roll angles to JSON-compatible records.
 def serialize_rotation(rotation):
     return {
         "pitch": round(rotation.pitch, 6),
@@ -321,7 +326,7 @@ def serialize_rotation(rotation):
     }
 
 
-# 组合角色的位置与旋转序列化结果。
+# Serializes the combined position and rotation of roles.
 def serialize_transform(transform):
     return {
         "location": serialize_location(transform.location),
@@ -329,7 +334,7 @@ def serialize_transform(transform):
     }
 
 
-# 从可用相机名中筛选需要输出对象元数据的相机。
+# Filter cameras requiring object metadata output from available camera names.
 def resolve_metadata_cameras(args, camera_names):
     value = args.metadata_cameras.strip().lower()
     if value == "all":
@@ -340,7 +345,7 @@ def resolve_metadata_cameras(args, camera_names):
     return {name for name in selected if name in camera_names}
 
 
-# 根据图像宽高及水平视场角构建相机内参，可处理相机后方的投影符号。
+# Construct camera intrinsics from image width, height, and horizontal field of view, handling projection signs for points behind the camera.
 def build_projection_matrix(width, height, fov, is_behind_camera=False):
     focal = width / (2.0 * np.tan(fov * np.pi / 360.0))
     k = np.identity(3)
@@ -350,7 +355,7 @@ def build_projection_matrix(width, height, fov, is_behind_camera=False):
     return k
 
 
-# 把世界坐标转到CARLA光学坐标后投影为像素，零深度时返回空。
+# Transform world coordinates to CARLA optical coordinates and project to pixels, returning empty for zero depth.
 def get_image_point(loc, k, world_to_camera):
     point = np.array([loc.x, loc.y, loc.z, 1.0])
     point_camera = np.dot(world_to_camera, point)
@@ -365,7 +370,7 @@ def get_image_point(loc, k, world_to_camera):
     return point_img[0:2]
 
 
-# 把角色的三维包围盒投影到相机画面，保留可绘制的顶点与边。
+# Project a character's 3D bounding box onto the camera view, retaining drawable vertices and edges.
 def project_actor_bbox_3d(actor, camera_actor, width, height, fov):
     world_to_camera = np.array(camera_actor.get_transform().get_inverse_matrix())
     k = build_projection_matrix(width, height, fov)
@@ -429,7 +434,7 @@ def project_actor_bbox_3d(actor, camera_actor, width, height, fov):
     }
 
 
-# 从CARLA实例分割字节中解出语义类别和角色编号。
+# Decode semantic categories and instance IDs from CARLA instance segmentation bytes.
 def decode_instance_segmentation(image):
     img = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(
         (image.height, image.width, 4)
@@ -439,7 +444,7 @@ def decode_instance_segmentation(image):
     return semantic_labels, actor_ids
 
 
-# 读取角色当前速度并计算其标量大小。
+# Read the character's current speed and calculate its scalar magnitude.
 def actor_speed(actor):
     velocity = actor.get_velocity()
     return math.sqrt(
@@ -447,7 +452,7 @@ def actor_speed(actor):
     )
 
 
-# 依据实例分割统计可见角色、语义像素及其几何和运动元数据。
+# Compute visible characters, semantic pixels, and geometric/motion metadata from instance segmentation.
 def collect_visible_actor_metadata(camera_info, instance_image, world):
     semantic_labels, actor_ids = decode_instance_segmentation(instance_image)
     unique_actor_ids = np.unique(actor_ids)
@@ -521,7 +526,7 @@ def collect_visible_actor_metadata(camera_info, instance_image, world):
     }
 
 
-# 根据车辆包围盒布置前后侧面及俯视相机的相对位姿。
+# Arrange relative poses for front, side, and top-down cameras based on the vehicle bounding box.
 def camera_mounts(vehicle):
     bbox = vehicle.bounding_box
     center = bbox.location
@@ -560,7 +565,7 @@ def camera_mounts(vehicle):
     }
 
 
-# 创建随机车辆并挂载RGB与实例分割传感器，建立采集监听。
+# Create random vehicles, attach RGB and instance segmentation sensors, and establish collection listeners.
 def setup_vehicle_and_camera(
     world, traffic_manager, blueprints, spawn_points, args, rng
 ):
@@ -608,7 +613,8 @@ def setup_vehicle_and_camera(
         q = queue.Queue()
         inst_q = queue.Queue()
         cam.listen(q.put)
-        inst_cam.listen(inst_q.put)
+        if cam_name in metadata_cameras:
+            inst_cam.listen(inst_q.put)
         sensors[cam_name] = {
             "actor": cam,
             "queue": q,
@@ -638,7 +644,7 @@ def setup_vehicle_and_camera(
     return vehicle, sensors
 
 
-# 随机尝试地图出生点，返回首个成功生成的车辆。
+# Randomly attempt map spawn points, returning the first successfully spawned vehicle.
 def spawn_vehicle(world, vehicle_bp, spawn_points, rng):
     shuffled_points = list(spawn_points)
     rng.shuffle(shuffled_points)
@@ -649,7 +655,7 @@ def spawn_vehicle(world, vehicle_bp, spawn_points, rng):
     raise RuntimeError("Failed to spawn vehicle after trying all spawn points")
 
 
-# 开启世界和交通管理器的同步模式，并设置固定仿真步长。
+# Enable synchronous mode for the world and traffic manager, setting a fixed simulation step size.
 def configure_world(world, traffic_manager, delta_seconds):
     settings = world.get_settings()
     settings.synchronous_mode = True
@@ -658,7 +664,7 @@ def configure_world(world, traffic_manager, delta_seconds):
     traffic_manager.set_synchronous_mode(True)
 
 
-# 恢复世界和交通管理器的异步模式，清理失败时输出提示。
+# Restore asynchronous mode for the world and traffic manager, outputting prompts on cleanup failure.
 def reset_world(world, traffic_manager):
     try:
         settings = world.get_settings()
@@ -670,7 +676,54 @@ def reset_world(world, traffic_manager):
         print(f"warning: failed to reset world cleanly: {exc}")
 
 
-# 在单张地图中驱动车辆并同步采集多相机图像与可见对象记录。
+class CarlaSensorCaptureError(RuntimeError):
+    """The sensor stream can be retried after reconnecting or restarting CARLA."""
+
+
+def matched_sensor_frame(sensor_queue, key, pending, sim_frame, deadline):
+    """Skip stale packets and retain an early packet for its matching tick."""
+    image = pending.pop(key, None)
+    while image is None or image.frame < sim_frame:
+        remaining = max(0., deadline - time.monotonic())
+        try:
+            image = sensor_queue.get(timeout=remaining)
+        except (queue.Empty, TimeoutError):
+            return None
+        if not remaining and image.frame < sim_frame:
+            return None
+    if image.frame == sim_frame:
+        return image
+    pending[key] = image
+    return None
+
+
+def save_sensor_sample(map_dir, fname, images, instance_images, save_instances):
+    """Stage a complete sample before publishing its files."""
+    image_paths, instance_paths = {}, {}
+    os.makedirs(map_dir, exist_ok=True)
+    with TemporaryDirectory(prefix='.carla-sample-', dir=map_dir) as temporary:
+        temporary = Path(temporary)
+        files = []
+        channels = [(images, image_paths, '', fname)]
+        if save_instances:
+            channels.append((instance_images, instance_paths, '_instance', Path(fname).stem + '.png'))
+        for channel, paths, directory_suffix, filename in channels:
+            for camera, image in channel.items():
+                target = Path(map_dir) / (camera + directory_suffix) / filename
+                staged = temporary / (camera + directory_suffix) / filename
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                image.save_to_disk(str(staged))
+                if not staged.is_file() or staged.stat().st_size == 0:
+                    raise CarlaSensorCaptureError(f'CARLA did not write sensor output: {target}')
+                paths[camera] = str(target)
+                files.append((staged, target))
+        for staged, target in files:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged.replace(target)
+    return image_paths, instance_paths
+
+
+# Drive vehicles in a single map, synchronously collecting multi-camera images and visible object records.
 def capture_map(client, world, map_name, args, rng):
     client.set_timeout(60.0)
     traffic_manager = client.get_trafficmanager(args.tm_port)
@@ -689,7 +742,7 @@ def capture_map(client, world, map_name, args, rng):
     vehicle = None
     camera_sensors = {}  # {cam_name: {"actor": cam, "queue": q}}
 
-    # 停止旧传感器并销毁采集车，再重新建立车辆和相机组合。
+    # Stop old sensors and destroy the collection vehicle, then re-establish the vehicle and camera combination.
     def respawn_rig():
         nonlocal vehicle, camera_sensors
         if camera_sensors:
@@ -727,37 +780,26 @@ def capture_map(client, world, map_name, args, rng):
     frame_records = []
     start_time = time.time()
     try:
-        # Warmup
+        # Discard warmup packets while advancing the world; these cannot be samples.
         for _ in range(args.warmup_ticks):
             world.tick()
-            for cam_name, info in camera_sensors.items():
-                try:
-                    info["queue"].get(timeout=3.0)
-                except Exception:
-                    pass
-                try:
-                    info["inst_queue"].get(timeout=3.0)
-                except Exception:
-                    pass
+            for info in camera_sensors.values():
+                for channel in ('queue', 'inst_queue'):
+                    try:
+                        while True:
+                            info[channel].get_nowait()
+                    except queue.Empty:
+                        pass
 
+        if not camera_sensors:
+            raise CarlaSensorCaptureError(f'No valid camera sensors are configured on {map_name}')
+        missing_samples = 0
+        pending = {}
         while saved_frames < args.frames_per_map:
             tick_start = time.time()
-            world.tick()
+            sim_frame = world.tick()
             tick_durations.append(time.time() - tick_start)
             tick_count += 1
-
-            # Poll all camera queues for one frame each
-            images = {}
-            instance_images = {}
-            for cam_name, info in camera_sensors.items():
-                try:
-                    images[cam_name] = info["queue"].get(timeout=3.0)
-                except Exception:
-                    images[cam_name] = None
-                try:
-                    instance_images[cam_name] = info["inst_queue"].get(timeout=3.0)
-                except Exception:
-                    instance_images[cam_name] = None
 
             transform = vehicle.get_transform()
             velocity = vehicle.get_velocity()
@@ -784,73 +826,48 @@ def capture_map(client, world, map_name, args, rng):
                 print(
                     f"respawn {normalize_map_name(map_name)} blocked vehicle count={respawn_count}"
                 )
-                for cam_name in camera_sensors:
-                    try:
-                        while not camera_sensors[cam_name]["queue"].empty():
-                            camera_sensors[cam_name]["queue"].get_nowait()
-                    except Exception:
-                        pass
                 respawn_rig()
+                pending.clear()
                 for _ in range(args.warmup_ticks):
                     world.tick()
-                    for cam_name, info in camera_sensors.items():
-                        try:
-                            info["queue"].get(timeout=3.0)
-                        except Exception:
-                            pass
-                        try:
-                            info["inst_queue"].get(timeout=3.0)
-                        except Exception:
-                            pass
                 continue
 
-            if tick_count % args.save_every != 0:
+            sample = (tick_count % args.save_every == 0 and current_speed >= args.min_speed_mps
+                      and total_distance - last_saved_distance >= args.min_save_distance)
+            # Drain old packets on skipped ticks without waiting for sensors.
+            deadline = time.monotonic() + (3.0 if sample else 0.)
+            images = {name: matched_sensor_frame(info["queue"], (name, "rgb"), pending, sim_frame, deadline)
+                      for name, info in camera_sensors.items()}
+            instance_images = {
+                name: matched_sensor_frame(info["inst_queue"], (name, "instance"), pending, sim_frame, deadline)
+                for name, info in camera_sensors.items() if info["collect_metadata"]
+            }
+            if not sample:
                 continue
-            if current_speed < args.min_speed_mps:
+            channels = {f'{name}/rgb': image for name, image in images.items()}
+            channels.update({f'{name}/instance': image for name, image in instance_images.items()})
+            timestamp = next((image.timestamp for image in images.values() if image is not None), None)
+            absent = [name for name, image in channels.items()
+                      if image is None or timestamp is None or
+                      not math.isclose(image.timestamp, timestamp, rel_tol=0., abs_tol=1e-6)]
+            if absent:
+                missing_samples += 1
+                if missing_samples >= getattr(args, "max_missing_samples", 5):
+                    raise CarlaSensorCaptureError(
+                        f"{map_name}: {missing_samples} consecutive unsynchronized sensor samples "
+                        f"(CARLA frame {sim_frame}, missing or out of sync: {', '.join(absent)}, saved {saved_frames}). "
+                        "Reconnect or restart CARLA and retry the capture."
+                    )
                 continue
-            if total_distance - last_saved_distance < args.min_save_distance:
-                continue
-
-            # Save frame for each camera
-            cam_dirs = []
-            image_paths = {}
-            instance_paths = {}
-            for cam_name, info in camera_sensors.items():
-                cam_dir = os.path.join(map_dir, cam_name)
-                os.makedirs(cam_dir, exist_ok=True)
-                fname = (
-                    f"{normalize_map_name(map_name)}_{saved_frames:05d}.{args.format}"
-                )
-                path = os.path.join(cam_dir, fname)
-                if images.get(cam_name) is not None:
-                    images[cam_name].save_to_disk(path)
-                    image_paths[cam_name] = path
-                if (
-                    args.save_instance_maps
-                    and info["collect_metadata"]
-                    and instance_images.get(cam_name) is not None
-                ):
-                    inst_dir = os.path.join(map_dir, f"{cam_name}_instance")
-                    os.makedirs(inst_dir, exist_ok=True)
-                    instance_path = os.path.join(inst_dir, Path(fname).stem + '.png')
-                    instance_images[cam_name].save_to_disk(instance_path)
-                    instance_paths[cam_name] = instance_path
-                cam_dirs.append(cam_name)
-
-            saved_frames += 1
-            last_saved_distance = total_distance
 
             rec = {
-                "frame_index": saved_frames - 1,
-                "sim_frame": next(
-                    (image.frame for image in images.values() if image is not None), 0
-                ),
+                "frame_index": saved_frames,
+                "sim_frame": sim_frame,
+                "timestamp_sim": timestamp,
                 "ego_pose": serialize_transform(transform),
                 "speed_mps": round(current_speed, 3),
                 "distance_since_start": round(total_distance, 3),
-                "cameras": cam_dirs,
-                "image_paths": image_paths,
-                "instance_paths": instance_paths,
+                "cameras": list(camera_sensors),
                 "camera_poses": {
                     cam_name: {
                         "mount": info["mount"],
@@ -861,17 +878,24 @@ def capture_map(client, world, map_name, args, rng):
                                 instance_images[cam_name],
                                 world,
                             )
-                            if info["collect_metadata"] and instance_images.get(cam_name) is not None
+                            if info["collect_metadata"]
                             else None
                         ),
                     }
                     for cam_name, info in camera_sensors.items()
                 },
             }
+            filename = f"{normalize_map_name(map_name)}_{saved_frames:05d}.{args.format}"
+            image_paths, instance_paths = save_sensor_sample(
+                map_dir, filename, images, instance_images, args.save_instance_maps)
+            rec.update(image_paths=image_paths, instance_paths=instance_paths)
             frame_records.append(rec)
+            saved_frames += 1
+            last_saved_distance = total_distance
+            missing_samples = 0
             print(
                 f"saved {normalize_map_name(map_name)} sim_frame={rec['sim_frame']} count={saved_frames} "
-                f"cameras={','.join(cam_dirs)} speed={current_speed:.2f}mps dist={total_distance:.2f}m"
+                f"cameras={','.join(camera_sensors)} speed={current_speed:.2f}mps dist={total_distance:.2f}m"
             )
     finally:
         for cam_name, info in camera_sensors.items():
@@ -922,7 +946,7 @@ def capture_map(client, world, map_name, args, rng):
     }
 
 
-# 组织地图采集、可选逐地图重启和清理，保存总采集清单。
+# Organize map collection, optional per-map restarts, and cleanup, saving the overall collection manifest.
 def main():
     args = parse_args()
     rng = random.Random(args.seed)

@@ -1,58 +1,58 @@
 ---
 name: fast-sam3
-description: 使用 SAM3 对已提供图像做文本或像素框提示分割，检查遮罩、框与分数，为对象重建提供明确选中的输入。
+description: Use SAM3 to segment provided images via text or pixel box prompts, check masks, boxes, and scores, providing explicitly selected inputs for object reconstruction.
 ---
 
-# SAM3 图像分割
+# SAM3 image segmentation
 
-在需要定位图像中的指定主体、生成对象遮罩或为三维重建选择实例时使用。遮罩、标签、框和分数都是模型预测，不能替代仿真器的实例/语义 GT。
+Use this tool to locate a subject, generate an object mask or select an instance for 3D reconstruction. Masks, labels, boxes and scores are predictions. Use simulator ground truth for instance and semantic labels.
 
-## 能力发现与访问边界
+## Capability discovery and access boundaries
 
-调用 `benchforge_scene_catalog({"section":"generation_tools","item_id":"sam3"})` 并核对当前 `benchforge_scene_sam3` schema。服务与模型由部署配置选择；不要读取 `third_party`、部署源码、配置或凭证，也不直连猜测的地址。只使用本会话工作区和工具明确提供的任务资源。`source_image` 必须来自获准输入或实际工具回执，按原文传递，不通过扩大文件访问修复路径错误。
+Call `benchforge_scene_catalog({"section":"generation_tools","item_id":"sam3"})` and verify the current `benchforge_scene_sam3` schema. Services and models are selected by deployment configuration; do not read `third_party`, deployment source code, configurations, or credentials, nor connect directly to guessed addresses. Use only task resources explicitly provided by the current session workspace and tools. `source_image` must come from approved inputs or actual tool receipts, passed verbatim; do not expand file access to fix path errors.
 
-## 接口：benchforge_scene_sam3
+## Interface: benchforge_scene_sam3
 
-| 参数 | 用法 |
+| Parameter | Usage |
 | --- | --- |
-| `source_image` | 必填，待分割图像的真实 `source_path`。 |
-| `prompts` | 可选字符串数组，如 `["chair","table"]`；以语义描述寻找对象。 |
-| `instances` | 可选对象数组。框提示实例应提供 `id`（整数）、`label`（文本）、`box`（像素 `[x0,y0,x1,y1]`）；可用 `segmentation_prompt` 补充描述。 |
-| `confidence` | 可选数值，作为检测阈值；省略沿用服务配置。根据实际漏检/误检证据调整，不把分数当正确概率或验收结果。 |
-| `request_key` | 可选稳定请求身份；相同身份仅对应相同请求。修改图像、提示或框后使用新请求。 |
+| `source_image` | Required, the actual `source_path` of the image to be segmented. |
+| `prompts` | Optional string array, e.g., `["chair","table"]`; searches for objects using semantic descriptions. |
+| `instances` | Optional array of objects. Box-prompt instances should provide `id` (integer), `label` (text), and `box` (pixels `[x0,y0,x1,y1]`); `segmentation_prompt` can be used for supplementary description. |
+| `confidence` | Optional numeric value used as detection threshold; if omitted, service configuration is used. Adjust based on actual missed/false detection evidence; do not treat scores as correctness probabilities or acceptance results. |
+| `request_key` | Optional stable request identity; the same identity corresponds only to the same request. Use a new request if the image, prompt, or boxes are modified. |
 
-`prompts` 和 `instances` 至少有一个非空。框坐标必须对应这张原始输入图的像素坐标；不要把缩略图坐标、归一化坐标或另一张图的框直接传入。虽然实例 schema 未把每个子字段标成必填，当前服务适配器会使用 `id`、`label`、`box`，三者都应提供。
+At least one of `prompts` or `instances` must be non-empty. Box coordinates must correspond to pixel coordinates in the original input image; do not pass thumbnail coordinates, normalized coordinates, or boxes from another image. Although the instance schema does not mark each sub-field as required, the current service adapter uses `id`, `label`, and `box`; all three should be provided.
 
-文本示例：
-
-```json
-{"source_image":"<实际图像 source_path>","prompts":["chair","table"]}
-```
-
-框提示结构示例，数字仅示意，须替换为在当前图像上检查过的框：
+Text examples:
 
 ```json
-{"source_image":"<实际图像 source_path>","instances":[{"id":1,"label":"chair","box":[120,80,620,700],"segmentation_prompt":"the complete chair"}]}
+{"source_image":"<actual image source_path>","prompts":["chair","table"]}
 ```
 
-当前接口仅处理一张图，不提供视频跟踪或跨图实例身份保证。文本模式保留服务返回的所有非空检测；框模式当前按分数与框匹配排序，每个实例选一个候选，结果可附带 `candidate_count`、`selection_margin`。不要声称框模式返回全部候选，也不要据低选择间隔强行确认对象身份。
+Prompt for structural examples in the box; numbers are illustrative only and must be replaced with boxes verified on the current image:
 
-## 异步结果与检查
+```json
+{"source_image":"<actual image source_path>","instances":[{"id":1,"label":"chair","box":[120,80,620,700],"segmentation_prompt":"the complete chair"}]}
+```
 
-1. 保存提交返回的 `run_id`、`task_id`；`accepted` 不表示分割完成。
-2. 独立生成任务需显式调用 `benchforge_wait({"run_id":"<run_id>","background":true})` 注册观察，或用 `timeout_seconds:30` 有界等待。继续独立工作，不高频轮询。
-3. 用 `benchforge_scene_status` 查看状态；任务成功后调用 `benchforge_scene_evidence({"task_id":"<task_id>","file":"generation_stage.json"})`。
-4. 读取 `segments`：每项含 `id`、`label`、`text_prompt`、`score`、`box`、遮罩文件名 `mask` 与遮罩 `source_path`。框模式还有其候选选择信息。`files` 是实际产物清单，`gt_source:false` 明示预测属性。
-5. 用证据工具查看选定遮罩及原图，检查对象是否完整、是否混入相邻对象、边界是否切掉肢体/细部。需数值处理时仅使用获准的工作区副本，不能修改原始生产证据。
+The current interface processes only a single image and does not provide video tracking or cross-image instance identity guarantees. Text mode retains all non-empty detections returned by the service. Box mode currently sorts by score and box matching, selecting one candidate per instance; results may include `candidate_count` and `selection_margin`. Do not claim that box mode returns all candidates, and do not forcibly confirm object identity based on a low selection margin.
 
-## 交给重建
+## Async Results and Checks
 
-选定遮罩后调用 `benchforge_trellis`，使用同一张 `source_image`，并在 `objects` 中给出唯一 `object_id` 和选定遮罩的 `source_mask`。不要传 `mask_0000.png` 这种自行拼接的裸文件名，应传回执里的完整 `source_path`。遮罩必须和原图尺寸一致；多个主体分别选择，不合并成一个对象后声称可独立控制。
+1. Save the `run_id` and `task_id` returned by submission; `accepted` does not indicate segmentation completion.
+2. Independent generation tasks require explicitly calling `benchforge_wait({"run_id":"<run_id>","background":true})` to register observation, or using a bounded wait with `timeout_seconds:30`. Continue independent work without high-frequency polling.
+3. Check status using `benchforge_scene_status`; after task success, call `benchforge_scene_evidence({"task_id":"<task_id>","file":"generation_stage.json"})`.
+4. Read `segments`: each item contains `id`, `label`, `text_prompt`, `score`, `box`, mask filename `mask`, and mask `source_path`. Box mode also includes candidate selection info. `files` is the actual artifact manifest; `gt_source:false` explicitly indicates predicted attributes.
+5. Use evidence tools to view selected masks and original images, checking for object completeness, adjacent object contamination, and boundary clipping of limbs/details. Use only approved workspace copies for numerical processing; do not modify original production evidence.
 
-新建场景的初始布局使用 `benchforge_layout`，后端会在同一参考图上运行 SAM3 与 FastDA3，并自动把普通可见对象交给 TRELLIS 和资产登记。独立 SAM3 工具仍适用于已有图像上的定点分割、遮罩重做和人工选定实例。
+## Hand over to reconstruction
 
-## 空结果、错误与修复
+After selecting a mask, call `benchforge_trellis` using the same `source_image`, and provide a unique `object_id` and the selected mask's `source_mask` in `objects`. Do not pass self-concatenated bare filenames like `mask_0000.png`; pass the full `source_path` from the receipt. The mask must match the original image dimensions; select multiple subjects separately, do not merge them into one object and claim independent control.
 
-`segments:[]` 即使任务 `SUCCEEDED` 也表示没有可用遮罩，不能继续伪造遮罩或成功交接。先核对主体是否可见、图像是否正确以及提示是否过宽；对象重叠或歧义时改用对应像素框。把漏选、混选、切边等问题一并整理后重试。输入调整发新请求，保留之前证据；提供方资源等待则保留原 run，不重复发任务。
+Use `benchforge_layout` for the initial layout of new scenes; the backend runs SAM3 and FastDA3 on the same reference image and automatically hands off ordinary visible objects to TRELLIS and asset registration. The standalone SAM3 tool remains suitable for targeted segmentation, mask redoing, and manual instance selection on existing images.
 
-路径拒绝时核对回执与授权资源；服务不可达或未配置时记录实际错误和 ID，报告维护需求，不读取配置、凭证或源码排障。停止使用 `benchforge_cancel({"run_id":"<run_id>"})` 并核对终态。输出预测可辅助制作资产和视觉审查，不能直接作为基准答案或官方标注。
+## Empty results, errors, and fixes
+
+`segments:[]` indicates no usable masks even if the task is `SUCCEEDED`; do not fabricate masks or falsely report success. First verify subject visibility, image correctness, and whether the prompt is too broad; use corresponding pixel boxes for overlapping or ambiguous objects. Consolidate issues such as missed selections, mixed selections, and edge cuts before retrying. Input adjustments require new requests while preserving previous evidence; if waiting for provider resources, retain the original run and do not resubmit tasks.
+
+On path rejection, verify receipts and authorized resources; if the service is unreachable or unconfigured, log actual errors and IDs, report maintenance needs, and do not read configs, credentials, or source code for troubleshooting. Stop using `benchforge_cancel({"run_id":"<run_id>"})` and verify terminal state. Output predictions can assist asset creation and visual review but cannot serve directly as benchmark answers or official annotations.

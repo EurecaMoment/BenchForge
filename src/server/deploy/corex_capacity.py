@@ -111,7 +111,7 @@ def worker_capacity(unit, spec_path, resources, *, start=False, companions=(), e
                 companion_path = Path(companion_path).resolve(strict=True)
                 companion_spec = read_spec(companion_path)
                 if (companion_path.parent != registry or companion_spec["gpu"] != gpu
-                        or companion_spec["pci"] != spec["pci"]
+                        or companion_spec["pci"].lower()[-12:] != spec["pci"].lower()[-12:]
                         or companion_unit in units
                         or authorized_worker(companion_unit, companion_path, companion_spec) != "inactive"):
                     raise ValueError("A companion must be an inactive authorized unit for the same physical card")

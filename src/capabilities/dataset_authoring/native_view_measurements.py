@@ -6,7 +6,7 @@ import numpy as np
 
 
 
-def validate_native_view(template, record, base, receipt, derivation, answer):
+def validate_native_view(template, record, base, receipt, derivation, answer, *, derive=False):
     from capabilities.dataset_authoring.fixed_native import Capture
 
     capture = Capture(record, base, receipt)
@@ -33,6 +33,8 @@ def validate_native_view(template, record, base, receipt, derivation, answer):
         if origin.shape != (4, 4) or center.shape != (3,) or not np.isfinite(origin).all() or not np.isfinite(center).all():
             raise ValueError('Camera transform and object center must be finite world coordinates')
         distance = math.dist(origin[3, :3], center)
+        if derive:
+            return {'value': distance, 'unit': 'm'}, dependencies
         if (not isinstance(answer, dict) or answer.get('unit') != 'm'
                 or type(answer.get('value')) not in (float, int)
                 or not math.isclose(answer['value'], distance, rel_tol=1e-12, abs_tol=1e-12)):
@@ -64,6 +66,8 @@ def validate_native_view(template, record, base, receipt, derivation, answer):
     reference = samples.pop(parameters['reference']['id'])
     ordered = sorted(samples, key=samples.get)
     groups = [[k for k in ordered if samples[k] < reference], [k for k in ordered if samples[k] > reference]]
+    if derive:
+        return {'groups': groups}, dependencies
     if answer != {'groups': groups}:
         raise ValueError('Ordered depth groups differ from the accepted public pixels')
     return dependencies

@@ -22,7 +22,8 @@ if sys.platform != "linux":
 
 from server.deploy import model_pool
 from server.deploy.sam_failover import SEGMENT_REVISION, SEGMENT_STREAM
-from service_access.http_tools import ModelClient, ResourceWait
+from capabilities.asset_generation.model_client import ModelClient
+from service_access.provider_errors import ResourceWait
 
 
 @contextmanager
@@ -139,4 +140,36 @@ class Sam3FailoverTest(TestCase):
             Image.new('RGB', (4, 4), 'blue').save(request['image'])
             with self.assertRaisesRegex(ValueError, 'different image'):
                 client.sam3(request, None, checkpoint=checkpoint)
+            self.assert_tail_only()
+
+
+    def test_truncated_json_line_resumes_only_uncommitted_prompt(self):
+        test = self
+
+        class TruncatedHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                test.received.append(body)
+                self.send_response(200)
+                self.send_header('Content-Type', SEGMENT_STREAM)
+                self.end_headers()
+                self.wfile.write(b'{"prompt_index":0,"detections":[]}\n')
+                if len(test.received) == 1:
+                    self.wfile.write(b'{"prompt_index":1,')
+                self.close_connection = True
+
+        with TemporaryDirectory() as folder, listening(ThreadingHTTPServer, TruncatedHandler) as server:
+            directory = Path(folder)
+            request = self.request(directory)
+            client = ModelClient('FastSAM3', {
+                'url': f'http://127.0.0.1:{server.server_port}/v1', 'model': 'sam3',
+            })
+            checkpoint = directory / 'checkpoint'
+            with self.assertRaises(ResourceWait):
+                client.sam3(request, None, checkpoint=checkpoint)
+            self.assertTrue((checkpoint / 'prompt_0000.json').is_file())
+            self.assertEqual(client.sam3(request, None, checkpoint=checkpoint), {'segments': []})
             self.assert_tail_only()

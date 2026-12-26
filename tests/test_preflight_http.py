@@ -23,7 +23,7 @@ class PreflightHTTPTests(unittest.TestCase):
         backlog, = server.socket.listen.call_args.args
         self.assertGreaterEqual(backlog, 128)
 
-    # 验证 HTTP 诊断和提交均报告完整批量错误，失败候选不入队。
+    # Verify that both HTTP diagnostics and commits report complete batch errors, and that failed candidates are not enqueued.
     def test_diagnostics_and_submission_report_all_failures_without_enqueueing(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -34,10 +34,10 @@ class PreflightHTTPTests(unittest.TestCase):
             program['objects'] = [object_record(f'item_{i}', support=f'absent_{i}',
                                                  cast_shadows=False) for i in range(40)]
             source.write_text(json.dumps(program), encoding='utf-8')
-            store = SimpleNamespace(root=root, submit=Mock())
+            store = SimpleNamespace(root=root, submit=Mock(), repo=SimpleNamespace(engine=Mock()))
             ready, holder = Event(), {}
 
-            # 绑定随机本机端口的测试服务并通知客户端已就绪。
+            # Bind a test service to a random local port and notify the client that it is ready.
             def server_factory(_address, handler):
                 server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
                 holder['server'] = server
@@ -52,6 +52,7 @@ class PreflightHTTPTests(unittest.TestCase):
                 patch('storage.scene_jobs.migrate_capture.migrate_capture', return_value={}),
                 patch.object(http_api, 'create_store', return_value=store),
                 patch.object(http_api, 'coordinate'),
+                patch('server.task_workspace.run_task_code_queue'),
                 patch.object(http_api, 'ThreadingHTTPServer', side_effect=server_factory),
                 ThreadPoolExecutor(max_workers=1) as pool,
             ):
@@ -60,7 +61,7 @@ class PreflightHTTPTests(unittest.TestCase):
                 server = holder['server']
                 base = 'http://127.0.0.1:' + str(server.server_address[1])
 
-                # 向测试路由发送带可选授权的 JSON，覆盖认证与完整诊断响应。
+                # Send JSON with optional authorization to the test route, covering authentication and full diagnostic responses.
                 def request(route, authorized=True):
                     headers = {'Content-Type': 'application/json'}
                     if authorized:
@@ -92,7 +93,7 @@ class PreflightHTTPTests(unittest.TestCase):
                     self.assertEqual(payload['preflight']['issues'], report['issues'])
                     self.assertNotEqual(payload['preflight']['report_path'], report['report_path'])
                     store.submit.assert_not_called()
-                    # 有效预览复用预检几何，仍保持原响应，不再构造生成器重复读取网格。
+                    # Valid previews reuse pre-check geometry, maintaining the original response without constructing generators to re-read meshes.
                     from capabilities.scene_authoring.geometry.preview import preview_scene_geometry
                     source.write_text(json.dumps(sample()), encoding='utf-8')
                     with patch('capabilities.scene_authoring.validation.preflight.preview_scene_geometry',

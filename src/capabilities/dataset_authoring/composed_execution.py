@@ -1,5 +1,6 @@
 """Run accepted capture and episode data through an approved composition."""
 from capabilities.task_catalog.template_program import execute
+from capabilities.dataset_authoring.episode_predicate import apply_episode_predicate, execute_episode_program
 
 
 REASONING_AUDIT_VERSION = "benchforge.reasoning-ablation/v1"
@@ -13,6 +14,7 @@ def execute_static(template, record, base, receipt, *, program=None):
     from capabilities.task_catalog.template_program import finite_number
 
     capture = Capture(record, base, receipt)
+    program = program or template['operator_program']
 
     def camera_depth(entity_id, index):
         pose = transform(capture.view(index)['camera'])
@@ -51,6 +53,14 @@ def execute_static(template, record, base, receipt, *, program=None):
         center(capture.entities(), identifier)
         return visible(capture.view(index), identifier)
 
+    if 'evidence_roles' in template:
+        from capabilities.dataset_authoring.composed_evidence import ComposedEvidence
+
+        evidence = ComposedEvidence(capture, template, program)
+        answer = execute(program, record['parameters'], roles=evidence.roles,
+                         evidence=evidence.operators(), static={'grid_route_cost': route_cost})
+        return answer, capture.dependencies
+
     operators = {
         'entity_center_m': lambda identifier: center(capture.entities(), identifier).tolist(),
         'camera_center_m': lambda index: transform(capture.view(index)['camera'])[3, :3].tolist(),
@@ -61,28 +71,22 @@ def execute_static(template, record, base, receipt, *, program=None):
         'trajectory_interval_s': interval,
         'grid_route_cost': route_cost,
     }
-    answer = execute(program or template['operator_program'], record['parameters'], static=operators)
+    answer = execute(program, record['parameters'], static=operators)
     return answer, capture.dependencies
-
-
-def apply_episode_predicate(template, parameters, episode):
-    predicate = execute(template['operator_program'], parameters, episode=episode)
-    return {**episode, 'base_success': episode['success'],
-            'success': bool(episode['done'] and episode['success'] and predicate['success'])}
 
 
 def execute_reasoning_program(template, record, base, receipt, program, *, dependencies=None):
     """Run the answer or an omission control against the same accepted evidence."""
     if template['protocol']['interaction_required']:
         from capabilities.dataset_authoring.pipeline_interaction import replay_interaction
-        from capabilities.task_catalog.template_program import execute
+        from capabilities.task_catalog.interactive_programs import controller_id
 
         derivation = record['provenance']['derivation']
         episode = replay_interaction(
-            template.get('base_template_id', template['id']),
+            controller_id(template),
             record['parameters'], derivation, derivation.get('actions'),
         )
-        return execute(program, record['parameters'], episode=episode)
+        return execute_episode_program(template, record['parameters'], episode, program=program)
     answer, sources = execute_static(template, record, base, receipt, program=program)
     if dependencies is not None:
         dependencies.update(sources)
@@ -90,11 +94,16 @@ def execute_reasoning_program(template, record, base, receipt, program, *, depen
 
 
 def audit_reasoning_shortcuts(template, record, base, receipt, answer, *,
-                              oracle_version, source_provenance, tolerance=None, dependencies=None):
+                              oracle_version, source_provenance, tolerance=None, dependencies=None,
+                              config=None):
     """Reject evidence instances where an omitted critical step still earns credit."""
     contract = template.get('reasoning_contract')
     if not contract:
         return []
+    if record.get('retained_interaction') and 'evidence_roles' in template:
+        from capabilities.dataset_authoring.retained_reasoning import retained_shortcuts
+
+        return retained_shortcuts(template, record, config, dependencies=dependencies)
     from capabilities.dataset_authoring.answer_contracts import validate_answer
     from capabilities.dataset_authoring.answer_scoring import score
 
@@ -109,6 +118,7 @@ def audit_reasoning_shortcuts(template, record, base, receipt, answer, *,
     interactive = template['protocol']['interaction_required']
     if interactive:
         from capabilities.dataset_authoring.pipeline_interaction import replay_interaction
+        from capabilities.task_catalog.interactive_programs import controller_id
 
         derivation = record['provenance']['derivation']
         alternate_actions = derivation.get('shortcut_actions')
@@ -118,10 +128,10 @@ def audit_reasoning_shortcuts(template, record, base, receipt, answer, *,
     for shortcut in contract['shortcuts']:
         if interactive:
             actions = alternate_actions[shortcut['id']]
-            episode = replay_interaction(template.get('base_template_id', template['id']),
+            episode = replay_interaction(controller_id(template),
                                          record['parameters'], derivation, actions)
-            full = execute(template['operator_program'], record['parameters'], episode=episode)
-            prediction = execute(shortcut['program'], record['parameters'], episode=episode)
+            full = execute_episode_program(template, record['parameters'], episode)
+            prediction = execute_episode_program(template, record['parameters'], episode, program=shortcut['program'])
             if (not episode['done'] or not episode['success'] or full['success'] or not prediction['success']):
                 raise ValueError(
                     f"Critical reasoning omission {shortcut['id']} needs a successful base-task trajectory "

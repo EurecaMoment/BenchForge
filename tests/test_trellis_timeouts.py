@@ -9,11 +9,12 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from service_access.http_tools import CapacityRejected, ModelClient
+from capabilities.asset_generation.model_client import ModelClient
+from service_access.provider_errors import CapacityRejected
 
 
 class TrellisTimeoutTests(unittest.TestCase):
-    # 使用独立回执目录，重复执行同一份物体重建请求。
+    # Use an independent receipt directory to repeatedly execute the same object reconstruction request.
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -29,7 +30,7 @@ class TrellisTimeoutTests(unittest.TestCase):
     def test_full_queue_reuses_input_until_provider_accepts(self):
         self.client._json = Mock(side_effect=[CapacityRejected('full'), {'id': 'one-job'}])
         self.client._collect_mesh = Mock(return_value={})
-        with patch('service_access.http_tools.time.sleep'):
+        with patch('capabilities.asset_generation.model_client.time.sleep'):
             result = self.client.trellis(self.request, self.work, self.stop)
         self.assertEqual(result['assets'][0]['provider_job_id'], 'one-job')
         self.assertEqual(self.client._json.call_count, 2)
@@ -47,9 +48,9 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.assertEqual(result['assets'][0]['provider_job_id'], 'repair')
         self.assertIs(result['assets'][0]['remesh'], True)
 
-    # 提交使用部署的超时，受理未知时重入不会再次提交。
+    # Submissions use the deployed timeout; re-entry upon unknown acceptance does not trigger resubmission.
     def test_submission_timeout_keeps_unknown_receipt(self):
-        with patch('service_access.http_tools.urlopen', side_effect=TimeoutError) as send:
+        with patch('service_access.provider_transport.urlopen', side_effect=TimeoutError) as send:
             for _ in range(2):
                 with self.assertRaisesRegex(RuntimeError, 'Acceptance is unknown'):
                     self.client.trellis(self.request, self.work, self.stop)
@@ -58,8 +59,8 @@ class TrellisTimeoutTests(unittest.TestCase):
         receipt = json.loads((self.work / 'cup.job.json').read_text())
         self.assertEqual(receipt['state'], 'submission_unknown')
 
-    # 持有旧版回执时，查询暂时超时后继续用原 ID 取回结果。
-    @patch('service_access.http_tools.time.sleep')
+    # When holding an old receipt, continue retrieving results using the original ID after a temporary query timeout.
+    @patch('capabilities.asset_generation.model_client.time.sleep')
     def test_poll_timeout_resumes_existing_job(self, sleep):
         receipt = self.work / 'cup.job.json'
         receipt.write_text('{"id": "original"}')
@@ -72,15 +73,15 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.read_text()), {'id': 'original', 'state': 'completed',
                                                              'artifact': {'file_id': 'mesh'}})
 
-    @patch('service_access.http_tools.time.sleep')
+    @patch('capabilities.asset_generation.model_client.time.sleep')
     def test_status_gateway_failure_reads_same_job_and_retains_provider_error(self, sleep):
-        from service_access.http_tools import ProviderJobFailed
+        from capabilities.asset_generation.model_client import ProviderJobFailed
         from pipelines.scene_production.service_failures import stage_failure
         receipt = self.work / 'cup.job.json'
         receipt.write_text('{"id":"original"}')
         lost = HTTPError('http://localhost', 502, 'Bad Gateway', {}, BytesIO(b'{}'))
         job = {'status': 'failed', 'error': {'code': 'service_restarted'}}
-        with patch('service_access.http_tools.urlopen',
+        with patch('service_access.provider_transport.urlopen',
                    side_effect=[lost, BytesIO(json.dumps(job).encode())]) as send:
             with self.assertRaises(ProviderJobFailed) as caught:
                 self.client.trellis(self.request, self.work, self.stop)
@@ -92,7 +93,7 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.assertEqual(caught.exception.receipt['error']['code'], 'service_restarted')
 
     def test_deterministic_failure_waits_for_changed_input_or_implementation(self):
-        from service_access.http_tools import ProviderJobFailed
+        from capabilities.asset_generation.model_client import ProviderJobFailed
         item = self.request['objects'][0]
         saved = {'id': 'original', 'state': 'failed', 'input': self.client._trellis_input_identity(item),
                  'error': {'code': 'empty_sparse_coordinates', 'deterministic': True, 'inference_revision': 'v1'}}
@@ -118,7 +119,7 @@ class TrellisTimeoutTests(unittest.TestCase):
 
     def test_lost_submission_reply_cannot_submit_again(self):
         error = HTTPError('http://localhost', 502, 'Bad Gateway', {}, BytesIO(b'{}'))
-        with patch('service_access.http_tools.urlopen', side_effect=error) as send:
+        with patch('service_access.provider_transport.urlopen', side_effect=error) as send:
             for _ in range(2):
                 with self.assertRaisesRegex(RuntimeError, 'Acceptance is unknown'):
                     self.client.trellis(self.request, self.work, self.stop)
@@ -128,17 +129,17 @@ class TrellisTimeoutTests(unittest.TestCase):
         receipt = self.work / 'cup.job.json'
         receipt.write_text('{"id":"original"}')
         self.client._json = Mock(return_value={'status': 'in_progress', 'stage': 'postprocess'})
-        with (patch('service_access.http_tools.time.sleep'),
-              patch('service_access.http_tools.time.monotonic', side_effect=[0, 0, 0, 1799, 1800])):
+        with (patch('capabilities.asset_generation.model_client.time.sleep'),
+              patch('capabilities.asset_generation.model_client.time.monotonic', side_effect=[0, 0, 0, 1799, 1800])):
             with self.assertRaisesRegex(TimeoutError, 'job original: no stage progress'):
                 self.client.trellis(self.request, self.work, self.stop)
         self.assertEqual([call.args for call in self.client._json.call_args_list],
                          [('objects/generations/original',)] * 2)
         self.assertEqual(json.loads(receipt.read_text()), {'id': 'original'})
 
-    # 连续查询超时受到预算约束，原回执仍可恢复。
-    @patch('service_access.http_tools.time.sleep')
-    @patch('service_access.http_tools.time.monotonic', side_effect=[0, 0, 1800, 1800])
+    # Consecutive query timeouts are constrained by budget; original receipts remain recoverable.
+    @patch('capabilities.asset_generation.model_client.time.sleep')
+    @patch('capabilities.asset_generation.model_client.time.monotonic', side_effect=[0, 0, 1800, 1800])
     def test_poll_budget_exhaustion_keeps_job_id(self, clock, sleep):
         receipt = self.work / 'cup.job.json'
         receipt.write_text('{"id": "original"}')

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 一键启动：PostgreSQL -> BenchForge 服务 -> BenchForge DSH Web
-# start.sh web：由 systemd 或终端以前台进程启动 DSH Web，使用已就绪的后端。
-# 配置来自 config/benchforge.local.json；日志和运行记录写入 .benchforge/。
-# Isaac Sim gRPC 服务不在此管理：本地 mock 或远程仿真器请单独手动启动。
+# Start PostgreSQL, BenchForge and DSH Web in order.
+# Run start.sh web from systemd or a terminal to launch DSH Web in the foreground against a ready backend.
+# Read config/benchforge.local.json and write logs and runtime state under .benchforge/.
+# Start local or remote Isaac Sim gRPC services separately.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,12 +18,12 @@ LEGACY_PID_FILE="$RUN_DIR/spatialforge.pid"
 DSH_PID_FILE="$RUN_DIR/dsh.pid"
 DB_PROJECT_FILE="$RUN_DIR/database-project"
 
-# 向标准错误输出启动失败原因，并以失败状态终止脚本。
-die() { echo "错误: $*" >&2; exit 1; }
+# Report startup failures on stderr and exit with a nonzero status.
+die() { echo "Error: $*" >&2; exit 1; }
 
-[ "$#" -le 1 ] && [[ "${1:-}" == "" || "$1" == web ]] || die "用法: $0 [web]"
+[ "$#" -le 1 ] && [[ "${1:-}" == "" || "$1" == web ]] || die "Usage: $0 [web]"
 for path in "$PY" "$PRESET" "$STATE/runtime.json"; do
-  [ -e "$path" ] || die "缺少 $path，请先按 README 的安装步骤准备环境"
+  [ -e "$path" ] || die "Missing $path. Follow the installation instructions in the README first."
 done
 
 DSH_START=("$PY" "$ROOT/benchforge.py" start --config-synced --local-database --no-open)
@@ -33,21 +33,21 @@ fi
 
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 SERVICE_PY="$("$PY" benchforge_app.py setting backend.python)"
-[ -x "$SERVICE_PY" ] || die "缺少 $SERVICE_PY，请先运行 python benchforge_app.py setup"
+[ -x "$SERVICE_PY" ] || die "Missing $SERVICE_PY. Run python benchforge_app.py setup first."
 
-# 检查指定TCP端口是否正在监听，供启动和健康等待流程判断。
+# Check whether the TCP port is listening.
 port_open() { ss -ltn 2>/dev/null | grep ":$1 " > /dev/null; }
 
-# 核对已保存的进程编号；进程仍存活但端口未就绪时要求重启处理。
+# Check the saved PID and require a restart if the process is alive but its port is unavailable.
 check_previous_process() {
   local name="$1" pidfile="$2" port="$3" pid
   if [ -f "$pidfile" ]; then
     pid="$(<"$pidfile")"
     if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
-      die "$name 的 PID 记录无效"
+      die "Invalid PID recorded for $name"
     fi
     if kill -0 "$pid" 2>/dev/null && ! port_open "$port"; then
-      die "$name 仍在运行，端口 $port 未监听，请执行 ./restart.sh"
+      die "$name is running but port $port is closed. Run ./restart.sh"
     fi
   fi
 }
@@ -55,14 +55,14 @@ check_previous_process() {
 WEB_PORT="$("$PY" benchforge_app.py setting web.port)"
 SERVICE_PORT="$("$PY" benchforge_app.py setting server.port)"
 if [[ ! "$WEB_PORT" =~ ^[1-9][0-9]*$ || ! "$SERVICE_PORT" =~ ^[1-9][0-9]*$ ]]; then
-  die "无法读取有效的 Web 和 BenchForge 端口"
+  die "Could not determine valid Web and BenchForge ports"
 fi
 check_previous_process "DSH Web" "$DSH_PID_FILE" "$WEB_PORT"
 check_previous_process "BenchForge" "$SERVICE_PID_FILE" "$SERVICE_PORT"
 if [ -f "$LEGACY_PID_FILE" ]; then
   LEGACY_PID="$(<"$LEGACY_PID_FILE")"
   if [[ "$LEGACY_PID" =~ ^[1-9][0-9]*$ ]] && kill -0 "$LEGACY_PID" 2>/dev/null; then
-    die "旧版服务仍在运行，请执行 ./restart.sh 完成升级"
+    die "An older service is running. Run ./restart.sh to complete the upgrade"
   fi
 fi
 
@@ -76,14 +76,14 @@ if [ -n "$PREVIOUS_PROJECT" ]; then
   DB_MANAGED="$("$PY" benchforge_app.py setting database.managed)"
   DB_PROJECT="$("$PY" benchforge_app.py setting database.project)"
   if [ "$DB_MANAGED" != true ] || [ "$DB_PROJECT" != "$PREVIOUS_PROJECT" ]; then
-    die "数据库项目或部署方式已修改，请执行 ./restart.sh 切换"
+    die "The database project or deployment mode changed. Run ./restart.sh to apply it"
   fi
 fi
 "$PY" benchforge_app.py sync
 
 "${DSH_START[@]}" --port "$WEB_PORT" --check-config
 
-# 每秒检查一次端口，在指定秒数内监听成功则返回，否则返回失败。
+# Poll once a second until the port opens or the timeout expires.
 wait_port() {
   local port="$1" timeout="$2" i
   for ((i = 0; i < timeout; i++)); do
@@ -93,8 +93,8 @@ wait_port() {
   return 1
 }
 
-# DSH 绑定端口后还要等 Loader 装载完成才打印 token；卡住时 token 永远不出现。
-# 统计DSH日志中的令牌就绪行；首次启动尚无日志时返回零。
+# DSH prints its token only after the loader finishes, which can stall after binding the port.
+# Count token lines in the DSH log. A missing log counts as zero.
 token_line_count() {
   local count
   count="$(grep -c 'dsh web: .*token=' "$LOG_DIR/dsh.log" 2>/dev/null || true)"
@@ -102,7 +102,7 @@ token_line_count() {
   printf '%s\n' "${count:-0}"
 }
 
-# 等待令牌日志行数超过启动前计数，确认本次加载器已完成初始化。
+# Wait for a new token line from this startup.
 wait_new_token() {
   local before="$1" timeout="$2" i
   for ((i = 0; i < timeout; i++)); do
@@ -112,15 +112,15 @@ wait_new_token() {
   return 1
 }
 
-# 从当前DSH日志提取最后一个匹配配置端口的本机令牌访问地址。
+# Find the latest local token URL matching the configured DSH port.
 latest_url() {
   grep -oE "http://127.0.0.1:${WEB_PORT}/?\\?token=[A-Za-z0-9_-]+" "$LOG_DIR/dsh.log" 2>/dev/null | tail -n 1 || true
 }
 
-# 请求给定地址并返回HTTP状态码，用于验证令牌访问地址已经可用。
+# Return the HTTP status of the token URL to check readiness.
 url_status() { curl -s -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true; }
 
-# 向失败启动的进程组或进程发送终止信号，并移除该启动尝试的PID记录。
+# Terminate the failed process group or process and remove its PID file.
 fail_start() {
   local pidfile="$1" pid
   pid="$(<"$pidfile")"
@@ -131,36 +131,36 @@ fail_start() {
 DB_MANAGED="$("$PY" benchforge_app.py setting database.managed)"
 if [ "$DB_MANAGED" = true ]; then
   DB_PROJECT="$("$PY" benchforge_app.py setting database.project)"
-  echo "[1/3] 启动 PostgreSQL ($DB_PROJECT)"
+  echo "[1/3] Starting PostgreSQL ($DB_PROJECT)"
   printf '%s\n' "$DB_PROJECT" > "$DB_PROJECT_FILE"
   "$PY" benchforge_app.py db --project "$DB_PROJECT"
 elif [ "$DB_MANAGED" = false ]; then
-  echo "[1/3] 使用外部 PostgreSQL"
+  echo "[1/3] Using external PostgreSQL"
   : > "$DB_PROJECT_FILE"
 else
-  die "无法读取数据库部署方式"
+  die "Could not determine the database deployment mode"
 fi
 
-echo "[2/3] 启动 BenchForge 服务 (端口 $SERVICE_PORT)"
+echo "[2/3] Starting BenchForge on port $SERVICE_PORT"
 if port_open "$SERVICE_PORT"; then
-  echo "  端口已监听，保留现有进程"
+  echo "  Port already in use. Keeping the running process."
 else
   echo "==== $(date '+%F %T') start ====" >> "$LOG_DIR/benchforge.log"
-  # setsid 脱离当前终端会话，关闭终端后服务继续运行
+  # Detach from the terminal so the service survives logout.
   setsid "$PY" "$ROOT/benchforge_app.py" serve >> "$LOG_DIR/benchforge.log" 2>&1 < /dev/null &
   echo $! > "$SERVICE_PID_FILE"
   if ! wait_port "$SERVICE_PORT" 90; then
     tail -n 20 "$LOG_DIR/benchforge.log" >&2 || true
     fail_start "$SERVICE_PID_FILE"
-    die "BenchForge 在 90 秒内未监听 $SERVICE_PORT，见 $LOG_DIR/benchforge.log"
+    die "BenchForge failed to listen on $SERVICE_PORT within 90 seconds. See $LOG_DIR/benchforge.log"
   fi
-  echo "  已启动 (PID $(<"$SERVICE_PID_FILE"))"
+  echo "  Started (PID $(<"$SERVICE_PID_FILE"))"
 fi
 
-echo "[3/3] 启动 BenchForge DSH Web (端口 $WEB_PORT)"
+echo "[3/3] Starting BenchForge DSH Web on port $WEB_PORT"
 WEB_STARTED=false
 if port_open "$WEB_PORT"; then
-  echo "  端口已监听，保留现有进程"
+  echo "  Port already in use. Keeping the running process."
 else
   TOKEN_BEFORE="$(token_line_count)"
   echo "==== $(date '+%F %T') start ====" >> "$LOG_DIR/dsh.log"
@@ -169,31 +169,31 @@ else
   if ! wait_port "$WEB_PORT" 240; then
     tail -n 20 "$LOG_DIR/dsh.log" >&2 || true
     fail_start "$DSH_PID_FILE"
-    die "DSH 在 240 秒内未监听 $WEB_PORT，见 $LOG_DIR/dsh.log"
+    die "DSH failed to listen on $WEB_PORT within 240 seconds. See $LOG_DIR/dsh.log"
   fi
-  # 端口监听不等于启动完成：必须等到本次新生成的 token 行。
+  # Wait for a fresh token even after the port opens.
   if ! wait_new_token "$TOKEN_BEFORE" 180; then
     tail -n 20 "$LOG_DIR/dsh.log" >&2 || true
-    echo "诊断: DSH 端口已监听，但 180 秒内没有输出新的 token，服务仍卡在启动阶段。" >&2
-    echo "  inotify watches 上限=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo unknown)" >&2
-    echo "  hmr 拿不到文件监视器会导致永不完成启动，请提高上限后重试：" >&2
+    echo "DSH opened its port but startup stalled for 180 seconds without a new token." >&2
+    echo "  inotify watch limit=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo unknown)" >&2
+    echo "  HMR can stall when file watches run out. Increase the limit and retry:" >&2
     echo "    sudo sysctl -w fs.inotify.max_user_watches=524288" >&2
     fail_start "$DSH_PID_FILE"
-    die "DSH 未完成启动，已停止该进程以免占用端口，见 $LOG_DIR/dsh.log"
+    die "Stopped the stalled DSH process to release the port. See $LOG_DIR/dsh.log"
   fi
-  echo "  已启动 (PID $(<"$DSH_PID_FILE"))"
+  echo "  Started (PID $(<"$DSH_PID_FILE"))"
   WEB_STARTED=true
 fi
 
 echo
 if "$PY" benchforge_app.py status > /dev/null 2>&1; then
-  echo "  BenchForge 后端正常"
+  echo "  BenchForge backend is healthy"
 else
-  die "BenchForge 后端健康检查失败，请查看 $LOG_DIR 下的服务日志"
+  die "Backend health check failed. Check the service logs in $LOG_DIR"
 fi
 
 if [ "$WEB_STARTED" = false ]; then
-  echo "  保留端口 $WEB_PORT 上运行的 DSH Web"
+  echo "  Keeping DSH Web running on port $WEB_PORT"
   exit 0
 fi
 
@@ -201,14 +201,14 @@ URL="$(latest_url)"
 WEB_STATUS=""
 [ -n "$URL" ] && WEB_STATUS="$(url_status "$URL")"
 if [ -z "$URL" ]; then
-  die "未找到 DSH Web token 地址，未报告启动成功；请检查 $LOG_DIR/dsh.log"
+  die "DSH Web token URL missing. Check $LOG_DIR/dsh.log"
 fi
 if [ "$WEB_STATUS" != "200" ] && [ "$WEB_STATUS" != "303" ]; then
-  die "DSH Web token readiness 检查返回 $WEB_STATUS，未报告启动成功；请检查 $LOG_DIR/dsh.log"
+  die "DSH Web token readiness check returned $WEB_STATUS. Check $LOG_DIR/dsh.log"
 fi
 echo
-echo "启动完成。"
-echo "  服务端: http://127.0.0.1:$SERVICE_PORT"
-echo "  Web:    ${URL:-http://127.0.0.1:$WEB_PORT/ （token 见 .benchforge/logs/dsh.log）}"
-echo "  日志:   $LOG_DIR"
-echo "  停止:   ./shutdown.sh"
+echo "Startup complete."
+echo "  Server: http://127.0.0.1:$SERVICE_PORT"
+echo "  Web:    ${URL:-http://127.0.0.1:$WEB_PORT/ (see .benchforge/logs/dsh.log for the token)}"
+echo "  Logs:   $LOG_DIR"
+echo "  Stop:   ./shutdown.sh"

@@ -2,7 +2,7 @@
 from collections import deque
 from copy import deepcopy
 
-from capabilities.task_catalog.execution_support import NATIVE_EPISODES
+from capabilities.task_catalog.interactive_programs import NATIVE_EPISODES, controller_id
 
 
 PORTS = ((-1, 0), (0, 1), (1, 0), (0, -1))
@@ -94,6 +94,18 @@ def replay_interaction(template_id, parameters, derivation, actions):
         return native_run(template_id, parameters, actions)
     if template_id == 'C70-T01':
         return replay_pipe(parameters, actions)
+    if template_id == 'C77-T01' and 'native_navigation' in derivation:
+        from capabilities.dataset_authoring.scene_navigation import replay_navigation
+
+        return replay_navigation(parameters, derivation['native_navigation'], actions)
+    if template_id in ('C80-T01', 'P006-T01') and 'native_exploration' in derivation:
+        from capabilities.dataset_authoring.scene_exploration import replay_exploration
+
+        return replay_exploration(template_id, parameters, derivation['native_exploration'], actions)
+    if template_id == 'P005-T01' and 'native_information' in derivation:
+        from capabilities.dataset_authoring.scene_information import replay_information
+
+        return replay_information(parameters, derivation['native_information'], actions)
     from capabilities.dataset_authoring.grid_episodes import run_episode
 
     return run_episode(template_id, parameters, derivation['seed'], actions)
@@ -116,13 +128,13 @@ def answer_from_trace(template_id, result, turn):
 
 
 def replay_template(template, parameters, derivation, actions):
-    episode = replay_interaction(template.get('base_template_id', template['id']), parameters, derivation, actions)
+    episode = replay_interaction(controller_id(template), parameters, derivation, actions)
     if 'operator_program' in template:
-        apply_episode_predicate = __import__(
-            'capabilities.dataset_authoring.composed_execution', fromlist=['apply_episode_predicate']
-        ).apply_episode_predicate
+        from capabilities.task_catalog.template_program import execute_episode_program
 
-        return apply_episode_predicate(template, parameters, episode)
+        predicate = execute_episode_program(template, parameters, episode)
+        return {**episode, 'base_success': episode['success'],
+                'success': bool(episode['done'] and episode['success'] and predicate['success'])}
     return episode
 
 
@@ -133,6 +145,11 @@ def interaction_turn(template_id, parameters, derivation):
         return native_answer(template_id, parameters, derivation)
     if template_id == 'C70-T01':
         return pipe_action(parameters, derivation['actions'], derivation['turn'])
+    if ((template_id == 'C77-T01' and 'native_navigation' in derivation)
+            or (template_id in ('C80-T01', 'P006-T01') and 'native_exploration' in derivation)
+            or (template_id == 'P005-T01' and 'native_information' in derivation)):
+        result = replay_interaction(template_id, parameters, derivation, derivation['actions'])
+        return answer_from_trace(template_id, result, derivation['turn'])
     from capabilities.dataset_authoring.grid_episodes import turn_answer
 
     return turn_answer(template_id, parameters, derivation['seed'], derivation['actions'], derivation['turn'])
@@ -145,6 +162,18 @@ def initial_observation(template_id, parameters, derivation):
         return native_run(template_id, parameters, initial_only=True)
     if template_id == 'C70-T01':
         return PipeEpisode(parameters['environment'], parameters['budget']).observe()
+    if template_id == 'C77-T01' and 'native_navigation' in derivation:
+        from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
+
+        return SceneNavigationEpisode(parameters, derivation['native_navigation']).observe()
+    if template_id in ('C80-T01', 'P006-T01') and 'native_exploration' in derivation:
+        from capabilities.dataset_authoring.scene_exploration import SceneExplorationEpisode
+
+        return SceneExplorationEpisode(template_id, parameters, derivation['native_exploration']).observe()
+    if template_id == 'P005-T01' and 'native_information' in derivation:
+        from capabilities.dataset_authoring.scene_information import SceneInformationEpisode
+
+        return SceneInformationEpisode(parameters, derivation['native_information']).observe()
     from capabilities.dataset_authoring.grid_episodes import GridEpisode, TransferEpisode
 
     seed = derivation['seed']

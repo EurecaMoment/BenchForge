@@ -4,7 +4,7 @@
     {
       "id": "asset.prepare",
       "version": 1,
-      "description": "复用、导入或生成资产，保留来源和坐标约定。",
+      "description": "Reuse, import, or generate assets, preserving source and coordinate conventions.",
       "inputs": {
         "intent": "object",
         "service_config": "path"
@@ -33,7 +33,7 @@
     {
       "id": "data.capability",
       "version": 1,
-      "description": "按指定能力、任务或267模板目录中的多个模板生产协议绑定数据；pipeline_plan将能力或模板选择转换为selections。",
+      "description": "Bind data according to production protocols for specified capabilities, tasks, or multiple templates in the 267 template directory; pipeline_plan converts capability or template selections into selections.",
       "inputs": {
         "selections": "array of template_ids/count/reason",
         "evidence": "optional JSONL",
@@ -67,7 +67,7 @@
     {
       "id": "data.package",
       "version": 1,
-      "description": "打包公开题目媒体、私有authority和训练答案，保留协议、分区和数量缺口。",
+      "description": "Package public question media, private authority, and training answers; preserve protocols, partitions, and quantity gaps.",
       "inputs": {
         "dataset": "path"
       },
@@ -89,7 +89,7 @@
     {
       "id": "scene.capture",
       "version": 1,
-      "description": "采集已有 SceneProgram 的真实图像、深度、实例、姿态和交互，不重复创建场景。",
+      "description": "Capture real images, depth, instances, poses, and interactions from existing ScenePrograms without recreating scenes.",
       "inputs": {
         "scene_program_path": "path",
         "capture_options": "optional object",
@@ -120,7 +120,7 @@
     {
       "id": "scene.create",
       "version": 1,
-      "description": "提交场景intent并观察完成状态；复用原参考、资产与场景生产流程。",
+      "description": "Submit scenario intent and observe completion status; reuse original references, assets, and scenario production workflows.",
       "inputs": {
         "intents": "array of name/description/split with optional layout/scene_program_path/target_items",
         "service_config": "path"
@@ -151,7 +151,7 @@
     {
       "id": "scene.refine",
       "version": 1,
-      "description": "从已有采集和修改要求生成新版本，保留来源场景和旧证据。",
+      "description": "Generate new versions from existing collections and modification requirements, preserving source scenes and old evidence.",
       "inputs": {
         "parent_task_id": "string",
         "name": "string",
@@ -189,7 +189,7 @@
   "capability_policy": "Catalog links select candidates; task operation and measurement variant define measured scope.",
   "question_authoring": {
     "schema": "benchforge.question-writing/v1",
-    "instructions": "每题提交 question_spec：简短自然题干 stem、公开已知条件 context、必要作答规则 conditions、候选 options、作答说明 response、逐项媒体标题 media_labels，以及与 parameters 完全一致的 parameter_bindings。题干先说看什么和问什么；采集说明、坐标定义、单位和容差分别放在条件中，必要条件不能藏在技术详情。对象称呼必须对应公开图片中的真实名称或编号；禁止凭空命名物体。禁止把内部运行号、路径、相机代码、原始字典或列表拼进题干。中心、采样点、参照轴等若用于作答，必须在公开媒体中提供对应标记或可用条件。保留准确模板的目标、参照系、单位、容差、候选和输出合同；改表达不能改变问题。无需模型判断题目质量。程序检查字段与绑定，并逐模板实际看图检查代表题。",
+    "instructions": "For each item, submit a question_spec containing: a concise natural language stem, public known conditions (context), necessary response rules (conditions), candidate options, response instructions, per-item media labels, and parameter_bindings identical to the parameters. The stem must first state what to observe and what to ask. Collection instructions, coordinate definitions, units, and tolerances must be placed in the conditions; necessary conditions must not be hidden in technical details. Object names must correspond to actual names or IDs in the public images; inventing object names is prohibited. Do not include internal run IDs, paths, camera codes, raw dictionaries, or lists in the stem. If centers, sampling points, or reference axes are required for answering, corresponding markers or usable conditions must be provided in the public media. Preserve the accurate template's targets, reference frames, units, tolerances, candidates, and output contracts; rephrasing must not alter the problem. No model judgment on question quality is required. Programmatic checks verify fields and bindings, and representative questions are visually inspected against each template.",
     "evidence_field": "question_spec",
     "required_fields": [
       "stem",
@@ -202,22 +202,22 @@
     ],
     "example": {
       "schema": "benchforge.question-writing/v1",
-      "stem": "看图1，标记A的物体在标记B的哪一侧？",
+      "stem": "In Image 1, on which side of marker B is marker A?",
       "context": [
-        "图中编号用于识别物体。"
+        "Numbers in the image are used to identify objects."
       ],
       "conditions": [
-        "以画面为参照，按图中中心标记判断方向。"
+        "Using the image as reference, determine direction based on center markers in the figure."
       ],
       "options": [
-        "左侧",
-        "右侧",
-        "上方",
-        "下方"
+        "Left side",
+        "Right side",
+        "Above",
+        "Below"
       ],
-      "response": "按当前模板的输出合同提交一个方向。",
+      "response": "Submit one direction according to the current template's output contract.",
       "media_labels": [
-        "图1：场景与物体中心标记"
+        "Figure 1: Scene and object center markers."
       ],
       "parameter_bindings": "copy the exact evidence parameters object"
     },

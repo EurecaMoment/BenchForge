@@ -1,4 +1,6 @@
 """Safe task-code API for building a SceneProgram and stable object IDs together."""
+from capabilities import legacy_input as historic
+
 import copy
 import json
 import math
@@ -22,12 +24,12 @@ _TOP_LEVEL_FIELDS = {
 
 _FOLIAGE_LABEL = re.compile(
     r"\b(?:trees?|foliage|shrubs?|bush(?:es)?|houseplants?|potted plants?|palms?|ferns?|"
-    r"monstera|topiar(?:y|ies)|plant canopy|tree canopy)\b|盆栽|绿植|观叶植物|灌木|树冠|乔木|庭院树|棕榈|龟背竹|蕨类|藤蔓|枝叶",
+    r"monstera|topiar(?:y|ies)|plant canopy|tree canopy)\b|Potted plant | green plant | foliage plant | shrub | tree canopy | tree | courtyard tree | palm | monstera | fern | vine | branches and leaves",
     re.IGNORECASE,
 )
 _PLANT_CONTAINER = re.compile(
     r"^\s*(?:empty\s+)?(?:planter|plant pot|flower pot|vase|soil)\b|"
-    r"(?:花坛|花盆|种植箱|花瓶|土面)\s*$",
+    r"(?:Flower bed | flower pot | planter box | vase | soil surface)\s*$",
     re.IGNORECASE,
 )
 
@@ -47,7 +49,7 @@ def requires_detailed_surface(obj):
     label = obj.get("label", "")
     # Parentheses in the display label describe placement or relationships.
     # A side table beside an armchair still has its own asset identity.
-    identity = re.split(r"[(（]", label, maxsplit=1)[0] if isinstance(label, str) else ""
+    identity = re.split(rf"[({historic.open_paren}]", label, maxsplit=1)[0] if isinstance(label, str) else ""
     labels = [identity, *obj.get("semantic_labels", [])]
     for label in labels:
         if not isinstance(label, str):

@@ -48,7 +48,7 @@ def responses_payload(payload, model):
     return {**payload, 'model': model['model'], 'stream': False}
 
 
-# 按标注角色的模型配置发送请求，校验凭据并返回结构化标注结果。
+# Send requests using model configurations for annotated roles, validating credentials and returning structured annotation results.
 def annotation(args, config):
     context = RunContext.from_request(args.get('context'))
     config = (provider_config.session_model(config, context)

@@ -4,23 +4,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import time
 
-import grpc
-
-from capabilities.isaac_sim.grpc.receipts import receipt_lock, request_id, retained_observation_timeout
+from capabilities.isaac_sim.grpc.receipts import receipt_lock, request_id, submit_frozen_request, retained_observation_timeout
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL, document, TRANSIENT, ObservationWindowExpired
-from service_access.request_context import RunCancelled
 from storage.files import write_json
 
 
 class DurableTasks:
-    # 绑定远程客户端、回执目录、取消信号和状态回调。
+    # Bind remote client, receipt directory, cancellation signal, and status callbacks.
     def __init__(self, client, directory, namespace, *, stop=None, on_status=lambda job: None):
         self.client, self.directory, self.namespace = client, Path(directory), namespace
         self.stop, self.on_status = stop, on_status
 
-    # 冻结请求身份与内容，在回执锁内复用或提交远程任务。
+    # Freeze request identity and content, reusing or submitting remote tasks within a receipt lock.
     def submit(self, key, payload, *, feature=False, placement=None):
         if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}', key):
             raise ValueError('Invalid Isaac Sim receipt key')
@@ -47,32 +43,26 @@ class DurableTasks:
             if receipt.exists():
                 previous = json.loads(receipt.read_text())
                 job = self.client.get(previous['job_id'])
+                if job.job_id != previous['job_id'] or job.request_id != identity:
+                    raise ValueError('Isaac Sim returned another job or request identity')
                 if retained_observation_timeout(document(job)):
                     # The gateway resumes observation of its existing worker
                     # receipt using this exact frozen request identity.
                     job = self.client.submit(payload, identity, **submit_options)
+                    if job.job_id != previous['job_id']:
+                        raise ValueError('Isaac Sim replaced rather than resumed the retained job')
             else:
-                # A lost reply is safe to retry only with these exact persisted bytes/ID.
-                deadline = time.monotonic() + self.client.timeout
-                while True:
-                    if self.stop is not None and self.stop.is_set():
-                        raise RunCancelled('Isaac Sim request retained before submission')
-                    try:
-                        job = self.client.submit(payload, identity, **submit_options)
-                        break
-                    except grpc.RpcError as error:
-                        if error.code() not in TRANSIENT or time.monotonic() >= deadline:
-                            raise
-                        time.sleep(.25)
+                job = submit_frozen_request(lambda: self.client.submit(payload, identity, **submit_options),
+                    stop=self.stop, timeout=self.client.timeout, transient=TRANSIENT)
             if job.request_id != identity:
                 raise ValueError('Isaac Sim returned another request identity')
             write_json(receipt, document(job))
         return job
 
-    # 等待远程任务终态，并在版本或状态变化时持久化回执。
+    # Wait for remote task terminal states, persisting receipts upon version or status changes.
     def wait(self, key, job, *, timeout=None):
         previous = None
-        # 仅在任务标识、修订或状态变化时更新回执并通知上层。
+        # Update receipts and notify upper layers only when task ID, revision, or status changes.
         def changed(current):
             nonlocal previous
             stamp = (current.job_id, current.revision, current.state)
@@ -93,16 +83,16 @@ class DurableTasks:
                     raise ValueError('Isaac Sim returned another request identity while resuming')
                 job = current
 
-    # 提交并等待一个持久任务，返回原生任务与JSON结果。
+    # Submit and wait for a persistent task, returning the native task and JSON result.
     def run(self, key, payload, *, feature=False, placement=None):
         job = self.wait(key, self.submit(key, payload, feature=feature, placement=placement))
         return job, document(job)['result']
 
-    # 把扩展操作及参数封装成持久任务执行。
+    # Encapsulate extended operations and parameters into persistent task execution.
     def extension(self, key, operation, arguments, *, placement=None):
         return self.run(key, {'extension': {'operation': operation, 'arguments': arguments}},
                         placement=placement)
 
-    # 将已完成任务的产物下载到对应回执的独立目录。
+    # Download artifacts of completed tasks to the independent directory of the corresponding receipt.
     def download(self, key, job):
         return self.client.download(job, self.directory / key / 'artifacts', stop=self.stop)

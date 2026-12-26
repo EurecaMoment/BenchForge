@@ -18,10 +18,10 @@ const BUILTIN_STEPS = {
 };
 const NATIVE_STEPS = {
   'native-camera-distance/v1': ['camera_origin = T_world_camera_usd[3][:3]', 'object_center = entities[entity_id].current_center', 'answer_m = math.dist(camera_origin, object_center)'],
-  'native-camera-depth-order/v1': ['origin = transform[3][:3]', 'forward = −transform[2][:3]', 'depth_A, depth_B = dot(center_A − origin, forward), dot(center_B − origin, forward)', 'Δ = depth_A − depth_B', '|Δ| ≤ epsilon → 相等 · Δ < 0 → 更小 · Δ > 0 → 更大'],
+  'native-camera-depth-order/v1': ['origin = transform[3][:3]', 'forward = −transform[2][:3]', 'depth_A, depth_B = dot(center_A − origin, forward), dot(center_B − origin, forward)', 'Δ = depth_A − depth_B', '|Δ| ≤ epsilon → equal · Δ < 0 → smaller · Δ > 0 → larger'],
   'native-pixel-depth-groups/v1': ['z(point) = depth[row, column] where valid[row, column]', 'near = sort_by_z(point for point in points if z(point) < z(reference))', 'far = sort_by_z(point for point in points if z(point) > z(reference))', 'answer = [near, far]'],
-  'native-mesh-axis/v1': ['将实际渲染面的网格顶点投影到 物体落稳后的局部坐标轴。', 'span(axis) = max(projected_coordinate) − min(projected_coordinate)', 'answer_m = span(requested_axis)'],
-  'native-longest-span/v1': ['把网格顶点投影到落稳后的物体局部轴。经验证的轴对齐原生几何直接读取检查回执中的包围盒。', 'span(axis) = max(projected_coordinate) − min(projected_coordinate)', 'answer_cm = 100 × max(span(X), span(Y), span(Z))'],
+  'native-mesh-axis/v1': ['Project mesh vertices of the actual rendering surface onto local axes after object settling.', 'span(axis) = max(projected_coordinate) − min(projected_coordinate)', 'answer_m = span(requested_axis)'],
+  'native-longest-span/v1': ['Project grid vertices onto the local axes of the settled object. For validated axis-aligned native geometry, directly read the bounding box from the inspection receipt.', 'span(axis) = max(projected_coordinate) − min(projected_coordinate)', 'answer_cm = 100 × max(span(X), span(Y), span(Z))'],
   'native-mesh-size-order/v1': ['L(entity) = max(local_span_X, local_span_Y, local_span_Z)', 'Require |L(A) − L(B)| > epsilon.', 'answer = A if L(A) > L(B) else B'],
   'native-center-count/v1': ['anchor = objects[parameters.anchor].center', 'answer = sum(math.dist(anchor, object.center) <= radius for each candidate except anchor)'],
 };

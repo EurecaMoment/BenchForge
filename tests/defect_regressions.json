@@ -77,8 +77,8 @@
     "src/ui/workbench/products-resource.test.mjs::product resources round trip the registered session 123e4567-e89b-12d3-a456-426614174000"
   ],
   "DSH-F02": [
-    "tests/test_workbench_runs.py::test_scene_progress_compares_frozen_designs_across_chunked_plan_revisions",
-    "tests/test_production_contract.py::test_equivalent_scene_metadata_is_shared_by_formal_acceptance_and_progress"
+    "tests/test_workbench_runs.py::WorkbenchRunQueryTests::test_scene_progress_compares_frozen_designs_across_chunked_plan_revisions",
+    "tests/test_production_contract.py::ProductionContractTests::test_equivalent_scene_metadata_is_shared_by_formal_acceptance_and_progress"
   ],
   "DSH-PERF": [
     "src/dsh/tools/scene/capture/continuation_state.test.mjs::native session history reads only new events and skips unchanged snapshots"
@@ -158,5 +158,44 @@
   "TR-03": [
     "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_delayed_inquiry_replays_every_hidden_hypothesis_within_budget",
     "tests/test_advanced_truth_regressions.py::AdvancedTruthRegressions::test_inquiry_reuses_a_paid_unconfirmed_observation_within_tighter_budget"
+  ],
+  "STRUCT-D01": [
+    "tests/test_stage_control.py::test_plan_edit_preserves_frozen_allocations"
+  ],
+  "STRUCT-D03": [
+    "tests/test_service_structure_regressions.py::test_fixed_gateway_checks_renderer_conflicts"
+  ],
+  "STRUCT-D04": [
+    "tests/test_regression_receipt_verifier.py::RegressionReceiptVerifierTests::test_other_class_and_partially_skipped_parameter_group_do_not_pass"
+  ],
+  "STRUCT-D07": [
+    "tests/test_service_structure_regressions.py::test_large_task_directory_does_not_drop_all_results",
+    "tests/test_task_code_recovery.py::test_artifacts_page_past_scan_budget_and_result_limit_without_duplicates",
+    "tests/test_task_code_recovery.py::test_artifact_entry_uses_private_owner_and_pinned_directory_identity"
+  ],
+  "STRUCT-D08": [
+    "tests/test_service_structure_regressions.py::test_request_decode_and_internal_errors_have_distinct_status"
+  ],
+  "STRUCT-D10": [
+    "tests/test_capture_migration.py::test_partial_projection_is_detected",
+    "tests/test_configuration_generation.py"
+  ],
+  "STRUCT-D05": [
+    "tests/test_service_structure_regressions.py::test_owned_model_mutation_respects_capacity"
+  ],
+  "STRUCT-B05": [
+    "tests/test_pipeline_incremental_storage.py::PostgresSettlementConcurrencyTests::test_a_locked_terminal_run_retries_without_holding_back_other_runs"
+  ],
+  "STRUCT-D09": [
+    "tests/test_task_access.py::TaskAccessTests::test_submit_rejects_stale_scope_inside_transaction_before_insert",
+    "tests/test_layout_access.py::LayoutAccessTests::test_layout_http_accepts_host_identity_without_changing_model_input"
+  ],
+  "STRUCT-D06": [
+    "tests/test_task_code_recovery.py::test_retry_after_cache_loss_returns_original_frozen_job",
+    "tests/test_task_code_recovery.py::test_shared_capacity_includes_other_process_records_and_keeps_reads_available",
+    "tests/test_task_code_recovery.py::test_executor_recovers_private_outcome_and_never_replays",
+    "tests/test_task_code_recovery.py::test_live_child_keeps_slot_and_missing_outcome_is_explicitly_interrupted",
+    "tests/test_task_code_recovery.py::test_concurrent_processes_share_the_global_admission_limit",
+    "tests/test_task_code_recovery.py::test_expired_orphan_cleanup_targets_only_its_identical_process_group"
   ]
 }

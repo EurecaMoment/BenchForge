@@ -10,15 +10,15 @@ import trimesh
 
 
 SURFACE_NAMES = {
-    "tile": ("ceramic", "tile", "瓷砖", "地砖"),
-    "wood": ("wood", "oak", "walnut", "birch", "veneer", "timber", "木", "橡木"),
-    "plaster": ("wall", "plaster", "stucco", "涂料", "墙漆"),
-    "lacquer": ("lacquer", "painted", "烤漆"),
-    "stone": ("quartz", "granite", "marble", "石材", "石英"),
+    "tile": ("ceramic", "tile", "Tile", "Floor Tile"),
+    "wood": ("wood", "oak", "walnut", "birch", "veneer", "timber", "Wood", "Oak"),
+    "plaster": ("wall", "plaster", "stucco", "Coating", "Wall Paint"),
+    "lacquer": ("lacquer", "painted", "Baked Enamel"),
+    "stone": ("quartz", "granite", "marble", "Stone", "Quartz"),
 }
 SURFACE_VERSION = 3
 
-STRUCTURES = re.compile(r"wall|floor|shel(f|v)|cabinet|counter|cutting.board|partition|room.shell|墙|地板|地砖|层架|层板|隔断|柜|台面|备餐台|砧板", re.I)
+STRUCTURES = re.compile(r"wall|floor|shel(f|v)|cabinet|counter|cutting.board|partition|room.shell|wall|floor|tile|shelf|shelf board|partition|cabinet|counter|prep table|cutting board", re.I)
 
 
 def surface_type(name):

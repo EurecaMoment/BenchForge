@@ -94,6 +94,29 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         self.capture_files()
         self.assertEqual(self.verify()['status'], 'conflict')
 
+    def test_relocated_selection_reads_only_exact_current_session_record(self):
+        previous = self.root / 'previous-checkout' / 'scene-library' / 'selections' / self.selection.name
+        self.plan_doc['inputs']['scene_selection']['selection_path'] = str(previous)
+        self.plan_doc['assessment']['scenes']['selection_path'] = str(previous)
+        write(self.plan,self.plan_doc)
+        stat = self.plan.stat()
+        self.brief['plan_version'] = [stat.st_size,stat.st_mtime_ns]
+        with access_context(self.access):
+            frozen = source.freeze_submission_selection(self.brief,self.program)
+        self.assertEqual(frozen['status'],'verified')
+        self.assertEqual(frozen['selection_path'],str(self.selection))
+        self.assertEqual(frozen['declared_selection_path'],str(previous))
+        write(self.selection,{**self.saved,'allow_new_scenes':False})
+        with access_context(self.access):
+            self.assertEqual(source.freeze_submission_selection(self.brief,self.program)['status'],'conflict')
+        write(self.selection,self.saved)
+        foreign=previous.with_name('another-session.json')
+        self.plan_doc['inputs']['scene_selection']['selection_path']=str(foreign)
+        self.plan_doc['assessment']['scenes']['selection_path']=str(foreign)
+        write(self.plan,self.plan_doc);stat=self.plan.stat();self.brief['plan_version']=[stat.st_size,stat.st_mtime_ns]
+        with access_context(self.access):
+            self.assertEqual(source.freeze_submission_selection(self.brief,self.program)['status'],'conflict')
+
     def test_future_submission_survives_workbench_edit_historical_guess_does_not(self):
         with access_context(self.access):
             self.submission['workbench_selection'] = source.freeze_submission_selection(self.brief, self.program)

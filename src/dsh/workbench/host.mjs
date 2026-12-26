@@ -1,3 +1,6 @@
+import components from '../production/release-components.json' with {type: 'json'};
+import {jsonLines} from '../host/json_lines.mjs';
+import {isSessionId} from '../production/identities.mjs';
 import {createSceneQueries} from '../tools/scene/queries.mjs';
 import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
@@ -41,14 +44,14 @@ export const Config = z.object({
 });
 
 const STATUSES = ['draft', 'candidate', 'verified', 'rejected', 'superseded'];
-/** 按字段白名单复制记录，构建面向界面的公开结果。 */
+/** Copy records according to a field whitelist to construct public results for the interface. */
 const pick = (row, fields) => Object.fromEntries(fields.filter((key) => key in row).map((key) => [key, row[key]]));
-/** 为所有已知操作状态创建零计数汇总。 */
+/** Create zero-count summaries for all known operation states. */
 const counts = () => Object.fromEntries(STATUSES.map((key) => [key, 0]));
-/** 通过可替换的受管 Python 执行器运行工作台辅助查询。 */
+/** Run workbench auxiliary queries via a replaceable managed Python executor. */
 const execute = (config, args, options) =>
   (config._executePython || executePython)(config.productionPython, args, options);
-/** 组合工作台查询参数，并按需绑定显式工作区路径。 */
+/** Combine workbench query parameters and bind explicit workspace paths as needed. */
 function workbenchUrl(params, workspacePath) {
   const query = new URLSearchParams(params);
   if (workspacePath) query.set('workspace_path', workspacePath);
@@ -62,13 +65,13 @@ const {sceneLibrary, sceneArtifacts, sceneMedia, scheduleSceneMovies, associated
   createSceneQueries({workbenchUrl, pipelineSceneIds});
 const productionProgress = createProductionProgress({scheduleSceneMovies, workbenchUrl});
 const readRun = createRunReader({manifest, tailJsonl, publicPlan, runProducts});
-const dispatchWorkbenchRead = createWorkbenchReadRoutes({/** 扫描当前授权范围内的流水线与公开数据集，汇总可见记录和最近计划。 */ discover: (...args) => discover(...args),
-  /** 聚合当前会话的原生操作、流水线和采集进度，保留来源与快照时间。 */
-  productionProgress: (...args) => productionProgress(...args), /** 解析运行标识并校验会话归属，读取流水线状态、产物清单、修复记录和计划。 */ readRun: (...args) => readRun(...args),
-  /** 转发场景阶段产物查询，沿用统一会话范围校验。 */
-  sceneArtifacts: (...args) => sceneArtifacts(...args), /** 转发场景媒体读取，保留原始请求的取消与范围信息。 */ sceneMedia: (...args) => sceneMedia(...args), readDataset, readQuestionAnswer, readMedia});
+const dispatchWorkbenchRead = createWorkbenchReadRoutes({/** Scan pipelines and public datasets within the current authorization scope, summarizing visible records and recent plans. */ discover: (...args) => discover(...args),
+  /** Aggregate native operations, pipeline, and collection progress for the current session, preserving source and snapshot timestamps. */
+  productionProgress: (...args) => productionProgress(...args), /** Parse run identifiers and validate session ownership, reading pipeline status, artifact manifests, repair records, and plans. */ readRun: (...args) => readRun(...args),
+  /** Forward scenario stage artifact queries, applying unified session scope validation. */
+  sceneArtifacts: (...args) => sceneArtifacts(...args), /** Forward scene media reads, preserving cancellation and scope information from the original request. */ sceneMedia: (...args) => sceneMedia(...args), readDataset, readQuestionAnswer, readMedia});
 
-/** 核验数据集归属后，为前几个有效样本关联交付场景预览。 */
+/** Verify dataset ownership, then associate delivery scenario previews with the first few valid samples. */
 async function deliveryScenePreviews(root, dataset, previews, scope, itemCount = Number.MAX_SAFE_INTEGER) {
   if (typeof dataset !== 'string' || !Array.isArray(previews)) return [];
   if (!Number.isSafeInteger(itemCount) || itemCount < 1) return [];
@@ -92,18 +95,18 @@ async function deliveryScenePreviews(root, dataset, previews, scope, itemCount =
   return targets.flatMap((row) => {
     const item = rows.get(row.row_index);
     const url = item && mediaReferences(item, datasetId, row.row_index, root.path, scope)[row.media_index];
-    return url ? [{title: String(row.title || '场景'), url: '/' + url}] : [];
+    return url ? [{title: String(row.title || 'Scene'), url: '/' + url}] : [];
   });
 }
 
-/** 将流水线计划、配置和步骤结果整理为按阶段展示的公开产物。 */
+/** Organize pipeline plans, configurations, and step results into public artifacts displayed by stage. */
 async function runProducts(id, root, directory, state, plan, scope) {
   const items = [], saved = publicPlan(plan);
-  /** 为运行中的指定产品生成包含阶段与会话范围的访问链接。 */
+  /** Generate access links including stage and session scope for the specified product during execution. */
   const link = (product, step = '') => workbenchUrl({view: 'run_product', run: id, product, step, ...scopeParams(scope)}, root.path);
   if (saved) {
-    items.push({stage: 'S1', title: '评测计划', kind: 'json', data: saved, url: link('plan')});
-    items.push({stage: 'S4', title: '评测配置', kind: 'json',
+    items.push({stage: 'S1', title: 'Evaluation Plan', kind: 'json', data: saved, url: link('plan')});
+    items.push({stage: 'S4', title: 'Evaluation Configuration', kind: 'json',
       data: {pipeline_id: saved.pipeline_id, inputs: saved.inputs, selections: saved.selections,
         template_contracts: saved.template_contracts}, url: link('config')});
   }
@@ -129,7 +132,7 @@ async function runProducts(id, root, directory, state, plan, scope) {
         const delivery = candidate.file?.includes('release') || path.basename(file) === 'delivery_report.json';
         const data = publicReport(report);
         if (delivery && report.scene_previews) data.scene_previews = await deliveryScenePreviews(root, result.dataset, report.scene_previews, scope, report.accepted ?? report.total);
-        items.push({stage: 'S5', title: delivery ? '数据生产与质检报告' : path.basename(file) === 'quality_report.json' ? '数据质量报告' : '评测报告',
+        items.push({stage: 'S5', title: delivery ? 'Data Production and Quality Inspection Report' : path.basename(file) === 'quality_report.json' ? 'Data Quality Report' : 'Evaluation Report',
           ...(delivery ? {file: 'release/collection_report.json'} : {}),
           kind: 'json', step_id: stepId, artifact_id: step.artifact?.artifact_id,
           data, url: link('report', stepId)});
@@ -140,7 +143,7 @@ async function runProducts(id, root, directory, state, plan, scope) {
   return items;
 }
 
-/** 校验正整数分页参数，空值使用默认值并限制最大范围。 */
+/** Validate positive integer pagination parameters, applying defaults for null values and enforcing maximum limits. */
 function integer(value, fallback, maximum) {
   if (value === null) return fallback;
   const number = Number(value);
@@ -148,7 +151,7 @@ function integer(value, fallback, maximum) {
   return number;
 }
 
-/** 按关键词和能力筛选任务模板，计算分页及能力统计。 */
+/** Filter task templates by keywords and capabilities, calculating pagination and capability statistics. */
 async function templateCatalog(url, catalog) {
   const query = (url.searchParams.get('q') || '').trim().toLocaleLowerCase();
   const capability = url.searchParams.get('capability') || '';
@@ -168,19 +171,7 @@ async function templateCatalog(url, catalog) {
     items: filtered.slice((page - 1) * size, page * size), execution_status: 'catalog_design; check adapters before production'};
 }
 
-/** 逐行读取 JSONL 记录并提供连续行索引，在退出时关闭流和行读取器。 */
-async function* jsonLines(file, signal) {
-  const stream = createReadStream(file, {encoding: 'utf8', signal});
-  const lines = createInterface({input: stream, crlfDelay: Infinity});
-  let index = 0;
-  try {
-    for await (const line of lines) {
-      signal?.throwIfAborted();
-      if (line.trim()) yield {row: JSON.parse(line), index: index++};
-    }
-  } finally { lines.close(); stream.destroy(); }
-}
-/** 流式统计产物清单状态，并按界面预算截取可返回条目。 */
+/** Stream statistics for artifact manifest status and truncate returnable entries based on UI budget. */
 async function manifest(directory, limit, signal) {
   const file = path.join(directory, 'artifacts.jsonl');
   if (!await exists(file)) return {artifacts: [], counts: null, total: null, truncated: false};
@@ -193,7 +184,7 @@ async function manifest(directory, limit, signal) {
   }
   return {artifacts, counts: byStatus, total, truncated: total > limit};
 }
-/** 流式保留 JSONL 文件最后若干行，同时统计总记录数。 */
+/** Stream and retain the last few lines of JSONL files while counting total records. */
 async function tailJsonl(file, limit, signal) {
   if (!await exists(file)) return {rows: [], total: 0};
   const rows = [];
@@ -204,12 +195,12 @@ async function tailJsonl(file, limit, signal) {
   return {rows, total};
 }
 
-/** 扫描当前授权范围内的流水线与公开数据集，汇总可见记录和最近计划。 */
+/** Scan pipelines and public datasets within the current authorization scope, summarizing visible records and recent plans. */
 async function discover(roots, config, signal, scope) {
   const runs = new Map(), datasets = new Map(), sources = [];
   let latestPlan = null, planSource = null;
   let unassociatedRecords = 0;
-  /** 在源策略和会话归属校验后登记公开数据集，兼容标准和打包后的公开目录。 */
+  /** Register public datasets after source policy and session ownership validation, supporting both standard and packaged public directories. */
   const addDataset = async (root, directory, producer, runId) => {
     if (!directory) return;
     const policy=await readJson(path.join(root.path,'scene-library','policy.json'));
@@ -297,37 +288,59 @@ async function discover(roots, config, signal, scope) {
     snapshot_at: new Date().toISOString()};
 }
 
-/** 创建统一工作台路由分发器，绑定会话范围、资源缓存及受限生产写入接口。 */
+/** Create a unified workbench route dispatcher, binding session scope, resource cache, and restricted production write interfaces. */
 function createWorkbenchDispatcher(config, registered, family, synthesisFactory, execution, associations, readEvidence) {
   const exampleWorkbench = createExampleWorkbench({publicPlan});
   const limits = {maxRuns: 60, maxArtifacts: 300, productionPython:process.env.PYTHON || (process.platform==='win32' ? 'python' : 'python3'), ...config};
   limits._previewJobs = new Map(); limits._previewQueue = Promise.resolve(); limits._previewMedia = new Map();
   limits._libraryCache = new Map(); limits._libraryQueue = new Map();
-  limits._preparation = createPreparationProducts({/** 解析计划真实文件，并确认其目录属于指定父会话。 */ validatePlan: async (root, planPath, parentId) => {
+  limits._preparation = createPreparationProducts({/** Parse the plan’s actual files and confirm their directory belongs to the specified parent session. */ validatePlan: async (root, planPath, parentId) => {
     const file = await inside(root, planPath);
     await assertSessionDirectory(root, path.dirname(file), {session_id: parentId, session_ids: [], history: false});
     return file;
   }});
-  return /** 按视图分发工作台请求，解析原生会话族与授权根目录后执行相应读写路径。 */ async (url, request) => {
+  return /** Dispatch workbench requests by view, resolving native session families and authorized root directories before executing the corresponding read/write paths. */ async (url, request) => {
     const view = url.searchParams.get('view') || 'summary';
     if (view === 'runtime') return {ui_revision: limits.uiRevision || '',
       host_revision: 'workbench-runtime-v3',
       preset_id: 'benchforge', preset_name: 'BenchForge',
       session_operations_revision: limits._sessionOperationsRevision?.() || null,
-      stage_release: Boolean(limits._stageRelease && limits._stageReleaseAvailable?.())};
+      stage_release: Boolean(limits._stageRelease && limits._stageReleaseAvailable?.()),
+      components: limits._componentVersions?.() || {},
+      preset_components: limits._presetComponents?.() || {}};
     const parentScope = scopeOf(url);
-    const stageView = ['stage_review','stage_release'].includes(view);
-    const related = !stageView && !view.startsWith('execution_') && !parentScope.history && /^session-[a-zA-Z0-9-]+$/.test(parentScope.session_id)
+    if (view === 'stage_release') {
+      if (!isSessionId(parentScope.session_id) || parentScope.history)
+        throw new ApiError('A current workspace and conversation are required',400);
+      if (request.headers.get('sec-fetch-site') === 'cross-site')
+        throw new ApiError('Cross-site stage release is not allowed',403);
+      if (!limits._stageRelease || limits._stageReleaseAvailable?.()===false) throw new ApiError('Stage release service is unavailable',503);
+      let mode;
+      if (request.method === 'POST') {
+        const body = await request.text();
+        if (body.length > 1024) throw new ApiError('Stage release setting is too large',413);
+        let settings;
+        try {settings = JSON.parse(body);} catch {throw new ApiError('Invalid stage release JSON',400);}
+        if (!settings || Object.keys(settings).length!==1 || !['manual','automatic'].includes(settings.mode))
+          throw new ApiError('Stage release setting must be manual or automatic',400);
+        mode = settings.mode;
+      } else if(request.method !== 'GET') {
+        throw new ApiError('Stage release requires GET or POST',405);
+      }
+      return limits._stageRelease(url.searchParams.get('workspace_path'), parentScope.session_id, mode, request.signal);
+    }
+    const stageView = view === 'stage_review';
+    const libraryView = view === 'scene_library' || view === 'scene_selection'
+      || (['stage_artifacts', 'stage_media'].includes(view) && url.searchParams.get('library') === '1');
+    const related = !stageView && !libraryView && !view.startsWith('execution_') && !parentScope.history && isSessionId(parentScope.session_id)
       ? await family(parentScope.session_id, request.signal) : [];
-    const evidence = !stageView && readEvidence && parentScope.session_id && !parentScope.history
+    const evidence = !stageView && !libraryView && readEvidence && parentScope.session_id && !parentScope.history
       ? await readEvidence(parentScope.session_id, related, request.signal) : [];
     const available = registered([parentScope.session_id, ...related.map(row => row.id)]);
-    const registeredPaths = [...new Set(available.map(root => root.path))];
-    const requestedPath = url.searchParams.get('workspace_path') ||
-      (view === 'stage_release' && registeredPaths.length === 1 ? registeredPaths[0] : '');
-    const sessionWorkspace = ['scene_library', 'scene_selection', 'synthesis_start', 'synthesis_status'].includes(view)
+    const requestedPath = url.searchParams.get('workspace_path') || '';
+    const sessionWorkspace = libraryView || ['synthesis_start', 'synthesis_status'].includes(view)
       ? await workspaceRoots(limits, available, requestedPath) : null;
-    // 阶段审核属于当前会话。产物列表可包含子会话根目录，不能据此改变审核归属。
+    // Stage reviews belong to the current session. Artifact lists may include sub-session root directories, but this does not alter review ownership.
     const roots = sessionWorkspace || (evidence.length && !stageView
       ? await resolveArtifactRoots(limits, available, requestedPath, evidence)
       : await workspaceRoots(limits, available, requestedPath));
@@ -345,7 +358,7 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
       if (!scope.session_id || scope.history || !evidence.length) throw new ApiError('Conversation artifacts are unavailable', 403);
       return openConversationArtifact(url.searchParams.get('artifact') || '', {evidence, roots, request});
     }
-    if (view === 'progress' || view === 'stage_artifacts' || view === 'stage_media') {
+    if (!libraryView && ['progress', 'stage_artifacts', 'stage_media'].includes(view)) {
       const saved = evidence.flatMap((owner) => owner.captureIds || []);
       scoped._captureIds = [...new Set([...await associatedCaptures(roots, scope, associations), ...saved])];
     }
@@ -417,26 +430,6 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
       value=JSON.parse((await process).stdout);
       if (value.error) throw new ApiError(value.error,value.status_code || 400);
     }
-    else if (view === 'stage_release') {
-      if (roots.length !== 1 || !scope.session_id || scope.history)
-        throw new ApiError('A current workspace and conversation are required',400);
-      if (request.headers.get('sec-fetch-site') === 'cross-site')
-        throw new ApiError('Cross-site stage release is not allowed',403);
-      if (!limits._stageRelease || limits._stageReleaseAvailable?.()===false) throw new ApiError('Stage release service is unavailable',503);
-      let mode;
-      if (request.method === 'POST') {
-        const body = await request.text();
-        if (body.length > 1024) throw new ApiError('Stage release setting is too large',413);
-        let settings;
-        try {settings = JSON.parse(body);} catch {throw new ApiError('Invalid stage release JSON',400);}
-        if (!settings || Object.keys(settings).length!==1 || !['manual','automatic'].includes(settings.mode))
-          throw new ApiError('Stage release setting must be manual or automatic',400);
-        mode = settings.mode;
-      } else if(request.method !== 'GET') {
-        throw new ApiError('Stage release requires GET or POST',405);
-      }
-      value = await limits._stageRelease(roots[0].path,scope.session_id,mode,request.signal);
-    }
     else if (view === 'stage_review') {
       if (roots.length !== 1 || !scope.session_id || scope.history) throw new ApiError('A current workspace and conversation are required',400);
       if (request.headers.get('sec-fetch-site') === 'cross-site') throw new ApiError('Cross-site stage review is not allowed',403);
@@ -485,9 +478,9 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
   };
 }
 
-/** 将工作台分发结果转为禁止缓存的响应，并规范业务错误状态。 */
+/** Convert workbench dispatch results to no-cache responses and normalize business error statuses. */
 function fetchWorkbench(dispatch) {
-  return /** 把普通工作台结果包装为禁止缓存的响应，将已知业务异常转换为适当 HTTP 状态。 */ async (request) => {
+  return /** Wrap standard workbench results in cache-disabled responses, converting known business exceptions to appropriate HTTP status codes. */ async (request) => {
     try {
       const value = await dispatch(new URL(request.url), request);
       return value instanceof Response ? value : Response.json(value, {headers: {'cache-control': 'no-store'}});
@@ -498,12 +491,12 @@ function fetchWorkbench(dispatch) {
   };
 }
 
-/** 创建供 HTTP 接入使用的工作台处理器，注入已注册工作区及会话族查询。 */
+/** Create workbench handlers for HTTP access, injecting registered workspaces and session family queries. */
 export function createWorkbenchHandler(config, registered = () => [], family = async () => [], synthesisFactory, execution, associations) {
   return fetchWorkbench(createWorkbenchDispatcher(config, registered, family, synthesisFactory, execution, associations));
 }
 
-/** 装配宿主工作台、原生远程入口、资源投影和受管 Python 生命周期。 */
+/** Assemble host workbench, native remote entry points, resource projections, and managed Python lifecycle. */
 export async function apply(ctx, config) {
   const launch = launchEnvironmentOf(ctx);
   const environment = await databaseEnvironment(config.productionConfig, launch);
@@ -512,7 +505,7 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => processes.dispose(), 'benchforge-workbench: Python process lifecycle');
   config = {...config, productionConfig: config.productionConfig ? path.resolve(config.productionConfig) : '',
     _readStageReview: createWorkbenchReviewReader(ctx.sessionQuery, ctx.benchforgeAccess, reviews),
-    /** 把数据库环境与请求环境合并后，通过当前宿主持有的进程作用域执行 Python。 */
+    /** Merge database and request environments, then execute Python via the process scope held by the current host. */
     _executePython: (python, args, options = {}) => processes.execute(python, args,
       {...options, env: {...environment, ...options.env}})};
   const {execution, preparation} = ctx.benchforgeSessions;
@@ -521,11 +514,27 @@ export async function apply(ctx, config) {
   await ctx.sessionProjections.register(artifactProjection);
   const baseDispatch = createWorkbenchDispatcher({...config, workspacePaths: [],
     _sessionOperationsRevision: () => ctx.benchforgeSessions.revision,
+    _componentVersions: () => {
+      const loaded = new Map([...ctx.loader.entries()].map(entry => [entry.options.id, entry.options.name]));
+      return Object.fromEntries(components.host.map(component => [component.id, {
+        module: loaded.get(component.id) || null,
+        ...(component.revision_field ? {revision: component.service
+          ? ctx.get(component.service)?.revision || null : config.uiRevision || null} : {}),
+      }]));
+    },
+    _presetComponents: () => {
+      const definition = ctx.get('agentPresets')?.definitions.get('benchforge');
+      const loaded = definition?.generation?.mount?.tree?.store || {};
+      return Object.fromEntries((components.preset || []).map(component => [component.id, {
+        module: loaded[component.id]?.options.name || null,
+        state: loaded[component.id]?.fiber?.state ?? null,
+      }]));
+    },
     _stageReleaseAvailable: () => Boolean(ctx.benchforgeSessions.stageRelease),
     _stageRelease: (...args) => ctx.benchforgeSessions.stageRelease(...args)},
     ids => ctx.benchforgeAccess.rootsFor(ids, config.workspacePaths), sessionFamilyReader(ctx),
     preparation, execution, associations, readEvidence);
-  /** 执行统一工作台路由，并在阶段复核写入后立即协调生产续接状态。 */
+  /** Execute unified workbench routing, coordinating production continuation status immediately after stage review writes. */
   const dispatch = async (url, request) => {
     const result = await baseDispatch(url, request);
     if(request.method==='POST'&&['stage_review','stage_release'].includes(url.searchParams.get('view'))) {
@@ -534,15 +543,26 @@ export async function apply(ctx, config) {
     return result;
   };
   const migration = createWorkspaceMigration({
-    /** 通过官方查询服务观察指定会话，保留调用方的读取选项。 */
+    /** Observe the specified session via the official query service, preserving caller read options. */
     observe: (id, options) => ctx.sessionQuery.observeSession(id, options),
-    /** 读取指定根目录与会话的有界操作记录，用于迁移和产物核验。 */
+    /** Read bounded operation records for the specified root directory and session for migration and artifact verification. */
     readOperations: (root, id, signal) => workspaceOperations(config, {path: root}, {session_id: id}, {limit: 201, signal}),
     access: ctx.benchforgeAccess, sessions: ctx.sessionController, agents: ctx.agents, createMessage: createUserMessage,
   });
   // Migration is reachable only through the Remote's owner principal check, not
   // the file-fetch route or any model tool, and never accepts a filesystem manifest.
-  ctx.provide('benchforgeWorkbench', new WorkbenchRemote(/** 在原生远程入口分流工作区迁移的预览与提交，其余请求交给统一工作台路由。 */ async (url, request) => {
+  ctx.provide('benchforgeWorkbench', new WorkbenchRemote(/** Route workspace migration previews and commits at the native remote entry point, delegating other requests to the unified workbench router. */ async (url, request) => {
+    if (url.searchParams.get('view') === 'session_search_index') {
+      if (request.method !== 'POST') throw new ApiError('Search reindex requires a maintenance write', 405);
+      const body = await request.text();
+      if (body.length > 512000) throw new ApiError('Search index selection is too large', 413);
+      let selected;
+      try { selected = JSON.parse(body); } catch { throw new ApiError('Invalid search index selection', 400); }
+      if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
+          Object.keys(selected).some(key => !['sessionIds', 'limit'].includes(key)))
+        throw new ApiError('Select native session IDs and an index batch limit', 400);
+      return ctx.sessionQuery.rebuildIndex(selected, {signal: request.signal});
+    }
     if (url.searchParams.get('view') !== 'workspace_migration') return dispatch(url, request);
     const id = url.searchParams.get('session_id');
     if (request.method === 'GET') return migration.preview(id, request.signal);

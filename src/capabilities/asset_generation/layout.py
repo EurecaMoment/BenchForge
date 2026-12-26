@@ -55,13 +55,13 @@ def _validate_layout_camera(camera):
             raise ValueError('layout.camera up must not be parallel to its viewing direction')
 
 
-# 根据场景意图构建默认设计简报，优先采用显式提供的布局参考。
+# Construct a default design brief based on scene intent, prioritizing explicitly provided layout references.
 def default_layout(intent):
     """New scenes begin with a visible design brief; explicit references take priority."""
     return {'mode':'generate','defer_instance_analysis':True,'prompt':'Photorealistic wide establishing view of the requested setting, indoor or outdoor. Show the overall spatial layout, distinct objects, paths and support surfaces. Keep identifiable silhouettes, plausible scale, material texture, lighting and contact shadows. Compose a single coherent view without labels. Scene brief: '+intent['description'][:5000]}
 
 
-# 规范图像布局中的对象清单，补齐可复现的分割提示和实例数量。
+# Normalize object lists in image layouts, completing reproducible segmentation prompts and instance counts.
 def _validate_layout_objects(objects):
     if not isinstance(objects, list) or not 1 <= len(objects) <= 128:
         raise ValueError('layout.objects must contain 1..128 object descriptions')
@@ -110,7 +110,7 @@ def _validate_layout_objects(objects):
     return normalized
 
 
-# 检查布局设计声明的类型、参考方式及必要字段。
+# Inspect layout design declarations for types, reference methods, and required fields.
 def validate_layout(spec):
     if isinstance(spec, dict) and 'assembly_candidate' in spec:
         key = spec['assembly_candidate']
@@ -191,7 +191,7 @@ def _ready_cached_layout(path, key):
     return None
 
 
-# 生成或复用布局参考图，并把设计依据和状态写入本次工作目录。
+# Generate or reuse layout reference images, writing design rationale and status to the current working directory.
 def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_directory=None,*,context=None):
     from capabilities.asset_generation.generation import _file_record, _model_registry, generation_defaults
     from capabilities.asset_generation.layout_layers import sketch_inventory
@@ -478,7 +478,7 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
     return directory/'layout_reference.png'
 
 
-# 从设计记录解析并验证对应的设计任务目录。
+# Parse and validate the corresponding design task directory from design records.
 def design_directory(store, layout):
     task_id = (layout or {}).get('design_task_id')
     if not task_id:
@@ -503,7 +503,7 @@ def design_directory(store, layout):
     return directory
 
 
-# 校验显式布局参考及其来源；省略参考时交由后续流程生成。
+# Validate explicit layout references and their sources; omit references to defer generation to subsequent processes.
 def require_prior_reference(store, intent, parent_directory=None):
     """Validate an explicit reference; the pipeline generates omitted references."""
     layout = intent.get('layout')
@@ -522,7 +522,7 @@ def require_prior_reference(store, intent, parent_directory=None):
     )
 
 
-# 验证设计请求并创建可恢复执行的布局设计任务。
+# Validate design requests and create recoverable executable layout design tasks.
 def start_design_request(store, value, *, scene_design=None):
     if not isinstance(value, dict) or set(value) - {'request_key', 'name', 'description', 'layout', 'context'}:
         raise ValueError('layout request fields: request_key, name, description, optional layout')
@@ -547,7 +547,7 @@ def start_design_request(store, value, *, scene_design=None):
         from capabilities.asset_generation.scene_assembly import freeze_assembly
 
         intent['assembly'] = freeze_assembly(intent)
-    # 宿主附加的运行身份单独交给存储层，不能混入布局意图或模型参数。
+    # Host-attached run identities are passed separately to the storage layer and must not be mixed with layout intents or model parameters.
     context = RunContext.from_request(value.get('context'))
     kwargs = {'context': context} if context is not None else {}
     result = {'run_id': store.submit(value['request_key'], [intent], 'layout', **kwargs), 'state': 'accepted',
@@ -568,7 +568,7 @@ def start_design_request(store, value, *, scene_design=None):
     return result
 
 
-# 执行布局设计任务，生成参考材料并保存可供后续场景使用的回执。
+# Execute layout design task, generate reference materials, and save receipts for subsequent scenarios.
 def execute_design(store, task, stop):
     from capabilities.asset_generation.generation import GenerationTools
     from service_access.request_context import check_cancelled

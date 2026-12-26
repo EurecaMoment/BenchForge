@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {enableProductionTeam} from './production-team.js';
 
-/** 提供原生会话投影及团队接口替身，验证开关只作用于选中会话。 */
+/** Provide native session projections and team interface stubs, verifying that switches affect only selected sessions. */
 function fixture(enabled = false) {
   const calls = [];
   const ctx = {

@@ -1,12 +1,12 @@
 import css from './composer.module.css';
 import {PRODUCTION_SOURCE} from '../production-input.js';
 
-/** 按宿主 React 和组件库创建生产输入设置组件。 */
+/** Create production input settings components using the host React and component library. */
 export function createComposerComponents({React, ui}) {
   const h = React.createElement;
   const {Button, Input, Switch} = ui;
 
-  /** 展示并编辑当前会话的生产设置，将配置块与原生输入框状态保持同步。 */
+  /** Display and edit current session production settings, keeping configuration blocks synchronized with native input box states. */
   function ProductionComposer({t, sessionId, useInput, inputActions, useStore, actions, hero,
     canSubmit, configureProduction, enableTeam, openScenes}) {
     const demand = useStore((value) => value.demand);
@@ -17,7 +17,7 @@ export function createComposerComponents({React, ui}) {
     const [error, setError] = React.useState('');
     const [advanced, setAdvanced] = React.useState(false);
     const advancedId = React.useId();
-    /** 仅在主动开启生产时启用原生团队；失败保留草稿，并允许用户重试。 */
+    /** Enable native teams only when production is actively enabled; retain drafts on failure and allow user retries. */
     const toggle = async (checked) => {
       if (busy) return;
       setConfiguring(true);
@@ -28,7 +28,7 @@ export function createComposerComponents({React, ui}) {
       catch (reason) {setError(reason.message);}
       finally {setConfiguring(false);}
     };
-    /** 先验证并更新原生生产配置，再保存需求字段和清除旧错误。 */
+    /** Validate and update native production configuration first, then save requirement fields and clear old errors. */
     const change = (patch) => {
       const next = {...demand, ...patch};
       try {
@@ -36,19 +36,19 @@ export function createComposerComponents({React, ui}) {
         actions.changeDemand(patch); setError('');
       } catch (reason) {setError(reason.message);}
     };
-    /** 把已保存目标文本插回当前输入位置，成功后清空独立目标字段。 */
+    /** Insert saved target text back into the current input position, clearing the independent target field upon success. */
     const restore = () => {
       const span = inputActions.captureInsertion();
       if (!inputActions.insertText(demand.objective + '\n', {...span, end: span.start})) {setError(t('draftBusy')); return;}
       actions.changeDemand({objective: ''});
     };
-    /** 生成绑定需求字段的带标签输入框。 */
+    /** Generate labeled input fields bound to requirement fields. */
     const field = (key, label, attributes = {}, className = css.field) => h('label', {className}, h('span', null, t(label)),
-      h(Input, {...attributes, value: demand[key], /** 把文本框当前值合并到指定生产需求字段。 */ onChange: (event) => change({[key]: event.target.value})}));
-    /** 生成绑定需求字段的选项列表，并使用本地化标题。 */
+      h(Input, {...attributes, value: demand[key], /** Merge the current value of the text box into the specified production requirement field. */ onChange: (event) => change({[key]: event.target.value})}));
+    /** Generate an option list bound to requirement fields, using localized titles. */
     const select = (key, label, options) => h('select', {
       className: css.select, 'aria-label': t(label), title: t(label), value: demand[key],
-      /** 将用户选择写回对应生产设置字段。 */
+      /** Write user selections back to the corresponding production settings fields. */
       onChange: (event) => change({[key]: event.target.value}),
     }, options.map(([value, title]) => h('option', {key: value, value}, t(title))));
     const append = demand.mode === 'append';
@@ -67,7 +67,7 @@ export function createComposerComponents({React, ui}) {
           !append && select('quantityContract', 'quantityContract', [['exact', 'exactQuantityShort'], ['minimum', 'minimumQuantityShort'], ['best_effort', 'bestEffortQuantity']]),
           h(Button, {size: 'sm', variant: 'ghost', onClick: openScenes}, t('sceneLibrary')),
           !append && h(Button, {size: 'sm', variant: 'ghost', 'aria-expanded': advanced,
-            'aria-controls': advancedId, /** 切换高级生产设置的展开状态。 */ onClick: () => setAdvanced(!advanced)}, t('moreProductionSettings')))),
+            'aria-controls': advancedId, /** Toggle the expansion state of advanced production settings. */ onClick: () => setAdvanced(!advanced)}, t('moreProductionSettings')))),
       enabled && !append && advanced && h('fieldset', {id: advancedId, className: css.advanced,
         disabled: busy, 'data-production-advanced': true},
         h('legend', {className: css.srOnly}, t('moreProductionSettings')),

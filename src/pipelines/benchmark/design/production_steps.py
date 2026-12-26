@@ -3,8 +3,8 @@ from copy import deepcopy
 from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OPERATIONS
 
 
-# 在模板生产前补齐场景验收和采集验证步骤，并保留受保留步骤编号约束。
-def complete_production_steps(steps, selections=None, *, groups=(), coupled_templates=()):
+# Add scenario acceptance and collection validation steps before template production; respect reserved step number constraints.
+def complete_production_steps(steps, selections=None, *, groups=(), coupled_templates=(), shared_supply=False):
     steps = deepcopy(steps)
     index = next((i for i, step in enumerate(steps) if step['uses'] == 'templates.produce'), None)
     if index is None:
@@ -20,7 +20,9 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
     for step in steps:
         if step['uses'] == 'templates.produce':
             step.setdefault('arguments', {})['evidence'] = '$collection.evidence'
-    if selections:
+    if shared_supply:
+        steps[index + 1]['arguments']['validation_contract'] = 'benchforge.observation-collection/v1'
+    elif selections:
         from capabilities.task_catalog.allocation import counts_for, instance_quotas
 
         producer = steps[index + 2]
@@ -28,6 +30,7 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
         if len(steps) != 4 or producer['uses'] != 'templates.produce':
             raise ValueError('Grouped collection requires the standard capability recipe')
         collection = steps[index + 1]
+        collection['arguments']['validation_contract'] = 'benchforge.observation-collection/v1'
         grouped, packages = [], []
         by_template = {tid: selection for selection in selections for tid in selection['template_ids']}
         coupled = set(coupled_templates) | instance_quotas(selections).keys()
@@ -61,7 +64,7 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
     return steps
 
 
-# 按操作语义验证生产阶段顺序与依赖，禁止用展示阶段标签绕过真实产物要求。
+# Validate production stage order and dependencies by operation semantics, prohibiting bypassing real artifact requirements via display stage labels.
 def validate_production_steps(steps, selections=None):
     """Only semantic operations establish stages; review_stage cannot relabel them."""
     if selections is not None:
@@ -98,7 +101,7 @@ def validate_production_steps(steps, selections=None):
         raise ValueError('Production needs S2 scene.acceptance, S3 collection.validate, S4 templates.produce and S5 data.package')
 
 
-# 返回生产阶段、场景来源及默认配方的公开执行契约。
+# Return the public execution contract for production stages, scene sources, and default recipes.
 def execution_contract():
     return {
         'schema': CONTRACT['schema'],
@@ -109,14 +112,16 @@ def execution_contract():
         'continuation': 'Save S1 and finish its review window first. S2 selects permitted existing scenes or creates and accepts planned scenes; previews validate scene readiness, not dataset quantity. Resume the same run with bindings.scene_sources. For accepted scene revisions, S3 collects real trajectories, sensor observations and states, includes annotations and alignment, then validates bindings.evidence. Reused captures must meet the same collection contract. S4 uses only validated S3 evidence.',
         'review_policy': 'The backend validates every stage artifact. In manual mode, present the artifact and wait for the user to choose Continue in the workbench. In automatic mode, a passed check immediately releases the stage. Legacy timed reviews resume with a single fresh artifact check. Pending, paused, needs_input and check_failed reviews gate dependent production. Execution and soft-description repairs reuse the review; changes to hard requirements require a user edit or a new task. A workbench Continue still requires a passed artifact check.',
         'difficulty_allocation': (
-            'For a requested difficulty quota, set selections[].difficulty_band to 基础, 进阶, 高级 or 挑战. '
+            'For a requested difficulty quota, set selections[].difficulty_band to Basic, Intermediate, Advanced, or Challenge. '
             'Choose an admitted version or register a composed candidate with the matching executable reasoning band. Design it from '
             'the spatial relations available in the scene, then validate its normal, boundary and reduced-evidence '
             'cases and complete admission before S4. S4 and S5 reconcile the frozen template band and its verified instance evidence.'
         ),
         'instance_quota': (
             'A single-template selection may declare instance_quota with layouts, instances, max_items_per_instance '
-            'and conditions {multi_view, native_motion, interactive}. Existing DSH callers can pass the same '
+            'and conditions {multi_view, native_motion, interactive}. Set instance_kind to observation '
+            'when independent calibrated view relationships are the intended sources. The default is state. '
+            'Existing DSH callers can pass the same '
             'quota keyed by exact template ID in inputs.instance_quotas. Counts refer to verified independent sources. '
             'In automatic mode, accepted scene revisions feed complete shards through S3–S5 as their dependencies become ready. The batch keeps full allocation and stage receipts.'
         ),
@@ -135,11 +140,14 @@ def execution_contract():
             'S4 and S5 verify the relation with the template scorer.'
         ),
         'item_quality': (
-            'S5 runs the answer, scoring and public-evidence checks across the batch using the frozen S4 inputs. '
-            'S4 supplies replayable control pairs from accepted source records when available. Read item_quality.json and resolve its listed work. For remaining template_controls, supply '
-            'changed and invariant native records under the requested item IDs in bindings.question_quality_controls. '
-            'For independent_review, call benchforge_template_review quality_start and quality_submit for the '
-            'listed full-evidence or omission packets. Reuse accepted observations and resume the same run. '
+            'S5 batch-checks every item with the frozen source, official scorer and public evidence. '
+            'The model only reviews the full or omission packets listed as independent_review and investigates '
+            'specific findings or disagreements. Use benchforge_template_review quality_start/quality_submit '
+            'and retain existing review receipts for unchanged items. '
+            'S5 automatically reuses accepted changed/invariant evidence. If template_controls remains, '
+            'bind existing S4 items as {item_id} or accepted replay records as {path} in bindings.question_quality_controls. '
+            'For camera motion, precheck direction with native poses; another crop or window of the same '
+            'forward-only episode cannot supply a different direction. Collect only missing real motion if needed. '
             'Program-approved challenge templates require executable fact-level shortcut checks, and sampled challenge items '
             'receive an independent full-packet visibility and answerability review. S3 acceptance is independent.'
         ),

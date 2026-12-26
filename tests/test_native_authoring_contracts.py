@@ -6,6 +6,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
+from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.adapters import generate
 from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.task_catalog.benchmark import all_templates
@@ -48,16 +49,19 @@ class NativeAuthoringContracts(unittest.TestCase):
     def test_depth_contract_and_display_labels(self):
         params = {"A": "A", "B": "B", "camera": "view_0", "epsilon": 0.02}
         inputs = {"camera": camera_inputs(self.view), "objects": center_inputs(self.evidence, ("A", "B"))}
-        self.replay("C05-T01", inputs, params, {"label": "更小"})
+        self.replay("C05-T01", inputs, params, {"label": "Smaller"})
+        self.replay("C05-T01", inputs, params, {"label": historic.smaller})
+        with self.assertRaises(ReplayMismatch):
+            self.replay("C05-T01", inputs, params, {"label": historic.larger})
         with self.assertRaisesRegex(ReplayMismatch, "answer.label"):
             self.replay("C05-T01", inputs, params, {"label": "smaller"})
         inputs["camera"] = {"path": str(self.view), "selector": "/"}
         with self.assertRaisesRegex(NativeInputError, "inputs.camera"):
-            self.replay("C05-T01", inputs, params, {"label": "更小"})
+            self.replay("C05-T01", inputs, params, {"label": "Smaller"})
         inputs["camera"] = camera_inputs(self.view)
         inputs["objects"][0]["center"]["selector"] = "/entities/missing/current_center"
         with self.assertRaisesRegex(NativeInputError, "center selector"):
-            self.replay("C05-T01", inputs, params, {"label": "更小"})
+            self.replay("C05-T01", inputs, params, {"label": "Smaller"})
 
     def test_radius_count_excludes_anchor_and_includes_boundary(self):
         params = {"anchor": "A", "radius": 1.0}

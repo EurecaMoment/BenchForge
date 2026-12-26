@@ -6,7 +6,7 @@ from database.schema import runs
 from service_access.access_scope import current_access
 
 
-# 在读取业务运行前核对其已存工作区与会话归属，可信操作者请求沿用独立认证。
+# Verify the stored workspace and session ownership of business runs before reading; trusted operator requests use independent authentication.
 def require_run(engine, run_id):
     access = current_access()
     if access is None:

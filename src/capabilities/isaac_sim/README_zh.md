@@ -121,7 +121,7 @@ BenchForge 呼唤公众 `isaacsim_rpc.v1.SimulationService` 服务
 没有 Git 版本检查或部署目录的发现.
 总体对象方案不描述支持的字段.  `AVAILABLE` 平均
 目前的准备性,而不是任务接受性;实际的工作结果和文物仍然存在
-查看[DSHIsaac Sim接口地图](../../../docs/DSH-IsaacSim-%E6%8E%A5%E5%8F%A3%E5%AF%B9%E7%85%A7.md)
+查看[DSHIsaac Sim接口地图](../../../docs/DSH-IsaacSim-Interface-Comparison.md)
 对于呼叫,来源位置和单独的部署接受记录.
 
 DSH工具阅读发现并发送保留任务和目录功能

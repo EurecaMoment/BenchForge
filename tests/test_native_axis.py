@@ -5,7 +5,7 @@ import unittest
 
 from pxr import Usd, UsdGeom
 
-from capabilities.dataset_authoring.source_binding import validate_source_binding
+from capabilities.dataset_authoring.source_binding import derive_source_answer, validate_source_binding
 from storage.artifacts import write
 
 
@@ -79,3 +79,18 @@ class NativeAxisTests(unittest.TestCase):
         self.stage.GetRootLayer().Save()
         with self.assertRaisesRegex(ValueError, 'polygon geometry'):
             self.replay()
+
+    def test_derives_the_same_answer_from_a_certified_entity_selector(self):
+        template = {'id': 'C07-T01', 'protocol': {'interaction_required': False}}
+        self.row['oracle_version'] = 'native-mesh-axis/v1'
+        derivation = self.row['provenance']['derivation']
+        derivation.pop('entity_id')
+        derivation['inputs'] = {'entity_id': {'path': 'capture/evidence.json', 'selector': '/entities/chair/id'}}
+        self.row['parameters']['unit'] = 'centimeters'
+        answer, dependencies = derive_source_answer(template, self.row, self.root, self.receipt)
+        self.assertAlmostEqual(answer['value'], self.answer['value'])
+        self.assertEqual(answer['unit'], 'cm')
+        self.assertEqual(dependencies, self.replay())
+        self.receipt['artifacts'].remove(str(self.path))
+        with self.assertRaisesRegex(ValueError, 'flattened'):
+            derive_source_answer(template, self.row, self.root, self.receipt)

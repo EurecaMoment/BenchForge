@@ -4,7 +4,7 @@ import json
 import math
 
 
-# 把字符串、布尔、向量或有限数字编码为USD文本字面量。
+# Encode strings, booleans, vectors, or finite numbers as USD text literals.
 def usd(value):
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
@@ -17,7 +17,7 @@ def usd(value):
     return repr(float(value))
 
 
-# 将一组值编码为USD数组字面量。
+# Encodes a set of values as USD array literals.
 def array(values):
     return "[" + ", ".join(usd(value) for value in values) + "]"
 
@@ -32,7 +32,7 @@ def mesh_array(name, values, packed=None):
     return array(values.tolist() if hasattr(values, "tolist") else values)
 
 
-# 生成标准预览材质USD，可选择读取网格顶点颜色。
+# Generate standard preview material USD, optionally reading mesh vertex colors.
 def material_usd(name, settings, *, vertex_color=False):
     color = (
         "color3f inputs:diffuseColor.connect = </World/Materials/" + name + "/Color.outputs:result>"
@@ -62,7 +62,7 @@ def material_usd(name, settings, *, vertex_color=False):
     }}'''
 
 
-# 根据相机位置、目标和向上方向构建USD行向量约定的世界变换矩阵。
+# Construct a USD row-vector convention world transformation matrix based on camera position, target, and up direction.
 def camera_matrix(camera):
     import numpy as np
     position = np.asarray(camera['position'], dtype=float)

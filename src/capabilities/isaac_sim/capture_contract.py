@@ -8,7 +8,7 @@ from capabilities.isaac_sim.unified_requirements import unified_service_error
 
 
 def native_import_arguments(item, identity):
-    """统一生成原生资产导入参数，预检与执行共享质量、材质和坐标轴声明。"""
+    """Unify native asset import parameter generation, sharing quality, material, and coordinate axis declarations between pre-checks and execution."""
     obj, binding = item['object'], item['source']
     arguments = {'session_id': identity, 'path': item['path'],
                  'source': {key: binding[key] for key in ('asset_id', 'relative_path')}}
@@ -20,7 +20,7 @@ def native_import_arguments(item, identity):
 
 
 def request_fields(value):
-    """提取请求的字段树；值域由原生服务负责，不在适配器另造更严格的规则。"""
+    """Extract the requested field tree; value domains are handled by native services, with no stricter rules imposed by the adapter."""
     if isinstance(value, dict):
         return {key: request_fields(child) for key, child in value.items()}
     if isinstance(value, list):
@@ -29,7 +29,7 @@ def request_fields(value):
 
 
 def native_edit_arguments(obj, path, identity, *, center, scale):
-    """共用原生对象的位姿和语义编辑结构，避免预检与实际请求各维护一套字段。"""
+    """Share pose and semantic editing structures of native objects to avoid maintaining separate fields for pre-checks and actual requests."""
     return {'session_id': identity, 'changes': [
         {'op': 'transform', 'path': path, 'translation': center,
          'rotation_deg': [0, 0, obj.get('yaw_deg', 0)], 'scale': scale},
@@ -38,9 +38,9 @@ def native_edit_arguments(obj, path, identity, *, center, scale):
 
 
 def unsupported_fields(schema, fields, prefix=''):
-    """只报告实时接口明确禁止的字段，开放对象和未声明限制的对象原样兼容。"""
+    """Report only fields explicitly prohibited by the real-time interface; open objects and those with undeclared restrictions remain compatible as-is."""
     if not isinstance(schema, dict) or any(key in schema for key in ('$ref', 'oneOf', 'anyOf', 'allOf')):
-        # 组合合同需要值域参与分支选择，字段预检不能擅自选择更严格的分支。
+        # Combined contracts require value domains to participate in branch selection; field pre-checks must not arbitrarily select stricter branches.
         return []
     if isinstance(fields, list):
         return [issue for index, item in enumerate(fields)
@@ -59,7 +59,7 @@ def unsupported_fields(schema, fields, prefix=''):
 
 
 def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=(), default_view_render_mode=None):
-    """批量对账整个采集流程的接口和字段，覆盖所有原生本体并保留用户物理要求。"""
+    """Batch reconcile interfaces and fields across the entire collection workflow, covering all native ontologies and preserving user physical requirements."""
     expected = [
         ('asset.import', '', {'source': {'asset_id': {}, 'relative_path': {}}, 'path': {}}),
         ('physics.step', '', dict.fromkeys(('session_id', 'steps', 'dt'), {})),
@@ -75,7 +75,7 @@ def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=(), de
     for item in compiled['imports']:
         expected.append(('asset.import', '/objects/' + item['object']['id'],
                          request_fields(native_import_arguments(item, 'retained-session'))))
-        # 此处仅取得字段结构；位置/缩放占位值不用于执行，也不代表几何验收。
+        # Field structure is obtained here only; placeholder values for position/scale are not used for execution and do not represent geometric acceptance.
         expected.append(('scene.edit', '/objects/' + item['object']['id'], request_fields(
             native_edit_arguments(item['object'], item['path'], 'retained-session',
                                   center=[0, 0, 0], scale=[1, 1, 1]))))
@@ -129,14 +129,14 @@ def capture_service_issues(capabilities, compiled, scope, *, upload_sizes=(), de
 
 
 def require_capture_service(capabilities, compiled, scope):
-    """在任何上传或仿真提交之前一次性拒绝不兼容服务，并保留完整问题清单。"""
+    """Reject incompatible services in a single pass before any upload or simulation submission, retaining the complete issue list."""
     issues = capture_service_issues(capabilities, compiled, scope)
     if issues:
         raise UnsupportedScene('\n'.join(row['message'] for row in issues), issues=issues)
 
 
 def capture_capabilities(client):
-    """发现失败按服务问题保留结构化原因，不能被修复队列误当作场景缺陷。"""
+    """Preserve structured reasons for discovered failures as service issues, preventing the repair queue from misinterpreting them as scenario defects."""
     import grpc
     from capabilities.isaac_sim.grpc.transport import document
     try:
@@ -173,7 +173,7 @@ def checked_service_issues(client, compiled, scope, *, stop=None, on_wait=None,
 
 
 def capture_service_client(config, *, snapshot=False):
-    """把连接配置错误归于服务，避免凭据或证书故障触发场景重写。"""
+    """Attribute connection configuration errors to the service, avoiding scenario rewrites triggered by credential or certificate failures."""
     from capabilities.isaac_sim.grpc.transport import A100Client
     from capabilities.isaac_sim.grpc.unified_transport import SimulationClient
     try:
@@ -199,7 +199,7 @@ def service_health(client):
 
 
 def inspect_live_capture_service(program, settings, *, scope=None, assets_root=None):
-    """只读发现实际配置服务的能力；不创建世界、上传资产或执行仿真。"""
+    """Read-only discovery of actual configuration service capabilities; do not create worlds, upload assets, or execute simulations."""
     from capabilities.capture.capture_scope import capture_scope
     from capabilities.scene_authoring.catalog.native import ASSETS
     from capabilities.isaac_sim.unified_mapping import select_snapshot_plan

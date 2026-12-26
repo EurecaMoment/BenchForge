@@ -6,7 +6,7 @@ import path from 'node:path';
 import {zstdCompressSync} from 'node:zlib';
 import {bootstrapExample} from './bootstrap.mjs';
 
-for (const aliased of [false, true]) test('imports a bundled example once' + (aliased ? ' through a home directory alias' : ''), /** 分别以真实主目录和目录别名验证示例只导入一次，恢复后复用会话与工作台数据。 */ async () => {
+for (const aliased of [false, true]) test('imports a bundled example once' + (aliased ? ' through a home directory alias' : ''), /** Verify that examples are imported only once using both the real home directory and directory aliases, reusing session and workbench data after recovery. */ async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'benchforge-example-test-'));
   try {
     const source = path.join(root, 'source'), home = path.join(root, 'home');
@@ -27,30 +27,30 @@ for (const aliased of [false, true]) test('imports a bundled example once' + (al
     ]));
     await writeFile(path.join(source, 'bootstrap.json'), JSON.stringify({
       schema: 'benchforge.example-bootstrap/v1', id: 'spatialforge-v1', sessionId: header.id,
-      title: '示例', conversation: 'session-test/session.v4.jsonl.zstd', pathRoots: ['/old/workspace'],
-      artifacts: [{path: 'README.md', title: '说明'}],
+      title: 'Example', conversation: 'session-test/session.v4.jsonl.zstd', pathRoots: ['/old/workspace'],
+      artifacts: [{path: 'README.md', title: 'Description'}],
     }));
-    const stored = new Map(), imports = new Map(), table = {/** 按测试键读取内存记录或模拟服务。 */ get: key => imports.get(key), /** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put: async (key, value) => imports.set(key, value)}, attached = [], handles = [];
+    const stored = new Map(), imports = new Map(), table = {/** Read in-memory records or mock services by test key. */ get: key => imports.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => imports.set(key, value)}, attached = [], handles = [];
     const persistence = {
-      /** 读取测试已持久化的会话记录。 */
+      /** Read persisted session records for testing. */
       stat: async id => stored.get(id),
-      /** 创建并记录测试会话句柄或工作区绑定，供示例导入及幂等恢复断言。 */
+      /** Create and record test session handles or workspace bindings for example imports and idempotent recovery assertions. */
       create: async meta => {
         const events = [];
         stored.set(meta.id, {header: meta});
-        const handle = {header: meta, /** 返回当前测试句柄保存的事件列表。 */ read: async () => ({events}), /** 把事件批次加入测试会话，保留原生追加顺序。 */ append: async batch => events.push(...batch),
-          /** 模拟会话事件已刷新，无需真实磁盘写入。 */
-          flush: async () => {}, /** 模拟资源关闭，并在用例配置了计数器时记录释放次数。 */ close: async () => {}};
+        const handle = {header: meta, /** Return the list of events saved by the current test handle. */ read: async () => ({events}), /** Add event batches to the test session, preserving native append order. */ append: async batch => events.push(...batch),
+          /** Simulated session events have been refreshed; no actual disk writes occurred. */
+          flush: async () => {}, /** Simulate resource closure, and record release counts if the test case configures a counter. */ close: async () => {}};
         handles.push(handle); return handle;
       },
-      /** 提供用例配置的存储或会话打开行为，并记录资源生命周期。 */
+      /** Provide storage or session opening behavior for use case configurations and record resource lifecycles. */
       open: async () => { throw new Error('unexpected existing-session open'); },
     };
     const pinned = [];
-    const registry = {/** 记录被置顶的示例会话标识。 */ pinSession: async id => pinned.push(id), /** 创建并记录测试会话句柄或工作区绑定，供示例导入及幂等恢复断言。 */ create: async (directory, title) => {
-      attached.push({directory, title}); return {/** 记录工作区与会话的绑定操作。 */ attachSession: async id => attached.push(id)};
+    const registry = {/** Record the identifier of the pinned example session. */ pinSession: async id => pinned.push(id), /** Create and record test session handles or workspace bindings for example imports and idempotent recovery assertions. */ create: async (directory, title) => {
+      attached.push({directory, title}); return {/** Record the binding operations between the workspace and the session. */ attachSession: async id => attached.push(id)};
     }};
-    const summaries = [], publishSummary = /** 记录示例会话头及事件，用于检查冷投影摘要发布。 */ (header, events) => summaries.push({header, events});
+    const summaries = [], publishSummary = /** Record example session headers and events to inspect cold projection summary publication. */ (header, events) => summaries.push({header, events});
     const bindings=[];
     const bindImportedProject=header=>bindings.push(header);
     const first = await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary, bindImportedProject});
@@ -70,10 +70,10 @@ for (const aliased of [false, true]) test('imports a bundled example once' + (al
     assert.equal(attached.length, 2);
     assert.deepEqual(pinned, [header.id]);
     assert.equal(summaries.length, 1);
-    assert.equal(summaries[0].events.findLast(event => event.type === 'session/title').data.title, '示例');
+    assert.equal(summaries[0].events.findLast(event => event.type === 'session/title').data.title, 'Example');
     const record = {...imports.get('spatialforge-v1')}; delete record.summaryVersion;
     imports.set('spatialforge-v1', record);
-    persistence.open = /** 断言示例会话按只读方式打开，并返回已登记的测试句柄。 */ async (id, mode) => {
+    persistence.open = /** Assert that the example session opens in read-only mode and returns the registered test handle. */ async (id, mode) => {
       assert.equal(id, header.id); assert.equal(mode, 'read'); return handles[0];
     };
     await bootstrapExample({sourceDirectory: source, home, persistence, registry, table, publishSummary});

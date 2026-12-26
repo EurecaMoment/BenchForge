@@ -24,7 +24,7 @@ from capabilities.scene_authoring.contracts.requirements import scene_requiremen
 
 
 class ProductionContractTests(unittest.TestCase):
-    # 验证场景验收保留原生身份要求，把轨迹与样本要求留给真实采集阶段。
+    # Verify scenario acceptance retains native identity requirements, leaving trajectory and sample requirements to the actual collection phase.
     def test_scene_review_keeps_identity_but_defers_trajectory_evidence_to_collection(self):
         design = {'hard_requirements':['Import a recognizable articulated robot','Record 100 trajectories','Deliver the archive'],
                   'requirement_stages':['S2','S3','S5']}
@@ -33,7 +33,7 @@ class ProductionContractTests(unittest.TestCase):
             scene_requirements({**design,'requirement_stages':['S3']})
         self.assertEqual(len(scene_requirements({'hard_requirements':['A furnished room']})),1)
 
-    # 验证机器人测量要求显式资源身份，同时允许声明清楚的几何实验。
+    # Verify that robot measurements require explicit resource identities while allowing clearly declared geometric experiments.
     def test_robot_measurement_requires_explicit_asset_identity_without_banning_geometry_experiments(self):
         scenes = {'designs':[{'id':'room','object_roles':[{'object_id':'dog','role':'Robot'}]}]}
         with self.assertRaisesRegex(ValueError, 'articulated_robot'):
@@ -47,19 +47,19 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cannot replace required native assets'):
             validate_asset_requirements(scenes,robot_locomotion=True)
 
-    # 建立独立生产契约数据库与临时产物目录。
+    # Establish an independent production contract database and temporary artifact directory.
     def setUp(self):
         self.database_url = use_postgres(self)
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
 
-    # 构造最小问题生产和打包步骤，供自动阶段补全测试。
+    # Construct minimal problem generation and packaging steps for automatic stage completion tests.
     def recipe(self):
         return [{'id': 'questions', 'uses': 'templates.produce', 'arguments': {'evidence': '$inputs.evidence'}},
                 {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}}]
 
-    # 验证默认补全计划具有所有生产阶段及必要依赖。
+    # Verify that the default completion plan has all production stages and necessary dependencies.
     def test_default_plan_has_all_stage_dependencies(self):
         steps = complete_production_steps(self.recipe())
         validate_production_steps(steps)
@@ -68,7 +68,7 @@ class ProductionContractTests(unittest.TestCase):
         self.assertEqual(steps[2]['arguments']['evidence'], '$collection.evidence')
         self.assertEqual(steps[1]['uses'], 'collection.validate')
 
-    # 验证 S2 按唯一场景计数，不能用修订、轨迹或条目数量充数。
+    # Verify that S2 counts unique scenarios and cannot be inflated by revisions, trajectories, or entry counts.
     def test_s2_counts_scenes_not_revisions_trajectories_or_items(self):
         sources = [{'task_id': 'sf_scene.scene0', 'revision': index} for index in range(100)]
         accepted = [{**row, 'scene_group_id': 'same-scene'} for row in sources]
@@ -80,7 +80,7 @@ class ProductionContractTests(unittest.TestCase):
         self.assertEqual(result['accepted'], 1)
         self.assertEqual(result['required'], 2)
 
-    # 验证阶段归属由操作语义决定，误导性 review_stage 标签不生效。
+    # Verify that stage attribution is determined by operation semantics, and that misleading review_stage labels have no effect.
     def test_semantic_stage_wins_over_misleading_review_labels(self):
         steps = complete_production_steps(self.recipe())
         for step in steps:
@@ -89,14 +89,14 @@ class ProductionContractTests(unittest.TestCase):
         self.assertEqual(scope['members']['S3'][0]['uses'], 'collection.validate')
         self.assertEqual(scope['members']['S4'][0]['uses'], 'templates.produce')
 
-    # 验证伪造阶段标签不能掩盖缺失的验收和采集依赖。
+    # Verify that forged stage labels cannot mask missing acceptance and collection dependencies.
     def test_review_labels_cannot_hide_missing_dependencies(self):
         steps = self.recipe()
         steps[0]['review_stage'] = 'S2'
         with self.assertRaisesRegex(ValueError, 'S4'):
             validate_production_steps(steps)
 
-    # 验证不满足当前生产契约的旧计划在问题生成前停止。
+    # Verify that legacy plans failing to meet current production contracts halt before problem generation.
     def test_old_saved_plan_is_blocked_before_question_generation(self):
         file = self.root / 'plan.json'
         file.write_text(json.dumps({'steps': self.recipe(), 'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']}, 'inputs': {}}))
@@ -106,16 +106,15 @@ class ProductionContractTests(unittest.TestCase):
         self.assertEqual(result['state'], 'needs_plan_revision')
         producer.assert_not_called()
 
-    # 验证机器人轨迹目标不能通过声明关闭必需的原生回合要求。
+    # Verify robot trajectory targets cannot bypass mandatory native turn requirements by declaration.
     def test_robot_trajectory_objective_cannot_disable_native_episode_requirements(self):
         directory = self.root / 'operations' / 'plan-test'
-        args = {'objective': '生产100条机器狗在室内探索的轨迹数据',
+        args = {'objective': 'Generate 100 trajectory data entries for robot dogs exploring indoors.',
                 '_dsh_context': {'session_id': 'test-first-plan'},
                 'selections': [{'template_ids': ['C43-T01'], 'count': 1, 'reason': 'controlled test'}],
                 'assessment': {'dataset': {'target_items': 1}, 'scenes': {},
                                'annotations': {'require_native_episode': False, 'require_robot_locomotion': False}}}
-        with patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value), \
-             patch('pipelines.benchmark.design.planner.assessment_with_current_schema', side_effect=lambda value: value):
+        with patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value):
             result = plan(args, directory)
         saved = json.loads(Path(result['plan']).read_text(encoding='utf-8'))
         self.assertTrue(saved['assessment']['annotations']['require_native_episode'])
@@ -127,22 +126,19 @@ class ProductionContractTests(unittest.TestCase):
         self.assertEqual(reopened['review_id'], result['stage_review']['review_id'])
 
     def test_mixed_plan_does_not_turn_every_question_into_an_episode(self):
-        args = {'objective': '生产题目，包含静态距离测量和导航轨迹分析',
+        args = {'objective': 'Production task involving static distance measurement and navigation trajectory analysis.',
                 '_dsh_context': {'session_id': 'test-mixed-plan'},
                 'selections': [{'template_ids': ['C02-T01', 'C15-T01'], 'count': 2,
                                 'reason': 'Measure static and trajectory relations.'}],
                 'assessment': {'dataset': {'target_items': 2}, 'scenes': {}, 'annotations': {}}}
-        with (
-            patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value),
-            patch('pipelines.benchmark.design.planner.assessment_with_current_schema', side_effect=lambda value: value),
-        ):
+        with patch('pipelines.benchmark.design.planner.validate_assessment', side_effect=lambda value, *unused: value):
             result = plan(args, self.root / 'operations' / 'mixed-plan')
         saved = json.loads(Path(result['plan']).read_text(encoding='utf-8'))
         self.assertFalse(saved['assessment']['annotations'].get('require_native_episode', False))
         self.assertFalse(saved['evidence_supply']['C02-T01']['registered_trajectory'])
         self.assertTrue(saved['evidence_supply']['C15-T01']['registered_trajectory'])
 
-    # 验证公开采集文件变化后，原服务验收回执失效。
+    # Verify that the original service acceptance receipt becomes invalid after public collection file changes.
     def test_public_capture_file_changes_invalidate_service_acceptance(self):
         store, folder, task = self.service()
         file = folder / 'capture/view_0.png'
@@ -153,7 +149,7 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
-    # 构造与实际文件版本绑定的服务验收夹具，并允许模拟验收失败。
+    # Construct service acceptance fixtures bound to actual file versions, allowing simulation of acceptance failures.
     def service(self, passed=True):
         folder = self.root / 'sf_example.scene0/revision_0'
         versions = {}
@@ -167,19 +163,19 @@ class ProductionContractTests(unittest.TestCase):
                 'result': {'scene_review': {'passed': passed, 'production_acceptance': receipt}}}
         class Store:
             root = self.root
-            # 返回本夹具任务快照，供服务权威来源验证。
+            # Return the fixture task snapshot for service authority verification.
             def snapshot(self, _run):
                 return {'tasks': [task]}
         return Store(), folder, task
 
-    # 验证手写本地通过标志不能覆盖生产服务报告的失败。
+    # Verify that manually set local pass flags cannot override failures reported by production services.
     def test_handwritten_acceptance_cannot_override_service_failure(self):
         store, folder, _task = self.service(passed=False)
         (folder / 'scene_acceptance.json').write_text('{"passed":true,"enforced":true}')
         with self.assertRaisesRegex(ValueError, 'service acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
-    # 验证修改本地版本说明不能使已变化证据重新获得验收。
+    # Verify that modifying local version notes cannot re-validate evidence that has changed.
     def test_changed_evidence_cannot_be_reapproved_with_a_local_version_edit(self):
         store, folder, task = self.service()
         changed = folder / 'capture/evidence.json'
@@ -190,18 +186,18 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
-    # 验证已验收场景组身份由服务回执提供。
+    # Verify that the identity of accepted scene groups is provided by service receipts.
     def test_accepted_scene_identity_comes_from_service(self):
         store, _folder, _task = self.service()
         result = accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
         self.assertEqual(result['scenes'][0]['scene_group_id'], 'scene-v1:sf_example.scene0')
         self.assertEqual(result['scenes'][0]['split'], 'train')
 
-    # 验证重复引用相同场景的条目共用一次批量验收请求。
+    # Verify that entries referencing the same scenario share a single batch acceptance request.
     def test_repeated_items_share_one_batched_acceptance_query(self):
         store, _folder, _task = self.service()
         calls = []
-        # 记录验收路由调用次数并转发到服务夹具。
+        # Record acceptance routing call counts and forward them to the service fixture.
         def call(route, value, _config):
             calls.append(route)
             return accepted_scenes(store, value['scene_sources'])
@@ -212,13 +208,13 @@ class ProductionContractTests(unittest.TestCase):
             receipts.for_record({'provenance': source})
         self.assertEqual(calls, ['/production/acceptance'])
 
-    # 验证选择题答案使用的选项编号必须出现在公开题面中。
+    # Verify that option numbers used in multiple-choice answers must appear in the public question stem.
     def test_choice_ids_must_be_visible_to_answerer(self):
         with self.assertRaisesRegex(ValueError, 'absent from the public options'):
-            validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['左转', '右转']})
-        validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['A: 左转', 'B: 右转']})
+            validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['Turn Left', 'Turn Right']})
+        validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['A: Turn left', 'B: Turn right']})
 
-    # 验证已验收但未获用户选择的场景不能替换冻结选择。
+    # Verify that accepted but unselected scenarios cannot replace frozen selections.
     def test_accepted_but_unselected_scene_cannot_replace_saved_selection(self):
         receipt = {'task_id': 'sf_unselected.scene0', 'revision': 0, 'scene_design': {'id': 'other'}}
         assessment = {'scenes': {'allow_new_scenes': False,
@@ -226,9 +222,9 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'selection'):
             validate_planned_scenes([receipt], assessment)
 
-    # 验证新采集不仅场景编号一致，还须匹配完整设计要求。
+    # Verify that new collections match not only scene IDs but also full design requirements.
     def test_new_capture_must_match_the_complete_scene_design(self):
-        design = {'id': 'room', 'name': '室内房间', 'hard_requirements': ['保留走廊']}
+        design = {'id': 'room', 'name': 'Indoor Room', 'hard_requirements': ['Preserved Corridor']}
         assessment = {'scenes': {'allow_new_scenes': True, 'designs': [design]}}
         source = {'task_id': 'sf_example.scene0', 'revision': 0, 'scene_design': design}
         validate_planned_scenes([source], assessment)
@@ -273,7 +269,7 @@ class ProductionContractTests(unittest.TestCase):
                     validate_planned_scenes([source], {'scenes': {'allow_new_scenes': True,
                                                                    'designs': [changed]}}, plan_family='current')
 
-    # 验证静态场景或相机运动不能冒充机器人控制回合。
+    # Verify that static scenes or camera movements cannot impersonate robot control turns.
     def test_episode_claim_cannot_use_static_scene_or_camera_motion_as_robot_control(self):
         with self.assertRaisesRegex(ValueError, 'Native episode is unavailable'):
             validate_native_episode({'provenance': {'native_episode_id': 'walk'}}, {}, required=True)
@@ -281,7 +277,35 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Camera recording'):
             validate_native_episode({'provenance': {'native_episode_id': 'camera'}}, receipt, required=True, interaction=True)
 
-    # 验证机器人回合绑定明确原生执行体，且状态序列真实递增。
+    def test_physical_interaction_requirement_rejects_camera_only_history(self):
+        from capabilities.dataset_authoring.trajectory_evidence import item_episode_options
+        from capabilities.task_catalog.catalog_source import builtin_templates
+        from capabilities.task_catalog.execution_support import episode_requirements
+
+        template = next(row for row in builtin_templates() if row['id'] == 'C74-T01')
+        self.assertEqual(episode_requirements(template, {})['motion_source'], 'camera')
+        template = {**template, 'observation_requirements': {
+            **(template.get('observation_requirements') or {}), 'require_physical_interaction': True}}
+        requirements = episode_requirements(template, {})
+        self.assertEqual(requirements['motion_source'], 'body')
+        self.assertTrue(requirements['registered_trajectory'])
+        options = item_episode_options(template)
+        record = {'template_id': 'C74-T01', 'provenance': {'native_episode_id': 'route'}}
+        episode = {'id': 'route', 'action': 'record_trajectory', 'succeeded': True, 'samples': 10}
+        receipt = {'native_episodes': [episode]}
+        with self.assertRaisesRegex(ValueError, 'physical interaction'):
+            validate_native_episode(record, receipt, **options)
+        episode['action'] = 'physx_interaction'
+        with self.assertRaisesRegex(ValueError, 'physical interaction'):
+            validate_native_episode(record, receipt, **options)
+        episode['executed_body_motion'] = [{
+            'body_path': '/World/Scene/Objects/platform',
+            'before_position_world_m': [0, 0, .25],
+            'after_position_world_m': [.5, 0, .25],
+            'physics_step_job_id': 'native-physics-job'}]
+        self.assertIs(validate_native_episode(record, receipt, **options), episode)
+
+    # Verify robot turns bind to explicit native executors, and state sequences increment truly.
     def test_robot_episode_requires_a_named_native_actor_and_increasing_states(self):
         record = {'provenance': {'native_episode_id': 'walk', 'robot_actor_id': 'dog-1'}}
         episode = {'id': 'walk', 'action': 'robot_locomotion', 'robot_id': 'dog-1', 'succeeded': True,
@@ -299,7 +323,7 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'steps must increase'):
             validate_native_episode(record, receipt, required=True, robot_locomotion=True)
 
-    # 验证仅有轨迹端点或被重写的文件不足以获得轨迹验收。
+    # Verify that trajectory endpoints or rewritten files alone are insufficient for trajectory acceptance.
     def test_trajectory_endpoints_and_rewritten_files_are_not_accepted(self):
         _store, folder, task = self.service()
         trajectory = folder / 'capture/trajectory.json'
@@ -333,6 +357,62 @@ class WorkbenchSceneLineageTests(unittest.TestCase):
             validate_planned_scenes([record], assessment, plan_family='new')
         assessment['scenes']['selected_scenes'] = [{'task_id': scene['task_id'], 'revision': 0}]
         validate_planned_scenes([{**scene, 'plan_family': 'old'}], assessment, plan_family='new')
+
+
+    def test_rechunked_production_preserves_only_unchanged_scene_lineage(self):
+        from pipelines.benchmark.execution.scene_handoff import compatible_scene_families
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            design = {'id': 'room', 'hard_requirements': ['keep the original room']}
+            assessment = {'scenes': {'designs': [design], 'allow_new_scenes': True,
+                                     'selection_path': 'selection.json'}}
+            original = {'pipeline_id': 'data.capability', 'stage_review_key': 'old',
+                        'assessment': assessment, 'inputs': {'scene_selection': {'version': 1}}}
+            base = root / 'old-plan.json'
+            base.write_text(json.dumps(original), encoding='utf-8')
+            revised = {**original, 'stage_review_key': 'new',
+                       'review_revision': {'kind': 'user_edit', 'base_plan': str(base)}}
+            families = compatible_scene_families(revised, root)
+            self.assertEqual(families, ('new', 'old'))
+            receipt = {'task_id': 'sf_example.scene0', 'revision': 0,
+                       'scene_design': design, 'plan_family': 'old'}
+            validate_planned_scenes([receipt], assessment, plan_family='new',
+                                    compatible_families=families)
+            changed = deepcopy(revised)
+            changed['inputs']['scene_selection']['version'] = 2
+            self.assertEqual(compatible_scene_families(changed, root), ('new',))
+            with self.assertRaisesRegex(ValueError, 'another plan'):
+                validate_planned_scenes([receipt], changed['assessment'], plan_family='new',
+                                        compatible_families=compatible_scene_families(changed, root))
+            unrelated = {**receipt, 'plan_family': 'unrelated'}
+            with self.assertRaisesRegex(ValueError, 'another plan'):
+                validate_planned_scenes([unrelated], assessment, plan_family='new',
+                                        compatible_families=families)
+            changed_design = {**receipt, 'scene_design': {'id': 'room', 'hard_requirements': ['different room']}}
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                validate_planned_scenes([changed_design], assessment, plan_family='new',
+                                        compatible_families=families)
+
+
+class TemplateReviewNumericTests(unittest.TestCase):
+    def test_numeric_review_normalizes_only_explicitly_fixed_units(self):
+        from pipelines.benchmark.execution.template_review import numeric_review_answer
+
+        template = {'output_kind': 'numeric', 'output_schema': {'value': 'number', 'unit': 'string: m/s²'},
+                    'operator_program': {'result': {'value': 'measure', 'unit': 'unit_out'},
+                                         'steps': [{'id': 'unit_out', 'op': 'choose_text',
+                                                    'args': [{'value': True}, {'value': 'm/s²'}, {'value': 'm/s²'}]}]}}
+        self.assertEqual(numeric_review_answer(template, '-2.3193840754542805 m/s^2'),
+                         {'value': -2.3193840754542805, 'unit': 'm/s²'})
+        self.assertEqual(numeric_review_answer(template, 0.001), {'value': 0.001, 'unit': 'm/s²'})
+        self.assertEqual(numeric_review_answer(template, '2 points'), '2 points')
+        self.assertEqual(numeric_review_answer(template, 'first 1 then 2 m/s²'), 'first 1 then 2 m/s²')
+        changed = deepcopy(template)
+        changed['operator_program'] = {'result': {'unit': 'unit_out'},
+                                       'steps': [{'id': 'unit_out', 'op': 'choose_text',
+                                                  'args': [{'parameter': 'which'}, {'value': 'm'}, {'value': 'cm'}]}]}
+        self.assertEqual(numeric_review_answer(changed, 2), 2)
 
 
 if __name__ == '__main__':

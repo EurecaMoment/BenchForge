@@ -1,18 +1,60 @@
 """Verify frozen native capture artifact versions."""
 
 import hashlib
+import json
+import re
 from pathlib import Path
 
 from capabilities.scene_authoring.validation.incremental import read_record
+from storage.capture_arrays import capture_array_path
 from storage.files import safe_path, write_json
 
 
-# 校验复评绑定的原有证据版本，在发布复评结果前再次核对。
-def verify_capture_versions(directory, versions):
-    if not isinstance(versions, dict) or not {
-        'program.json', 'capture/report.json', 'capture/evidence.json'
-    } <= versions.keys():
+REQUIRED_RECORDS = {'program.json', 'capture/report.json', 'capture/evidence.json'}
+
+
+def required_frame_files(capture, frames):
+    """Derive mandatory files from each captured frame and its declared channels."""
+    for frame in frames:
+        if not isinstance(frame, dict):
+            raise ValueError('Frozen capture contains an invalid frame record')
+        name = frame.get('frame_id', '')
+        if not isinstance(name, str) or not re.fullmatch(r'(?:view_[0-9]+|process_view_[0-9]+_step_[0-9]+)', name):
+            raise ValueError('Frozen capture contains an invalid frame identifier')
+        yield capture / (name + '.png')
+        if 'image' in frame:
+            yield capture / (name + '.json')
+        for field, suffix in (('depth_kind', '_depth.npy'), ('semantic_info', '_semantic.npy'),
+                              ('instance_info', '_instance.npy')):
+            if field in frame:
+                yield capture_array_path(capture / (name + suffix))
+        channels = frame.get('array_channels', ())
+        for channel in ('normal_world', 'range', 'valid'):
+            if channel in channels:
+                yield capture_array_path(capture / f'{name}_{channel}.npy')
+
+
+def require_evidence_roster(directory, versions):
+    if not isinstance(versions, dict) or not REQUIRED_RECORDS <= versions.keys():
         raise ValueError('Scene acceptance is missing a required native evidence version')
+    directory = Path(directory)
+    path = safe_path(directory, 'capture/evidence.json')
+    try:
+        evidence = json.loads(path.read_bytes())
+        frames = evidence.get('frames', [])
+        if not isinstance(frames, list):
+            raise ValueError('Frozen capture frames must be a list')
+    except (OSError, AttributeError) as error:
+        raise ValueError('Frozen scene evidence is missing or invalid: capture/evidence.json') from error
+    missing = {path.relative_to(directory).as_posix()
+               for path in required_frame_files(directory / 'capture', frames)} - versions.keys()
+    if missing:
+        raise ValueError('Frozen scene evidence version missing: ' + ', '.join(sorted(missing)))
+
+
+# Validate the original evidence version bound to the re-evaluation before publishing re-evaluation results.
+def verify_capture_versions(directory, versions):
+    require_evidence_roster(directory, versions)
     for relative, version in versions.items():
         try:
             path = safe_path(directory, relative, must_exist=True)
@@ -38,8 +80,8 @@ def verify_published_artifacts(directory, versions, integrity):
     if not integrity:
         verify_capture_versions(directory, versions)
         return
-    if set(integrity) != set(versions) or not {
-            'program.json', 'capture/report.json', 'capture/evidence.json'} <= versions.keys():
+    require_evidence_roster(directory, versions)
+    if set(integrity) != set(versions):
         raise ValueError('Frozen scene integrity receipt is incomplete')
     for name, (size, mtime) in versions.items():
         path = safe_path(directory, name, must_exist=True)

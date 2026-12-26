@@ -1,11 +1,15 @@
 """Spatial answer submissions preserve ordering and unique question identities."""
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from capabilities.evaluation.spatial.evaluation import evaluate
-from capabilities.evaluation.spatial.scoring import score
+from capabilities.dataset_authoring.answer_scoring import score as score_answer
 from storage.artifacts import jsonl, read, rows
+
+
+score = partial(score_answer, protocol="spatial")
 
 
 class SpatialOrderingTests(unittest.TestCase):
@@ -19,7 +23,7 @@ class SpatialOrderingTests(unittest.TestCase):
                 self.assertTrue(score(self.authority, prediction)['success'])
 
     def test_duplicate_missing_extra_and_reversed_elements_fail(self):
-        for prediction in (['a', 'a', 'b', 'c'], ['a', 'b'], ['a', 'b', 'c', 'd'],
+        for prediction in (['a', 'a', 'b', 'c'], ['a', 'a', 'b'], ['a', 'b'], ['a', 'b', 'c', 'd'],
                            ['b', 'a', 'c'], ['a', 'b', None], 'invalid json', None):
             with self.subTest(prediction=prediction):
                 result = score(self.authority, prediction)
@@ -30,6 +34,34 @@ class SpatialOrderingTests(unittest.TestCase):
         authority = {**self.authority, 'answer': None}
         self.assertTrue(score(authority, None)['success'])
         self.assertFalse(score(authority, [])['success'])
+
+
+class SpatialScoreBoundaryTests(unittest.TestCase):
+    def test_numeric_tolerance_includes_exact_boundary(self):
+        authority = {'answer': 1.0, 'scorer': 'numeric', 'tolerance': .125}
+        self.assertTrue(score(authority, 1.125)['success'])
+        self.assertFalse(score(authority, 1.126)['success'])
+
+    def test_path_requires_waypoint_and_optimal_cost(self):
+        def edge(a, b, cost):
+            return {'a': a, 'b': b, 'cost': cost, 'width': 1, 'open': True}
+        graph = {'nodes': ['a', 'b', 'c', 'd'], 'directed': False, 'body_width': 1,
+                 'edges': [edge('a', 'b', 1), edge('b', 'c', 1), edge('a', 'c', 2), edge('a', 'd', 1)]}
+        authority = {'scorer': 'path', 'answer': ['a', 'b', 'c'], 'path_graph': graph,
+                     'path_rule': {'start': 'a', 'goal': 'c', 'waypoint': 'b',
+                                   'feasible': True, 'optimal_cost': 2}}
+        self.assertTrue(score(authority, ['a', 'b', 'c'])['success'])
+        self.assertFalse(score(authority, ['a', 'c'])['success'])
+        self.assertFalse(score(authority, ['a', 'd', 'a', 'b', 'c'])['success'])
+
+    def test_a_successful_plan_cannot_include_a_precondition_violation(self):
+        from capabilities.dataset_authoring.spatial.generation import make_item
+        from capabilities.task_catalog.spatial import templates
+
+        template = next(row for row in templates() if row['id'] == 'N22.plan.reliable.v1')
+        _, authority = make_item(template, 500, 1, 'scene')
+        self.assertTrue(score(authority, authority['answer'])['success'])
+        self.assertFalse(score(authority, [{'action': 'release'}] + authority['answer'])['success'])
 
 
 class SpatialEvaluationTests(unittest.TestCase):

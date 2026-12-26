@@ -1,0 +1,163 @@
+# Model presentation for pipeline operations, after authoritative persistence.
+from collections import Counter
+from pathlib import Path
+
+MODEL_RECEIPT_BYTES = 32 * 1024
+SAMPLE_SIZE = 3
+MAX_SAMPLE_TEXT = 480
+LARGE_LIST_FIELDS = ('question_group_ids', 'parameter_repairs', 'used_scene_sources',
+                     'rejected_scene_sources', 'unmatched_scene_revisions')
+ISSUE_FIELDS = ('template_id', 'item_id', 'id', 'line', 'row', 'record',
+                'scene_id', 'path', 'next')
+
+
+def _issue_check(issue):
+    return str(issue.get('check') or issue.get('code') or 'unspecified') if isinstance(issue, dict) else 'unspecified'
+
+
+def _sample_issue(issue):
+    if not isinstance(issue, dict):
+        return {}
+    return {key: (value[:MAX_SAMPLE_TEXT] if isinstance(value, str) else value)
+            for key, value in issue.items() if key in ISSUE_FIELDS
+            and (value is None or isinstance(value, (str, int, float, bool)))}
+
+
+def _issue_summary(issues):
+    checks = Counter()
+    reasons = Counter()
+    first = {}
+    for index, issue in enumerate(issues):
+        check = _issue_check(issue)
+        message = (issue.get('issue') or issue.get('reason') or issue.get('error')) if isinstance(issue, dict) else issue
+        reason = (check, str(message or 'unspecified'))
+        checks[check] += 1
+        reasons[reason] += 1
+        first.setdefault(reason, index)
+    common = reasons.most_common(SAMPLE_SIZE)
+    groups = [{'check': check, 'count': count, 'reason': message[:MAX_SAMPLE_TEXT],
+               'sample': _sample_issue(issues[first[(check, message)]])}
+              for (check, message), count in common]
+    other = len(issues) - sum(count for _, count in common)
+    return dict(checks), groups, other
+
+
+def _summary(result):
+    if not isinstance(result, dict):
+        return result
+    summary = dict(result)
+    versions = summary.get('source_versions')
+    if isinstance(versions, dict):
+        del summary['source_versions']
+        summary['source_version_count'] = len(versions)
+    issues = summary.get('issues')
+    if isinstance(issues, list) and issues:
+        counts, reasons, other = _issue_summary(issues)
+        summary['issue_count'] = len(issues)
+        summary['issue_counts'] = counts
+        if len(issues) > SAMPLE_SIZE or any(len(str(issue)) > 1200 for issue in issues):
+            del summary['issues']
+            summary['issue_reasons'] = reasons
+            if other:
+                summary['other_issue_count'] = other
+    repair = summary.get('annotation_repair')
+    if isinstance(repair, dict) and isinstance(repair.get('templates'), dict):
+        summary['annotation_repair'] = {key: repair[key] for key in ('source_kinds', 'derivation_field') if key in repair}
+        summary['annotation_repair']['template_count'] = len(repair['templates'])
+        summary['annotation_repair']['contract_field'] = 'annotation_repair'
+    for key in LARGE_LIST_FIELDS:
+        rows = summary.get(key)
+        if isinstance(rows, list) and len(rows) > 10:
+            del summary[key]
+            summary[f'{key}_count'] = len(rows)
+            summary[f'sample_{key}'] = rows[:SAMPLE_SIZE]
+    queue = summary.pop('ready_queue', None)
+    witness = summary.get('selection_witness')
+    if isinstance(witness, dict):
+        summary['selection_witness'] = {key: witness[key] for key in (
+            'eligible', 'solver_status', 'upper_bound', 'deficits', 'next', 'labels_verified') if key in witness}
+    summary.pop('dispatch_budget', None)
+    if isinstance(queue, dict) and 'ready_queue_summary' not in summary:
+        items = queue.get('items') or {}
+        counts = Counter(row.get('state', 'unknown') for row in items.values() if isinstance(row, dict))
+        elapsed = Counter()
+        queue_wait = Counter()
+        for row in items.values():
+            if isinstance(row, dict):
+                stage = row.get('stage', 'unknown')
+                elapsed[stage] += row.get('total_elapsed_seconds', 0.0)
+                queue_wait[stage] += row.get('total_queue_wait_seconds', 0.0)
+        summary['ready_queue_summary'] = {
+            'revision': queue.get('revision', 0),
+            'counts': dict(counts),
+            'stage_elapsed_seconds': {stage: round(seconds, 3) for stage, seconds in elapsed.items()},
+            'stage_queue_wait_seconds': {stage: round(seconds, 3) for stage, seconds in queue_wait.items()},
+        }
+    return summary
+
+
+def pipeline_model_receipt(value):
+    """Project evidence counts and repair hints from a saved pipeline operation."""
+    artifact_dir = value.get('artifact_dir')
+    if not artifact_dir:
+        return value
+    summary = _summary(value)
+    full_path = str(Path(artifact_dir) / 'result.json')
+    steps = value.get('steps')
+    outputs = value.get('outputs')
+    if isinstance(steps, dict):
+        summary['steps'] = {key: ({**step, 'result': _summary(step['result'])}
+                                  if isinstance(step, dict) and 'result' in step else step)
+                            for key, step in steps.items()}
+    if isinstance(outputs, dict):
+        summary['outputs'] = {}
+        for key, result in outputs.items():
+            if isinstance(steps, dict) and isinstance(steps.get(key), dict) and steps[key].get('result') == result:
+                summary['outputs'][key] = {'step_result': ['steps', key, 'result']}
+            else:
+                summary['outputs'][key] = _summary(result)
+    summary['full_receipt_in'] = full_path
+    has_steps = isinstance(steps, dict) and bool(steps)
+    location = ' Select steps[step_id].result for a step.' if has_steps else ''
+    summary['receipt_detail'] = ('Read full_receipt_in with workspace tools.' + location
+                                 + ' Filter issues by check, template_id or item_id before printing a small page. '
+                                   'Read annotation_repair.templates[template_id] for its full contract.')
+    return summary
+
+
+def limited_pipeline_receipt(summary):
+    """Keep progress and the first active repair useful when a run has many large step results."""
+    keys = ('operation_id', 'artifact_dir', 'full_receipt_in', 'receipt_detail', 'state', 'stage',
+            'run', 'run_id', 'plan', 'source_plan', 'production_contract', 'preflight_only', 'ready',
+            'stage_review', 'review_revision', 'next', 'issue', 'error', 'total_steps',
+            'repair_progress', 'executor_active', 'execution_state', 'waiting_for_s2', 'step',
+            'missing_binding', 'evidence', 'collection_path', 'annotations_path', 'items',
+            'ready_queue_summary', 'active_shard', 'active_shards', 'active_shard_context_ref',
+            'active_shard_context', 'pending_shard_contexts',
+            'question_bank', 'delivery_receipt', 'contract_rev', 'state_rev', 'decision',
+            'quantity_status', 'selection_witness',
+            'required_items', 'per_template', 'shortfall', 'issue_count', 'issue_counts',
+            'issue_reasons', 'other_issue_count', 'issues', 'annotation_repair', 'source_version_count')
+
+    def progress(record):
+        return {key: (record[key][:1200] if isinstance(record[key], str) else record[key])
+                for key in keys if key in record}
+
+    limited = {**progress(summary), 'receipt_details_omitted': True}
+    steps = summary.get('steps')
+    if isinstance(steps, dict):
+        limited['steps'] = {}
+        detail_available = True
+        for key, step in steps.items():
+            if not isinstance(step, dict):
+                continue
+            status = {'state': step.get('state')}
+            result = step.get('result')
+            if isinstance(result, dict):
+                status['result'] = {name: result[name] for name in ('stage', 'state', 'issue_count', 'question_bank', 'delivery_receipt')
+                                    if name in result}
+                if step.get('state') != 'completed' and detail_available:
+                    status['result'] = progress(result)
+                    detail_available = False
+            limited['steps'][key] = status
+    return limited

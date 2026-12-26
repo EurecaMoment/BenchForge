@@ -1,18 +1,22 @@
 """Persisted recipe execution; durable remote submissions and local artifacts resume."""
 import json
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
+from uuid import uuid4
 from capabilities.task_catalog.catalog_source import builtin_templates
-from stat import S_ISREG
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from storage.artifacts import read
 from storage.artifacts import write
+from storage.file_versions import changed_sources
+from storage.stage_reviews import ActivePlanChanged, read_current, review_plan
 from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
 from pipelines.benchmark.execution.artifact_graph import binding_roots
 from pipelines.benchmark.execution.artifact_graph import make_record
 from pipelines.benchmark.execution.repair import create_plan
 from capabilities.dataset_authoring.production import produce
 from capabilities.dataset_authoring.production import package
-from pipelines.benchmark.execution.stage_review import STAGES
 from pipelines.reviews.service import gate, review
 from pipelines.benchmark.design.plan_versions import current as active_plan
 from capabilities.scene_library.source_policy import check_source
@@ -20,31 +24,48 @@ from capabilities.scene_library.source_policy import load_policy
 from storage.execution_lock import exclusive_run, RunBusyError
 from pipelines.benchmark.execution.bindings import MissingBinding
 from pipelines.benchmark.execution.bindings import bind
-from pipelines.benchmark.execution.scene_handoff import production_bindings
+from pipelines.benchmark.execution.candidate_pool import candidate_bindings, collection_attempt, record_candidate_attempt
+from pipelines.benchmark.execution.scene_handoff import compatible_scene_families, production_bindings
 from pipelines.benchmark.execution.review_steps import review_scope
 from pipelines.benchmark.execution.review_steps import completed_stage
-from service_access.scene_service import service_call
-from service_access.http_tools import GatewayUnavailable, ResourceWait
+from service_access.scene_service import SceneAcceptanceAccessError, service_call
+from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from pipelines.benchmark.execution.documents import RunDocuments
 from pipelines.benchmark.design.production_steps import validate_production_steps
-from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, stage_of
+from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, STAGES, stage_of
 from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.production_allocation import step_allocations
 from storage.operation_outputs import operation_workspace, logical_path, physical_path, logical_value, publish_current, persistent_outputs
-from pipelines.benchmark.execution.delivery_contract import verify_delivery
+from pipelines.benchmark.execution.delivery_contract import (InvalidPackageShards, package_drift, verify_delivery,
+    scene_allocation_issues, streaming_template_ids, verify_streaming_shard_uniqueness)
 from pipelines.benchmark.execution.run_identity import run_root as resolve_run_root, validate_rebinding
+from pipelines.benchmark.execution.targeted_replay import prepare_replay, stage_identity, selected_sources
+from service_access.model_call_telemetry import (combine_model_usage, model_call_scope,
+    summarize_model_calls)
+from pipelines.benchmark.execution.ready_queue import (build_shard_context, claim_step, incomplete_steps,
+    refresh_ready_queue, settle_step, update_shard_context)
+
+
+def quarantine_package(result, step_root):
+    reference = result.get('delivery_receipt') or result.get('public_bundle')
+    if not reference:
+        return
+    release = physical_path(reference).parent
+    if (release.parent == step_root or (release.parent.parent == step_root and release.parent.name.startswith('replay-'))) and release.name.startswith('delivery-') and release.is_dir() and not release.is_symlink():
+        (release / '.delivery-staging-invalid').touch()
+
+
+def invalidate_package(state, name, failure, step_root):
+    prior = state['steps'].get(name)
+    if not prior or prior['state'] != 'completed':
+        return
+    quarantine_package(prior['result'], step_root)
+    state['steps'][name] = {**prior, 'state': 'delivery_recovery', 'error': failure}
+    state['state'] = 'running'
 
 
 def collection_changed(result):
-    versions = {**result.get('source_versions', {}), result['evidence']: result.get('evidence_version')}
-    for name, expected in versions.items():
-        try:
-            info = Path(name).stat()
-        except FileNotFoundError:
-            return True
-        if expected != [info.st_size, info.st_mtime_ns]:
-            return True
-    return False
+    return bool(changed_sources(result))
 
 SERVICE_ROUTES = {'benchforge.start': '/start', 'benchforge.capture': '/capture',
                   'benchforge.asset': '/asset', 'benchforge.refine': '/refine', 'benchforge.extend': '/extend',
@@ -52,13 +73,116 @@ SERVICE_ROUTES = {'benchforge.start': '/start', 'benchforge.capture': '/capture'
                   'benchforge.task_code': '/task-code'}
 
 
-# 按操作类型分派场景验收、采集验证、嵌套流水线及普通服务步骤。
+def step_evidence_bindings(plan, state, submitted, saved, workspace, documents):
+    """Apply isolated ledger updates to unfinished steps without replacing their siblings."""
+    from service_access.access_scope import current_access, workspace_path
+
+    bindings = {}
+    for field, operations in (('evidence_by_step', COLLECTION_OPERATIONS),
+                              ('question_evidence_by_step', ('templates.produce',))):
+        if field not in submitted:
+            continue
+        batch = submitted[field]
+        eligible = {step['id'] for step in plan['steps'] if step['uses'] in operations}
+        if (not plan.get('assessment') or not isinstance(batch, dict) or not batch
+                or not batch.keys() <= eligible):
+            raise ValueError(f'bindings.{field} must map production step IDs to workspace JSONL files')
+        previous = dict(saved.get(field, {}))
+        for step, name in batch.items():
+            if not isinstance(name, str) or not name or Path(name).suffix.lower() != '.jsonl':
+                raise ValueError(f'{step}: use a workspace JSONL ledger')
+            root = Path(workspace).resolve()
+            file = workspace_path(name) if current_access() else (root / name).resolve()
+            if not file.is_relative_to(root) or not file.is_file():
+                raise ValueError(f'{step}: ledger must be an existing file in this workspace')
+            if state['steps'].get(step, {}).get('state') == 'completed':
+                request = documents.load('steps/' + step + '/request.json') or {}
+                field_name = 'evidence' if field == 'evidence_by_step' else 'question_evidence'
+                frozen = request.get(field_name) or previous.get(step)
+                if frozen is None or (root / logical_value(frozen)).resolve() != file:
+                    raise ValueError(f'{step}: the formal receipt is complete; submit evidence for deficient steps only')
+                continue
+            previous[step] = str(file)
+        bindings[field] = previous
+    return bindings
+
+
+def bound_step_arguments(step, environment):
+    arguments = bind(step.get('arguments', {}), environment)
+    inputs, name = environment['inputs'], step['id']
+    if step['uses'] in COLLECTION_OPERATIONS:
+        if evidence := inputs.get('evidence_by_step', {}).get(name):
+            arguments['evidence'] = evidence
+        if name in environment.get('_replayed_collections', {}):
+            arguments = selected_sources(arguments)
+    elif step['uses'] == 'templates.produce':
+        evidence = inputs.get('question_evidence_by_step', {}).get(name, inputs.get('question_evidence'))
+        if evidence:
+            arguments['question_evidence'] = evidence
+    return arguments
+
+
+def check_item_repairs(plan, state, submitted, saved):
+    if not isinstance(submitted, dict):
+        raise ValueError('bindings.item_repairs must map S4 step IDs to item IDs and presentation changes')
+    steps = {step['id']: step for step in plan['steps'] if step['uses'] == 'templates.produce'}
+    accepted = {step_id: dict(items) for step_id, items in saved.items()}
+    for step_id, changes in submitted.items():
+        if step_id not in steps or not isinstance(changes, dict) or not changes:
+            raise ValueError('Item repair needs an existing S4 step and at least one item')
+        s4 = state['steps'].get(step_id, {})
+        packages = [step for step in plan['steps'] if step['uses'] == 'data.package'
+                    and step_id in binding_roots(step.get('arguments', {}).get('dataset'))]
+        downstream = [state['steps'].get(step['id'], {}) for step in packages]
+        if len(downstream) != 1 or downstream[0].get('state') == 'completed':
+            raise ValueError('Item repair requires one unfinished S5 shard for the selected S4 step')
+        result = s4.get('result') or {}
+        if s4.get('state') == 'completed':
+            report = (downstream[0].get('result') or {}).get('item_quality')
+            issues = read(physical_path(report)).get('issues', []) if report else []
+            eligible = {row['item_id'] for row in issues if row['check'] in (
+                'option_position_shortcut', 'review_finding', 'blind_answer_disagreement',
+                'evidence_necessity_review', 'independent_review')}
+        else:
+            eligible = {row['item_id'] for row in result.get('rejections', [])
+                        if row.get('reason') == 'question_evidence_rejected' and row.get('item_id')}
+        navigation_items = set()
+        if s4.get('state') == 'completed' and any(isinstance(change, dict) and
+                change.get('navigation_public_projection') is True for change in changes.values()):
+            from storage.artifacts import rows
+            dataset = physical_path(result['dataset'])
+            navigation_items = {row['item_id'] for row in rows(dataset / 'authority.jsonl')
+                                if row['template_id'] == 'C77-T01' and
+                                'native_navigation' in row['source_provenance'].get('derivation', {})}
+        for item_id, change in changes.items():
+            prior = accepted.get(step_id, {}).get(item_id)
+            if change == prior:
+                continue
+            if not isinstance(change, dict) or not change:
+                raise ValueError('Each item repair requires presentation changes')
+            projection_only = False
+            if 'navigation_public_projection' in change:
+                if change['navigation_public_projection'] is not True or item_id not in navigation_items:
+                    raise ValueError('The public navigation projection requires a finished native C77 source item')
+                # Existing passed items can receive the registered deterministic
+                # presentation correction, but no unrelated manual change.
+                projection_only = {k: v for k, v in change.items() if k != 'navigation_public_projection'} == {
+                    k: v for k, v in (prior or {}).items() if k != 'navigation_public_projection'}
+            if item_id not in eligible and not projection_only and not (prior and (
+                    s4.get('state') == 'failed' or downstream[0].get('state') == 'failed')):
+                raise ValueError(f'{step_id}/{item_id}: retry official controls, reviews or upstream source repair as indicated by its current check')
+            accepted.setdefault(step_id, {})[item_id] = change
+    return accepted
+
+
+# Dispatch scenario acceptance, collection validation, nested pipelines, and standard service steps by operation type.
 def execute_step(step, arguments, directory, environment, client):
     operation = step['uses']
     if operation == 'scene.acceptance' or operation in COLLECTION_OPERATIONS:
-        from pipelines.benchmark.execution.production_stages import scene_acceptance, validate_collection, validate_evidence
-        handler = {'scene.acceptance': scene_acceptance, 'collection.validate': validate_collection,
-                   'evidence.validate': validate_evidence}[operation]
+        from functools import partial
+        from pipelines.benchmark.execution.production_stages import scene_acceptance, validate_collection
+        handler = (scene_acceptance if operation == 'scene.acceptance' else
+                   partial(validate_collection, legacy=operation != 'collection.validate'))
         if 'question_group_ids' in step and operation == 'collection.validate':
             arguments = {**arguments, 'question_group_ids': step['question_group_ids'],
                          'question_group_count': step['question_group_count'],
@@ -116,15 +240,55 @@ def execute_step(step, arguments, directory, environment, client):
                            if isinstance(environment.get(key), dict) and
                            environment[key].get('state') == 'completed' and
                            environment[key].get('evidence') == arguments.get('evidence')), None)
+        prepared_collection = environment.get('_repair_question_collection')
+        if prepared_collection:
+            arguments = {**arguments, 'evidence': prepared_collection['evidence']}
+            collection = prepared_collection
+        from pipelines.benchmark.execution.source_collection import OBSERVATION_COLLECTION, require_collected_question_sources
+
+        if collection and collection.get('validation_contract') == OBSERVATION_COLLECTION:
+            from pipelines.benchmark.execution.production_stages import validate_question_collection
+
+            source = arguments.get('question_evidence') or arguments['evidence']
+            require_collected_question_sources(
+                source, collection, template_ids=counts_for(arguments['selections']),
+                group_ids=step.get('question_group_ids'),
+                planned=environment.get('_planned_question_groups', ()))
+            validation = {'evidence': source, 'scene_sources': collection['used_scene_sources'],
+                          **{key: step[key] for key in ('question_group_ids', 'question_group_count',
+                                                       'question_group_slot_start') if key in step}}
+            if len(group_templates := counts_for(arguments['selections'])) == 1:
+                tid = next(iter(group_templates))
+                validation.update(evidence_template=tid,
+                                  question_group_count=sum(group_templates.values()))
+                validation.setdefault('question_group_slot_start', shard.get('_template_offsets', {}).get(tid, 0))
+            prepared_collection = validate_question_collection(validation, Path(directory) / 'question_validation',
+                {**environment, '_allow_question_assets': True,
+                 'inputs': {**environment['inputs'], 'selections': arguments['selections']}}, client)
+            if prepared_collection['state'] != 'completed':
+                return {**prepared_collection, 'stage': 'S4', 'state': 'needs_input',
+                        'accepted_collection': collection['evidence'],
+                        'next': 'S3 observations are accepted. Complete the question specification, source answer binding '
+                                'and formal item checks for these observations, then resume with bindings.question_evidence. '
+                                'The accepted collection remains reusable.'}
+            arguments = {**arguments, 'evidence': prepared_collection['evidence']}
+            collection = prepared_collection
         group_templates = counts_for(arguments['selections'])
         group_ids = step.get('question_group_ids')
         planned_groups = [group for group in environment.get('_planned_question_groups', [])
                           if group['template_id'] in group_templates and (group_ids is None or group['id'] in group_ids)]
-        if group_ids is not None:
+        if group_ids is not None or prepared_collection is not None:
+            # The prepared S4 receipt is already scoped to this exact shard.
+            # Preserve global item IDs and difficulty slots without slicing its
+            # independent evidence ledger a second time.
             shard['_template_offsets'] = {}
-        return produce({**arguments, **shard, '_workspace': environment['_workspace'],
+        product = produce({**arguments, **shard, 'purpose': environment['inputs'].get('purpose'),
+                        '_quantity': environment.get('_requirement_contract', {}).get('quantity', {}),
+                        '_scoring_tolerances': environment.get('_requirement_contract', {}).get('scoring_tolerances', {}),
+                        '_workspace': environment['_workspace'],
                         '_production_run_id': environment.get('_run_key'), '_production_step_id': step['id'],
                         '_validated_collection': collection,
+                        '_item_repairs': environment.get('_s4_item_repairs'),
                         '_planned_question_groups': planned_groups,
                         '_template_observation_requirements': environment.get('_template_observation_requirements', {}),
                         '_template_replay_contracts': environment.get('_template_replay_contracts', {}),
@@ -132,6 +296,16 @@ def execute_step(step, arguments, directory, environment, client):
                         '_require_native_episode': (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False),
                         '_require_robot_locomotion': (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False),
                         '_service_config': environment['inputs'].get('service_config')}, directory)
+        if prepared_collection is not None:
+            documents = environment.get('_collection_documents')
+            if documents is None:
+                from pipelines.benchmark.execution.documents import RunDocuments
+
+                documents = RunDocuments(Path(directory).parents[1])
+            name = str((Path(directory) / 'question-collection.json').relative_to(documents.root))
+            documents.save(name, prepared_collection)
+            product = {**product, 'question_collection': name}
+        return product
     if operation == 'data.package':
         from capabilities.evaluation.benchmark.delivery_quality import audit_delivery
 
@@ -143,10 +317,18 @@ def execute_step(step, arguments, directory, environment, client):
         group_ids = step.get('question_group_ids')
         planned_groups = [group for group in environment.get('_planned_question_groups', [])
                           if group_ids is None or group['id'] in group_ids]
-        return package({**arguments, '_workspace': environment['_workspace'],
+        return package({**arguments, 'purpose': environment['inputs'].get('purpose'),
+                        '_batch_run': environment.get('_batch_run'),
+                        '_review_fraction': environment.get('_requirement_contract', {}).get('blind_review_fraction', 0),
+                        '_batch_work': environment.get('_batch_work', {}),
+                        '_batch_positions': environment.get('_batch_positions'),
+                        '_workspace': environment['_workspace'],
                         '_validated_collections': collections,
+                        '_item_repairs': environment.get('_s5_item_repairs', {}).get(source_step),
+                        '_production_run_id': environment.get('_run_key'), '_production_step_id': source_step,
                         '_planned_question_groups': planned_groups,
                         '_quality_controls': environment['inputs'].get('question_quality_controls'),
+                        '_scene_quota_issues': environment.get('_scene_quota_issues', {}),
                         '_service_config': environment['inputs'].get('service_config')}, directory, audit=audit_delivery)
     if operation in SERVICE_ROUTES:
         session_id = environment.get('_dsh_context', {}).get('session_id')
@@ -168,7 +350,7 @@ def execute_step(step, arguments, directory, environment, client):
     raise ValueError(f'Unknown pipeline operation: {operation}')
 
 
-# 在运行锁或私有持久输出上下文内推进一次执行，允许状态读取独立进行。
+# Advance one execution within run locks or private persistent output contexts; allow independent state reads.
 def run(args, directory, config=None, client=service_call):
     """Advance one run under a lock; status readers need not acquire it."""
     run_root = resolve_run_root(args, directory)
@@ -187,18 +369,34 @@ def run(args, directory, config=None, client=service_call):
                 'next': 'Another executor holds this run. Observe pipeline_status for committed progress.'}
 
 
-# 冻结并恢复运行计划，解析步骤绑定，执行未完成步骤并保存阶段和产物状态。
+# Freeze and restore run plans, resolve step bindings, execute incomplete steps, and save stage and artifact states.
 def _run_locked(args, directory, config, client):
+    configured_parallelism = args.get('_s3_shard_concurrency', 8)
+    if isinstance(configured_parallelism, bool) or not isinstance(configured_parallelism, int) or configured_parallelism < 1:
+        raise ValueError('_s3_shard_concurrency must be a positive integer')
+    shard_parallelism = min(configured_parallelism, 16)
+    with ThreadPoolExecutor(max_workers=shard_parallelism,
+                            thread_name_prefix='benchforge-shard') as workers:
+        return _run_locked_impl(args, directory, config, client, workers, shard_parallelism)
+
+
+def _run_locked_impl(args, directory, config, client, workers, shard_parallelism):
     plan_path = Path(args['plan']).resolve()
     plan = read(plan_path)
+    from pipelines.benchmark.execution.decision_policy import dispatch_reason, initialize_budget, ordered_collections
+
+    limits = plan.get('requirement_contract', {}).get('budget', {})
+    shard_parallelism = min(shard_parallelism, limits.get('concurrency', shard_parallelism))
     run_root = Path(args['run']).resolve() if args.get('run') else Path(directory)/'pipeline_run'
     run_root.mkdir(parents=True, exist_ok=True)
     documents = RunDocuments(run_root)
     previous_plan = documents.load('plan.json')
     state = documents.load('state.json') or {'schema': 'benchforge.pipeline-state/v1', 'steps': {}, 'state': 'running'}
+    graph = ArtifactGraph(run_root, committed=state)
     state['run_path'] = str(logical_path(run_root))
-    validate_rebinding(previous_plan, plan, state)
-    if state['state'] == 'completed':
+    rebind = validate_rebinding(previous_plan, plan, state)
+    completed_run = state['state'] == 'completed'
+    if completed_run:
         if logical_value(previous_plan) != logical_value(plan):
             raise ValueError('This run is complete. Execute the revised plan in a new run.')
         saved_inputs = {**plan.get('inputs', {}), **state.get('bindings', {})}
@@ -213,8 +411,67 @@ def _run_locked(args, directory, config, client):
         if any(state['steps'].get(step['id'], {}).get('state') != 'completed' or
                'result' not in state['steps'][step['id']] for step in plan['steps']):
             raise ValueError('Completed run is missing a saved step receipt')
+    recovering_packages = set()
+    blocked_delivery = None
+    for step in plan['steps']:
+        name = step['id']
+        prior = state['steps'].get(name, {})
+        if step['uses'] != 'data.package':
+            continue
+        if prior.get('state') == 'delivery_recovery':
+            recovering_packages.add(name)
+        if prior.get('state') != 'completed':
+            continue
+        result = prior['result']
+        try:
+            drift = package_drift(result)
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            drift = 'sources', [str(error)]
+        if not drift:
+            continue
+        kind, changed = drift
+        issue = 'S5 ' + kind + ' changed: ' + ', '.join(changed[:5])
+        if kind == 'sources':
+            from storage.operation_outputs import suppress_publication
+
+            suppress_publication(changed)
+            quarantine_package(result, run_root/'steps'/name)
+            blocked_delivery = (name, issue)
+            continue
+        invalidate_package(state, name, issue, run_root/'steps'/name)
+        recovering_packages.add(name)
+    if blocked_delivery or recovering_packages:
+        state.pop('release', None)
+        if 'dispatch_budget' in state and (previous_plan or {}).get('requirement_contract'):
+            documents.decision_plan = previous_plan
+    if blocked_delivery:
+        name, issue = blocked_delivery
+        state.update(state='check_failed', stage='S5', step=name, error=issue,
+                     next='Restore the reviewed dataset and its formal quality receipts.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+    if recovering_packages:
+        documents.save('state.json', state)
+    elif completed_run:
         return {'run': str(run_root.resolve()), 'outputs': {key: row['result'] for key, row in state['steps'].items()},
                 **state}
+    if rebind in ('scene_supply_append', 'budget_edit'):
+        context = args.get('_dsh_context', {})
+        active = active_plan(args['_workspace'], context.get('session_id')) if context.get('session_id') else None
+        if not active or active['pending'] or Path(active['plan']).resolve() != Path(logical_path(plan_path)).resolve():
+            raise ValueError('A run revision must use the current formally saved user plan')
+    if rebind == 'scene_supply_append':
+        revisions = state.setdefault('replay_review_revisions', {})
+        revision = max([0, *revisions.values(), *(r['revision'] for r in state.get('targeted_replays', []))]) + 1
+        for step in previous_plan['steps']:
+            if step['uses'] == 'scene.acceptance':
+                name = step['id']
+                documents.save(f'scene-supply-revisions/{revision}/{name}.json', {
+                    'step_receipt': state['steps'][name], 'request': documents.load(f'steps/{name}/request.json')})
+        state.setdefault('scene_supply_rebindings', []).append({
+            'revision': revision, 'base_plan': state['source_plan'], 'plan': str(logical_path(plan_path))})
+        for stage in STAGES[1:]:
+            revisions[stage] = revision
     state['source_plan'] = str(logical_path(plan_path))
     documents.save('plan.json', plan)
     # Older deployments may have no private receipt copies. Reconstruct only
@@ -230,6 +487,33 @@ def _run_locked(args, directory, config, client):
             pass
         write(result_path, prior['result'])
     bindings = production_bindings(args.get('bindings'), plan)
+    if 'replay_deficient_step' in bindings or 'replay_deficient_steps' in bindings:
+        if 'replay_deficient_step' in bindings and 'replay_deficient_steps' in bindings:
+            raise ValueError('Use one targeted replay binding')
+        requested = (bindings.pop('replay_deficient_steps') if 'replay_deficient_steps' in bindings
+                     else [bindings.pop('replay_deficient_step')])
+        if not isinstance(requested, list) or not requested or len(requested) > len(plan['steps']):
+            raise ValueError('Batch replay requires a bounded list of targeted shard requests')
+        context = args.get('_dsh_context', {})
+        if context.get('session_id'):
+            active = active_plan(args['_workspace'], context['session_id'])
+            if not active or active['pending'] or Path(active['plan']).resolve() != Path(logical_path(plan_path)).resolve():
+                raise ValueError('Targeted replay requires the original active approved plan')
+        if load_policy(args['_workspace'], bindings.get('service_config') or state.get('bindings', {}).get('service_config')
+                       or plan['inputs'].get('service_config'))['execution_mode'] != 'production':
+            raise ValueError('Targeted replay requires production evidence')
+        for replay_request in requested:
+            updates = prepare_replay(plan, state, replay_request, args['_workspace'], documents)
+            for key, value in updates.items():
+                bindings[key] = {**bindings.get(key, {}), **value}
+    candidate_steps = candidate_bindings(plan, bindings)
+    submitted_collection = bindings.get('evidence_by_step') if 'evidence' not in bindings else None
+    if rebind == 'scene_supply_append':
+        # Extend only the source ledger. Every already admitted scene remains
+        # available to the frozen downstream shard requests.
+        rows = [*plan['inputs'].get('scene_sources', []), *bindings.get('scene_sources', [])]
+        by_source = {(row['task_id'], row['revision']): row for row in rows}
+        bindings['scene_sources'] = list(by_source.values())
     if previous_plan == plan and isinstance(bindings.get('scene_sources'), list):
         # A partial resume must retain the exact reused revisions selected in this plan and already accepted.
         selected = {(row.get('task_id') or row.get('id'), row.get('revision'))
@@ -245,20 +529,50 @@ def _run_locked(args, directory, config, client):
                 if row.get('state') == 'accepted' and key in selected and key not in submitted:
                     bindings['scene_sources'] = [*bindings['scene_sources'], {'task_id': key[0], 'revision': key[1]}]
                     submitted.add(key)
-    state['bindings'] = {**production_bindings(state.get('bindings'), plan), **bindings}
+    saved_bindings = production_bindings(state.get('bindings'), plan)
+    bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents))
+    # S5 control repairs are independently scoped by item, just like shard
+    # evidence. Submitting a new pair must not erase accepted sibling pairs.
+    control_field = 'question_quality_controls'
+    previous_controls = saved_bindings.get(control_field)
+    submitted_controls = bindings.get(control_field)
+    if isinstance(previous_controls, dict) and isinstance(submitted_controls, dict):
+        bindings[control_field] = {**previous_controls, **submitted_controls}
+    if 'item_repairs' in bindings:
+        if any(key in bindings and bindings[key] != saved_bindings.get(key, plan['inputs'].get(key))
+               for key in ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
+                           'question_evidence_by_step')):
+            raise ValueError('Submit item repairs with the existing frozen scene and question inputs')
+        bindings['item_repairs'] = check_item_repairs(plan, state, bindings['item_repairs'],
+                                                    saved_bindings.get('item_repairs', {}))
+    state['bindings'] = {**saved_bindings, **bindings}
+    planned_supply = plan.get('candidate_supply') or {}
+    if candidate_steps or 'candidate_steps' in state or planned_supply:
+        policies = state.setdefault('candidate_steps', {})
+        for name, supply in planned_supply.items():
+            policies.setdefault(name, {**supply, 'lane': 'primary', 'auto_reserve': True})
+        for name in bindings.get('evidence_by_step', {}):
+            if name not in candidate_steps and name in (submitted_collection or {}):
+                policies.pop(name, None)
+        policies.update(candidate_steps)
     inputs = {**plan.get('inputs', {}), **state['bindings']}
     policy = load_policy(args['_workspace'], inputs.get('service_config'))
     check_source(policy, source_path=plan_path)
-    for key in ('error', 'next', 'missing_binding', 'step', 'stage_review', 'waiting_shards'):
+    for key in ('error', 'next', 'missing_binding', 'step', 'stage', 'stage_review', 'waiting_shards'):
         state.pop(key, None)
     state['total_steps'] = len(plan['steps'])
     state['production_contract'] = plan.get('production_contract')
     state.setdefault('run_id', f'run-{logical_path(run_root).name}')
     execution_mode = policy['execution_mode']
+    if inputs.get('item_repairs') and execution_mode != 'production':
+        raise ValueError('Item repair is available for production runs')
     prior_mode = state.get('execution_mode')
     if prior_mode and prior_mode != execution_mode:
         raise ValueError('Execution mode changed; create a new pipeline run to preserve its original policy')
     state['execution_mode'] = execution_mode
+    if plan.get('requirement_contract'):
+        initialize_budget(state, plan)
+        documents.decision_plan = plan
     if execution_mode == 'production' and not plan.get('assessment') and any(step.get('uses') == 'templates.produce' for step in plan['steps']):
         state.update(state='needs_plan_revision', error='Production requires a saved assessment with S1-S5 dependencies',
                      next='Use benchforge_pipeline_plan with assessment_path, then continue the saved production plan.')
@@ -285,17 +599,17 @@ def _run_locked(args, directory, config, client):
         if context['session_id'] not in sessions:
             sessions.append(context['session_id'])
         documents.save('state.json', state)
-    graph = ArtifactGraph(run_root)
     artifact_ids = {}
     # The full persisted run path distinguishes nested recipes in separate plans
     # and stays the same when an interrupted submission is resumed.
     environment = {'inputs': inputs, '_workspace': args['_workspace'], '_dsh_context': context,
-                   '_operation_config': config,
+                   '_requirement_contract': plan.get('requirement_contract', {}),
+                   '_batch_run': str(logical_path(run_root)) if plan.get('requirement_contract') else None,
+                   '_operation_config': config, '_collection_documents': documents,
                    '_run_key': 'pipeline:'+logical_path(run_root).as_posix(), '_review_scope': scope,
                    '_assessment': plan.get('assessment'), '_plan_path': str(plan_path),
                    '_template_candidates': plan['inputs'].get('template_candidates', []),
                    '_planned_question_groups': plan['inputs'].get('question_groups', []),
-               '_operation_config': config,
                    '_template_observation_requirements': {
                        row['id']: row['observation_requirements'] for row in plan.get('template_contracts', [])
                        if 'observation_requirements' in row},
@@ -305,26 +619,52 @@ def _run_locked(args, directory, config, client):
                    '_template_generator_dependencies': {
                        row['id']: row['generator_dependencies'] for row in plan.get('template_contracts', [])
                        if 'generator_dependencies' in row},
-                   '_plan_family': plan.get('stage_review_key') or str(logical_path(plan_path))}
+                   '_plan_family': plan.get('stage_review_key') or str(logical_path(plan_path)),
+                   '_compatible_scene_families': compatible_scene_families(plan, args['_workspace']),
+                   '_replayed_collections': state.get('replay_step_revisions', {})}
     if execution_mode == 'production' and plan.get('assessment'):
         environment['_allocations'] = step_allocations(plan['steps'], plan['inputs']['selections'])
-    # 在推进前核对活动计划及待应用用户编辑，计划被替代或待更新时停止执行。
+    # Verify active plans and pending user edits before advancement, halting execution if the plan is superseded or pending update.
+    item_repairs = state['bindings'].get('item_repairs', {})
+    # Once an S4 repair has passed S4, its presentation is already in the reviewed
+    # dataset. Later S5 repairs are evaluated against those same reviewed rows.
+    s4_applied_repairs = state.setdefault('s4_applied_item_repairs', {}) if item_repairs else {}
+
     def remember_collection(step):
         if step['uses'] == 'templates.produce':
+            receipt = (environment.get(step['id']) or {}).get('question_collection')
+            if receipt:
+                collection = documents.load(receipt)
+                if not collection:
+                    raise ValueError('Completed S4 is missing its committed question collection receipt')
+                environment.setdefault('_dataset_collections', {})[step['id']] = collection
+                return
             source = next(iter(binding_roots(step.get('arguments', {}).get('evidence'))), None)
             if source in environment:
                 environment.setdefault('_dataset_collections', {})[step['id']] = environment[source]
 
-    def plan_guard():
-        owner_plan = scope['plan'] if scope else str(plan_path)
-        active=active_plan(args['_workspace'],session) if session else None
+    owner_plan = scope['plan'] if scope else str(plan_path)
+    expected_plan = active_plan(args['_workspace'], session) if session else None
+
+    def stop_for_plan(active):
         same_plan = bool(active) and Path(active['plan']).resolve() == Path(owner_plan).resolve()
-        if active and (not same_plan or active['pending']):
-            state.update(state='needs_plan_application' if same_plan else 'plan_superseded',
-                active_plan=active['plan'],changed_sections=active['changes'],
-                next='Read the saved edited assessment, update scene/task code and executable steps, and call pipeline_plan with applies_edit='+active['plan']+'. Retain its assessment, allocation and inputs. Use a new run; do not execute the old plan.')
-            documents.save('state.json', state)
-            return {'run':str(run_root.resolve()),**state}
+        state.pop('release', None)
+        state.update(state='needs_plan_application' if same_plan and active['pending'] else 'plan_superseded',
+                     active_plan=active['plan'] if active else None,
+                     changed_sections=active['changes'] if active else [])
+        state['next'] = ('Apply the saved assessment and executable changes via pipeline_plan with applies_edit='
+                         + active['plan'] + ', then run the approved plan.' if active and active['pending']
+                         else 'Use a new run with the active plan.' if active
+                         else 'Save the current assessment as an active plan before resuming.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+
+    def plan_guard():
+        active = active_plan(args['_workspace'], session) if session else None
+        same_plan = bool(active) and Path(active['plan']).resolve() == Path(owner_plan).resolve()
+        revised = bool(active and expected_plan and active['version'] != expected_plan['version'])
+        if (active and (not same_plan or active['pending'] or revised)) or (expected_plan and not active):
+            return stop_for_plan(active)
         if active and not args.get('_review_nested'):
             for key in ('seed','split','target_items','selections','scene_selection','target_scene_count','preserve_source_splits'):
                 expected = plan['inputs'].get(key, False) if key == 'preserve_source_splits' else plan['inputs'].get(key)
@@ -332,10 +672,41 @@ def _run_locked(args, directory, config, client):
                     raise ValueError('Run bindings must honor the active edited '+key)
     blocked=plan_guard()
     if blocked:return blocked
-    # 持久化需要等待的评审状态及下一步提示，并返回当前运行回执。
+    # Persist review states requiring waiting and next-step prompts, and return the current run receipt.
+    step_stage_by_id = {step['id']: stage_of(step) for step in plan['steps']}
+    plan_step_by_id = {step['id']: step for step in plan['steps']}
+
+    def capture_model_usage(stage, step_id):
+        state.setdefault('model_usage_by_step', {})[f'{stage}/{step_id}'] = (
+            summarize_model_calls(run_root, stage, step_id))
+
+    def summarize_run_model_usage():
+        summary = combine_model_usage(state.get('model_usage_by_step', {}).values())
+        delivered_items = sum(
+            receipt.get('result', {}).get('accepted', receipt.get('result', {}).get('count', 0))
+            for step_id, receipt in state.get('steps', {}).items()
+            if step_stage_by_id.get(step_id) == 'S5'
+            and plan_step_by_id.get(step_id, {}).get('uses') == 'data.package'
+            and receipt.get('state') == 'completed'
+            and isinstance(receipt.get('result', {}).get('count'), int))
+        summary['delivered_items'] = delivered_items
+        if delivered_items:
+            qwen = summary['qwen']
+            summary['qwen_per_delivered_item'] = {
+                key: round(qwen[key] / delivered_items, 4)
+                for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens',
+                            'cached_input_tokens', 'reasoning_tokens', 'elapsed_seconds')
+            }
+        return summary
+
     def waiting(value):
         state.update(state=value['state'], stage_review=value,
                      next=value['next'])
+        if value.get('stage'):
+            capture_model_usage(value['stage'], 'review_' + value['stage'])
+        state['model_usage'] = summarize_run_model_usage()
+        refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                            available_steps=environment.keys())
         documents.save('state.json', state)
         return {'run':str(run_root.resolve()), **state}
     environment['_source_policy'] = policy
@@ -343,16 +714,31 @@ def _run_locked(args, directory, config, client):
     current = {}
     grouped = any(step.get('arguments', {}).get('evidence_template') for step in plan['steps'])
     if session:
-        current = review(args['_workspace'],session)
-        own_failed_collection = (current['state'] == 'check_failed' and current.get('stage') == 'S3'
-                                 and current.get('key') == scope['run'] + ':stage:S3')
+        current = read_current(args['_workspace'], session)
+        if current.get('review_id'):
+            current_plan = review_plan(current)
+            if not current_plan or Path(current_plan).resolve() == Path(owner_plan).resolve():
+                current = review(args['_workspace'], session)
+            else:
+                current = {}
+        own_failed_collection = (current.get('state') == 'check_failed' and current.get('stage') == 'S3'
+                                 and current.get('key') == stage_identity(scope['run'], 'S3', state)[0])
         independent = grouped and current.get('continuation_mode') == 'automatic' and current.get('stage') in ('S2', 'S3', 'S4')
-        if (current['state'] in ('waiting_user', 'paused', 'needs_input', 'check_failed')
-                and not own_failed_collection
+        own_package_review = (recovering_packages and current.get('stage') == 'S5'
+                              and current.get('key') == stage_identity(scope['run'], 'S5', state)[0]
+                              and current.get('state') in ('waiting_user', 'check_failed'))
+        if (current.get('state') in ('waiting_user', 'paused', 'needs_input', 'check_failed')
+                and not own_failed_collection and not own_package_review
                 and not (independent and current['state'] in ('waiting_user', 'check_failed'))):
             return waiting(current)
         if not args.get('_review_nested'):
-            initial = gate(args['_workspace'],session,'S1',plan.get('stage_review_key',str(plan_path)),str(plan_path))
+            try:
+                with model_call_scope(run_root, state['run_id'], 'S1', 'review_S1'):
+                    initial = gate(args['_workspace'], session, 'S1', plan.get('stage_review_key', str(plan_path)),
+                                   str(plan_path), expected_plan=expected_plan)
+                capture_model_usage('S1', 'review_S1')
+            except ActivePlanChanged:
+                return plan_guard()
             if not initial['can_continue']:
                 return waiting(initial)
     unpublished_steps = set()
@@ -364,10 +750,11 @@ def _run_locked(args, directory, config, client):
         for stage in STAGES[1:]:
             if not scope['members'][stage] or stage in scope['continued_stages']:
                 continue
-            outputs = completed_stage(scope, stage)
+            outputs = completed_stage(scope, stage, known_steps={str(logical_path(run_root)): state['steps']})
             if outputs is None:
                 return None
-            artifact_path = physical_path(Path(scope['run'])/'reviews'/(stage+'.json'))
+            stage_key, artifact_name = stage_identity(scope['run'], stage, state)
+            artifact_path = physical_path(Path(scope['run'])/'reviews'/artifact_name)
             artifact = {'schema': 'benchforge.stage-review/v1', 'stage': stage,
                         'plan': scope['plan'], 'outputs': outputs}
             if not artifact_path.exists() or read(artifact_path) != artifact:
@@ -376,8 +763,19 @@ def _run_locked(args, directory, config, client):
                      *(physical_path(row['result_path']) for row in outputs)]
             publish_current([path for path in paths if path.is_file()], trees=unpublished_steps)
             unpublished_steps.clear()
-            value = gate(args['_workspace'],session,stage,scope['run']+':stage:'+stage,str(logical_path(artifact_path)))
+            try:
+                with model_call_scope(run_root, state['run_id'], stage, 'review_' + stage):
+                    value = gate(args['_workspace'], session, stage, stage_key,
+                                 str(logical_path(artifact_path)), expected_plan=expected_plan)
+                capture_model_usage(stage, 'review_' + stage)
+            except ActivePlanChanged:
+                return plan_guard()
             if not value['can_continue']:
+                if stage == 'S5' and value['state'] == 'check_failed':
+                    failures = (value.get('check_failure') or {}).get('failed_package_shards', {})
+                    packages = {step['id'] for step in plan['steps'] if step['uses'] == 'data.package'}
+                    for name in failures.keys() & packages:
+                        invalidate_package(state, name, failures[name], run_root/'steps'/name)
                 return waiting(value)
             if stage == 'S3' and args.get('_repair_s3_review'):
                 return {'run': str(logical_path(run_root)), **state, 'stage_review': value}
@@ -400,7 +798,8 @@ def _run_locked(args, directory, config, client):
             continue
         result = prior['result']
         if (not result.get('collection_revision') or collection_changed(result)
-                or ('evidence' in bindings and bindings['evidence'] != result.get('submitted_evidence'))):
+                or (not step.get('arguments', {}).get('evidence_template') and 'evidence' in bindings
+                    and bindings['evidence'] != result.get('submitted_evidence'))):
             for key in dependent:
                 state['steps'].pop(key, None)
             state.setdefault('collection_recovery', []).append({
@@ -409,18 +808,202 @@ def _run_locked(args, directory, config, client):
             documents.save('state.json', state)
     parallel_stages = grouped and (not session or current.get('continuation_mode') == 'automatic')
     deferred = {}
-    for step in plan['steps']:
+    targeted_collection = set(submitted_collection or ()) if grouped else set()
+    queue_owner = uuid4().hex
+    state.pop('active_shards', None)
+    refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                        available_steps=environment.keys(), recover_running=True,
+                        recover_waiting=True, legacy_resume='requirement_contract' not in plan)
+    documents.save('state.json', state)
+
+    def finish_queue_step(step_id, outcome, *, result_state=None, retryable=False, consume_budget=True):
+        stage = step_stage_by_id.get(step_id)
+        if stage:
+            capture_model_usage(stage, step_id)
+        state['model_usage'] = summarize_run_model_usage()
+        settle_step(state, step_id, outcome, result_state=result_state, retryable=retryable,
+                    consume_budget=consume_budget)
+        state.pop('active_shard', None)
+        state.pop('active_shard_context_ref', None)
+        active = [name for name in state.get('active_shards', []) if name != step_id]
+        if active:
+            state['active_shards'] = active
+        else:
+            state.pop('active_shards', None)
+        refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                            available_steps=environment.keys())
+
+    def execute_tracked(step, arguments, execution_root, step_environment, active_client):
+        with model_call_scope(run_root, state['run_id'], stage_of(step), step['id']):
+            return execute_step(step, arguments, execution_root, step_environment, active_client)
+
+    precomputed_steps = {}
+    requirement = plan.get('requirement_contract', {})
+    review_fraction = requirement.get('blind_review_fraction', 0)
+    template_shards = Counter(tid for counts in environment.get('_allocations', {}).values() for tid in counts)
+    freeze_batch_quality = bool(requirement and (review_fraction or any(n > 1 for n in template_shards.values())))
+    authoring_steps = [step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce']
+
+    def resolve_precomputed(step_id):
+        entry = precomputed_steps.get(step_id)
+        if entry and callable(getattr(entry[0], 'result', None)):
+            future, _, context_ref = entry
+            try:
+                entry = (future.result(), None, context_ref)
+            except Exception as error:
+                entry = (None, error, context_ref)
+            precomputed_steps[step_id] = entry
+        return entry
+
+    def worker_environment():
+        step_environment = dict(environment)
+        step_environment['_collection_documents'] = RunDocuments(run_root)
+        return step_environment
+
+    def dispatch_ready_collection_shards(start_index):
+        pending = []
+        active = len(state.get('active_shards', []))
+        for candidate in ordered_collections(plan['steps'][start_index:], state):
+            if active + len(pending) >= shard_parallelism:
+                break
+            step_id = candidate['id']
+            if dispatch_reason(state, step_id):
+                continue
+            if step_id in precomputed_steps:
+                continue
+            prior = state['steps'].get(step_id)
+            queue_entry = state['ready_queue']['items'][step_id]
+            dependencies = set(binding_roots(candidate.get('arguments', {}))) - {'inputs'}
+            if (candidate.get('uses') not in COLLECTION_OPERATIONS or stage_of(candidate) != 'S3'
+                    or prior and prior.get('state') == 'completed'
+                    or queue_entry.get('state') != 'ready'
+                    or targeted_collection and step_id not in targeted_collection
+                    or any(key not in environment for key in dependencies)):
+                continue
+            try:
+                arguments = bound_step_arguments(candidate, environment)
+            except MissingBinding:
+                continue
+            candidate_policy = state.get('candidate_steps', {}).get(step_id)
+            if candidate_policy and prior and arguments.get('evidence'):
+                cached, _ = collection_attempt(arguments, candidate_policy,
+                    state.get('candidate_progress', {}).get(step_id), prior.get('result'))
+                if cached is not None:
+                    continue
+            active_context = build_shard_context(
+                plan, candidate, state, workspace=args['_workspace'],
+                run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
+            context_ref = 'shards/' + step_id + '/context.json'
+            documents.save(context_ref, active_context)
+            claim_step(state, step_id, queue_owner, context_ref=context_ref)
+            state.setdefault('active_shards', []).append(step_id)
+            step_root = run_root/'steps'/step_id
+            step_root.mkdir(parents=True, exist_ok=True)
+            revision = state.get('replay_step_revisions', {}).get(step_id)
+            execution_root = step_root / f'replay-{revision}' if revision else step_root
+            execution_root.mkdir(parents=True, exist_ok=True)
+            documents.save('steps/' + step_id + '/request.json', arguments)
+            step_environment = worker_environment()
+            if candidate_policy:
+                step_environment['_candidate_pool'] = candidate_policy
+            pending.append((candidate, arguments, execution_root, context_ref,
+                            step_environment, copy_context()))
+        if pending:
+            documents.save('state.json', state)
+        if len(pending) < 2 or shard_parallelism == 1:
+            for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
+                try:
+                    result = context.run(execute_tracked, candidate, arguments,
+                                         execution_root, step_environment, client)
+                    precomputed_steps[candidate['id']] = (result, None, context_ref)
+                except Exception as error:
+                    precomputed_steps[candidate['id']] = (None, error, context_ref)
+            return
+        for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
+            future = workers.submit(context.run, execute_tracked, candidate, arguments,
+                                    execution_root, step_environment, client)
+            precomputed_steps[candidate['id']] = (future, None, context_ref)
+
+    def dispatch_ready_package_shards(start_index, current_step, current_arguments,
+                                      current_execution_root, current_context_ref):
+        pending = [(current_step, current_arguments, current_execution_root,
+                    current_context_ref, worker_environment(), copy_context())]
+        for candidate in plan['steps'][start_index + 1:]:
+            if len(pending) >= shard_parallelism:
+                break
+            step_id = candidate['id']
+            if dispatch_reason(state, step_id):
+                continue
+            if candidate.get('uses') != 'data.package' or step_id in precomputed_steps:
+                continue
+            prior = state['steps'].get(step_id)
+            queue_entry = state['ready_queue']['items'][step_id]
+            dependencies = set(binding_roots(candidate.get('arguments', {}))) - {'inputs'}
+            if (prior and prior.get('state') == 'completed'
+                    or queue_entry.get('state') != 'ready'
+                    or any(key not in environment for key in dependencies)):
+                continue
+            try:
+                arguments = bound_step_arguments(candidate, environment)
+            except MissingBinding:
+                continue
+            active_context = build_shard_context(
+                plan, candidate, state, workspace=args['_workspace'],
+                run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
+            context_ref = 'shards/' + step_id + '/context.json'
+            documents.save(context_ref, active_context)
+            claim_step(state, step_id, queue_owner, context_ref=context_ref)
+            state.setdefault('active_shards', []).append(step_id)
+            step_root = run_root / 'steps' / step_id
+            step_root.mkdir(parents=True, exist_ok=True)
+            revision = state.get('replay_step_revisions', {}).get(step_id)
+            execution_root = step_root / f'replay-{revision}' if revision else step_root
+            execution_root.mkdir(parents=True, exist_ok=True)
+            documents.save('steps/' + step_id + '/request.json', arguments)
+            pending.append((candidate, arguments, execution_root, context_ref,
+                            worker_environment(), copy_context()))
+        if len(pending) < 2 or shard_parallelism == 1:
+            return False
+        documents.save('state.json', state)
+        for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
+            future = workers.submit(context.run, execute_tracked, candidate, arguments,
+                                    execution_root, step_environment, client)
+            precomputed_steps[candidate['id']] = (future, None, context_ref)
+        return True
+
+    for step_index, step in enumerate(plan['steps']):
         blocked=plan_guard()
         if blocked:return blocked
+        if (step['id'] not in precomputed_steps and step.get('uses') in COLLECTION_OPERATIONS
+                and stage_of(step) == 'S3'):
+            dispatch_ready_collection_shards(step_index)
         prior = state['steps'].get(step['id'])
+        queue_entry = state['ready_queue']['items'][step['id']]
+        precomputed = resolve_precomputed(step['id'])
+        if not (prior and prior.get('state') == 'completed') and queue_entry['state'] != 'ready' and not precomputed:
+            if queue_entry.get('blocked_by') == 'unchanged_inputs' and prior:
+                result = prior.get('result') or {}
+                if result.get('wait_for') == 'input_revision':
+                    deferred[step['id']] = result
+            continue
         operation = step['uses']
+        if (freeze_batch_quality and operation == 'data.package' and (prior or {}).get('state') != 'completed'
+                and any(name not in environment for name in authoring_steps)):
+            continue
         dependencies = set(binding_roots(step.get('arguments', {}))) - {'inputs'}
         if grouped and not (prior and prior['state'] == 'completed'):
             if any(key not in environment for key in dependencies):
                 continue
         if prior and prior['state'] == 'completed':
-            arguments = bind(step.get('arguments', {}), environment)
+            arguments = bound_step_arguments(step, environment)
             saved_request = documents.load('steps/' + step['id'] + '/request.json')
+            if grouped and operation == 'templates.produce' and saved_request is not None:
+                # S4 committed its own validated collection. A new batch ledger can
+                # fill unfinished shards without replacing already accepted items.
+                if 'question_evidence' in saved_request:
+                    arguments['question_evidence'] = saved_request['question_evidence']
+                else:
+                    arguments.pop('question_evidence', None)
             if grouped and operation in COLLECTION_OPERATIONS and saved_request:
                 # The accepted shard owns its source revisions and its frozen ledger.
                 # Appending verified scenes or records to the batch leaves those inputs intact.
@@ -445,32 +1028,172 @@ def _run_locked(args, directory, config, client):
                     raise ValueError(f"Completed step {step['id']} inputs changed. Preserve its source revisions or create a new run for changed evidence.")
             if prior:
                 if step['uses'] in COLLECTION_OPERATIONS:
-                    for name, version in {**prior['result'].get('source_versions', {}),
-                                          prior['result']['evidence']: prior['result'].get('evidence_version')}.items():
-                        try:
-                            info = Path(name).stat()
-                        except FileNotFoundError:
-                            info = None
-                        if info is None or not S_ISREG(info.st_mode) or version != [info.st_size, info.st_mtime_ns]:
-                            raise ValueError('Validated collection or annotation source changed; validate S3 again: ' + name)
+                    changed = changed_sources(prior['result'])
+                    if changed:
+                        raise ValueError('Validated collection or annotation source changed; validate S3 again: ' + changed[0])
                 environment[step['id']] = prior['result']
                 remember_collection(step)
                 prior_artifact = prior.get('artifact')
                 if prior_artifact:
                     artifact_ids[step['id']] = prior_artifact.get('artifact_id')
+                refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                                    available_steps=environment.keys())
                 pending = checkpoint()
                 if pending:
                     return pending
                 continue
+        if (targeted_collection and operation in COLLECTION_OPERATIONS
+                and step['id'] not in targeted_collection):
+            # A shard handoff requests validation of that ledger only. Keep the
+            # sibling report and let already-certified dependencies advance.
+            previous = (prior or {}).get('result') or {}
+            deferred[step['id']] = {
+                'state': 'needs_evidence', 'stage': 'S3', **previous,
+            }
+            continue
+        if precomputed:
+            context_ref = precomputed[2]
+            active_context = documents.load(context_ref)
+            if not active_context:
+                raise ValueError('The parallel S3 shard lost its committed context packet')
+        else:
+            active_context = build_shard_context(plan, step, state, workspace=args['_workspace'],
+                                                 run_path=str(logical_path(run_root)),
+                                                 attempt=queue_entry.get('attempt', 0) + 1)
+            context_ref = 'shards/' + step['id'] + '/context.json'
+            documents.save(context_ref, active_context)
+            claim_step(state, step['id'], queue_owner, context_ref=context_ref)
+            state['active_shard'] = step['id']
+            state['active_shard_context_ref'] = context_ref
+            documents.save('state.json', state)
         step_root = run_root/'steps'/step['id']
-        step_root.mkdir(parents=True, exist_ok=True)
-        unpublished_steps.add(step_root)
         try:
-            arguments = bind(step.get('arguments', {}), environment)
-            documents.save('steps/' + step['id'] + '/request.json', arguments)
+            step_root.mkdir(parents=True, exist_ok=True)
+            unpublished_steps.add(step_root)
+            revision = state.get('replay_step_revisions', {}).get(step['id'])
+            execution_root = step_root / f'replay-{revision}' if revision else step_root
+            execution_root.mkdir(parents=True, exist_ok=True)
+            arguments = bound_step_arguments(step, environment)
+            environment.pop('_repair_question_collection', None)
+            environment.pop('_s4_item_repairs', None)
+            if operation == 'templates.produce' and step['id'] in item_repairs:
+                environment['_s4_item_repairs'] = item_repairs[step['id']]
+                previous_request = documents.load('steps/' + step['id'] + '/request.json')
+                if previous_request and previous_request != arguments:
+                    raise ValueError('S4 item repair requires its previous request and frozen input selection')
+                reference = ((prior or {}).get('result') or {}).get('question_collection')
+                if reference:
+                    receipt = documents.load(reference)
+                    if not receipt:
+                        raise ValueError('S4 item repair is missing its frozen question collection receipt')
+                    environment['_repair_question_collection'] = receipt
+            if operation == 'data.package' and '_scene_quota_issues' not in environment:
+                # Existing completed packages keep their allocation. Among
+                # undelivered S4 shards, the frozen plan order is authoritative.
+                delivered_sources = set()
+                for member in plan['steps']:
+                    if member['uses'] == 'data.package' and state['steps'].get(member['id'], {}).get('state') == 'completed':
+                        delivered_sources.update(binding_roots(member.get('arguments', {}).get('dataset')))
+                products = [member['id'] for member in plan['steps'] if member['uses'] == 'templates.produce'
+                            and state['steps'].get(member['id'], {}).get('state') == 'completed']
+                products.sort(key=lambda name: name not in delivered_sources)
+                datasets = [state['steps'][name]['result'] for name in products
+                            if state['steps'][name].get('result', {}).get('dataset')]
+                environment['_scene_quota_issues'] = scene_allocation_issues(plan, datasets)
+                if plan.get('requirement_contract'):
+                    from pipelines.benchmark.execution.delivery_contract import batch_quality
+
+                    environment['_batch_work'], environment['_batch_positions'] = batch_quality(
+                        datasets, review_fraction=review_fraction)
+                environment['_s5_item_repairs'] = {
+                    key: {item: change for item, change in items.items()
+                          if change != s4_applied_repairs.get(key, {}).get(item)}
+                    for key, items in item_repairs.items()}
+            request_name = 'steps/' + step['id'] + '/request.json'
+            if step['id'] in recovering_packages and documents.load(request_name) != arguments:
+                raise ValueError('S5 delivery recovery requires the original approved S4 request')
+            documents.save(request_name, arguments)
+            if operation == 'data.package' and not precomputed:
+                dispatch_ready_package_shards(
+                    step_index, step, arguments, execution_root, context_ref)
+                precomputed = resolve_precomputed(step['id'])
             parent_ids = [artifact_ids[root] for root in binding_roots(step.get('arguments', {})) if root in artifact_ids]
-            result = execute_step(step, arguments, step_root, environment, client)
+            candidate_policy = state.get('candidate_steps', {}).get(step['id']) if operation in COLLECTION_OPERATIONS else None
+            candidate_progress = None
+            result = None
+            if candidate_policy and (prior or {}).get('state') != 'completed':
+                progress = state.setdefault('candidate_progress', {})
+                result, candidate_progress = collection_attempt(arguments, candidate_policy, progress.get(step['id']),
+                                                                (prior or {}).get('result'))
+            reused_candidate = result is not None
+            empty_collection = (operation in COLLECTION_OPERATIONS and not arguments.get('evidence')
+                                and not (result or {}).get('items'))
+            if result is None:
+                if precomputed:
+                    result, parallel_error, _ = precomputed_steps.pop(step['id'])
+                    if parallel_error:
+                        raise parallel_error
+                else:
+                    if candidate_policy:
+                        environment['_candidate_pool'] = candidate_policy
+                    try:
+                        result = execute_tracked(step, arguments, execution_root, environment, client)
+                    finally:
+                        environment.pop('_candidate_pool', None)
+            automatic_reserve = bool(
+                not reused_candidate and candidate_policy and candidate_policy.get('auto_reserve')
+                and candidate_policy.get('lane') == 'primary'
+                and candidate_policy.get('fallback_candidates', 0) > 0
+                and (result.get('candidate_pool') or {}).get('submitted', 0)
+                    > (result.get('candidate_pool') or {}).get('limit', candidate_policy.get('primary_candidates', 0)))
+            if automatic_reserve:
+                fallback_policy = {**candidate_policy, 'lane': 'fallback'}
+                fallback_result, candidate_progress = collection_attempt(
+                    arguments, fallback_policy, candidate_progress, result)
+                if fallback_result is None:
+                    environment['_candidate_pool'] = fallback_policy
+                    try:
+                        result = execute_tracked(step, arguments, execution_root, environment, client)
+                    finally:
+                        environment.pop('_candidate_pool', None)
+                else:
+                    result = fallback_result
+                result = {**result, 'candidate_pool': {
+                    **(result.get('candidate_pool') or {}),
+                    'automatic_reserve_used': True,
+                }}
+                candidate_policy = fallback_policy
+                state.setdefault('candidate_steps', {})[step['id']] = fallback_policy
+            if not reused_candidate and candidate_progress is not None and 'candidate_pool' in result:
+                progress[step['id']] = record_candidate_attempt(result, candidate_policy, candidate_progress)
+            if requirement and result.get('state') in ('needs_evidence', 'needs_input'):
+                coverage_checks = {'layout_counts', 'distribution', 'instance_quota', 'question_group_members'}
+                witness = result.get('selection_witness') or {}
+                if (reused_candidate or empty_collection
+                        or witness.get('deficits') and not (result.get('candidate_pool') or {}).get('rejected')
+                        and all(row.get('check') in coverage_checks for row in result.get('issues', ()))):
+                    result = {**result, 'wait_for': 'input_revision'}
+            if (operation == 'templates.produce' and result.get('state') == 'completed'
+                    and streaming_template_ids(plan).intersection(environment.get('_allocations', {}).get(step['id'], {}))):
+                prior_products = [environment[other['id']] for other in plan['steps']
+                                  if other['uses'] == 'templates.produce' and other['id'] != step['id']
+                                  and other['id'] in environment]
+                try:
+                    verify_streaming_shard_uniqueness(plan, [*prior_products, result])
+                except ValueError as error:
+                    result = {**result, 'state': 'needs_input', 'issue': str(error),
+                              'next': 'Replace the duplicate question using an independent accepted observation; retain completed sibling shards.'}
+            drift = package_drift(result) if operation == 'data.package' else None
+            if drift:
+                quarantine_package(result, step_root)
+                if drift[0] == 'sources':
+                    from storage.operation_outputs import suppress_publication
+
+                    suppress_publication(drift[1])
+                    raise ValueError('S5 reviewed source identities changed during packaging')
             result_path = step_root/'result.json'
+            if candidate_policy and 'candidate_pool' in result:
+                result['collection_path'] = str(logical_path(result_path))
             operation = step.get('uses', 'pipeline')
             # Persist non-terminal receipts too; artifact manifests must point
             # to a readable result when a run pauses for evidence or input.
@@ -488,16 +1211,22 @@ def _run_locked(args, directory, config, client):
                 state['next'] = result.get('next') or 'Read exact template conditions, generate/source evidence and rerun with bindings.evidence. Completed upstream steps remain reusable.'
                 if result.get('stage_review'):
                     state['stage_review'] = result['stage_review']
-                documents.save('state.json', state)
-                reply = {'run': str(run_root.resolve()), **state}
-                if operation in COLLECTION_OPERATIONS:
-                    reply.update(stage='S3', issue=result.get('issue'), repair_progress=result.get('repair_progress'))
+                active_context = update_shard_context(active_context, result=result)
+                documents.save(context_ref, active_context)
                 partial_scenes = (parallel_stages and operation == 'scene.acceptance'
                                   and result['state'] == 'needs_evidence' and result.get('scene_sources'))
                 if partial_scenes:
                     environment[step['id']] = result
                     artifact_ids[step['id']] = artifact['artifact_id']
                     environment['_partial_scene_supply'] = True
+                finish_queue_step(step['id'], 'waiting', result_state=result.get('state'),
+                                  retryable=result.get('state') == 'waiting',
+                                  consume_budget=not (requirement and (reused_candidate or empty_collection)))
+                documents.save('state.json', state)
+                reply = {'run': str(run_root.resolve()), **state,
+                         'active_shard_context': active_context}
+                if operation in COLLECTION_OPERATIONS:
+                    reply.update(stage='S3', issue=result.get('issue'), repair_progress=result.get('repair_progress'))
                 if (partial_scenes or grouped and operation in (*COLLECTION_OPERATIONS, 'templates.produce', 'data.package')
                         and result['state'] in ('needs_evidence', 'needs_input', 'waiting')):
                     deferred[step['id']] = {**result, 'stage': result.get('stage') or stage_of(step)}
@@ -510,13 +1239,29 @@ def _run_locked(args, directory, config, client):
                 if lifecycle != 'SUCCEEDED':
                     state['steps'][step['id']] = {'state': 'waiting', 'result': result, 'artifact': artifact}
                     state['state'] = 'waiting'
+                    active_context = update_shard_context(active_context, result=result)
+                    documents.save(context_ref, active_context)
+                    finish_queue_step(step['id'], 'waiting', result_state='waiting', retryable=True)
                     documents.save('state.json', state)
-                    return {'run': str(run_root.resolve()), **state}
+                    return {'run': str(run_root.resolve()), **state,
+                            'active_shard_context': active_context}
             state['steps'][step['id']] = {'state': 'completed', 'result': result, 'artifact': artifact}
+            if drift and not (plan.get('assessment') and (session or execution_mode == 'production')):
+                issue = 'S5 release changed before completion: ' + ', '.join(drift[1][:5])
+                invalidate_package(state, step['id'], issue, step_root)
+                state.update(state='check_failed', stage='S5', error=issue,
+                             next='Resume this run to rebuild the affected delivery shard.')
+                documents.save('state.json', state)
+                return {'run': str(run_root.resolve()), **state}
             environment[step['id']] = result
+            if operation == 'templates.produce' and step['id'] in item_repairs:
+                s4_applied_repairs[step['id']] = item_repairs[step['id']]
             remember_collection(step)
             artifact_ids[step['id']] = artifact['artifact_id']
             state['state'] = 'running'
+            active_context = update_shard_context(active_context, result=result)
+            documents.save(context_ref, active_context)
+            finish_queue_step(step['id'], 'completed', result_state='completed')
             documents.save('state.json', state)
             pending = checkpoint()
             if pending:
@@ -528,49 +1273,101 @@ def _run_locked(args, directory, config, client):
                                   result_path=None, error=str(error))
             repair = create_plan(run=run_root, artifact=artifact, failure_code='missing_binding', reason=str(error))
             graph.append_repair(repair)
+            if (grouped or requirement) and stage_of(step) in ('S3', 'S4', 'S5'):
+                result = {'state': 'needs_input', 'stage': stage_of(step), 'issue': str(error),
+                          'missing_binding': str(error), 'repair_progress': str(error),
+                          'next': 'Supply the missing binding for this shard and resume the same run.'}
+                if requirement:
+                    result['wait_for'] = 'input_revision'
+                if 'question_group_ids' in step:
+                    result['question_group_ids'] = step['question_group_ids']
+                state['steps'][step['id']] = {'state': 'needs_input', 'result': result,
+                                              'artifact': artifact, 'repair': repair}
+                deferred[step['id']] = result
+                active_context = update_shard_context(active_context, error=str(error), result=result)
+                documents.save(context_ref, active_context)
+                finish_queue_step(step['id'], 'waiting', result_state='needs_input', consume_budget=False)
+                documents.save('state.json', state)
+                continue
             state.update(state='needs_input', missing_binding=str(error), step=step['id'], artifact=artifact, repair=repair)
+            active_context = update_shard_context(active_context, error=str(error))
+            documents.save(context_ref, active_context)
+            finish_queue_step(step['id'], 'waiting', result_state='needs_input')
             documents.save('state.json', state)
-            return {'run': str(run_root.resolve()), **state}
+            return {'run': str(run_root.resolve()), **state,
+                    'active_shard_context': active_context}
         except Exception as error:
-            retryable = isinstance(error, (TimeoutError, ConnectionError, GatewayUnavailable, ResourceWait))
+            retryable = isinstance(error, (OSError, GatewayUnavailable, ResourceWait))
             if isinstance(error, URLError):
                 retryable = isinstance(error.reason, (TimeoutError, ConnectionError))
-            if grouped and operation in COLLECTION_OPERATIONS and retryable:
+            if grouped and stage_of(step) in ('S3', 'S4', 'S5') and retryable:
                 issue = str(error) or type(error).__name__
-                result = {'state': 'waiting', 'stage': 'S3', 'issue': issue,
-                          'next': 'Resume this shard with its saved acquisition request and original job IDs.',
+                result = {'state': 'waiting', 'stage': stage_of(step), 'issue': issue,
+                          'next': 'Resolve the reported I/O or service issue, then resume this shard from its saved request.',
                           'repair_progress': issue}
                 if 'question_group_ids' in step:
                     result['question_group_ids'] = step['question_group_ids']
                 state['steps'][step['id']] = {'state': 'waiting', 'result': result}
                 deferred[step['id']] = result
                 state['state'] = 'waiting'
+                active_context = update_shard_context(active_context, error=issue, result=result)
+                documents.save(context_ref, active_context)
+                finish_queue_step(step['id'], 'waiting', result_state='waiting', retryable=True)
                 documents.save('state.json', state)
                 continue
+            handoff_denied = (isinstance(error, SceneAcceptanceAccessError)
+                              and error.failure_code == 'native_episode_handoff_denied')
+            denied_source = (stage_of(step) == 'S5' and isinstance(error, HTTPError)
+                             and error.code in (400, 403, 404, 409))
+            failure_code = ('native_episode_handoff_denied' if handoff_denied else
+                            'source_missing' if denied_source else 'execution_error')
             artifact = make_record(graph=graph, run_id=state['run_id'], step_id=step['id'],
                                   operation=step.get('uses', 'pipeline'), arguments=step.get('arguments', {}),
                                   result={}, parent_ids=[], declared_type=step.get('artifact_type'),
-                                  result_path=None, error=str(error))
-            repair = create_plan(run=run_root, artifact=artifact, failure_code='execution_error', reason=str(error))
+                                  result_path=None, error=str(error),
+                                  failure_code=failure_code if handoff_denied or denied_source else None)
+            repair = create_plan(run=run_root, artifact=artifact, failure_code=failure_code, reason=str(error))
             graph.append_repair(repair)
             state['steps'][step['id']] = {'state': 'failed', 'error': str(error), 'artifact': artifact, 'repair': repair}
+            # A failed retry must not erase the last formal per-item diagnosis.
+            if step.get('uses') in ('templates.produce', 'data.package') and (prior or {}).get('result'):
+                state['steps'][step['id']]['result'] = prior['result']
             from service_access.scene_service import ScenePreflightRejected
             if isinstance(error, ScenePreflightRejected):
                 state['steps'][step['id']]['preflight'] = error.preflight
             state['state'] = 'failed'
             state['error'] = str(error)
+            if handoff_denied:
+                state['next'] = 'Verify the collection child handoff for the named episode, then resume this same run with its saved evidence.'
+            active_context = update_shard_context(active_context, error=error)
+            documents.save(context_ref, active_context)
+            finish_queue_step(step['id'], 'failed', result_state='failed',
+                              retryable=handoff_denied or denied_source or retryable)
             documents.save('state.json', state)
-            if execution_mode == 'production' and stage_of(step) in ('S3', 'S4', 'S5') and isinstance(error, (ValueError, FileNotFoundError)):
+            if handoff_denied:
+                return {'run': str(run_root.resolve()), **state, 'stage': stage_of(step),
+                        'step': step['id'], 'active_shard_context': active_context}
+            if execution_mode == 'production' and stage_of(step) in ('S3', 'S4', 'S5') and (
+                    isinstance(error, (ValueError, FileNotFoundError)) or denied_source):
                 recovery = {'stage': stage_of(step), 'issue': str(error),
                             'next': 'Repair the failing step using its saved request and receipt. Submit a revised '
                                     'candidate through the same run and resume the reviewed plan.'}
                 if grouped:
                     deferred[step['id']] = {**recovery, 'repair_progress': str(error)}
+                    if denied_source:
+                        deferred[step['id']]['state'] = 'needs_input'
                     if 'question_group_ids' in step:
                         deferred[step['id']]['question_group_ids'] = step['question_group_ids']
                     continue
                 return {'run': str(run_root.resolve()), **state, 'step': step['id'], **recovery}
             raise
+    exhausted = {name: row['blocked_by'] for name, row in state.get('ready_queue', {}).get('items', {}).items()
+                 if row.get('blocked_by') in ('budget.attempts', 'budget.deadline_at')}
+    if exhausted and not state['dispatch_budget']['reserved']:
+        state.update(state='budget_exhausted', waiting_steps=exhausted,
+                     next='Review remaining deficits and revise the production budget to proceed.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
     if deferred:
         state.pop('error', None)
         first = next(iter(deferred.values()))
@@ -578,17 +1375,86 @@ def _run_locked(args, directory, config, client):
                               sort_keys=True, separators=(',', ':'))
         state.update(state=first.get('state', 'needs_evidence'), next=first.get('next'),
                      waiting_shards={step_id: {key: result[key] for key in (
-                         'stage', 'shortfall', 'instance_coverage', 'issue', 'repair_progress', 'question_group_ids'
+                         'state', 'stage', 'shortfall', 'instance_coverage', 'issue', 'missing_binding',
+                         'repair_progress', 'question_group_ids'
                      ) if key in result} for step_id, result in deferred.items()})
+        refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                            available_steps=environment.keys())
         documents.save('state.json', state)
+        pending_contexts = []
+        for step_id in state['waiting_shards']:
+            context_ref = state['ready_queue']['items'].get(step_id, {}).get('context_ref')
+            context = documents.load(context_ref) if context_ref else None
+            if context:
+                pending_contexts.append(context)
+            if len(pending_contexts) == 1:
+                break
         return {'run': str(run_root.resolve()), **state, 'stage': first.get('stage'),
-                'repair_progress': progress}
-    if execution_mode == 'production' and plan.get('assessment') and not session:
-        outputs = [{'uses': step['uses'], 'result': state['steps'][step['id']]['result']}
+                'repair_progress': progress, 'pending_shard_contexts': pending_contexts}
+    queue_items = state.get('ready_queue', {}).get('items', {})
+    failed_steps = [step_id for step_id, item in queue_items.items() if item.get('state') == 'failed']
+    if failed_steps:
+        step_id = failed_steps[0]
+        receipt = state.get('steps', {}).get(step_id, {})
+        result = receipt.get('result') or {}
+        issue = receipt.get('error') or result.get('issue') or 'The step exhausted its bounded retries.'
+        state.update(state='failed', step=step_id, error=issue,
+                     next='Repair this step or change its frozen inputs, then resume the same run.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+    waiting_steps = [step_id for step_id, item in queue_items.items() if item.get('state') == 'waiting']
+    if waiting_steps:
+        step_id = waiting_steps[0]
+        receipt = state.get('steps', {}).get(step_id, {})
+        result = receipt.get('result') or {}
+        state.update(state='waiting', step=step_id,
+                     next=result.get('next') or 'Resume after this shard receives new evidence or its bounded retry time arrives.',
+                     waiting_shards={name: {'state': queue_items[name].get('state'),
+                                             'stage': queue_items[name].get('stage')}
+                                     for name in waiting_steps})
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+
+    unfinished = incomplete_steps(plan, state)
+    if unfinished:
+        state.update(state='waiting', waiting_steps={
+            step_id: {'state': queue_items.get(step_id, {}).get('state', 'blocked'),
+                      'stage': queue_items.get(step_id, {}).get('stage')}
+            for step_id in unfinished
+        }, next='Resume the ready shards after their dependencies or required inputs are available.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+
+    if execution_mode == 'production' and plan.get('assessment') and (not session or plan.get('requirement_contract')):
+        outputs = [{'step': step['id'], 'uses': step['uses'], 'result': state['steps'][step['id']]['result'],
+                    'result_path': str(run_root/'steps'/step['id']/'result.json')}
                    for step in plan['steps']]
         try:
-            verify_delivery(plan, outputs, 'S4')
-            verify_delivery(plan, outputs, 'S5')
+            if not session:
+                verify_delivery(plan, outputs, 'S4')
+            counts = verify_delivery(plan, outputs, 'S5')
+            if plan.get('requirement_contract'):
+                from pipelines.benchmark.execution.delivery_contract import delivery_quantity
+
+                blocked = plan_guard()
+                if blocked:
+                    return blocked
+                packages = [output['result'] for output in outputs if output['uses'] == 'data.package']
+                state['release'] = {
+                    'schema': 'benchforge.batch-manifest/v2', 'contract_rev': state['contract_rev'],
+                    'state_rev': state.get('state_rev', 0) + 1,
+                    'quantity': delivery_quantity(plan, counts), 'per_template': counts,
+                    'receipts': [row['delivery_receipt'] for row in packages],
+                    'banks': [str(logical_path(row['question_bank'])) for row in packages if row.get('question_bank')],
+                    'closures': [row.get('delivery_closure') for row in packages],
+                }
+        except InvalidPackageShards as error:
+            for name, issue in error.failures.items():
+                invalidate_package(state, name, issue, run_root/'steps'/name)
+            state.update(state='check_failed', stage='S5', error=str(error),
+                         next='Resume this run to rebuild the affected delivery shards from their reviewed datasets.')
+            documents.save('state.json', state)
+            return {'run': str(run_root.resolve()), **state}
         except (ValueError, OSError, KeyError, TypeError) as error:
             state.update(state='failed', error=str(error),
                          next='Repair the delivered datasets to match the saved S1 allocation, then resume this run.')
@@ -599,11 +1465,27 @@ def _run_locked(args, directory, config, client):
     state.pop('missing_binding', None)
     state.pop('step', None)
     state.pop('stage_review', None)
-    documents.save('state.json', state)
+    if state.get('release') and expected_plan:
+        from storage.plan_versions import ActivePlanChanged as ReleasePlanChanged, guard_release
+
+        try:
+            with guard_release(args['_workspace'], session, expected_plan):
+                documents.save('state.json', state)
+        except ReleasePlanChanged as error:
+            return stop_for_plan(error.active)
+    else:
+        documents.save('state.json', state)
     return {'run': str(run_root.resolve()), 'outputs': {k: v['result'] for k, v in state['steps'].items()}, **state}
 
 
-# 补齐操作所属工作区身份后执行生产流水线。
+# Complete the workspace identity for the operation before executing the production pipeline.
+def _dispatch_preflight_report(report):
+    fields = ('state', 'shortfall', 'per_template', 'issues', 'instance_coverage', 'selection_witness', 'quantity_status',
+              'question_authoring_required', 'submitted_evidence', 'evidence',
+              'evidence_version', 'validation_contract', 'require_native_episode', 'candidate_pool')
+    return {key: report[key] for key in fields if key in report}
+
+
 def pipeline_run(args, directory, config=None):
     # Core operations directory is workspace/operations/id.
     args = {**args, '_workspace': str(operation_workspace(directory))}
@@ -616,11 +1498,18 @@ def pipeline_run(args, directory, config=None):
         state = documents.load('state.json') or {}
         if not plan or plan != read(Path(args['plan']).resolve()):
             raise ValueError('S3 preflight requires the frozen plan of the indicated run')
+        candidate_steps = candidate_bindings(plan, bindings)
         persisted = production_bindings(state.get('bindings'), plan)
         inputs = {**plan['inputs'], **persisted}
         env = {'inputs': inputs, '_assessment': plan.get('assessment'), '_workspace': args['_workspace'],
+               '_requirement_contract': plan.get('requirement_contract', {}),
+               '_operation_config': config, '_collection_documents': documents,
+               '_template_observation_requirements': {
+                   row['id']: row['observation_requirements'] for row in plan.get('template_contracts', [])
+                   if 'observation_requirements' in row},
                '_planned_question_groups': plan['inputs'].get('question_groups', []),
                '_plan_family': plan.get('stage_review_key') or str(Path(args['plan']).resolve()),
+               '_compatible_scene_families': compatible_scene_families(plan, args['_workspace']),
                '_source_policy': load_policy(args['_workspace'], inputs.get('service_config'))}
         scenes, waiting_for_s2 = [], False
         for step in plan['steps']:
@@ -638,10 +1527,82 @@ def pipeline_run(args, directory, config=None):
             raise ValueError('S3 preflight requires accepted scene revisions from this run')
         from capabilities.task_catalog.template_admission import planned_template_scope
 
+        evidence = bindings.get('evidence', inputs.get('evidence'))
+        arguments = {'scene_sources': scenes, 'evidence': evidence}
+        collections, grouped, contracts = [], {}, set()
+        for step in plan['steps']:
+            if step.get('uses') not in COLLECTION_OPERATIONS:
+                continue
+            collections.append(step['id'])
+            step_arguments = step.get('arguments', {})
+            contracts.add(step_arguments.get('validation_contract'))
+            if template := step_arguments.get('evidence_template'):
+                grouped.setdefault(template, []).append(step)
+        if len(contracts) == 1 and None not in contracts:
+            arguments['validation_contract'] = next(iter(contracts))
+        shards = {}
+        group_steps = {step['id'] for steps in grouped.values() for step in steps}
+        requested_steps = bindings.get('evidence_by_step') or {}
+        scoped_only = bool(isinstance(requested_steps, dict) and requested_steps
+                           and requested_steps.keys() <= group_steps and 'evidence' not in bindings)
+        scoped_evidence = step_evidence_bindings(plan, state, bindings, persisted, args['_workspace'], documents).get(
+            'evidence_by_step', persisted.get('evidence_by_step', {}))
+        # Preview the same scoped ledger that authoring workers submit to a
+        # shared collection, even though it has no individual template lane.
+        if not grouped and len(collections) == 1 and plan.get('requirement_contract') and 'evidence' not in bindings:
+            arguments['evidence'] = scoped_evidence.get(collections[0], evidence)
         with planned_template_scope(plan['inputs'].get('template_candidates', []), builtin_templates()):
-            report = validate_collection({'scene_sources': scenes, 'evidence': bindings.get('evidence')},
-                                         directory, env, service_call, preflight=True)
-        return {'run': str(root), 'preflight_only': True, 'ready': report['state'] == 'completed' and not waiting_for_s2,
+            report = ({'state': 'needs_evidence', 'stage': 'S3'} if scoped_only else
+                      validate_collection(arguments, directory, env, service_call, preflight=True))
+            for steps in grouped.values():
+                if len(steps) < 2 and steps[0]['id'] not in scoped_evidence:
+                    continue
+                for step in steps:
+                    if scoped_only and step['id'] not in requested_steps:
+                        continue
+                    if state.get('steps', {}).get(step['id'], {}).get('state') == 'completed':
+                        continue
+                    scope = {key: step[key] for key in ('question_group_ids', 'question_group_count',
+                                                        'question_group_slot_start') if key in step}
+                    step_arguments = step['arguments']
+                    policy = candidate_steps.get(step['id'])
+                    scoped_report = validate_collection(
+                        {**arguments, 'evidence': scoped_evidence.get(step['id'], evidence),
+                         'validation_contract': step_arguments.get('validation_contract'),
+                         'evidence_template': step_arguments['evidence_template'], **scope},
+                        Path(directory) / 's3-preflight' / step['id'],
+                        {**env, '_candidate_pool': policy} if policy else env, service_call, preflight=True)
+                    shards[step['id']] = _dispatch_preflight_report(scoped_report)
+        dispatch = {
+            'schema': 'benchforge.s3-preflight-dispatch/v1',
+            'source_plan': str(Path(args['plan']).resolve()),
+            'run_path': str(root),
+            'scene_sources': scenes,
+            'report': _dispatch_preflight_report(report),
+            **({'scoped': True} if scoped_only else {}),
+            'shards': shards,
+        }
+        if scoped_only:
+            previous = documents.load('s3-preflight.json', {})
+            source_keys = ('schema', 'source_plan', 'run_path', 'scene_sources')
+            if all(previous.get(key) == dispatch[key] for key in source_keys):
+                # Keep other shards' diagnostics for dispatch; readiness below
+                # still depends only on what was requested and checked now.
+                dispatch['shards'] = {**previous.get('shards', {}), **shards}
+                if not previous.get('scoped'):
+                    dispatch.pop('scoped', None)
+                    dispatch['report'] = previous['report']
+        documents.save('s3-preflight.json', dispatch)
+        ready = not waiting_for_s2 and (
+            all(shards.get(step_id, {}).get('state') == 'completed'
+                or state.get('steps', {}).get(step_id, {}).get('state') == 'completed'
+                for step_id in requested_steps)
+            if scoped_only else
+            report['state'] == 'completed' and all(row['state'] == 'completed' for row in shards.values())
+        )
+        if scoped_only:
+            report = {**report, 'state': 'completed' if ready else 'needs_evidence', 'shards': shards}
+        return {'run': str(root), 'preflight_only': True, 'ready': ready,
                 **report, **({'state': 'needs_evidence', 'stage': 'S3', 'waiting_for_s2': True,
                               'next': 'Keep the validated evidence and prepare sources for the remaining S2 scenes. '
                                       'Resume formal S3 after the planned S2 acceptance and review.'}
@@ -649,7 +1610,7 @@ def pipeline_run(args, directory, config=None):
     return run(args, directory, config)
 
 
-# 从可信运行文档读取状态，缺少可信状态时拒绝仅凭目录推断运行。
+# Read status from trusted run documents, rejecting inference of runs based solely on directories when trusted status is missing.
 def status(args, directory=None, config=None):
     documents = RunDocuments(args['run'])
     state = documents.load('state.json')

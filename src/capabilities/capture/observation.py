@@ -5,13 +5,13 @@ import time
 TERMINAL={'SUCCEEDED','FAILED_FINAL','CANCELED'}
 
 
-# 提取可唤醒等待者的阶段与错误标记，字节进度只用于展示。
+# Extract stages and error flags that wake waiters; use byte progress for display only.
 def progress_marker(progress):
     """Wake on a new stage or error; byte progress remains display data."""
     return {k:progress[k] for k in ('stage','error','errors','interrupted') if k in progress}
 
 
-# 从任务目录提取质量检查结论，并结合完成状态标明结果可用性。
+# Extract quality check conclusions from the task directory and indicate result availability based on completion status.
 def quality_outcome(folder, complete):
     review_path=folder/'scene_review.json'
     review=json.loads(review_path.read_text(encoding='utf8')) if review_path.is_file() else {}
@@ -39,7 +39,7 @@ def quality_outcome(folder, complete):
     return result
 
 
-# 压缩采集结果为可观察事实，避免重复返回完整资产和材质清单。
+# Compress collection results into observable facts, avoiding redundant returns of full asset and material lists.
 def capture_result(folder, result):
     """Expose capture facts without repeating the full asset/material inventory."""
     source=folder/'capture/report.json'
@@ -79,7 +79,7 @@ def capture_scene_identity(task):
     return {'capture_scene_key': scene_fingerprint(key)} if key else {}
 
 
-# 读取采集运行及其子任务状态，形成带游标的统一观察结果。
+# Read collection runs and subtask states to form a unified observation result with cursors.
 def observe(store, run_id):
     snap=store.snapshot(run_id);rows=[]
     for task in snap['tasks']:
@@ -150,7 +150,7 @@ def observe(store, run_id):
             'tasks':rows,'cursor':cursor,'next_poll_seconds':0 if snap['state'] in TERMINAL else 60}
 
 
-# 等待采集游标变化或超时，等待期间检查取消状态。
+# Wait for collection cursor changes or timeout, checking cancellation status during the wait.
 def wait_for_change(store,run_id,cursor=None,timeout_seconds=60,stop=None):
     if type(timeout_seconds) is not int or not 1<=timeout_seconds<=60:raise ValueError('timeout_seconds must be 1..60')
     started=time.monotonic();value=observe(store,run_id)

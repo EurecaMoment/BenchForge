@@ -6,15 +6,15 @@ import test from 'node:test';
 import {WorkspaceBindings} from './workspaces.mjs';
 import {currentAccessScope, runWithAccessScope} from './context.mjs';
 
-/** 创建临时受管根目录和内存绑定表，提供激活真实测试会话的辅助入口。 */
+/** Create temporary managed root directories and memory binding tables, providing helper entry points for activating real test sessions. */
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-access-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
-  const rows = new Map(), table = {entries: () => rows.entries(),/** 按测试键读取内存记录或模拟服务。 */ get: key => rows.get(key), /** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put: async (key, value) => rows.set(key, structuredClone(value))};
+  const rows = new Map(), table = {entries: () => rows.entries(),/** Read in-memory records or mock services by test key. */ get: key => rows.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => rows.set(key, structuredClone(value))};
   const options = {table, hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(root, 'workspaces'), resourceRoot: path.join(root, 'resources')};
   const store = new WorkspaceBindings(options);
   await store.initialize();
-  /** 预留并激活带可选父会话绑定的独立测试工作区。 */
+  /** Reserve and activate independent test workspace with optional parent session binding. */
   const create = async (id, parent) => {
     const binding = await store.reserve(id, parent);
     const session = {header: {id, cwd: binding.rootPath, ...(parent ? {parentSession: parent} : {})}};
@@ -24,7 +24,7 @@ async function fixture(t) {
   return {root, store, options, create};
 }
 
-test('concurrent allocation, restart and multi-turn scope keep one stable independent root', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：concurrent allocation, restart and multi-turn scope keep one stable independent root。 */ async t => {
+test('concurrent allocation, restart and multi-turn scope keep one stable independent root', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: concurrent allocation, restart and multi-turn scope keep one stable independent root. */ async t => {
   const {store, options} = await fixture(t);
   const [first, duplicate] = await Promise.all([store.reserve('a'), store.reserve('a')]);
   assert.equal(first.workspaceId, duplicate.workspaceId);
@@ -41,7 +41,7 @@ test('concurrent allocation, restart and multi-turn scope keep one stable indepe
   await assert.rejects(resumed.activate({id: 'b', cwd: first.rootPath}), {code: 'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
 });
 
-test('child receives immutable explicit inputs, never parent or sibling roots', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：child receives immutable explicit inputs, never parent or sibling roots。 */ async t => {
+test('child receives immutable explicit inputs, never parent or sibling roots', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: child receives immutable explicit inputs, never parent or sibling roots. */ async t => {
   const {store, create} = await fixture(t), parent = await create('parent'), other = await create('other');
   const source = path.join(parent.binding.rootPath, 'tasks', 'plan.json');
   await fs.writeFile(source, '{"value":1}');
@@ -72,7 +72,7 @@ test('child receives immutable explicit inputs, never parent or sibling roots', 
   assert.equal(store.get('child').grants.find(row=>row.path===revised).revision,2);
 });
 
-test('preparation handoff is bounded to drafts and never replaces parent edits', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：preparation handoff is bounded to drafts and never replaces parent edits。 */ async t => {
+test('preparation handoff is bounded to drafts and never replaces parent edits', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: preparation handoff is bounded to drafts and never replaces parent edits. */ async t => {
   const {store, create} = await fixture(t), parent = await create('parent'), child = await create('child', 'parent');
   const output = path.join(child.binding.rootPath, 'tasks', 'module-group', 'work');
   const target = path.join(parent.binding.rootPath, 'tasks', 'module-group', 'work');
@@ -112,7 +112,7 @@ test('preparation handoff is bounded to drafts and never replaces parent edits',
   await assert.rejects(store.exportPreparation('child', 'parent', path.join(parent.binding.rootPath, 'outputs')), /draft/);
 });
 
-test('async scopes remain isolated across parallel tools and are absent afterwards', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：async scopes remain isolated across parallel tools and are absent afterwards。 */ async () => {
+test('async scopes remain isolated across parallel tools and are absent afterwards', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: async scopes remain isolated across parallel tools and are absent afterwards. */ async () => {
   assert.equal(currentAccessScope(), undefined);
   const results = await Promise.all(['a', 'b'].map(session_id => runWithAccessScope({session_id}, async () => {
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -123,7 +123,7 @@ test('async scopes remain isolated across parallel tools and are absent afterwar
   assert.equal(currentAccessScope(), undefined);
 });
 
-test('separately instantiated plugin modules share the same Host call context', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：separately instantiated plugin modules share the same Host call context。 */ async () => {
+test('separately instantiated plugin modules share the same Host call context', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: separately instantiated plugin modules share the same Host call context. */ async () => {
   const duplicate = await import('./context.mjs?independent-plugin-copy');
   await runWithAccessScope({session_id: 'shared-host'}, async () => {
     assert.equal(duplicate.currentAccessScope().session_id, 'shared-host');
@@ -135,7 +135,7 @@ test('separately instantiated plugin modules share the same Host call context', 
   assert.equal(duplicate.currentAccessScope(), undefined);
 });
 
-test('approved legacy migration copies drafts and grants evidence without changing source history', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：approved legacy migration copies drafts and grants evidence without changing source history。 */ async t => {
+test('approved legacy migration copies drafts and grants evidence without changing source history', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: approved legacy migration copies drafts and grants evidence without changing source history. */ async t => {
   const {store, root} = await fixture(t), legacy = path.join(root, 'legacy');
   await fs.mkdir(path.join(legacy, 'tasks'), {recursive: true});
   await fs.mkdir(path.join(legacy, 'operations', 'one'), {recursive: true});
@@ -242,4 +242,29 @@ test('concurrent scene assignment preserves one owner through plan-family reload
   await restored.initialize();
   assert.equal(restored.sceneOwner('parent',plan,'room').sessionId,rejected.ownerSessionId);
   assert.equal(await restored.assignScene(rejected.ownerSessionId,'parent',plan,'room'),false);
+});
+
+test('worker scene selection uses exact frozen plan inputs and preserves a live selection', async t => {
+  const {store, create} = await fixture(t);
+  const parent = await create('parent');
+  const child = await store.reserve('child', 'parent');
+  await create('other');
+  const plan = path.join(parent.binding.rootPath, 'tasks', 'plan.json');
+  await fs.writeFile(plan, JSON.stringify({
+    inputs: {scene_sources: [{task_id: 'sf_selected.scene0', revision: 2}]},
+    assessment: {scenes: {selected_scenes: [{id: 'sf_selected.scene0', revision: 2}]}},
+  }));
+  await assert.rejects(store.inheritSceneSelection('child', 'parent', plan), /snapshot/);
+  await store.snapshotInput('child', 'parent', plan);
+  await fs.writeFile(plan, JSON.stringify({inputs: {scene_sources: [{task_id: 'sf_changed.scene0', revision: 8}]}}));
+  await store.inheritSceneSelection('child', 'parent', plan);
+  const file = path.join(child.rootPath, 'scene-library', 'selections', 'child.json');
+  const selected = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.deepEqual(selected.selected, [{id: 'sf_selected.scene0', revision: 2}]);
+  assert.equal(selected.session_id, 'child');
+  assert.equal(selected.schema, 'benchforge.scene-selection/v1');
+  await fs.writeFile(file, JSON.stringify({...selected, version: 2, selected: []}));
+  await store.inheritSceneSelection('child', 'parent', plan);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).selected, []);
+  await assert.rejects(store.inheritSceneSelection('child', 'other', plan), /snapshot/);
 });

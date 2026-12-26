@@ -1,5 +1,7 @@
 """Batch and cache canonical scene receipts for one production operation."""
+from functools import cached_property
 from itertools import chain
+from pathlib import Path
 
 from service_access.scene_service import service_call
 
@@ -30,15 +32,33 @@ def retained_references(source):
     return result
 
 
+def _resolve_artifact_paths(receipt):
+    return frozenset(Path(name).resolve() for name in receipt.get('artifacts', ()))
+
+
+class _VerifiedSceneReceipt(dict):
+    @cached_property
+    def artifact_paths(self):
+        # Each fresh service response gets its own immutable authorization index.
+        return _resolve_artifact_paths(self)
+
+
+def approved_artifact_paths(receipt):
+    """Reuse canonical paths only for an operation's verified service receipt."""
+    if isinstance(receipt, _VerifiedSceneReceipt):
+        return receipt.artifact_paths
+    return _resolve_artifact_paths(receipt)
+
+
 class SceneReceipts:
-    # 绑定服务配置和调用入口，并为本批次初始化生产验收回执缓存。
+    # Bind service configuration and invocation entry points, initializing the production acceptance receipt cache for this batch.
     def __init__(self, config_path, call=service_call):
         self.config_path = config_path
         self.call = call
         self.receipts = {}
         self._claims = {}
 
-    # 按任务及修订号批量取得真实生产验收回执，验证来源并复用已缓存结果。
+    # Batch retrieve genuine production acceptance receipts by task and revision, verify sources, and reuse cached results.
     def require(self, sources):
         if not self.config_path:
             raise ValueError('Production acceptance requires the configured BenchForge service')
@@ -84,13 +104,13 @@ class SceneReceipts:
                     row = {**row, '_requested_frames': pending[key]['retained_frames']}
                 if 'native_episode_ids' in pending[key]:
                     row = {**row, '_requested_episodes': pending[key]['native_episode_ids']}
-                returned[key] = row
+                returned[key] = _VerifiedSceneReceipt(row)
             if pending.keys() != returned.keys():
                 raise ValueError('Production service omitted a required scene acceptance')
             self.receipts.update(returned)
             self._claims.update(updated_claims)
         return [self.receipts[(row['task_id'], row['revision'])] for row in sources]
 
-    # 从数据记录的来源字段提取任务身份，取得相应生产验收回执。
+    # Extract task identity from the source field of data records to obtain the corresponding production acceptance receipt.
     def for_record(self, record):
         return self.require([record.get('provenance') or {}])[0]

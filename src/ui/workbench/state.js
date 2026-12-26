@@ -1,13 +1,19 @@
+/** Read a legacy view preference for migration into the native session store. */
+function legacyPreference(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null'); }
+  catch { return null; }
+}
+
 import {qualifyToolNames, toolName} from '../../dsh/tools/benchmark/names.mjs';
 import {stageSummary, COLLECTION_OPERATIONS} from '../../dsh/production/stages.mjs';
 
-/** 创建工作台状态推导函数，统一阶段选择、数量进度、公开产物和本地持久化默认值。 */
+/** Create workbench state derivation functions, unifying stage selection, quantity progress, public artifacts, and local persistence defaults. */
 export function createWorkbenchState({STAGES, sceneName}) {
-  /** 按会话读取已保存浏览位置，使用当前版本默认值兼容旧数据。 */
+  /** Read saved browsing positions per session, using current version defaults for backward compatibility. */
   function initialState(sessionId) {
     const fallback = {version: 3, stage: 'S1', run: '', production: '', dataset: '', template: '', split: '', q: '', page: 1, size: 24, layout: 'grid',
       runFilter: '', runListPage: 1, runListSize: 12, versionFilter: '', versionListPage: 1, versionListSize: 12};
-    const saved = JSON.parse(localStorage.getItem('bfw:benchforge:' + sessionId) || 'null');
+    const saved = legacyPreference('bfw:benchforge:' + sessionId);
     if (saved?.version === 3) {
       const {tab, ...route} = saved;
       const stage = ({overview: 'S1', runs: 'S1', datasets: 'S4', quality: 'S5'})[tab] || saved.stage;
@@ -21,65 +27,65 @@ export function createWorkbenchState({STAGES, sceneName}) {
     }
     return fallback;
   }
-  /** 读取会话保存的生产需求，缺失或版本不符时使用安全默认设置。 */
+  /** Read session-saved production requirements, using safe defaults if missing or version-mismatched. */
   function initialDemand(sessionId) {
     const fallback = {version: 1, objective: '', count: '100', capability: '', sceneCount: '', storageBudget: '',
       mode: 'new', executionMode: 'production', quantityContract: 'minimum'};
-    const saved = JSON.parse(localStorage.getItem('bfw:production-request:' + sessionId) || 'null');
+    const saved = legacyPreference('bfw:production-request:' + sessionId);
     if (saved?.version !== 1) return fallback;
     return {...fallback, ...saved,
       executionMode: ['production', 'exploration'].includes(saved.executionMode) ? saved.executionMode : fallback.executionMode,
       quantityContract: ['exact', 'minimum', 'best_effort'].includes(saved.quantityContract) ? saved.quantityContract : fallback.quantityContract};
   }
-  /** 把已保存的场景选择转为明确指令，保留修订身份并限制允许复用的来源。 */
+  /** Convert saved scenario selections into explicit instructions, preserving revision identity and limiting allowed reuse sources. */
   function sceneConstraint(selection) {
     if (!selection) return '';
-    return '\n场景使用约束（以保存的场景选择为准）：\n' + JSON.stringify({schema: selection.schema,
+    return '\nScenario usage constraints (based on saved scenario selection):\n' + JSON.stringify({schema: selection.schema,
       selection_path: selection.selection_path, version: selection.version, selected_scenes: selection.sources || selection.selected,
       allow_new_scenes: selection.allow_new_scenes}, null, 2) +
-      '\n只允许复用 selected_scenes 中勾选的场景，使用所列 task_id 与 revision 的采集、标注和场景程序。未勾选的已有场景不得用于本次任务。' +
-      (selection.allow_new_scenes ? '允许按需求生成新场景，生成后统一登记到场景库。' : '不允许通过新建、复制或重新生成场景绕过选择。') +
-      '若所选场景不足以满足要求，如实记录缺口，等待用户调整场景选择。\n';
+      '\nOnly reuse scenarios checked in selected_scenes, using the collection, annotation, and scenario programs for the listed task_id and revision. Unchecked existing scenarios must not be used for this task.' +
+      (selection.allow_new_scenes ? 'Allow generating new scenarios as needed, registering them uniformly to the scenario library after generation.' : 'Do not allow bypassing selection by creating, copying, or regenerating scenarios.') +
+      'If selected scenarios are insufficient to meet requirements, record the gap truthfully and wait for the user to adjust scenario selection.\n';
   }
-  /** 根据新建或追加模式生成生产请求，包含执行模式、数量契约和场景约束。 */
+  /** Generate production requests based on new or append modes, including execution mode, quantity contracts, and scenario constraints. */
   function productionRequest(demand, selection) {
     if (demand.mode === 'append') return [
-      '请将以下要求应用于当前会话的生产任务，保留已有产物和失败证据，并继续实际执行至完成。',
+      'Apply these requirements to the current production task, retaining existing artifacts and failure evidence, and continue actual execution to completion.',
       'production_action=append',
-      'execution_mode=' + (demand.executionMode || 'production') + '；quantity_contract=' + (demand.quantityContract || 'minimum') + '。',
+      'execution_mode=' + (demand.executionMode || 'production') + ';quantity_contract=' + (demand.quantityContract || 'minimum') + '.',
       demand.objective.trim(),
     ].join('\n') + sceneConstraint(selection);
     return [
-      '请实际执行一次 BenchForge 评测数据集生产任务，完整完成五阶段：' + stageSummary() + '。S3 采集包含标注；不要只写计划。',
+      'Please run a BenchForge dataset production task, fully completing the five stages: ' + stageSummary() + '. S3 collection includes annotations; do not write only the plan.',
       'production_action=new',
-      'execution_mode=' + (demand.executionMode || 'production') + '；quantity_contract=' + (demand.quantityContract || 'minimum') + '。',
-      '生产需求：' + demand.objective.trim(),
-      'target_items=' + Number(demand.count) + '。这是请求目标；按数量合同处理短缺，不得把执行完成表述为数量达标或质量验收通过。',
-      demand.capability.trim() ? '能力与模板要求：' + demand.capability.trim() : '请根据上述需求从现有能力图谱和出题模板中拆解并选择适用模板。',
-      demand.sceneCount ? '目标场景数：' + Number(demand.sceneCount) + ' 个。' : '',
-      demand.storageBudget ? '存储预算上限：' + Number(demand.storageBudget) + ' GB。' : '',
-      '使用当前已接入工具。S2 先选取或新建并验收场景，预览不等于完成正式数据采集。S3 在已验收场景中采集轨迹、传感器数据与状态，包含标注、对齐与来源校验。GT 仅来自官方、程序或仿真，公开题目不泄露答案。将各阶段真实回执和产物关联到当前会话。',
+      'execution_mode=' + (demand.executionMode || 'production') + ';quantity_contract=' + (demand.quantityContract || 'minimum') + '.',
+      'Production requirements: ' + demand.objective.trim(),
+      'target_items=' + Number(demand.count) + ' This is the request target; handle shortages according to the quantity contract, and do not describe execution completion as meeting quantity targets or passing quality acceptance.',
+      demand.capability.trim() ? 'Capabilities and template requirements: ' + demand.capability.trim() : 'Decompose and select applicable templates from the existing capability graph and question templates based on the above requirements.',
+      demand.sceneCount ? 'Target scene count: ' + Number(demand.sceneCount) + '.' : '',
+      demand.storageBudget ? 'Storage budget: ' + Number(demand.storageBudget) + ' GB.' : '',
+      'Use currently integrated tools. S2 involves selecting or creating and validating a scene; preview does not equal completion of official data collection. S3 involves collecting trajectories, sensor data, and states within the validated scene, including annotation, alignment, and source verification. GT comes only from official, programmatic, or simulation sources; public tasks do not leak answers. Associate real receipts and artifacts from each stage with the current session.',
     ].filter(Boolean).join('\n') + sceneConstraint(selection);
   }
-  /** 生成五阶段复核、计划模板和场景使用约束的完整生产上下文。 */
+  /** Generate complete production context including five-stage review, plan templates, and scenario usage constraints. */
   function productionContext(selection, template) {
     return sceneConstraint(selection) +
-      '\n五阶段：' + stageSummary() + '。S3 采集包含标注。每阶段完成后展示真实产物，由后端检查。由计划和执行器建立阶段回执，使用 '+toolName('stage_review')+' 读取阶段状态。需人类确认时等待用户继续，其他生产权限在检查通过后自动继续。修补沿用原阶段回执。审核期间可读资料、看预览和编辑准备稿，不得提前采集依赖该阶段的正式数据或绕过审核另起脚本。\n' +
-      '\n制定或修改评测计划时必须遵守以下完整模板；已有完整计划且本次只要求继续执行时，复用已有计划。\n' +
-      qualifyToolNames(template.instructions) + '\n' + qualifyToolNames(template.scene_binding) + '\n各章节要求：\n' + JSON.stringify(template.sections, null, 2) +
-      (template.native_episode_contract ? '\n连续运动与机器人轨迹验收合同：\n' + JSON.stringify(template.native_episode_contract, null, 2) : '') +
-      (template.annotation_source_contract ? '\n标注来源与复算合同：\n' + JSON.stringify(template.annotation_source_contract, null, 2) : '') +
-      (template.scene_authoring ? '\n场景标题、摘要、空间关系与双向修订合同：\n' + JSON.stringify(template.scene_authoring, null, 2) : '') +
-      '\n传入 '+toolName('pipeline_plan')+'.assessment 的填写结构：\n' + JSON.stringify(template.assessment, null, 2);
+      '\nFive stages: ' + stageSummary() + '. S3 collection includes annotations. Display real artifacts after each stage for backend inspection. The planner and runner issue stage receipts. Read the current stage status with '+toolName('stage_review')+'. Wait for user continuation when human confirmation is required; other production permissions automatically continue after checks pass. Repairs reuse the original stage receipt. During review, materials can be read, previews viewed, and preparation drafts edited, but formal data collection dependent on this stage must not be advanced, nor can scripts be started separately to bypass review.\n' +
+      '\nWhen formulating or modifying evaluation plans, the following complete template must be followed; if a complete plan already exists and this request only requires continued execution, reuse the existing plan.\n' +
+      qualifyToolNames(template.instructions) + '\n' + qualifyToolNames(template.scene_binding) + '\nSection requirements:\n' + JSON.stringify(template.sections, null, 2) +
+      (template.native_episode_contract ? '\nContinuous motion and robot trajectory acceptance contract:\n' + JSON.stringify(template.native_episode_contract, null, 2) : '') +
+      (template.annotation_source_contract ? '\nAnnotation source and recalculation contract:\n' + JSON.stringify(template.annotation_source_contract, null, 2) : '') +
+      (template.scene_authoring ? '\nScenario title, summary, spatial relationships, and bidirectional revision contract:\n' + JSON.stringify(template.scene_authoring, null, 2) : '') +
+      '\nUse the following structure for the assessment field of '+toolName('pipeline_plan')+':\n' + JSON.stringify(template.assessment, null, 2);
   }
-  /** 从内部路径或运行标识提取适合界面显示的简短名称。 */
+  /** Extract short names suitable for UI display from internal paths or run identifiers. */
   function displayRef(value) {
     const parts = String(value || '').split(/[\\/]/).filter(Boolean);
-    if (parts[0] === 'operations' && parts[1]) return '运行 ' + parts[1].slice(0, 8);
+    if (parts[0] === 'operations' && parts[1]) return 'Run' + parts[1].slice(0, 8);
     const visible = parts.filter((part) => !['steps', 'questions', 'dataset', 'pipeline_run'].includes(part));
     return visible[visible.length - 1] || String(value || '—');
   }
-  /** 按可搜索文本筛选列表并限制当前页，返回分页切片和总页数。 */
+  /** Filter the list by searchable text and limit to the current page, returning the paginated slice and total page count. */
   function filteredPage(items, query, page, size, searchable) {
     const needle = String(query || '').trim().toLocaleLowerCase();
     const matches = needle ? items.filter((item) => searchable(item).toLocaleLowerCase().includes(needle)) : items;
@@ -88,10 +94,10 @@ export function createWorkbenchState({STAGES, sceneName}) {
     return {items: matches.slice((current - 1) * size, current * size), total: matches.length, pages, page: current};
   }
 
-  /** 把服务原始任务状态规范为工作台统一生命周期名称。 */
+  /** Normalize raw service task states to unified workbench lifecycle names. */
   const lifecycle = (value) => ({SUCCEEDED: 'completed', FAILED_FINAL: 'failed', CANCELED: 'canceled',
     READY: 'waiting', PENDING: 'waiting', RUNNING: 'running'}[value] || value || 'unknown');
-  /** 综合流水线、并行任务、场景和生成任务状态，推断整体后台生产状态。 */
+  /** Infer overall background production status by synthesizing pipeline, parallel task, scenario, and generation task states. */
   function backgroundProductionState(value) {
     if (!value) return 'unknown';
     const states = [
@@ -99,24 +105,25 @@ export function createWorkbenchState({STAGES, sceneName}) {
       ...(value.parallel_tasks || []).map((row) => lifecycle(row.state)),
       ...(value.scenes?.runs || []).map((row) => lifecycle(row.state)),
       ...(value.operations || []).map((row) => lifecycle(row.state)),
-      value.generation ? lifecycle(value.generation.state) : null,
+      value.generation && value.generation.formal_stage_progress !== false
+        ? lifecycle(value.generation.state) : null,
     ].filter(Boolean);
     if (states.includes('running')) return 'running';
     return states.length ? 'idle' : 'unknown';
   }
-  /** 从终态和公开产物修订计算稳定刷新标记，避免普通进度变化触发无效产物刷新。 */
+  /** Calculate stable refresh markers from terminal states and public artifact revisions, avoiding invalid artifact refreshes triggered by ordinary progress changes. */
   function productionProductsRevision(value) {
-    /** 只保留完成、失败和取消等终态作为产物刷新依据。 */
+    /** Retain only terminal states such as completed, failed, and canceled as triggers for artifact refresh. */
     const terminal = (state) => ['completed', 'failed', 'canceled'].includes(lifecycle(state)) ? lifecycle(state) : null;
-    /** 按条目标识稳定排序，消除服务返回次序变化造成的误刷新。 */
+    /** Sort stably by entry identifier to eliminate spurious refreshes caused by service return order changes. */
     const sorted = (rows) => rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    /** 提取公开产物的计数、修订和链接版本，形成稳定产物变化摘要。 */
+    /** Extract counts, revisions, and link versions of public artifacts to form stable artifact change summaries. */
     const artifacts = (row) => [row.artifact_revision ?? null, row.artifact_count ?? null,
       sorted((row.public_artifacts || []).map((file) => [file.url, file.revision ?? file.version ?? null]))];
     // Live counters and observation timestamps do not invalidate saved products.
     return JSON.stringify([
       sorted((value?.operations || []).filter((row) => terminal(row.state)).map((row) => [row.id, terminal(row.state)])),
-      sorted((value?.pipelines || []).map((row) => [row.id, terminal(row.state), row.revision ?? null, artifacts(row),
+      sorted((value?.pipelines || []).map((row) => [row.id, terminal(row.state), row.revision ?? null, row.decision?.state_rev, artifacts(row),
         sorted((row.steps || []).filter((step) => terminal(step.state)).map((step) => [step.id, terminal(step.state), step.artifact_revision ?? null]))])),
       sorted((value?.scenes?.runs || []).map((row) => [row.run_id, terminal(row.state),
         sorted((row.tasks || []).map((task) => [task.id, task.revision ?? null, terminal(task.state), artifacts(task)]))])),
@@ -124,22 +131,23 @@ export function createWorkbenchState({STAGES, sceneName}) {
         row.artifact_count > 0 || row.public_artifacts?.length).map((row) => [row.id, row.revision ?? null, terminal(row.state), artifacts(row)])),
       value?.current_collection && [value.current_collection.plan_path, value.current_collection.ledger_version,
         value.current_collection.status, sorted((value.current_collection.rows || []).map((row) => [row.design_id, row.task_id, row.revision]))],
-      value?.generation && value.generation.state !== 'running' ? [value.generation.run_id || value.generation.plan_path,
+      value?.generation && value.generation.formal_stage_progress !== false &&
+        value.generation.state !== 'running' ? [value.generation.run_id || value.generation.plan_path,
         value.generation.state, value.generation.written_count, value.generation.verified_count, value.generation.published_count] : null,
     ]);
   }
-  /** 根据任务阶段和工作流类型推断其对应的五阶段位置。 */
+  /** Infer the corresponding five-stage position based on task stage and workflow type. */
   const sceneStage = (row) => ['collect', 'collection', 'annotate'].includes(row.phase) ? 'S3' :
     row.workflow === 'scene' ? 'S2' : row.workflow === 'dataset' ? 'S4' :
     ({review: 'S5', publish: 'S5', export: 'S5', dataset: 'S4'}[row.phase] || 'S2');
-  /** 优先选择包含目标阶段的最近流水线；采集阶段可回退使用场景制作流水线。 */
+  /** Prefer the most recent pipeline containing the target stage; collection stages may fall back to the scene production pipeline. */
   function pipelineForStage(id, pipelines) {
-    /** 按更新时间选择包含指定阶段步骤的最近流水线。 */
+    /** Select the most recent pipeline containing the specified stage steps based on update time. */
     const latest = (stage) => pipelines.filter((row) => row.steps?.some((step) => step.stage === stage))
       .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0];
     return latest(id) || (id === 'S3' ? latest('S2') : null);
   }
-  /** 从适用场景中优先选择仍活动或成功的记录，跳过已取消项。 */
+  /** Prioritize active or successful records from applicable scenes, skipping cancelled items. */
   function sceneForStage(id, scenes) {
     const candidates = scenes.filter((scene) => scene.tasks?.some((task) => sceneStage(task) === id ||
       id === 'S3' && sceneStage(task) === 'S2'));
@@ -147,7 +155,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
     return usable.find((scene) => !scene.terminal && scene.state !== 'FAILED_FINAL') ||
       usable.find((scene) => scene.state === 'SUCCEEDED') || usable[0] || candidates[0];
   }
-  /** 汇总当前阶段仍在运行的场景任务并去重，使并行活动不会被单一历史场景覆盖。 */
+  /** Aggregate currently running scenario tasks and deduplicate them to prevent parallel activities from being overwritten by a single historical scenario. */
   function progressSceneForStage(id, selected, scenes = []) {
     const active = scenes.filter((row) => !row.terminal && !['SUCCEEDED', 'FAILED_FINAL', 'CANCELED'].includes(row.state) &&
       row.tasks?.some((task) => sceneStage(task) === id));
@@ -160,7 +168,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
     });
     return {state: active.some((row) => row.state === 'RUNNING') ? 'RUNNING' : active[0].state, tasks};
   }
-  /** 按计划声明与后端登记的设计行计算场景采集完成、失败和缺口。 */
+  /** Calculate scenario collection completion, failures, and gaps based on plan declarations and backend-registered design rows. */
   function registeredCollectionProgress(plan, current) {
     const design = plan?.assessment?.scenes;
     const designs = design?.designs || [];
@@ -178,16 +186,17 @@ export function createWorkbenchState({STAGES, sceneName}) {
       const row = trusted ? saved.get(target.id) : null;
       const passed = row?.state === 'completed';
       return {id: target.id, scene_id: row?.scene_id || target.scene_id, run_id: row?.run_id,
-        name: row?.name || sceneName(target.name) || '场景', state: passed ? 'completed' : 'waiting',
+        name: row?.name || sceneName(target.name) || 'Scene', state: passed ? 'completed' : 'waiting',
         statusLabel: passed ? 'scenePassed' : 'scenePending', phase: passed ? 'sceneNativeAccepted' : 'scenePending'};
     });
     return {rows, total, passed: trusted ? accepted : 0, state: trusted && accepted === total && total > 0 ? 'completed' : 'waiting',
       identityPending: !trusted, current: true, registrationStatus: current.status,
       notice: current.status === 'pending' ? 'scenePlanPending' : !trusted ? 'sceneSnapshotUnavailable' : null};
   }
-  /** 严格校验当前计划关联的生成计数与状态，拒绝越界或无明确归属的数据。 */
+  /** Strictly validate generation counts and states associated with the current plan, rejecting out-of-bounds or unattributed data. */
   function currentGeneration(value) {
-    if (!value || !['current_applied_plan', 'current_plan_path_after_save'].includes(value.association) ||
+    if (!value || value.formal_stage_progress === false || value.authority === 'diagnostic_only' ||
+        !['current_applied_plan', 'current_plan_path_after_save'].includes(value.association) ||
         !Number.isSafeInteger(value.target_items) || value.target_items < 1 ||
         !Number.isSafeInteger(value.written_count) || !Number.isSafeInteger(value.verified_count) ||
         value.written_count < 0 || value.verified_count < 0 || value.written_count > value.target_items ||
@@ -201,7 +210,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
       eligible != null && eligible !== value.target_items);
     return {...value, fresh, state: incomplete || value.state === 'running' && !fresh ? 'incomplete' : value.state};
   }
-  /** 优先使用登记后的采集进度，否则从计划目标和最新场景修订推导制作状态。 */
+  /** Prefer registered collection progress; otherwise, derive production status from plan targets and the latest scene revision. */
   function sceneCollectionProgress(plan, scenes = [], current = null, pipeline = null) {
     const quotas = (pipeline?.steps || []).findLast((row) => row.stage === 'S2' && row.scene_quotas)?.scene_quotas;
     if (plan?.assessment?.scenes?.theme_quotas?.length) {
@@ -223,7 +232,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
     })).filter((row) => row.id);
     const targetIds = new Set(targets.map((row) => row.id));
     const boundPlan = total > 0 && targetIds.size === total;
-    /** 兼容秒、毫秒及日期字符串，将场景时间统一为毫秒排序值。 */
+    /** Support seconds, milliseconds, and date strings, normalizing scene time to millisecond sort values. */
     const timestamp = (value) => {
       if (value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))) {
         const number = Number(value); return number < 1e12 ? number * 1000 : number;
@@ -285,13 +294,13 @@ export function createWorkbenchState({STAGES, sceneName}) {
       rows.length && rows.every((row) => row.state === 'canceled') ? 'canceled' : 'waiting';
     return {rows, total, passed, state, identityPending};
   }
-  /** 只把同任务、同修订且有对应图片的 S3 JSON 识别为可见标注产物。 */
+  /** Identify S3 JSON as visible annotation artifacts only if they match the same task, revision, and have corresponding images. */
   function annotationProducts(artifacts) {
     return artifacts.filter((row) => row.stage === 'S3' && row.kind === 'json' && artifacts.some((image) =>
       image.kind === 'image' && image.task_id === row.task_id && image.revision === row.revision &&
       image.file === row.file?.replace(/\.json$/, '.png')));
   }
-  /** 综合实际生成任务及已登记事实，推断当前阶段的展示状态。 */
+  /** Infer current stage display status by synthesizing actual generation tasks and registered facts. */
   function completedPipelineStage(id, pipeline) {
     if (pipeline?.state !== 'completed') return false;
     const steps = (pipeline.steps || []).filter(row => row.stage === id);
@@ -309,7 +318,7 @@ export function createWorkbenchState({STAGES, sceneName}) {
     if (generated?.state === 'complete' && pipeline?.steps?.some((row) => row.stage === id) && recorded !== 'unknown') return recorded;
     return generated?.state === 'complete' && recorded !== 'completed' ? 'waiting' : recorded;
   }
-  /** 依据计划回执、流水线步骤、场景和采集证据推导已经记录的阶段完成情况。 */
+  /** Derive recorded stage completion status based on plan receipts, pipeline steps, scenes, and collection evidence. */
   function recordedStageState(id, pipeline, scene, operations = [], planReceipt = null, artifacts = [], collection = null) {
     if (id === 'S1' && planReceipt) return 'completed';
     if (id === 'S2' && collection) return collection.state;

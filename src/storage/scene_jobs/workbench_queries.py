@@ -14,7 +14,7 @@ SESSION_ID = re.compile(
 SCENE_PAGE_SIZE = 200
 
 
-# 提供带短语句超时的只读数据库连接，供工作台查询使用。
+# Provide read-only database connections with short-statement timeouts for workbench queries.
 @contextmanager
 def read_connection(engine):
     with engine.connect() as connection:
@@ -46,7 +46,7 @@ def recent_session_runs(connection, request):
     return {'runs': [dict(row) for row in rows]}
 
 
-# 按稳定时间和任务编号游标分页读取共享场景库，并严格校验游标结构。
+# Paginate reads from the shared scenario library using stable time and task ID cursors, strictly validating cursor structure.
 def completed_scene_page(connection, request):
     """Page through the shared scene library using stable task and time keys."""
     if not isinstance(request, dict) or set(request) - {'after'}:

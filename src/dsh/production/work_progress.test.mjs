@@ -63,3 +63,51 @@ test('unchanged failed and preflight receipts never count as new work',()=>{
   assert.equal(h.receipt('benchforge_pipeline_run',{run:'r',state:'completed',preflight_only:true}).progressSeq,before.progressSeq);
   assert.equal(h.receipt('benchforge_task_code',{exit_code:1,artifacts:[{file:'bad.js',bytes:1}]}).progressSeq,before.progressSeq);
 });
+
+test('historical string and object replacements preserve the live pending call and its progress',()=>{
+  for (const surfaceOp of ['replace',{op:'replace',startSeq:1,endSeq:2}]) {
+    const pending = workProgress({}, {seq:1,type:'tool/call',
+      data:{name:'benchforge_isaac_sim',callId:'native',arguments:'{}'}});
+    const result = {seq:2,type:'tool/result',data:{message:{toolCallId:'native',
+      content:[{type:'text',text:JSON.stringify({job:{job_id:'job-a',state:'SUCCEEDED'}})}]}}};
+    assert.equal(workProgress(pending,{...result,surfaceOp}),pending);
+    const completed = workProgress(pending,result);
+    assert.ok(completed.receiptProgressSeq);
+    assert.equal(completed.progressCalls.native,undefined);
+  }
+});
+
+test('distinct native jobs advance progress while old receipts remain deduplicated beyond the recent window',()=>{
+  const h = harness();
+  const receipt = job_id => ({job:{job_id,request_id:'request-'+job_id,state:'SUCCEEDED'}});
+  const first = h.receipt('benchforge_isaac_sim',receipt('first'));
+  const second = h.receipt('benchforge_isaac_sim',receipt('second'));
+  assert.ok(second.progressSeq > first.progressSeq);
+  assert.ok(second.receiptProgressSeq > first.receiptProgressSeq);
+  let latest = second;
+  for (let index=0;index<110;index++)
+    latest=h.receipt('benchforge_isaac_sim',receipt('other-'+index));
+  const repeated=h.receipt('benchforge_isaac_sim',receipt('first'));
+  assert.equal(repeated.progressSeq,latest.progressSeq);
+  assert.equal(repeated.receiptProgressSeq,latest.receiptProgressSeq);
+  const old=h.receipt('benchforge_scene_status',{run_id:'sf_old',state:'RUNNING'});
+  for(let index=0;index<110;index++)
+    latest=h.receipt('benchforge_scene_status',{run_id:'sf_other_'+index,state:'RUNNING'});
+  assert.equal(h.receipt('benchforge_scene_status',{run_id:'sf_old',state:'RUNNING'}).progressSeq,latest.progressSeq);
+  assert.ok(old.receiptProgressSeq);
+});
+
+test('shell command text alone cannot establish production or repair progress',()=>{
+  const h=harness();
+  for (const command of ['python3 -c "print(1)"','node -e "console.log(1)"','mkdir -p empty-draft']) {
+    const state=h.receipt('bash',{stdout:'1',exit_code:0},{command});
+    assert.equal(state.progressSeq,undefined);
+    assert.equal(state.receiptProgressSeq,undefined);
+  }
+  const printed=h.receipt('benchforge_task_code',{stdout:'1',exit_code:0},{code:'print(1)'});
+  assert.equal(printed.progressSeq,undefined);
+  const artifact=h.receipt('benchforge_task_code',
+    {exit_code:0,artifacts:[{file:'scene.js',bytes:21,mtime_ns:1}]},{code:'save_scene()'});
+  assert.ok(artifact.progressSeq);
+  assert.ok(h.receipt('write',{}, {path:'tasks/scene.js',content:'export default 1'}).progressSeq);
+});

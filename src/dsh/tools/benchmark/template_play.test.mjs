@@ -22,6 +22,8 @@ async function runtime(t) {
   const calls = [];
   const cleanups = [];
   const ctx = {
+    logger: () => console,
+    agents: {list: () => []},
     get: name => name === 'launchEnvironment' ? new Map() : undefined,
     effect: effect => cleanups.push(effect()),
     on: () => {},

@@ -72,8 +72,8 @@ def validate_routes(registry, standbys, selected):
             raise ValueError("An Isaac standby port overlaps a model route")
     for worker in standbys:
         if worker.donor is not None and model_routes.get(worker.donor.port) != (
-                "trellis", HOSTS[worker.host], worker.gpu):
-            raise ValueError("TRELLIS donor must use the model-pool route for the same card")
+                worker.donor.family, HOSTS[worker.host], worker.gpu):
+            raise ValueError("Model donor must use the model-pool route for the same card")
     return next((row for row in isaac_routes if row["port"] == selected.port), None)
 
 
@@ -114,6 +114,12 @@ def validate_units(worker, registry, isaac_route, fleet=None):
         if (spec["pci"].lower()[-12:] != pci.lower()[-12:] or spec["port"] != local_port(worker.host, donor.port)
                 or spec["env"].get("BENCHFORGE_MODEL_DRAIN") != marker):
             raise ValueError("The donor specification must declare the same PCI device, model route and drain marker")
+        if donor.family == "da":
+            if not spec["env"].get("DA3_API_KEY"):
+                raise ValueError("DA3 donor requires a native health and job API")
+            excluded = (donor.unit,)
+            return {"memory_mib": memory, "gpu_utilization": utilization, "compute_processes": processes,
+                    "assigned_to_another_service": worker.gpu in active_card_assignments(excluding=excluded)}
         request = Request(f"http://127.0.0.1:{spec['port']}/ready",
                           headers={"Authorization": "Bearer " + spec["env"]["FASTTRELLIS2_API_KEY"]})
         with urlopen(request, timeout=3) as response:

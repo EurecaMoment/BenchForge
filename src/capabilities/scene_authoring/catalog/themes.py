@@ -11,19 +11,19 @@ from service_access.access_scope import current_access
 _SOURCE = Path(__file__).resolve().parents[1] / 'resources' / 'places365_themes.json'
 # Aliases for the initial production rooms and themes already used in scene planning.
 _ALIASES = {
-    'office': ['办公室', '办公区', 'office work area'],
-    'office_cubicles': ['开放办公区', '办公隔间'],
-    'conference_room': ['会议室', '会客会议区'],
-    'reception': ['接待区', '会客区', 'reception lounge'],
-    'lounge': ['休息区', '会客区', 'meeting lounge'],
-    'pantry': ['茶水间', '学习茶水区', '茶水区', 'break room'],
-    'art_studio': ['艺术工坊', '美术工作室'],
-    'assembly_line': ['流水线车间', '装配线'],
-    'greenhouse_indoor': ['室内温室', '温室大棚', 'greenhouse'],
-    'greenhouse_outdoor': ['室外温室', '温室大棚', 'greenhouse'],
-    'server_room': ['服务器机房', '设备间'],
-    'storage_room': ['储藏室', '库房'],
-    'corridor': ['走廊', '通道'],
+    'office': ['Office', 'Office Area', 'office work area'],
+    'office_cubicles': ['Open Office Area', 'Office Cubicle'],
+    'conference_room': ['Meeting Room', 'Meeting and Reception Area'],
+    'reception': ['Reception Area', 'Guest Area', 'reception lounge'],
+    'lounge': ['Rest Area', 'Guest Area', 'meeting lounge'],
+    'pantry': ['Pantry', 'Study and Tea Area', 'Tea/Water Area', 'break room'],
+    'art_studio': ['Art Studio', 'Art Studio'],
+    'assembly_line': ['Assembly Line Workshop', 'Assembly Line'],
+    'greenhouse_indoor': ['Indoor Greenhouse', 'Greenhouse Structure', 'greenhouse'],
+    'greenhouse_outdoor': ['Outdoor Greenhouse', 'Greenhouse Structure', 'greenhouse'],
+    'server_room': ['Server Room', 'Equipment Room'],
+    'storage_room': ['Storage Room', 'Warehouse'],
+    'corridor': ['Corridor', 'Passage'],
 }
 
 

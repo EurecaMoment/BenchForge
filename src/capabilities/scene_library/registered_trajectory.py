@@ -26,7 +26,7 @@ from capabilities.scene_library.trajectory_events import (
     event_measurement, event_observations, require_window, validate_event,
 )
 from capabilities.scene_library.trajectory_lineage import verify_import
-from capabilities.scene_library.trajectory_samples import ROLES, deliver_frame, sample_evidence
+from capabilities.scene_library.trajectory_samples import ROLES, _vector, deliver_frame, sample_evidence
 from service_access.access_scope import current_access
 from service_access.configuration import isaac_config
 from database.schema import native_jobs
@@ -38,12 +38,19 @@ from storage.native_jobs import NativeJobs
 
 def _validate(value):
     required = {'task_id', 'revision', 'import_job_id', 'samples'}
-    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'camera_path', 'body_path', 'event', 'public_sensors', 'sensor_mount_contract'}:
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'camera_path', 'body_path', 'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id', 'reference_body_paths', 'camera_observation_sequence'}:
         raise ValueError('Provide task_id, revision, import_job_id and ordered native sample job IDs; '
                          'select a batched camera with camera_path and add body_path for a measured rigid body')
     for field in ('camera_path', 'body_path'):
         if field in value and (not isinstance(value[field], str) or not value[field].startswith('/')):
             raise ValueError('Expected an absolute native prim path for ' + field)
+    if 'reference_body_paths' in value:
+        references = value['reference_body_paths']
+        if (not value.get('body_path') or not isinstance(references, list) or not 1 <= len(references) <= 32
+                or any(not isinstance(path, str) or not path.startswith('/')
+                       or path in (value.get('body_path'), value.get('camera_path')) for path in references)
+                or len(references) != len(set(references))):
+            raise ValueError('Provide distinct absolute native reference body paths alongside the measured body')
     samples = value['samples']
     required_roles = {'physics_step', 'state_observation'}
     allowed_roles = set(ROLES) | {'body_edit', 'lifecycle_edit'}
@@ -53,6 +60,14 @@ def _validate(value):
         raise ValueError('Provide 2..64 ordered native steps and observations with any edits and keyframe jobs')
     if 'camera_path' not in value and any('sensor_capture' in row and 'camera_edit' not in row for row in samples):
         raise ValueError('Specify camera_path to capture a fixed or inherited camera')
+    if 'camera_observation_sequence' in value:
+        from capabilities.scene_library.camera_observation_sequence import camera_index
+
+        if value['camera_observation_sequence'] is not True or set(value) & {'event', 'public_sensors', 'sensor_mount_contract'}:
+            raise ValueError('Independent camera observations exclude event or sensor registration')
+        camera_index(value.get('camera_path'))
+        if any(set(row) != {'camera_edit', 'physics_step', 'state_observation', 'sensor_capture'} for row in samples):
+            raise ValueError('Independent camera observations require one native edit, step, observe and capture per tick')
     if 'event' in value:
         event = validate_event(value['event'])
         if event['observations'] and 'camera_path' not in value:
@@ -62,9 +77,27 @@ def _validate(value):
     if 'public_sensors' in value:
         validate_public_request(value['public_sensors'], body_path=value.get('body_path'),
                                 camera_path=value.get('camera_path'), mount_contract=value.get('sensor_mount_contract'))
-    ids = [value['import_job_id'], *(job for sample in samples for job in sample.values())]
-    if any(not isinstance(i, str) or not re.fullmatch('[0-9a-f]{32}', i) for i in ids) or len(set(ids)) != len(ids):
+    imported = value['import_job_id']
+    if not isinstance(imported, str) or not re.fullmatch('[0-9a-f]{32}', imported):
         raise ValueError('Expected distinct native job IDs')
+    seen = {imported}
+    if 'mount_job_id' in value:
+        mount_id = value['mount_job_id']
+        if (not value.get('sensor_mount_contract') or not isinstance(mount_id, str)
+                or not re.fullmatch('[0-9a-f]{32}', mount_id) or mount_id in seen):
+            raise ValueError('Provide a distinct original native sensor mounting job')
+        seen.add(mount_id)
+    for sample in samples:
+        if any(not isinstance(job, str) for job in sample.values()):
+            raise ValueError('Expected distinct native job IDs')
+        for job in set(sample.values()):
+            roles = {role for role, identity in sample.items() if identity == job}
+            # One native scene.edit may move the measured body and its camera together.
+            shared_transform = roles == {'camera_edit', 'body_edit'} and value.get('body_path') and value.get('camera_path')
+            if (not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job) or job in seen
+                    or len(roles) > 1 and not shared_transform):
+                raise ValueError('Expected distinct native job IDs; a same-sample body/camera transform may share its edit job')
+            seen.add(job)
 
 
 def _requests(config, store, owners, endpoint, selected=None):
@@ -194,6 +227,48 @@ def _has_session(value, session):
     return value == session
 
 
+def verified_mount_offsets(tracks, session, import_root, result, arguments):
+    """Verify a native camera-only mounting edit, including shared-track mounts."""
+    if result.get('session_id') != session or arguments.get('session_id') != session:
+        raise ValueError('Sensor mounting belongs to a different native world')
+    changes = arguments.get('changes') or []
+    mounts = result.get('camera_mounts') or {}
+    cameras = result.get('camera_world') or {}
+    if not isinstance(changes, list) or any(not isinstance(change, dict) for change in changes):
+        raise ValueError('Invalid native mounting operation list')
+    mounting = [change for change in changes if change.get('op') == 'mount_camera']
+    transforms = [change for change in changes if change.get('op') == 'transform']
+    if not mounting or len(mounting) + len(transforms) != len(changes):
+        raise ValueError('Only acknowledged camera mounting and camera transforms belong in the mount receipt')
+    pairs = {}
+    prefix = import_root.rstrip('/') + '/'
+    for change in mounting:
+        source, body = change.get('path'), change.get('carrier_path')
+        if (not isinstance(source, str) or not source.startswith(prefix)
+                or not isinstance(body, str) or not body.startswith(prefix)):
+            raise ValueError('Every mount must be inside its accepted imported world')
+        mounted = body.rstrip('/') + '/' + source.rsplit('/', 1)[-1]
+        if mounts.get(source) != mounted or mounted in pairs:
+            raise ValueError('Native camera reparenting differs from the requested rigid carrier')
+        pairs[mounted] = body
+    offsets = {}
+    for change in transforms:
+        camera = change.get('path')
+        if (camera not in pairs or camera in offsets or not _vector(change.get('translation'), 3)):
+            raise ValueError('A mount receipt may transform only the newly mounted cameras')
+        matrix = cameras.get(camera)
+        if (not isinstance(matrix, list) or len(matrix) != 4
+                or not all(_vector(axis, 4) for axis in matrix) or matrix[3] != [0, 0, 0, 1]):
+            raise ValueError('Native mounting did not return the camera transform')
+        offsets[camera] = change['translation']
+    if set(offsets) != set(pairs):
+        raise ValueError('Every mounted camera needs a confirmed local transform')
+    for track in tracks:
+        if pairs.get(track['camera_path']) != track['body_path']:
+            raise ValueError('The completed native mount does not bind this sensor carrier')
+    return {track['camera_path']: offsets[track['camera_path']] for track in tracks}
+
+
 def _check_edits(requests, client, submitted, session, last, *, window_start=None, measured_paths=()):
     for request_id, (folder, request) in requests.items():
         payload = request['payload']
@@ -303,6 +378,65 @@ def _register_episode(config, owner, scene, attempt, identity, client, request_i
         return registered_native_episodes(scene, [identifier])[0]
 
 
+def _executed_body_commands(samples, references, body_path, lookup):
+    """Bind acknowledged native velocity commands to measured before/after states."""
+    if not body_path or any('body_edit' in ref for ref in references[1:]):
+        return []
+    for reference in references[1:]:
+        for role in ('camera_edit', 'lifecycle_edit'):
+            if role not in reference:
+                continue
+            _, edit = lookup(reference[role], 'scene.edit')
+            if any(body_path == change.get('path') or
+                   body_path.startswith(str(change.get('path', '')).rstrip('/') + '/')
+                   for change in edit.get('changes', [])):
+                return []
+
+    evidence = []
+    for previous, current, previous_reference, reference in zip(
+            samples, samples[1:], references, references[1:]):
+        _, arguments = lookup(reference['physics_step'], 'physics.step')
+        command = arguments.get('body_velocity') or {}
+        if command.get('body_path') != body_path:
+            continue
+        velocity = command.get('linear_velocity_world_m_s')
+        if (not isinstance(velocity, list) or len(velocity) != 3
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in velocity)):
+            continue
+        before = next((body for body in previous['bodies'] if body['prim_path'] == body_path), None)
+        after = next((body for body in current['bodies'] if body['prim_path'] == body_path), None)
+        if before is None or after is None:
+            continue
+        displacement = [end - start for start, end in
+                        zip(before['position_world_m'], after['position_world_m'])]
+        angular = command.get('angular_velocity_world_rad_s')
+        evidence.append({'body_path': body_path, 'step': current['step'],
+                         'physics_step_job_id': reference['physics_step'],
+                         'before_state_observation_job_id': previous_reference['state_observation'],
+                         'state_observation_job_id': reference['state_observation'],
+                         'before_position_world_m': before['position_world_m'],
+                         'after_position_world_m': after['position_world_m'],
+                         'command_linear_velocity_world_m_s': velocity,
+                         **({'command_angular_velocity_world_rad_s': angular} if isinstance(angular, list)
+                            and len(angular) == 3 and all(type(value) in (int, float) and math.isfinite(value)
+                                                         for value in angular) else {}),
+                         'measured_displacement_world_m': displacement})
+    return evidence
+
+
+def _body_motion_proofs(commands):
+    return [proof for proof in commands
+            if math.hypot(*proof['command_linear_velocity_world_m_s']) > 1e-6
+            and math.fsum(delta * speed for delta, speed in zip(
+                proof['measured_displacement_world_m'], proof['command_linear_velocity_world_m_s']))
+            > math.hypot(*proof['command_linear_velocity_world_m_s']) * 1e-3]
+
+
+def _executed_body_motion(samples, references, body_path, lookup):
+    """Prove an applied native velocity command moved its measured rigid body."""
+    return _body_motion_proofs(_executed_body_commands(samples, references, body_path, lookup))
+
+
 def _register(config, scene, attempt, identity, manifest, identifier, client, value, request_index,
               lookup, *, validate_only=False):
     resources = NativeResources(client.endpoint)
@@ -337,9 +471,16 @@ def _register(config, scene, attempt, identity, manifest, identifier, client, va
             sample = sample_evidence(jobs, session, result['path'], previous,
                                      camera_path=value.get('camera_path'), body_path=body_path,
                                      event_subject=event_subject,
-                                     require_imu='public_sensors' not in value or 'imu' in value['public_sensors'])
+                                     reference_body_paths=value.get('reference_body_paths', ()),
+                                     require_imu=('imu' in value.get('public_sensors', {})
+                                                  or jobs['physics_step'][1].get('imu', False)
+                                                  or jobs['state_observation'][1].get('imu', False)))
         except ValueError as exc:
             raise ValueError(f'Trajectory sample {len(samples) + 1}: {exc}') from exc
+        if value.get('camera_observation_sequence'):
+            from capabilities.scene_library.camera_observation_sequence import validate_native_sample
+
+            validate_native_sample(value['camera_path'], jobs, sample, result['path'].rstrip('/') + '/')
         if 'sensor_capture' in jobs:
             capture = jobs['sensor_capture'][0]
             capture_jobs[capture.job_id] = capture
@@ -348,10 +489,27 @@ def _register(config, scene, attempt, identity, manifest, identifier, client, va
             body_path = sample['bodies'][0]['prim_path']
         previous = {'created': sample['created'], 'tick': sample['step'], 'dt': sample['dt'], 'camera': sample['camera'],
                     'camera_pose': sample['camera_pose'], 'object_inventory': sample.get('object_inventory')}
-    measured_paths = tuple(path for path in (samples[0]['camera'], body_path, event_subject) if path) if (
+    measured_paths = tuple(path for path in (samples[0]['camera'], body_path, event_subject,
+                                             *value.get('reference_body_paths', ())) if path) if (
         body_path is not None or value.get('camera_path')) else ()
+    observation_only = value.get('camera_observation_sequence', False)
+    if observation_only:
+        from capabilities.scene_library.camera_observation_sequence import certified_observation_envelope
+
+        camera = value['camera_path']
+        track = {key: value[key] for key in ('camera_path', 'body_path', 'reference_body_paths') if key in value}
+        certified_observation_envelope(scene, {'tracks': [track], 'samples': [[{'path': camera,
+            'translation': [sample['camera_pose'][i][3] for i in range(3)]}] for sample in samples]},
+            result['path'].rstrip('/') + '/')
+    if mount_id := value.get('mount_job_id'):
+        mount_job, mount_arguments = lookup(mount_id, 'scene.edit')
+        if not imported.created_at_unix <= mount_job.created_at_unix < window_start:
+            raise ValueError('The original native mounting edit must precede captured samples')
+        verified_mount_offsets([{'camera_path':value['camera_path'], 'body_path':body_path}],
+                               session, result['path'], document(mount_job)['result'], mount_arguments)
+        seen.add(mount_job.request_id)
     _check_edits(requests, client, seen, session, previous['created'],
-                 window_start=window_start if measured_paths else None, measured_paths=measured_paths)
+                 window_start=window_start if measured_paths and not observation_only else None, measured_paths=measured_paths)
     timeline, summary = [], None
     if event:
         for sample in samples:
@@ -373,7 +531,7 @@ def _register(config, scene, attempt, identity, manifest, identifier, client, va
         original = {row.get('render_settings', {}).get('render_backend') for row in evidence['frames']}
         backends.update(original)
     lineage = verify_import(client, resources, attempt, identity, arguments, backends,
-                            isaac_config(config).get('trajectory_asset_roots', {}))
+                            isaac_config(config).get('trajectory_asset_roots', {}), verified_import=True)
     mount = None
     public = value.get('public_sensors', {})
     if public and value.get('camera_path'):
@@ -421,11 +579,18 @@ def _register(config, scene, attempt, identity, manifest, identifier, client, va
             manifest.parent, value['public_sensors'], samples, frames, body_path, client, lookup, mount=mount,
             mount_contract=value.get('sensor_mount_contract'))
     schema = 'benchforge.registered-native-trajectory/v2' if event else 'benchforge.registered-native-trajectory/v1'
+    command_evidence = _executed_body_commands(samples, value['samples'], value.get('body_path'), lookup)
+    motion_evidence = _body_motion_proofs(command_evidence)
     write_json(manifest, {'schema': schema, 'id': identifier, **common, **indexed,
                'owner': episode_owner(), 'authority': 'native-job-ledger-and-production-export',
-               'action': 'record_trajectory', 'succeeded': True, 'samples': len(samples),
+               'action': 'physx_interaction' if motion_evidence else 'record_trajectory',
+               **({'camera_observation_sequence': True, 'physical_route_certified': False} if observation_only else {}),
+               **({'executed_body_motion': motion_evidence} if motion_evidence else {}),
+               **({'executed_body_commands': command_evidence} if command_evidence else {}),
+               'succeeded': True, 'samples': len(samples),
                'first_step': samples[0]['step'], 'last_step': samples[-1]['step'], 'dt': samples[0]['dt'],
                'import_job_id': imported.job_id, 'source_import': lineage, 'trajectory': samples, 'frames': frames,
+               **({'mount_job_id': value['mount_job_id']} if 'mount_job_id' in value else {}),
                **({'sensor_mount': mount, 'sensor_carrier_path': body_path} if mount else {}),
                **({'motion_subject': event_subject or body_path} if event_subject or body_path else {}),
                'channels': {'rgb': len(frames), 'geometry': len(frames),

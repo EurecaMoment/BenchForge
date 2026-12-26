@@ -1,6 +1,8 @@
-/** 等待下一次资源刷新间隔；取消时立即解除等待并清理定时器与监听。 */
+import {sameSnapshot} from './record-snapshot.js';
+import {isSessionId} from '../../dsh/production/identities.mjs';
+/** Wait for the next resource refresh interval; immediately cancel the wait and clean up timers and listeners upon cancellation. */
 const waitForRefresh = (signal, delay) => new Promise((resolve) => {
-  /** 结束刷新等待，并移除当前定时器及取消事件监听。 */
+  /** End refresh waiting, remove the current timer, and cancel event listeners. */
   const finish = () => {
     clearTimeout(timer);
     signal.removeEventListener('abort', finish);
@@ -11,19 +13,35 @@ const waitForRefresh = (signal, delay) => new Promise((resolve) => {
   if (signal.aborted) finish();
 });
 
-const SESSION_ID = /^(?:session-[A-Za-z0-9-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$/;
 
-/** 将资源读取异常转换为统一的可展示失败结果。 */
+/** Suspend a retained resource while its browser document is hidden. */
+const waitForVisible = signal => {
+  if (typeof document === 'undefined' || document.visibilityState !== 'hidden' || signal.aborted)
+    return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      if (!signal.aborted && document.visibilityState === 'hidden') return;
+      document.removeEventListener('visibilitychange', finish);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    document.addEventListener('visibilitychange', finish);
+    signal.addEventListener('abort', finish, {once: true});
+    finish();
+  });
+};
+
+/** Convert resource read exceptions into unified displayable failure results. */
 function failure(error) {
   return {ok: false, error: {message: error?.message || 'Conversation products are unavailable'}};
 }
 
 /** The client resource owns refresh and cancellation; UI components only subscribe. */
-/** 创建会话产物资源提供器，持续刷新并在取消时结束读取。 */
+/** Create a session artifact resource provider that continuously refreshes and terminates reads upon cancellation. */
 export function createProductsResource(remote) {
   return {
     protocol: 'benchforge-workbench',
-    /** 校验资源地址中的会话身份，按序输出产物快照或可读错误并等待下一次刷新。 */
+    /** Validate session identity in resource addresses, output artifact snapshots or readable errors in order, and wait for the next refresh. */
     async *open(address, {signal}) {
       let query;
       try {
@@ -31,7 +49,7 @@ export function createProductsResource(remote) {
         const segments = url.pathname.split('/');
         const [, resource, sessionId] = segments;
         if (url.protocol !== 'dsh-resource:' || url.host !== 'benchforge-workbench'
-            || segments.length !== 3 || resource !== 'products' || !SESSION_ID.test(sessionId || '')) {
+            || segments.length !== 3 || resource !== 'products' || !isSessionId(sessionId)) {
           yield failure(new Error('Conversation products address is invalid'));
           return;
         }
@@ -40,21 +58,26 @@ export function createProductsResource(remote) {
         yield failure(error);
         return;
       }
+      let previous;
       while (!signal.aborted) {
-        try {yield await remote.benchforgeWorkbench.products(query, signal);}
+        await waitForVisible(signal);
+        if (signal.aborted) return;
+        let result;
+        try {result = await remote.benchforgeWorkbench.products(query, signal);}
         catch (error) {
           if (signal.aborted) return;
-          yield failure(error);
+          result = failure(error);
         }
+        if (!sameSnapshot(previous, result)) {previous = result; yield result;}
         await waitForRefresh(signal, 4000);
       }
     },
   };
 }
 
-/** 为有效会话和工作区生成稳定的原生资源地址，缺少归属信息时返回空地址。 */
+/** Generate stable native resource addresses for valid sessions and workspaces, returning empty addresses when ownership information is missing. */
 export function productsResourceAddress(sessionId, workspacePath) {
-  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)
+  if (typeof sessionId !== 'string' || !isSessionId(sessionId)
       || typeof workspacePath !== 'string' || !workspacePath) return '';
   const query = new URLSearchParams({workspace_path: workspacePath});
   return `dsh-resource://benchforge-workbench/products/${encodeURIComponent(sessionId)}?${query}`;

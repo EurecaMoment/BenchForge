@@ -53,7 +53,7 @@ from storage.files import write_json
 from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
 
 
-# 分页读取原生场景节点，限制总量并拒绝不前进的游标。
+# Paginate native scene nodes, limiting total count and rejecting non-advancing cursors.
 def _inspect(requests, identity):
     prims, cursor = [], None
     for page in range(100):
@@ -69,7 +69,7 @@ def _inspect(requests, identity):
     raise ValueError('Native scene inspection exceeds 200000 prims')
 
 
-# 依据编译清单导入原生资产，并通过显式编辑恢复场景尺寸、姿态和物理设置。
+# Import native assets based on the compiled manifest and restore scene dimensions, poses, and physics settings via explicit edits.
 def _native_imports(requests, identity, compiled):
     for index, item in enumerate(compiled['imports']):
         obj = item['object']
@@ -122,7 +122,7 @@ def frozen_visual_source(attempt, previous, scope, threejs, review_id):
     return threejs if source == 'threejs' else None
 
 
-# 恢复队列任务的访问身份后编译场景，确保无HTTP上下文时仍按所有权消费原生句柄。
+# Restore access identity for queued tasks before compiling scenes, ensuring native handles are consumed by ownership even without HTTP context.
 def _compile_for_task(store, task, program, settings, *, packed_meshes=None):
     """Restore queued ownership before consuming native handles without HTTP context."""
     if not native_references(program):
@@ -134,7 +134,21 @@ def _compile_for_task(store, task, program, settings, *, packed_meshes=None):
         return compile_scene(program, store.root / 'generated_assets', settings, packed_meshes=packed_meshes)
 
 
-# 以持久回执组织原生场景创建、仿真、渲染和下载，支持取消及中断后恢复。
+def _first_build_source(store, unit):
+    intent = unit['intent']
+    layout = intent.get('layout') or {}
+    threejs = review = None
+    if review_id := layout.get('first_build_review_id'):
+        from capabilities.asset_generation.first_build_review import load_review
+        from capabilities.asset_generation.layout import design_directory
+        review = load_review(store, layout['design_task_id'], review_id)
+        if descriptor := review.get('threejs_capture'):
+            design = design_directory(store, layout)
+            threejs = design / 'first_build_reviews' / review_id / 'threejs', descriptor
+    return threejs, review_id, review
+
+
+# Organize native scene creation, simulation, rendering, and downloads via persistent receipts, supporting cancellation and recovery after interruption.
 def execute_capture(store, task, stop, *, config, client=None):
     unit = task['unit']
     directory = store.directory(task['id'], unit['revision'])
@@ -157,16 +171,7 @@ def execute_capture(store, task, stop, *, config, client=None):
         preview_settings = settings.pop('interactive_preview', None)
         intent = unit['intent']
         options = intent.get('capture_options')
-        layout = intent.get('layout') or {}
-        threejs = None
-        if review_id := layout.get('first_build_review_id'):
-            from capabilities.asset_generation.first_build_review import load_review
-            from capabilities.asset_generation.layout import design_directory
-
-            review = load_review(store, layout['design_task_id'], review_id)
-            if descriptor := review.get('threejs_capture'):
-                design = design_directory(store, layout)
-                threejs = design / 'first_build_reviews' / review_id / 'threejs', descriptor
+        threejs, review_id, review = _first_build_source(store, unit)
         frozen_path = attempt / 'capture.json'
         previous = json.loads(frozen_path.read_text()) if frozen_path.exists() else None
         scope = capture_scope(program, options)

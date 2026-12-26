@@ -15,7 +15,7 @@ const imports = defineDomain({name: 'benchforge_examples', version: 1, tables: {
   workbenchVersion: z.literal(1).optional(),
 }))}});
 
-/** 在启用示例导入时装配资源与会话引导，并把存储域释放绑定到宿主生命周期。 */
+/** Assemble resources and session guidance when example import is enabled, and bind storage domain release to the host lifecycle. */
 export async function apply(ctx, config) {
   if (!config.enabled || !config.sourceDirectory) return;
   const home = launchEnvironmentOf(ctx).get('DSH_HOME')?.value;
@@ -29,7 +29,7 @@ export async function apply(ctx, config) {
       await ctx.benchforgeAccess.bindImportedProject(header);
       archiveCounts.set(header.id, archiveEventCount);
     },
-    /** 根据导入事件生成官方冷快照，使示例立即具有可检索投影摘要。 */
+    /** Generate official cold snapshots from import events, ensuring examples immediately have retrievable projection summaries. */
     publishSummary: (header, events) => ctx.sessionProjectionCache.coldSnapshot(header, 0, events)});
   const checked = new WeakSet();
   ctx.on('agent/pre-step', async ({agent, signal}, next) => {

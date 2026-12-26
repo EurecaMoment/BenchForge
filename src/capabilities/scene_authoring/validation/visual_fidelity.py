@@ -6,24 +6,63 @@ from pathlib import Path
 
 import numpy as np
 
-from capabilities.asset_generation.asset_access import registered_asset_path
+from capabilities import legacy_input as historic
+from capabilities.asset_generation.asset_access import registered_asset_record
+from service_access.access_scope import current_access
 from capabilities.scene_authoring.task_scene_coverage import has_sky, uncovered_rays
 from storage.capture_arrays import load_capture_array
 
 
+UNREVIEWED_OBSERVATION = re.compile(
+    rf'(?:^|[.!?;{historic.period}{historic.exclamation}{historic.question_mark}{historic.semicolon}]\s*)(?:n/?a|unknown|unclear|no observation|unable to (?:tell|assess|verify)|'
+    f'cannot (?:tell|assess|verify)|{historic.cannot}(?:{historic.tell}|{historic.verify}|{historic.see_clearly})|{historic.unclear}|{historic.insufficient_evidence}|{historic.pending})(?:\\b|[{historic.period}{historic.exclamation}{historic.question_mark}{historic.semicolon}{historic.colon}:]|$)',
+    re.IGNORECASE,
+)
+UNSTRUCTURED_DEFECT = re.compile(
+    r'\b(?:severe|major|large|significant)\s+(?:[\w-]+\s+){0,4}'
+    r'(?:gaps?|holes?|distortions?|defects?|artifacts?|clipping|material mismatch)\b'
+    f'|(?:{historic.clear}|{historic.severe}|{historic.widespread}|{historic.large_patch})(?:[^{historic.comma}{historic.period}{historic.semicolon}{historic.exclamation}{historic.question_mark}]{{0,12}})(?:{historic.opening}|{historic.exposed_edge}|{historic.artifact}|{historic.distortion}|{historic.misbound}|{historic.missing_part}|{historic.overexposed}|{historic.underexposed})'
+    f'|{historic.large_hole}|(?:{historic.wall_surface}|{historic.wall_structure}|{historic.ceiling}|{historic.floor}|{historic.roof}|{historic.ground})(?:[^{historic.comma}{historic.period}{historic.semicolon}{historic.exclamation}{historic.question_mark}]{{0,6}})(?:{historic.missing}|{historic.disappeared})',
+    re.IGNORECASE,
+)
+DEFECT_NEGATION = re.compile(
+    r'\b(?:no|not|without|neither)\b(?:\W+\w+){0,6}\W*$|'
+    f'(?:{historic.absent}|{historic.also_absent}|{historic.unseen}|{historic.undetected}|{historic.negative}|{historic.none})(?:[^{historic.comma}{historic.period}{historic.semicolon}{historic.exclamation}{historic.question_mark}]{{0,8}})$',
+    re.IGNORECASE,
+)
+NEGATED_SUFFIX = re.compile(
+    r'^\s*(?:(?:(?:is|are|was|were|has been|have been) )?'
+    f'(?:not (?:visible|present|observed|detected|found)|absent)\\b|(?:{historic.unseen}|{historic.absent}))',
+    re.IGNORECASE,
+)
+OBSERVATION_CLAUSE = re.compile(f'[.!?;,:{historic.period}{historic.exclamation}{historic.question_mark}{historic.semicolon}{historic.comma}{historic.colon}]|\\b(?:but|however|yet)\\b|{historic.but}(?:{historic.is_verb})?|{historic.however}',
+                                re.IGNORECASE)
+
+
+def _reports_unlisted_defect(observation):
+    # Structured findings are authoritative. Check empty results for obvious
+    # contradictions in their supporting observations, scoped to each clause.
+    for clause in OBSERVATION_CLAUSE.split(observation):
+        for match in UNSTRUCTURED_DEFECT.finditer(clause):
+            if (not DEFECT_NEGATION.search(clause[:match.start()])
+                    and not NEGATED_SUFFIX.match(clause[match.end():])):
+                return True
+    return False
+
+
 CRITERIA = ('environment_coverage', 'geometry_fidelity', 'material_fidelity')
-INCOMPLETE = '视觉审查证据不完整：'
+INCOMPLETE = 'Visual review evidence incomplete:'
 FIDELITY_GUIDANCE = """
-生产视觉验收独立检查画面覆盖、形状和材质。返回 visual_fidelity: {views:[{
-view:"view_N.png", observation:"当前图的具体可见依据", environment_coverage:[],
-geometry_fidelity:[], material_fidelity:[] }]}。每张要求的实拍各一行。
-三个数组各自记录本图该项的所有严重问题，元素为 {object_id:"对象 ID，整帧问题用空字符串",
-issue:"具体可见位置、缺陷及影响"}。实际核查通过时用 []。证据不足导致关键项无法确认时写明缺失证据。
-使用相机记录中的 native_environment_coverage 标注的 UV 对照 RGB 与结构，辨别透明面、抗锯齿、深度小孔与真实露边。记录要求视觉确认的区域在 RGB 中是什么；若无法判断，明确记录缺失证据。检查室内外边界和开口、室外地面与天空是否连续、曲面和关键部件有无严重失真、材质是否错绑或大面积失真。
-同一物体跨机位出现问题，在实际可见的对应行记录。同机位比较原生回执时，按该图实际的渲染路径判断；
-切换渲染后才出现的整帧光照和环境异常，先报告画面异常和渲染路径，不能仅凭画面归因到材质或缺贴图。
-正常观察距离下轻微噪点、光泽和装修差异列可选建议。严重露边、轮廓失真、缺孔缺件、
-错绑或大面积不可信材质即使仍可作答也必须记录。程序直接由逐图缺陷计算结果，无需另写汇总通过标志。
+Production visual acceptance independently checks image coverage, shape, and material. Return visual_fidelity: {views:[{
+view:"view_N.png", observation:"Specific visible evidence in the current image", environment_coverage:[],
+geometry_fidelity:[], material_fidelity:[] }]}. Include one entry per required capture.
+Each of the three arrays records all severe issues for this item in this image, with elements being {object_id:"Object ID; use an empty string for whole-frame questions.",
+severity:"serious", issue:"Specific visible locations, observed defects, and impacts"}. Use [] when actual verification passes. Severe defects mentioned in observations must also appear in the corresponding arrays. Negated, hypothetical, or already excluded defects are written only in observations. If insufficient evidence prevents confirmation of key items, explicitly record the missing evidence.
+Use the UV mapping annotated in the camera record’s native_environment_coverage to compare RGB with structure, distinguishing transparent surfaces, anti-aliasing, depth holes, and true edge exposure. Record what the regions requiring visual confirmation are in the RGB; if undeterminable, explicitly record missing evidence. Check indoor/outdoor boundaries and openings, continuity of outdoor ground and sky, severe distortion of curved surfaces and key components, and material misbinding or large-area distortion.
+If the same object exhibits issues across camera positions, record them in the corresponding rows where actually visible. When comparing native receipts within the same camera position, judge according to the actual rendering path of that image;
+Report full-frame lighting and environment anomalies that appear only after switching rendering, specifying the visual issues and rendering path; do not attribute solely to materials or missing textures based on visuals alone.
+List minor noise, gloss, and finish differences at normal viewing distances as optional suggestions. Record severe edge exposure, contour distortion, missing holes or parts,
+incorrect bindings, or large areas of unreliable materials even if the task remains answerable. The program directly computes results from per-image defect data, eliminating the need for a separate summary pass flag.
 """
 
 
@@ -37,6 +76,13 @@ def active(program, directory):
         return receipt.get('role') == 'design_reference_only'
     return False
 
+
+
+def coverage_requires_review(coverage):
+    """Defer uncertain depth holes to the existing captured-image review."""
+    measured = coverage.get('uncovered_measured_pixels')
+    return (coverage.get('passed') is False and coverage.get('needs_visual_confirmation') is True
+            and type(measured) is int and measured >= 0)
 
 def native_view_coverage(program, camera, depth, *, valid=None):
     """Use captured camera-Z depth and calibrated rays to recover first-hit distances."""
@@ -185,7 +231,7 @@ def bound_material_issues(root, program, evidence):
         identity, asset_id = obj['id'], obj.get('asset_id')
         if asset_id not in registrations:
             try:
-                record = json.loads(registered_asset_path(root, asset_id).read_text(encoding='utf-8'))
+                record = registered_asset_record(root, asset_id, access=current_access())
             except (OSError, ValueError):
                 registrations[asset_id] = None
             else:
@@ -239,7 +285,7 @@ def _legacy_review_issues(checks, frames, objects, required_views):
         for defect in row['defects']:
             if (not isinstance(defect, dict) or defect.get('view') not in frames
                     or defect.get('object_id') not in objects | {''}
-                    or not isinstance(defect.get('issue'), str) or not defect['issue'].strip()):
+                    or not isinstance(defect.get('issue'), str) or not any(char.isalnum() for char in defect['issue'])):
                 issues.append(f'{criterion}: visual defect needs a captured view, object ID and concrete issue')
                 continue
             issues.append(f"{defect['view']} {defect['object_id']}: {defect['issue']}")
@@ -254,27 +300,36 @@ def view_findings(checks, frames, objects, required_views):
     for row in rows if isinstance(rows, list) else []:
         view = row.get('view') if isinstance(row, dict) else None
         if not isinstance(view, str) or view not in required_views or view not in frames:
-            missing.append('返还的视觉审查包含未送审机位')
+            missing.append('Returned visual review includes unsubmitted camera positions')
             continue
         if view in seen:
-            missing.append(f'{view}: 重复的机位记录')
+            missing.append(f'{view}: Duplicate camera position records')
         seen.add(view)
-        if not isinstance(row.get('observation'), str) or not row['observation'].strip():
-            missing.append(f'{view}: 缺少该机位的实际观察')
+        observation = row.get('observation')
+        if (not isinstance(observation, str) or not any(char.isalnum() for char in observation)
+                or UNREVIEWED_OBSERVATION.search(observation.strip())):
+            missing.append(f'{view}: Missing actual observation for this station')
+        elif (all(row.get(criterion) == [] for criterion in CRITERIA)
+              and _reports_unlisted_defect(observation)):
+            missing.append(f'{view}: Visible observations reported severe defects, with empty item results. Original observation: {observation}')
         for criterion in CRITERIA:
             defects = row.get(criterion)
             if not isinstance(defects, list):
-                missing.append(f'{view}: 缺少 {criterion} 评审结果')
+                missing.append(f'{view}: Missing {criterion} review result')
                 continue
             for defect in defects:
                 object_id = defect.get('object_id') if isinstance(defect, dict) else None
                 if (not isinstance(object_id, str) or (object_id and object_id not in objects)
-                        or not isinstance(defect.get('issue'), str) or not defect['issue'].strip()):
-                    missing.append(f'{view}: {criterion} 需提供有效对象及具体缺陷')
+                        or not isinstance(defect.get('issue'), str) or not any(char.isalnum() for char in defect['issue'])):
+                    missing.append(f'{view}: {criterion} requires a valid object and specific defect details')
+                    continue
+                # Older completed reviews used the same arrays exclusively for serious findings.
+                if defect.get('severity', 'serious') != 'serious':
+                    missing.append(f'{view}: {criterion} requires marking of actually confirmed severe defects')
                     continue
                 subject = f'{view} {object_id}' if object_id else view
                 findings.append(f"{subject}: {defect['issue'].strip()}")
-    missing.extend(f'{view}: 缺少该机位的视觉评审' for view in sorted(required_views - seen))
+    missing.extend(f'{view}: Missing visual review for this station' for view in sorted(required_views - seen))
     return list(dict.fromkeys(findings)), list(dict.fromkeys(missing))
 
 
@@ -288,4 +343,5 @@ def review_issues(review, frames, objects, *, required_views):
 
 
 def incomplete_only(issues):
-    return bool(issues) and all(issue.startswith(INCOMPLETE) for issue in issues)
+    missing_life_observation = 'Life check lacks a concrete captured-view observation: '
+    return bool(issues) and all(issue.startswith((INCOMPLETE, missing_life_observation)) for issue in issues)

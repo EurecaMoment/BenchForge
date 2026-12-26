@@ -1,4 +1,8 @@
 """The review entry point preserves native execution identity and typed answers."""
+from contextlib import nullcontext
+from io import StringIO
+import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -79,3 +83,46 @@ def test_symbolic_initial_review_still_uses_its_frozen_public_observation():
         'state': 'awaiting_action', 'observation': value['observation']}
     with pytest.raises(ValueError, match='structured actions'):
         template_review.play(value, 'wait')
+
+
+def test_cli_replays_symbolic_and_retained_review_sessions(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr('database.engine.engine_for', lambda: None)
+    monkeypatch.setattr('service_access.access_scope.cli_access', lambda *args: nullcontext())
+    monkeypatch.setattr(template_review, 'current_access', object)
+    monkeypatch.setattr('service_access.scene_service.environment_value', lambda name: 'review-config')
+    config = {'artifacts': 'test-only'}
+    loader = Mock(return_value=config)
+    monkeypatch.setattr(template_review, 'load_service_client_config', loader)
+    monkeypatch.setattr(sys, 'argv', ['template_review', 'play', '--workspace', str(tmp_path), '--input', '-'])
+
+    def invoke(value, actions, **options):
+        request = {'packet': value, 'actions': actions, **options}
+        monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps(request)))
+        template_review.main()
+        return json.loads(capsys.readouterr().out)
+
+    symbolic = {'template': {'id': 'C70-T01'}, 'episode': {}, 'observation': {'steps': 0},
+                'parameters': {'environment': [[[0], [3]], [[], []]], 'budget': 2}}
+    assert invoke(symbolic, []) == {'state': 'awaiting_action', 'observation': {'steps': 0}}
+    rotation = [{'row': 0, 'col': 0, 'k': 1}]
+    symbolic_result = invoke(symbolic, rotation)
+    assert symbolic_result['state'] == 'completed'
+    assert symbolic_result['observation']['success'] is True
+    assert invoke(symbolic, rotation) == symbolic_result
+    loader.assert_not_called()
+
+    native = Native(tmp_path)
+    create_episode = Mock(return_value=native)
+    monkeypatch.setattr(retained_interaction, 'RetainedEpisode', create_episode)
+    retained = packet()
+    assert invoke(retained, [])['state'] == 'awaiting_action'
+    loader.assert_called_once_with('review-config')
+    create_episode.assert_called_once_with(retained, retained['template'], config, retained['execution_id'])
+    invoke(retained, [{'action': 'inspect', 'memory': 'left'}], step_index=1, expected_state_version=1)
+    invoke(retained, [{'action': 'deliver'}], step_index=2, expected_state_version=2)
+    invoke(retained, [{'action': 'finish'}], step_index=3, expected_state_version=4)
+    result = invoke(retained, [], answers={'first': 'inspect', 'when': 2})
+    assert result['state'] == 'completed'
+    assert result['success'] is True
+    assert invoke(retained, []) == result
+    assert native.commits == 3

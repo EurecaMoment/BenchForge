@@ -62,9 +62,18 @@ def _plan_selection(brief, access):
         raise ValueError('Missing frozen workbench selection in the admitted plan')
     owner = access.scope.session_id
     canonical = Path(access.root_path) / 'scene-library' / 'selections' / (owner + '.json')
+    declared = inputs.get('selection_path')
     _require(inputs.get('schema') == 'benchforge.scene-selection/v1' and
-             inputs.get('selection_path') == scenes.get('selection_path') == str(canonical),
-             'The plan selection does not identify the authenticated session selection')
+             isinstance(declared, str) and declared == scenes.get('selection_path'),
+             'The plan and assessment do not identify the same frozen selection')
+    if declared != str(canonical):
+        # An admitted plan can retain a former checkout path after the workspace
+        # is mounted elsewhere. The selection identity must still be the exact
+        # authenticated session, and only its current canonical record is read.
+        previous = Path(declared)
+        _require(previous.is_absolute() and previous.parts[-3:] == canonical.parts[-3:]
+                 and not previous.exists(),
+                 'The plan selection does not identify the authenticated session selection')
     _require(type(inputs.get('version')) is int and inputs['version'] > 0
              and inputs['version'] == scenes.get('selection_version', inputs['version'])
              and type(inputs.get('allow_new_scenes')) is bool
@@ -77,6 +86,7 @@ def _plan_selection(brief, access):
             'plan_family': plan.get('stage_review_key') or brief['plan_path'],
             'session_id': owner, 'workspace_id': access.scope.workspace_id,
             'selection_path': str(canonical), 'selection_version': inputs['version'],
+            **({'declared_selection_path': declared} if declared != str(canonical) else {}),
             'allow_new_scenes': inputs['allow_new_scenes'],
             'selected_scenes': [dict(task_id=t, revision=r) for t, r in sorted(selected)],
             'planned_scenes': [dict(task_id=t, revision=r) for t, r in sorted(planned)]}
@@ -101,7 +111,8 @@ def _workbench_selection(contract, *, created=None):
 def _selection_claims(program, contract):
     for ref in program.get('provenance', {}).get('sources', []):
         if isinstance(ref, dict) and ref.get('kind') == 'scene_selection':
-            _require(ref.get('path') == contract['selection_path'] and ref.get('version') == contract['selection_version']
+            _require(ref.get('path') in {contract['selection_path'], contract.get('declared_selection_path', contract['selection_path'])}
+                     and ref.get('version') == contract['selection_version']
                      and ref.get('allow_new_scenes') is contract['allow_new_scenes']
                      and _identities(ref.get('selected_scenes')) == _identities(contract['selected_scenes']),
                      'The selection declared in the submitted program conflicts with the workbench')

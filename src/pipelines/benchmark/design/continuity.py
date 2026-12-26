@@ -1,4 +1,4 @@
-"""生产开始后的计划修订边界；执行修复不能隐式替换正在进行的任务。"""
+"""Plan revision boundary after production start; execution fixes cannot implicitly replace ongoing tasks."""
 from pathlib import Path
 
 from capabilities.benchmark_design.stages import stage_of
@@ -6,7 +6,7 @@ from storage.pipeline_queries import latest_production_execution
 
 
 def execution_repair_receipt(workspace, session, active, previous, revision, *, user_edit=False, user_request=False):
-    """在激活计划前返回原生产的修复入口；真实用户编辑和未开始的计划不受影响。"""
+    """Return the original production repair entry before activating the plan; actual user edits and unstarted plans remain unaffected."""
     if not session or not active or user_edit or revision['kind'] == 'execution_repair':
         return None
     key = previous.get('stage_review_key') or active['plan']
@@ -14,34 +14,38 @@ def execution_repair_receipt(workspace, session, active, previous, revision, *, 
     if not execution or execution['state'].get('state') == 'completed':
         return None
     state = execution['state']
-    if user_request and state.get('state') == 'needs_evidence':
+    # A genuine new production message can leave a settled incomplete
+    # earlier run for later recovery. Implicit plan changes and active
+    # executions still require the existing repair path.
+    settled = {'needs_evidence', 'needs_input', 'check_failed', 'failed', 'paused'}
+    if user_request and state.get('state') in settled and not state.get('executor_active'):
         revision.update(previous_run_id=execution['run_id'], previous_run=execution.get('run', ''),
-                        previous_run_state='needs_evidence')
+                        previous_run_state=state['state'])
         return None
     steps = state.get('steps', {})
     if not steps:
-        return None  # 仅有 S1 等待记录尚未开始生产，可正常修订计划。
+        return None  # Only S1 waiting records that have not yet started production allow for normal plan revision.
     step = next((row for row in execution['steps'] if steps.get(row['id'], {}).get('state') != 'completed'), None)
     stage = stage_of(step) if step else state.get('stage_review', {}).get('stage', 'S5')
     same_lineage = key == execution.get('plan_key')
     if not same_lineage:
-        stage = 'S2'  # 历史执行属于旧合同，不能把它的下游完成度套到当前计划。
+        stage = 'S2'  # Historical executions belong to the old contract; their downstream completion status cannot be applied to the current plan.
     run = execution.get('run', '') if same_lineage else str(Path(key).parent / 'pipeline_run')
-    next_step = ('修复当前阶段的场景程序、资产或证据；不要用 new_task 或重写 S1 消除执行错误。'
-                 '场景通过真实验收后，用 benchforge_pipeline_run(plan=plan, run=run, '
-                 'bindings={scene_sources:[{task_id,revision}]}) 续跑；S3 证据通过 bindings.evidence 提交。'
-                 '只有用户确实改变需求时才通过工作台编辑并应用计划；独立生产须由用户在工作台选择新建生产并发送。')
+    next_step = ('Fix the scene program, assets, or evidence for the current stage; do not use new_task or rewrite S1 to eliminate execution errors.'
+                 'After the scene passes real acceptance, use benchforge_pipeline_run(plan=plan, run=run,'
+                 'bindings={scene_sources:[{task_id,revision}]}) to resume; submit S3 evidence via bindings.evidence.'
+                 'Edit and apply the plan via the workbench only when the user actually changes requirements; independent production requires the user to select ’New Production’ in the workbench and submit.')
     if stage == 'S2' and any('.relations.' in field for field in revision['changed_fields']):
-        next_step = ('先用 benchforge_scene_preflight(scene_program_path=...) 检查现有场景草稿。场景可执行且当前审核允许时，'
-                     '用 benchforge_capture(scene_program_path=...) 查看实际图像。原生关系仍须按当前简报验收。'
-                     '若确需更改简报中的关系，使用当前计划的工作台编辑与应用流程，再按审核回执续跑。')
+        next_step = ('First use benchforge_scene_preflight(scene_program_path=...) to check existing scene drafts. If the scene is executable and current review allows it,'
+                     'Use benchforge_capture(scene_program_path=...) to view the actual image. Native relationships must still be accepted according to the current brief.'
+                     'If relations in the brief must be changed, use the current plan’s workbench edit and apply flow, then continue based on review receipts.')
     return {'state': 'needs_execution_repair', 'stage': stage or 'S2', 'plan': active['plan'],
             'run': run, 'previous_run': execution.get('run', ''),
             'completed': sum(row.get('state') == 'completed' for row in steps.values()) if same_lineage else 0,
             'total_steps': len(previous.get('steps', [])),
             'production_contract': previous.get('production_contract'),
             'review_revision': {**revision, 'applied': False},
-            'error': '已有生产尚未完成；本次计划替换未应用，原计划和审核保持不变。',
+            'error': 'Existing production is incomplete; this plan replacement is not applied, leaving the original plan and review unchanged.',
             'next': next_step,
             'resume': {'tool': 'benchforge_pipeline_run',
                        'arguments': {'plan': active['plan'], **({'run': run} if run else {})}}}

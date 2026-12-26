@@ -8,12 +8,35 @@ from threading import Event
 from urllib.error import HTTPError
 
 from capabilities.scene_authoring.validation.acceptance import capture_acceptance
-from pipelines.scene_production.review import review_scene
+from pipelines.scene_production.review import complete_life_observations, review_scene
 from test_scene_diagnostics import sample
 
 
 class SceneReviewScopeTests(unittest.TestCase):
-    # 验证物理检查失败后仍收集视觉缺陷，且该场景不能被当作成功导出。
+    def test_life_recovery_uses_scene_scope_and_preserves_existing_failures(self):
+        review = {'life_review': {'checks': [
+            {'check': 'scene_completeness', 'passed': True, 'evidence': [
+                {'view': 'view_0.png', 'observation': 'The bench and surrounding safety clearance are visible.'}]},
+            {'check': 'object_identity', 'passed': False, 'issue': 'The gripper fingers are missing.',
+             'evidence': [{'view': 'view_0.png', 'observation': 'The head lacks fingers.'}]},
+        ]}}
+        brief = {'name': 'Grasp workstation', 'summary': 'Close-up experiment of workbench and robotic gripper, with safety boundaries in the background.'}
+        response = {'life_review': {'checks': [
+            {'check': 'scene_completeness', 'passed': True, 'evidence': [
+                {'view': '1.png', 'observation': 'The close-up shows the work surface and its enclosure.'}]}]}}
+        with patch('pipelines.scene_production.review.completion', return_value=response) as assess:
+            complete_life_observations(review, [Path('/capture/view_0.png'), Path('/capture/view_1.png')],
+                                       Path('/trace'), context=None, model=None, stop=Event(), scene_brief=brief)
+        prompt, _, images = assess.call_args.args[:3]
+        self.assertIn(brief['summary'], prompt)
+        self.assertIn('Close-ups, overhead views and detail shots need not show the entire room', prompt)
+        self.assertEqual(images, [Path('/capture/view_1.png')])
+        checks = review['life_review']['checks']
+        self.assertEqual({row['view'] for row in checks[0]['evidence']}, {'view_0.png', 'view_1.png'})
+        self.assertFalse(checks[1]['passed'])
+        self.assertEqual(checks[1]['issue'], 'The gripper fingers are missing.')
+
+    # Verify that visual defects are still collected after physical inspection failures, and that this scenario cannot be treated as a successful export.
     def test_physical_failure_still_collects_visual_defects_and_cannot_export(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -28,11 +51,11 @@ class SceneReviewScopeTests(unittest.TestCase):
             updates = []
 
             class Store:
-                # 将评审器的产物访问指向本测试的固定修订目录。
+                # Point the reviewer's artifact access to the fixed revision directory for this test.
                 def directory(self, *_):
                     return directory
 
-                # 捕获评审器写回的状态和失败信息，供拒绝导出断言。
+                # Capture the status and failure information written back by the reviewer for rejection export assertions.
                 def update(self, *args, **kwargs):
                     updates.append(kwargs)
 
@@ -78,7 +101,7 @@ class SceneReviewScopeTests(unittest.TestCase):
             self.assertEqual(result['repair_progress']['decision'],'uncompared')
             self.assertFalse(result['passed'])
 
-    # 验证预检查失败保留真实失败原因，不凭空补造视觉缺陷。
+    # Verify that pre-check failures retain the true failure reason, without fabricating visual defects.
     def test_failed_precheck_keeps_failure_without_inventing_six_visual_defects(self):
         with TemporaryDirectory() as temporary, \
                 patch('capabilities.scene_authoring.validation.acceptance._policy_for_mode', return_value={'enabled': True}), \

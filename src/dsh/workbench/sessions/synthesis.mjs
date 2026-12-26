@@ -1,21 +1,26 @@
+import {historic} from '../../production/legacy_input.mjs';
+
+import {SynthesisError, inside, nonempty} from './synthesis_contract.mjs';
+import {createPreparationNative, TERMINAL_AGENT_STATUSES} from './preparation_native.mjs';
 import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
 import path from 'node:path';
+import {sameWorkspacePath} from '../../production/receipts.mjs';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {readChildCatalog} from '../../host/session_family.mjs';
 import {buildSceneAssignments, readSceneDispatch} from './scene_dispatch.mjs';
+import {buildCollectionAssignments, readCollectionDispatch} from './collection_dispatch.mjs';
 
 const queues = new Map();
-const nativeIdleProbes = new WeakMap();
-const NATIVE_ACTIVITY_PROBE_MS = 50;
-const TERMINAL_AGENT_STATUSES = new Set(['inactive', 'completed', 'terminated']);
 const MAX_START_ATTEMPTS = 2;
 const MAX_SCENE_NO_PROGRESS = 3;
 const nativeCapacityMessage = /^subagent limit reached \(active child limit: \d+\)/;
 const canStart = task => !task.ownerBatchKey && !task.scenePaused && (task.state === 'pending' ||
   task.state === 'failed' && ((task.startAttempts || 0) < MAX_START_ATTEMPTS || nativeCapacityMessage.test(task.error)));
 const SCHEMA = 'benchforge.synthesis-sessions/v1';
-const SCENE_PERSONA = '你独立负责一个正式场景。使用与父流程相同的规范完成构造、出图自查、资产发布、正式采集、修订和验收入库。'
-  + '检查正式服务回执，保留已生成的资产和作业。读取原计划快照，scene_plan.path 填写宿主授权中的 plan_path。';
+const SCENE_PERSONA = 'You independently own a formal scene. Use the same specifications as the parent process to complete construction, rendering self-checks, asset publishing, formal collection, revision, and acceptance into the repository.'
+  + 'Check official service receipts, retaining generated assets and jobs. Read the original plan snapshot; fill scene_plan.path with the plan_path from host authorization.';
 const PERSONA = `You are a BenchForge preparation worker for one self-contained artifact assignment. Read the supplied frozen plan, contracts and relevant saved evidence. Write deliverables only inside the assigned output directory. Scene preview scratch is in the separate tasks/scene-preview/work directory under your session root. Start file operations by changing to that directory and using explicit paths; preserve parent plans, scene selections, runner state, accepted artifacts and other workers' files.
 At the start of file work, batch-copy the supplied source scripts or programs into your directory and save manifest.json with status preparing, the working artifact paths and known missing inputs. List distributable dependencies as relative paths in the handoff_files array. Use the supplied source paths instead of rediscovering the workspace or checking the whole production chain first. On recovery, preserve saved edits and continue the existing working copies. If a source is actually missing, record its exact path and continue the already determined scope; when no source was supplied, save the known design or script scaffold and preparing manifest first.
 Apply the smallest concrete patch. Locate and batch-read only the functions or sections needed for it, then save known changes as you work. For scene design, persist the title, descriptive summary and program draft before investigating unresolved structure. If an exact input or required structure remains unknown, state the specific question or missing field in the manifest and hand off the completed scope; do not delay all saved preparation while trying to validate the entire production pipeline.
@@ -39,42 +44,28 @@ function childAssignment(task, root) {
   paths.set(path.relative(root, task.outputDirectory).split(path.sep).join("/"), task.childOutputDirectory);
   const names = [...paths.keys()].sort((a, b) => b.length - a.length)
     .map(name => name.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&'));
-  const pattern = new RegExp('(?<![\\w./-])(?:\\./)?(' + names.join('|') + ')(?![\\w.-])', 'g');
+  const pattern = new RegExp('(?<![\\w./-])(?:\\./)?(' + names.join('|') + ')(?![\\w-]|\\.[\\w.-])', 'g');
   return task.prompt.replace(pattern, (_, name) => paths.get(name));
 }
 
-class SynthesisError extends Error {
-  /** 创建带响应状态的准备子任务错误。 */
-  constructor(message, status = 400) { super(message); this.status = status; }
-}
-/** 判断准备文件与记录目录是否位于受管工作区之内。 */
-const inside = (root, value) => {
-  const relative = path.relative(root, value);
-  return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-};
-/** 校验必需字段为非空文本，并在错误中标明字段名。 */
-const nonempty = (value, field) => {
-  if (typeof value !== 'string' || !value.trim()) throw new SynthesisError(`${field} must be non-empty text`);
-  return value;
-};
-/** 验证请求为对象且没有未支持字段，避免接受含糊的委派参数。 */
+/** Validate that the request is an object with no unsupported fields to avoid accepting ambiguous delegation parameters. */
 function fields(value, allowed, name) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SynthesisError(`${name} must be an object`);
   const extra = Object.keys(value).filter(key => !allowed.includes(key));
   if (extra.length) throw new SynthesisError(`Unsupported ${name} fields: ${extra.join(', ')}`);
 }
-/** 读取批次 JSON 记录，尚未创建时返回空值。 */
+/** Read batch JSON records; return null if not yet created. */
 async function json(file) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
-/** 通过唯一临时文件原子替换批次记录，并清理遗留临时文件。 */
+/** Atomically replace batch records via a unique temporary file and clean up leftover temporary files. */
 async function write(file, value) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try { await fs.writeFile(temporary, JSON.stringify(value, null, 2)); await fs.rename(temporary, file); }
   finally { await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
-/** 解析真实目录并校验其存在且类型正确。 */
+/** Resolve the real directory and validate its existence and correct type. */
 async function directory(value, name) {
   let resolved;
   try { resolved = await fs.realpath(value); }
@@ -85,7 +76,39 @@ async function directory(value, name) {
   if (!(await fs.stat(resolved)).isDirectory()) throw new SynthesisError(`${name} must be a directory`);
   return resolved;
 }
-/** 解析真实普通文件，缺失或类型不符时提供字段相关错误。 */
+/** Create a draft destination without following a symlink out of its workspace. */
+async function preparationOutput(root, value) {
+  const location = path.resolve(root, nonempty(value, 'outputDirectory'));
+  const segments = path.relative(root, location).split(path.sep);
+  if (segments.length < 2 || !['tasks', 'synthesis'].includes(segments[0]))
+    throw new SynthesisError('Preparation handoffs must stay in parent draft directories', 403);
+  const guard = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let handle;
+  let current = root;
+  try {
+    if (process.platform === 'linux') handle = await fs.open(root, guard);
+    for (const segment of segments) {
+      const anchored = path.join(handle ? `/proc/self/fd/${handle.fd}` : current, segment);
+      await fs.mkdir(anchored).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      current = path.join(current, segment);
+      if (handle) {
+        const next = await fs.open(anchored, guard);
+        await handle.close();
+        handle = next;
+      } else if (!(await fs.lstat(anchored)).isDirectory()) {
+        throw new SynthesisError('Preparation handoffs must stay in parent draft directories', 403);
+      }
+    }
+    return current;
+  } catch (error) {
+    if (['ELOOP', 'ENOTDIR'].includes(error.code))
+      throw new SynthesisError('Preparation handoffs must stay in parent draft directories', 403);
+    throw error;
+  } finally {
+    await handle?.close();
+  }
+}
+/** Parse the real regular file, providing field-specific errors if missing or type-mismatched. */
 async function existingFile(value, name) {
   let resolved;
   try { resolved = await fs.realpath(value); }
@@ -96,7 +119,7 @@ async function existingFile(value, name) {
   if (!(await fs.stat(resolved)).isFile()) throw new SynthesisError(`${name} must be a file`);
   return resolved;
 }
-/** 逐级创建准备任务记录目录，并确保每一级仍位于受管工作区内。 */
+/** Create preparation task record directories level by level, ensuring each level remains within the managed workspace. */
 async function recordDirectory(root) {
   let current = root;
   for (const name of ['.benchforge', 'synthesis-sessions']) {
@@ -127,7 +150,7 @@ function shardAssignment(plan, stepId) {
       question_group_slot_start:step.question_group_slot_start} : {})};
 }
 
-/** 将批次任务状态汇总为接受、失败和等待数量，并生成去重的可读错误回执。 */
+/** Aggregate batch task states into accepted, failed, and waiting counts, generating deduplicated readable error receipts. */
 function receipt(record, recordPath, reason) {
   const acceptedCount = record.tasks.filter(task => task.state === 'accepted').length;
   const failedCount = record.tasks.filter(task => task.state === 'failed').length;
@@ -138,13 +161,13 @@ function receipt(record, recordPath, reason) {
   return {parentId: record.parentId, batchKey: record.batchKey, recordPath,
     ...(record.planPath ? {planPath: record.planPath} : {}),
     state: pending ? 'waiting' : failedCount ? acceptedCount ? 'partial_failure' : 'failed' : 'accepted',
-    acceptedCount, failedCount, ...(reason ? {reason} : {}),
+    acceptedCount, failedCount, reason: reason || '',
     ...(record.reasoningSelection ? {reasoningSelection: record.reasoningSelection} : {}),
     ...(record.reasoningSelections ? {reasoningSelections: record.reasoningSelections} : {}),
     ...(record.parallelism ? {parallelism: record.parallelism, parallelismLimit: record.parallelismLimit} : {}),
     tasks: record.tasks.map(({prompt, ...task}) => task)};
 }
-/** 按记录键串行执行批次变更，前次失败不阻断后续请求。 */
+/** Execute batch changes serially by record key, ensuring prior failures do not block subsequent requests. */
 async function serialized(key, operation) {
   const previous = queues.get(key) || Promise.resolve();
   const current = previous.catch(() => {}).then(operation);
@@ -152,7 +175,7 @@ async function serialized(key, operation) {
   try { return await current; }
   finally { if (queues.get(key) === current) queues.delete(key); }
 }
-/** 以排他文件锁持有批次操作权，并提供关闭和删除锁文件的清理函数。 */
+/** Hold batch operation rights via an exclusive file lock, providing cleanup functions to close and delete the lock file. */
 async function lock(file) {
   let opened;
   try {
@@ -179,177 +202,23 @@ async function lock(file) {
   }
 }
 
-/** 提取原生 Agent 活动检查异常的名称、消息和可选错误码。 */
-function activityError(error) {
-  return {name: error?.name || 'Error', message: error?.message || String(error),
-    ...(error?.code !== undefined ? {code: error.code} : {})};
-}
-
-/** 对 Agent 的原生空闲等待建立有界读取探针，超时后读取请求不继续无限阻塞。 */
-function nativeIdleProbe(agent) {
-  const cached = nativeIdleProbes.get(agent);
-  if (cached?.state === 'pending') return cached;
-  const probe = {state: 'pending'};
-  let finishRead;
-  let timer;
-  // Reads await this bounded promise, never the Agent's unbounded promise.
-  // Once timed out, subsequent reads of a pending probe return immediately.
-  probe.readReady = new Promise(resolve => {
-    finishRead = /** 清除空闲探针的读取超时并释放当前有界等待。 */ () => { clearTimeout(timer); resolve(); };
-    timer = setTimeout(resolve, NATIVE_ACTIVITY_PROBE_MS);
-  });
-  nativeIdleProbes.set(agent, probe);
-  try {
-    probe.idlePromise = agent.whenIdle();
-    if (!probe.idlePromise || typeof probe.idlePromise.then !== 'function') {
-      probe.state = 'unknown';
-      probe.reason = 'Agent.whenIdle() did not return a promise';
-      finishRead();
-    } else {
-      // Exactly one completion listener for an unfinished Agent probe. Readers
-      // reuse readReady instead of racing or reattaching to idlePromise.
-      Promise.resolve(probe.idlePromise).then(() => {
-        probe.state = 'settled'; finishRead();
-      }, error => {
-        probe.state = 'error'; probe.error = activityError(error); finishRead();
-      });
-    }
-  } catch (error) {
-    probe.state = 'error'; probe.error = activityError(error); finishRead();
-  }
-  return probe;
-}
-
 /**
  * A trusted server adapter for native continuable spawn. The caller owns route
  * authentication and registered-workspace admission. The Host reserves each
  * child's independent workspace and hands off explicit input snapshots.
  */
-/** 创建受父会话计划约束的准备子任务批次接口，限制并发并持久化原生子会话归属。 */
+/** Create a preparation sub-task batch interface constrained by the parent session plan, limiting concurrency and persisting native sub-session ownership. */
 export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxConcurrent = Math.max(8, batchSize), sceneBatchActive = () => false,
   resumeSceneWorker, sceneWorkerWaiting = () => false, sceneWorkerProgress = () => null, acceptedSceneProgress}) {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new SynthesisError('batchSize must be a positive integer');
   if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < batchSize)
     throw new SynthesisError('maxConcurrent must be an integer at least batchSize');
-  /** 从当前宿主上下文获取可用原生服务。 */
+  /** Retrieve available native services from the current host context. */
   const get = name => ctx.get(name);
+  const {nativeActivity, savedChildActivity, preparationReasoning} =
+    createPreparationNative(get, [PERSONA + '\n\n', SCENE_PERSONA + '\n']);
 
-  /** 读取原生子 Agent 的活动与空闲确认状态，用有界探针避免状态查询挂起。 */
-  async function nativeActivity(agentId) {
-    let agent;
-    try {
-      agent = get('agents')?.get(agentId);
-      if (!agent) return {available: false, agentStatus: null, idleConfirmed: false, activityPending: null};
-      const probe = typeof agent.whenIdle === 'function' ? nativeIdleProbe(agent) : undefined;
-      if (probe) await probe.readReady;
-      const agentStatus = typeof agent.status === 'string' ? agent.status : null;
-      if (!probe || probe.state === 'unknown') return {available: true, agentStatus,
-        idleConfirmed: false, activityPending: agentStatus === 'running' ? true : null,
-        reason: probe?.reason || 'Agent.whenIdle() is unavailable; agentStatus alone cannot confirm idle'};
-      if (probe.state === 'error') return {available: true, agentStatus, idleConfirmed: false,
-        activityPending: agentStatus === 'running' ? true : null, error: probe.error};
-      const idleConfirmed = probe.state === 'settled' &&
-        (agentStatus === 'idle' || TERMINAL_AGENT_STATUSES.has(agentStatus));
-      return {available: true, agentStatus, idleConfirmed,
-        activityPending: probe.state === 'pending' || agentStatus === 'running' ? true : idleConfirmed ? false : null};
-    } catch (error) {
-      return {available: Boolean(agent), agentStatus: null, idleConfirmed: false,
-        activityPending: null, error: activityError(error)};
-    }
-  }
-
-  /** Check one accepted child through the native session log without starting an Agent. */
-  async function savedChildActivity(task, parentId, parentWorkspace, access, readCatalog, signal) {
-    const unknown = {available: false, agentStatus: null, idleConfirmed: false, activityPending: null};
-    const query = get('sessionQuery');
-    if (!get('agents') || !query?.observeSession) return {...unknown, reason: 'Native session activity is unavailable'};
-    try {
-      const binding = access.get(task.childId);
-      const outputRelative = path.relative(parentWorkspace, task.outputDirectory);
-      const expectedOutput = path.resolve(binding.rootPath, outputRelative);
-      const legacyOutput = path.join(binding.rootPath, 'tasks', 'preparation');
-      if (binding.state !== 'active' || binding.parentSessionId !== parentId ||
-          task.childWorkspace !== binding.rootPath || !inside(parentWorkspace, task.outputDirectory) ||
-          !/^(tasks|synthesis)[\\/]/.test(outputRelative) ||
-          ![expectedOutput, legacyOutput].includes(task.childOutputDirectory) ||
-          !inside(binding.rootPath, expectedOutput)) {
-        return {...unknown, reason: 'The saved preparation does not match the managed child workspace'};
-      }
-      const catalog = await readCatalog();
-      if (!catalog.some(child => child.id === task.childId && child.mode === 'continuable')) {
-        return {...unknown, reason: 'The native parent did not register this preparation child'};
-      }
-      const observed = await query.observeSession(task.childId, {signal, projectionMode: 'none'});
-      try {
-        signal?.throwIfAborted();
-        const {header} = observed;
-        if (header.id !== task.childId || header.parentSession !== parentId ||
-            header.origin !== 'subagent' || header.cwd !== binding.rootPath) {
-          return {...unknown, reason: 'The saved native child identity differs from the preparation'};
-        }
-        const {events} = observed;
-        const assignment = events.find(event => event.type === 'user/message' &&
-          event.data.source?.kind === 'user' && (!task.messageId || event.data.id === task.messageId));
-        // Startup recovery can lack a returned message ID. Verify the original
-        // native prompt names the reserved preparation directory in that case.
-        const acceptedInput = task.messageId || (task.recovered && assignment?.data.content?.some(block =>
-          block.type === 'text' && (block.text.startsWith(PERSONA + '\n\n') ||
-            block.text.startsWith(SCENE_PERSONA + '\n')) &&
-          block.text.includes(`\nAssigned output directory: ${task.childOutputDirectory}\n`)));
-        if (!assignment || !acceptedInput) return {...unknown, reason: 'The accepted preparation input is absent from the native log'};
-        const boundary = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
-        const step = events.findLast(event => event.type === 'step/start');
-        const pending = boundary?.type === 'turn/start' || events.some(event => event.seq > (boundary?.seq ?? -1) &&
-          event.type === 'agent/inbox/spliced' && (event.data.inserted?.length || event.data.outcome === 'canceled'));
-        const stop = boundary?.data?.reason?.kind;
-        const idleConfirmed = boundary?.type === 'turn/end' &&
-          ['completed','error','max-tokens','timeout','aborted'].includes(stop) &&
-          assignment.seq < boundary.seq && step?.data.turn === boundary.data.turn && !pending;
-        return {available: true, agentStatus: idleConfirmed ? stop : null, idleConfirmed,
-          activityPending: pending, source: 'session_log', partial: idleConfirmed && stop !== 'completed',
-          ...(idleConfirmed ? {} : {reason: 'The native child has no settled final turn'})};
-      } finally { observed[Symbol.dispose](); }
-    } catch (error) {
-      signal?.throwIfAborted();
-      return {...unknown, error: activityError(error)};
-    }
-  }
-
-  /** 从父会话当前模型注册表确认可用于准备子任务的推理强度。 */
-  async function preparationReasoning(parent, task, signal) {
-    const llm = parent.ctx?.get('llm') || get('llm');
-    if (typeof llm?.resolveModelInfo !== 'function')
-      throw new SynthesisError('The child model capability registry is unavailable', 503);
-    const route = parent.session.requestHeader?.()?.config || parent.options;
-    const provider = nonempty(task.provider ?? route?.provider, 'child provider');
-    const model = nonempty(task.model ?? route?.model, 'child model');
-    const info = await llm.resolveModelInfo(provider, model, signal);
-    const supportedEfforts = info.reasoning?.efforts?.map(effort => effort.id) || [];
-    const requestedEffort = task.reasoning_effort;
-    if (requestedEffort !== undefined && !supportedEfforts.includes(requestedEffort))
-      throw new SynthesisError(`The selected child model ${provider}/${model} does not support reasoning effort ${requestedEffort}`);
-    const selection = {provider, model, supportedEfforts};
-    if (info.reasoning?.defaultEffort) selection.providerDefaultEffort = info.reasoning.defaultEffort;
-    if (requestedEffort) return {...selection, selectionMode: 'explicit_requested',
-      requestedEffort, selectedEffort: requestedEffort, reason: 'Explicit task effort.'};
-    if (task.model !== undefined) {
-      // DSH inherits the parent effort only if the resolved route is identical.
-      const inherits = provider === route?.provider && model === route?.model && route?.reasoningEffort;
-      if (inherits) return {...selection, selectionMode: 'inherited_effort', selectedEffort: route.reasoningEffort,
-        reason: 'The requested route matches the parent and inherits its effort.'};
-      return {...selection, selectionMode: 'explicit_model_provider_default',
-        reason: 'Use the requested model with its provider default.'};
-    }
-    const preferredEffort = 'low';
-    const selectedEffort = [preferredEffort, 'minimal', 'none', 'off', 'medium', 'high', 'xhigh']
-      .find(effort => supportedEfforts.includes(effort)) || supportedEfforts[0];
-    if (selectedEffort) return {...selection, preferredEffort, selectedEffort,
-      selectionMode: 'inherited_model_preparation_default', reason: 'Use a supported preparation effort.'};
-    return {...selection, selectionMode: info.reasoning ? 'provider_default' : 'not_applicable',
-      reason: 'No selectable effort was advertised.'};
-  }
-
-  /** 校验父会话、工作区和所需原生服务，建立批次操作的可信作用域。 */
+  /** Validate parent sessions, workspaces, and required native services to establish a trusted scope for batch operations. */
   async function scope(parentId, requireAgent = true, signal) {
     nonempty(parentId, 'parentId');
     const parent = get('agents')?.get(parentId);
@@ -368,10 +237,11 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       throw new SynthesisError('Preparation requires the parent managed workspace', 403);
     return {root, parent, service, access, dir: await recordDirectory(root)};
   }
-  /** 将非空批次键编码为工作区记录目录下的安全文件名。 */
+  /** Encode non-empty batch keys into safe filenames within the workspace records directory. */
   const fileOf = (dir, batchKey) => path.join(dir, 'batch-' + Buffer.from(nonempty(batchKey, 'batchKey'), 'utf8').toString('base64url') + '.json');
+  const lockOf = (dir, parentId) => path.join(dir, '.startup-' + Buffer.from(parentId, 'utf8').toString('base64url') + '.lock');
 
-  /** 优先读取驻留子会话头，否则通过官方观察接口确认身份并释放快照。 */
+  /** Prefer reading the resident sub-session header; otherwise, confirm identity via the official observation interface and release the snapshot. */
   async function header(childId, signal) {
     signal?.throwIfAborted();
     const live = get('sessions')?.get(childId);
@@ -387,7 +257,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       return {absent: ['SESSION_QUERY_SESSION_NOT_FOUND', 'session/not-found'].includes(error.code)};
     }
   }
-  /** 使用原生子 Agent 目录和会话头协调启动不确定或失败的任务，避免重复创建子会话。 */
+  /** Use native sub-Agent directories and session headers to coordinate launching uncertain or failed tasks, avoiding duplicate sub-session creation. */
   async function reconcile(record, signal) {
     const uncertain = record.tasks.filter(task => task.state === 'starting' || (task.state === 'failed' && task.inputSnapshots));
     if (!uncertain.length) return false;
@@ -406,16 +276,26 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       } else if (task.state === 'starting' && observed.absent) {
         task.state = 'pending';
         changed = true;
+      } else if (task.state === 'starting' && observed.header && !entry && task.error
+          && !get('agents')?.get(task.childId) && Date.now()-(task.startAttemptAt || record.createdAt)>30000) {
+        // The native catalog is committed only after initial inbox acceptance.
+        // A failed activation may have created a durable session header before
+        // that commit. It cannot be treated as accepted or restarted under the
+        // same ID; retain its record and let independent review retry fresh.
+        task.state = 'failed';
+        task.startAttempts = MAX_START_ATTEMPTS;
+        task.error = 'Native startup left a session header without a committed child inbox; use a fresh independent review attempt';
+        changed = true;
       }
     }
     return changed;
   }
-  /** 统计工作区全部批次中仍在运行或启动中的原生子任务。 */
-  async function workspaceQueue(dir) {
+  /** Count active subtasks across all batches of the same parent session. */
+  async function preparationQueue(dir, parentId) {
     const active = new Set(), records = [], sceneBatches = [];
     for (const name of (await fs.readdir(dir)).filter(name => name.startsWith('batch-') && name.endsWith('.json'))) {
       const record = await json(path.join(dir, name));
-      if (record?.schema !== SCHEMA) continue;
+      if (record?.schema !== SCHEMA || record.parentId !== parentId) continue;
       records.push(record);
       if ((record.batchKey.startsWith('s2-scenes:') || record.tasks.some(task=>task.sceneDesignId)) &&
           record.tasks.some(task=>canStart(task) || task.sceneContinuationPending))
@@ -455,7 +335,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     }
   }
 
-  /** 验证父计划与任务清单，在互斥和并发预算内幂等创建原生准备子会话。 */
+  /** Verify parent plans and task lists, idempotently creating native preparation sub-sessions within mutual exclusion and concurrency budgets. */
   async function start(request, signal, acceptedScenes, activeScenePlan) {
     fields(request, ['parentId', 'batchKey', 'tasks', 'planPath'], 'synthesis request');
     const {root, parent, service, access, dir} = await scope(request.parentId, true, signal);
@@ -470,12 +350,9 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       ? savedPlan.assessment?.scenes?.designs || [] : [];
     const planFamily = planPath && await existingFile(path.resolve(root,savedPlan?.stage_review_key || planPath),'plan family');
     if (planFamily && !inside(root,planFamily)) throw new SynthesisError('The plan family leaves the workspace',403);
-    const tasks = await Promise.all(request.tasks.map(/** 校验每个子任务字段、输出目录和输入文件，建立明确且独立的委派身份。 */ async task => {
-      fields(task, ['key', 'label', 'prompt', 'outputDirectory', 'inputFiles', 'provider', 'model', 'reasoning_effort', 'question_step', 'scene_design_id'], 'synthesis task');
-      const outputDirectory = await directory(path.resolve(root, nonempty(task.outputDirectory, 'outputDirectory')), 'outputDirectory');
-      if (outputDirectory === root || !inside(root, outputDirectory)) throw new SynthesisError('Worker output must be a dedicated directory inside the workspace', 403);
-      if (!/^(tasks|synthesis)[\\/]/.test(path.relative(root, outputDirectory)))
-        throw new SynthesisError('Preparation handoffs must stay in parent draft directories', 403);
+    const tasks = await Promise.all(request.tasks.map(/** Validate each subtask field, output directory, and input file to establish distinct and independent delegation identities. */ async task => {
+      fields(task, ['key', 'label', 'prompt', 'outputDirectory', 'inputFiles', 'provider', 'model', 'reasoning_effort', 'question_step', 'scene_design_id', 'collection_template_id', 'collection_run', 'collection_identity'], 'synthesis task');
+      const outputDirectory = await preparationOutput(root, task.outputDirectory);
       if (task.inputFiles !== undefined && (!Array.isArray(task.inputFiles) || task.inputFiles.length > 32))
         throw new SynthesisError('inputFiles must contain at most 32 explicit parent files');
       const inputFiles = await Promise.all((task.inputFiles || []).map(async value => {
@@ -491,7 +368,13 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       if (task.reasoning_effort !== undefined) nonempty(task.reasoning_effort, 'reasoning_effort');
       if (task.scene_design_id !== undefined && !sceneDesigns.some(design=>design.id===task.scene_design_id))
         throw new SynthesisError('scene_design_id must identify a design in the saved plan');
+      if (task.collection_template_id !== undefined &&
+          !savedPlan?.template_contracts?.some(contract=>contract.id===task.collection_template_id))
+        throw new SynthesisError('collection_template_id must identify a frozen template in the saved plan');
       return {key:nonempty(task.key,'key'),label:nonempty(task.label,'label'),prompt:nonempty(task.prompt,'prompt'),outputDirectory,
+        ...(task.collection_template_id ? {collection_template_id:task.collection_template_id,
+          collection_run:path.resolve(root,nonempty(task.collection_run,'collection_run')),
+          ...(task.collection_identity ? {collection_identity:nonempty(task.collection_identity,'collection_identity')} : {})} : {}),
         ...(task.scene_design_id !== undefined ? {scene_design_id:task.scene_design_id} : {}),
         ...(task.question_step !== undefined ? {question_step:nonempty(task.question_step,'question_step')} : {}),
         ...(inputFiles.length?{inputFiles}:{}),...(task.provider !== undefined ? {
@@ -510,22 +393,22 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     const shards = new Map(shardSteps.map(id => [id, shardAssignment(shardPlan, id)]));
     const recordPath = fileOf(dir, batchKey);
     const identity = {parentId: parent.id, batchKey, workspacePath: root, ...(planPath ? {planPath} : {}), tasks};
-    return serialized(dir, /** 在批次文件锁内核验幂等身份和并发预算，持久化启动状态后创建原生子任务。 */ async () => {
-      const release = await lock(path.join(dir, '.startup.lock'));
+    return serialized(lockOf(dir, parent.id), /** Verify idempotency identity and concurrency budget within the batch file lock kernel, persist the startup state, and then create native subtasks. */ async () => {
+      const release = await lock(lockOf(dir, parent.id));
       if (!release) {
         const saved = await json(recordPath);
         if (saved) {
-          if (saved.schema !== SCHEMA || JSON.stringify(saved.identity) !== JSON.stringify(identity)) {
+          if (saved.schema !== SCHEMA || !isDeepStrictEqual(saved.identity, identity)) {
             throw new SynthesisError('This batchKey already binds different preparation work; use a new batchKey for changes', 409);
           }
-          return receipt(saved, recordPath, 'Another workspace preparation batch is being registered');
+          return receipt(saved, recordPath, 'Another preparation batch in this conversation is being registered');
         }
         return {parentId: parent.id, batchKey, recordPath, state: 'waiting', acceptedCount: 0, failedCount: 0,
-          tasks: [], reason: 'Another workspace preparation batch is being registered'};
+          tasks: [], reason: 'Another preparation batch in this conversation is being registered'};
       }
       try {
         let record = await json(recordPath);
-        if (record && (record.schema !== SCHEMA || JSON.stringify(record.identity) !== JSON.stringify(identity))) {
+        if (record && (record.schema !== SCHEMA || !isDeepStrictEqual(record.identity, identity))) {
           throw new SynthesisError('This batchKey already binds different preparation work; use a new batchKey for changes', 409);
         }
         if (!record) {
@@ -535,35 +418,65 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
               ...((task.scene_design_id || sceneDesigns.some(design=>design.id===task.key)) ?
                 {sceneDesignId:task.scene_design_id || task.key} : {}),
               ...(task.question_step ? {questionShard:shards.get(task.question_step)} : {})}))};
-          await write(recordPath, record);
+          try {
+            const temporary = recordPath + '.' + randomUUID() + '.tmp';
+            try {
+              await fs.writeFile(temporary, JSON.stringify(record, null, 2), {flag:'wx'});
+              await fs.link(temporary, recordPath);
+            } finally {
+              await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            }
+          } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            const existing = await json(recordPath);
+            if (existing?.schema !== SCHEMA || !isDeepStrictEqual(existing.identity, identity))
+              throw new SynthesisError('This batchKey already binds different preparation work; use a new batchKey for changes', 409);
+            record = existing;
+          }
         }
         await reconcile(record, signal);
-        const queue = await workspaceQueue(dir);
+        const queue = await preparationQueue(dir, parent.id);
         const familyOf = async batch => batch.planFamily ||
           (batch.planPath && (await json(batch.planPath))?.stage_review_key) || batch.planPath;
+        const candidates = [];
+        for (const batch of queue.records.sort((a,b)=>a.createdAt-b.createdAt)) {
+          if (batch.batchKey !== batchKey && batch.parentId === parent.id &&
+              await familyOf(batch) === planFamily)
+            candidates.push(...batch.tasks.filter(row=>!row.ownerBatchKey).map(row=>({batch,row})));
+        }
         for (const task of record.tasks) {
           const designId = task.sceneDesignId || task.scene_design_id ||
             (sceneDesigns.some(design=>design.id===task.key) ? task.key : undefined);
           if (designId) task.sceneDesignId=designId;
-          if (!canStart(task) || !designId) continue;
-          if (acceptedScenes?.has(designId)) {task.state='skipped';continue;}
-          for (const other of queue.records.sort((a,b)=>a.createdAt-b.createdAt)) {
-            if (other.batchKey===batchKey || other.parentId!==parent.id || await familyOf(other)!==planFamily) continue;
-            const owner = other.tasks.find(candidate=>!candidate.ownerBatchKey &&
-              (candidate.sceneDesignId || candidate.scene_design_id || candidate.key)===designId &&
-              ['accepted','starting','pending','failed'].includes(candidate.state));
-            if (!owner) continue;
-            task.ownerBatchKey=other.batchKey;
-            task.ownerTaskKey=owner.key;
-            break;
+          if (!canStart(task)) continue;
+          if (designId && acceptedScenes?.has(designId)) {task.state='skipped';continue;}
+          const owner = candidates.find(({row}) => {
+            if (!['accepted','starting','pending','failed'].includes(row.state)) return false;
+            if (designId) return (row.sceneDesignId || row.scene_design_id || row.key) === designId;
+            if (task.collection_template_id) {
+              if (row.collection_template_id !== task.collection_template_id ||
+                  !sameWorkspacePath(root, row.collection_run, task.collection_run)) return false;
+              const agent = get('agents')?.get(row.childId);
+              return ['pending','starting'].includes(row.state) || row.state === 'accepted' &&
+                (agent?.status === 'running' || agent?.inbox?.nextTurn?.length || agent?.inbox?.nextStep?.length);
+            }
+            if (!task.questionShard || !row.questionShard ||
+                JSON.stringify(task.questionShard) !== JSON.stringify(row.questionShard)) return false;
+            const agent = get('agents')?.get(row.childId);
+            return ['pending', 'starting'].includes(row.state) || row.state === 'accepted' &&
+              (agent?.status === 'running' || agent?.inbox?.nextTurn?.length || agent?.inbox?.nextStep?.length);
+          });
+          if (owner) {
+            task.ownerBatchKey=owner.batch.batchKey;
+            task.ownerTaskKey=owner.row.key;
           }
         }
         await refreshOwners(record,dir);
         await write(recordPath, record);
         // One preparation task represents one independent scene or shard. Scale this
-        // batch to its actual demand while preserving one host-wide preparation cap.
+        // batch to its actual demand while preserving the parent conversation's preparation cap.
         const requestedParallelism = Math.min(maxConcurrent, Math.max(1, record.tasks.length));
-        const {active, sceneBatches} = await workspaceQueue(dir);
+        const {active, sceneBatches} = await preparationQueue(dir, parent.id);
         const available = Math.max(0, maxConcurrent - active);
         const sceneBatch = Boolean(acceptedScenes) || record.tasks.some(task=>task.sceneDesignId);
         const reservedForScenes = sceneBatch ? 0 : sceneBatches
@@ -578,11 +491,11 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
           await write(recordPath, record);
           const reason = record.tasks.some(task => task.state !== 'accepted')
             ? active >= maxConcurrent
-              ? active + ' preparation tasks occupy the shared preparation limit (' + maxConcurrent + '); this batch will fill automatically'
+              ? active + ' preparation tasks occupy this conversation limit (' + maxConcurrent + '); this batch will fill automatically'
               : reservedForScenes >= available && reservedForScenes > 0
                 ? 'Available preparation slots are reserved for queued S2 scene construction'
                 : acceptedScenes && slots === 0
-                  ? 'Other waiting scene batches are using their turn in the shared queue'
+                  ? 'Other scene batches in this conversation are using their turn'
                   : 'A reserved child exists but initial inbox acceptance is not yet confirmed'
             : undefined;
           return receipt(record, recordPath, reason);
@@ -590,15 +503,16 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
         if (sceneBatch) record.lastScheduledAt = Date.now();
         for (const task of ready) {
           task.state = 'starting';
+          task.startAttemptAt = Date.now();
           task.startAttempts = (task.startAttempts || 0) + 1;
           delete task.error;
         }
         await write(recordPath, record); // Reserve durable identities before native creation.
         let saves = Promise.resolve();
-        /** 将当前批次快照串行写入记录文件，保持任务启动状态的顺序。 */
+        /** Serialize the current batch snapshot to the record file, maintaining the order of task startup states. */
         const save = () => { saves = saves.then(() => write(recordPath, record)); return saves; };
         const handoffRequest = JSON.stringify({action: 'status', batch_key: batchKey});
-        await Promise.all(ready.map(/** 为待启动子任务预留独立工作区、制作输入快照并调用原生激活接口。 */ async task => {
+        await Promise.all(ready.map(/** Reserve independent workspaces for pending subtasks, create input snapshots, and invoke the native activation interface. */ async task => {
           let activationRequested = false;
           try {
             signal?.throwIfAborted();
@@ -619,20 +533,26 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
               snapshots.push({source, path: await access.snapshotInput(task.childId, parent.id, source)});
             }
             task.inputSnapshots = snapshots;
+            const collectionReport = task.collection_template_id && task.inputSnapshots.find(input=>
+              input.source===path.join(task.outputDirectory,'collection-assignment.json'))?.path;
+            if (assignedPlan) await access.inheritSceneSelection?.(task.childId, parent.id, assignedPlan,
+              collectionReport ? {sourceSnapshot:collectionReport} : undefined);
             const frozenPlan = task.inputSnapshots.find(input => input.source === assignedPlan)?.path;
             if (task.questionShard && JSON.stringify(shardAssignment(await json(frozenPlan), task.question_step)) !==
                 JSON.stringify(task.questionShard))
               throw new SynthesisError('The frozen question step changed; use the revised plan in a new batch');
             const formalScene = Boolean(task.sceneDesignId);
             if (formalScene) await access.assignScene(task.childId, parent.id, assignedPlan, task.sceneDesignId);
+            const independentReview = /^(assessment-template-|item-quality-)/.test(batchKey);
+            const reviewDelivery = 'Independent review answers only based on authorized frozen inputs. The answer in review.json must conform to the JSON format declared in the question. Use JSON numbers for values; write calculation processes only in evidence. The delivery manifest manifest.json uses {"status":"complete","handoff_files":["review.json"]}. Save independent results in your own output directory.';
             const instructions = formalScene
-              ? task.prompt.split('\n').filter(line => !line.includes('父会话继续负责发布') && !line.startsWith('回交 scene.js')).join('\n')
-              : task.prompt;
+              ? task.prompt.split('\n').filter(line => !line.includes('The parent remains responsible for publishing') && !line.includes(historic.parentPublishes) && !line.startsWith('Return scene.js') && !line.startsWith(`${historic.returnFile} scene.js`)).join('\n')
+              : task.prompt + (independentReview ? '\n\n' + reviewDelivery : '');
             const deliveryInstructions = formalScene
-              ? '在自己的工作区保存工程、SceneProgram 和正式回执。用 workspace_id=scene-preview 执行 benchforge_task_code，用自己的 benchforge_scene_acceptance 核实正式入库身份，在 manifest.json 登记任务及修订。S1 由宿主放行及绑定，场景验收由你完成。'
+              ? 'Save the project, SceneProgram, and official receipt in your workspace. Execute benchforge_task_code with workspace_id=scene-preview, verify the official ingestion identity using your own benchforge_scene_acceptance, register the task and revision in manifest.json within the assigned output directory, and list relative paths for the project and delivery dependencies in handoff_files. S1 is released and bound by the host; scene acceptance is completed by you.'
               : 'Save deliverable paths in manifest.json. The parent collects them with benchforge_prepare(' + handoffRequest + ').';
             const inputInstructions = formalScene
-              ? '阅读输入快照。benchforge_layout 省略 plan_path 和 scene_design_id，由宿主自动绑定。SceneProgram 的 scene_plan 来源填写宿主授权的原计划路径和场景 ID。'
+              ? 'Read the input snapshot. benchforge_layout omits plan_path and scene_design_id, which are automatically bound by the host. In SceneProgram\u2019s scene_plan source, fill in the host-authorized original plan path and scene ID.'
               : 'Use snapshot paths instead of their original parent paths.';
             await save();
             const {provider, model, selectedEffort} = task.reasoningSelection;
@@ -678,25 +598,25 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
         } else delete record.reasoningSelection;
         await save();
         return receipt(record, recordPath, record.tasks.some(task => task.state === 'pending')
-          ? 'Remaining preparation work is waiting for the workspace batch budget' : undefined);
+          ? 'Remaining preparation work is waiting for the conversation batch budget' : undefined);
       } finally { await release(); }
     });
   }
-  /** 读取并协调指定父会话的批次记录，补充原生活动状态后返回当前回执。 */
+  /** Read and coordinate batch records for the specified parent session, supplementing native activity status before returning the current receipt. */
   async function read({parentId, batchKey, onlyChild}, signal) {
     const {root, dir, access} = await scope(parentId, false, signal);
     let identity;
 
     const recordPath = fileOf(dir, batchKey);
-    let value = await serialized(dir, /** 串行读取并协调批次记录，验证父会话归属后补充原生活动状态。 */ async () => {
+    let value = await serialized(lockOf(dir, parentId), /** Serially read and coordinate batch records, verify parent session ownership, and then supplement native activity status. */ async () => {
       const record = await json(recordPath);
       if (!record) return {parentId, batchKey, recordPath, state: 'not_started', acceptedCount: 0, tasks: []};
       if (record.parentId !== parentId) throw new SynthesisError('This batch belongs to another parent', 403);
       if (record.schema !== SCHEMA || record.batchKey !== batchKey || record.workspacePath !== root)
         throw new SynthesisError('This preparation batch does not match its managed workspace', 403);
       identity = structuredClone(record.identity);
-      const release = await lock(path.join(dir, '.startup.lock'));
-      if (!release) return receipt(record, recordPath, 'Workspace preparation registration is in progress');
+      const release = await lock(lockOf(dir, parentId));
+      if (!release) return receipt(record, recordPath, 'Conversation preparation registration is in progress');
       try {
         const before=JSON.stringify(record.tasks);
         await refreshOwners(record,dir);
@@ -741,12 +661,16 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
           blocked:Boolean(progress.blocked || progress.exhausted),
           ...(task.scenePaused ? {paused:true} : {})};
       }
-      if (!batchKey.startsWith('s2-scenes:') && task.state === 'accepted' && task.childOutputDirectory && activity.idleConfirmed) {
+      if (task.state === 'accepted' && task.childOutputDirectory && activity.idleConfirmed) {
         try {
           task.handoff = await access.exportPreparation(task.childId, parentId, task.outputDirectory, task.childOutputDirectory, signal);
           if (activity.partial || ['terminated','inactive'].includes(activity.agentStatus)) task.handoff.partial = true;
           if (task.questionShard) task.handoff.question_shard = {...task.questionShard,
             plan: value.planPath, owner: task.childId, output_directory: task.handoff.directory || task.outputDirectory};
+          if (task.collection_template_id) task.handoff.collection_shard = {
+            schema:'benchforge.collection-shard-handoff/v1', template_id:task.collection_template_id,
+            plan:value.planPath, run:task.collection_run, owner:task.childId, output_directory:task.handoff.directory || task.outputDirectory,
+          };
           if (task.handoff.sourceDirectory) task.childOutputDirectory = task.handoff.sourceDirectory;
         }
         catch (error) {
@@ -760,15 +684,15 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
   }
   async function continueScenes(parent, dir, batch, dispatch, settledChildren, signal) {
     const recordPath = fileOf(dir, batch.batchKey);
-    return serialized(dir, async () => {
-      const release = await lock(path.join(dir, '.startup.lock'));
+    return serialized(lockOf(dir, parent.id), async () => {
+      const release = await lock(lockOf(dir, parent.id));
       if (!release) return true;
       try {
         const record = await json(recordPath);
         if (!record || record.batchKey !== dispatch.batchKey) return false;
         const before = JSON.stringify(record.tasks);
         await refreshOwners(record,dir);
-        const {active,sceneBatches} = await workspaceQueue(dir);
+        const {active,sceneBatches} = await preparationQueue(dir, parent.id);
         let slots = sceneSlots(record,sceneBatches,Math.max(0,maxConcurrent-active));
         for (const task of record.tasks) {
           signal?.throwIfAborted();
@@ -797,7 +721,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
                 TERMINAL_AGENT_STATUSES.has(agent.status)) task.sceneContinuationPending = true;
             if (progress?.exhausted || progress?.blocked) {
               task.sceneContinuationPending = false;
-              task.sceneContinuationError = progress.reason || '正式采集无法继续；保留原服务回执。';
+              task.sceneContinuationError = progress.reason || 'Formal collection cannot continue; retain original service receipt.';
               task.sceneContinuationBlocked = true;
               continue;
             }
@@ -807,7 +731,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
             if ((task.sceneNoProgressResumes || 0) >= MAX_SCENE_NO_PROGRESS) {
               task.sceneContinuationPending = false;
               task.sceneContinuationBlocked = true;
-              task.sceneContinuationError = '子会话已连续三次结束，正式作业或验收进度没有变化；请查看保存的场景回执。';
+              task.sceneContinuationError = 'The sub-session has ended three times consecutively with no change in formal job or acceptance progress; please check the saved scenario receipt.';
               continue;
             }
             if (await resumeSceneWorker(parent, task, dispatch.planPath, signal)) {
@@ -831,7 +755,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       } finally { await release(); }
     });
   }
-  async function refill(parentId, signal, settledChildren = new Set(), sceneProduction) {
+  async function refill(parentId, signal, settledChildren = new Set(), sceneProduction, collectionProduction) {
     const {root, dir, parent} = await scope(parentId, true, signal);
     const dispatch = sceneProduction && await readSceneDispatch(root, parent, sceneProduction, signal);
     if (dispatch && acceptedSceneProgress) {
@@ -882,17 +806,25 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
         waiting ||= !automatic || result.tasks.some(task => canStart(task) || task.state === 'starting');
       }
     }
+    if (collectionProduction) {
+      const result = await deficits({parentId, planPath:collectionProduction.plan, run:collectionProduction.run,
+        automatic:true}, signal, records);
+      if (result?.tasks?.length) preparationPending ||= result.tasks.some(task => canStart(task) || task.state === 'starting');
+    }
     for (const record of records) {
       const {batchKey, planPath, tasks} = record.identity;
-      if (batchKey.startsWith('s2-scenes:')) continue;
-      for (const child of record.tasks.filter(task => settledChildren.has(task.childId))) {
+      for (const child of record.tasks.filter(task => !task.ownerBatchKey && (settledChildren.has(task.childId) ||
+        task.collection_template_id && task.state==='accepted' &&
+        get('agents')?.get(task.childId)?.status!=='running'))) {
         const result = await read({parentId, batchKey, onlyChild: child.childId}, signal);
         const exported = result.tasks.find(task=>task.childId===child.childId);
         if (exported?.handoff?.files?.length) handoffs.push({
           batchKey, planPath, childId:child.childId, directory:exported.handoff.directory || exported.outputDirectory,
           revision:exported.handoff.revision, partial:exported.handoff.partial === true,
+          ...(exported.handoff.collection_shard ? {collection:exported.handoff.collection_shard} : {}),
         });
       }
+      if (batchKey.startsWith('s2-scenes:')) continue;
       if (record.tasks.some(task => canStart(task) || task.state === 'starting')) {
         const receipt = await start({parentId, batchKey, planPath, tasks}, signal);
         preparationPending ||= receipt.tasks.some(task => canStart(task) || task.state === 'starting');
@@ -900,7 +832,8 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     }
     waiting ||= preparationPending;
     if (automatic) {
-      automatic.complete = dispatch.designs.every(design => dispatch.accepted.has(design.id));
+      automatic.accepted = dispatch.designs.filter(design => dispatch.accepted.has(design.id)).length;
+      automatic.complete = automatic.accepted === dispatch.designs.length;
       automatic.receipts = dispatch.receipts || [];
     }
     return {pending: waiting, preparationPending, handoffs, automatic};
@@ -932,8 +865,8 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
   async function control({parentId,batchKey,childId,action},signal) {
     const {dir}=await scope(parentId,true,signal);
     if (!['pause','resume'].includes(action)) throw new SynthesisError('Unknown scene continuation control');
-    return serialized(dir,async()=>{
-      const release=await lock(path.join(dir,'.startup.lock'));
+    return serialized(lockOf(dir,parentId),async()=>{
+      const release=await lock(lockOf(dir,parentId));
       if (!release) throw new SynthesisError('Scene registration is in progress; retry this control',409);
       try {
         let record=await json(fileOf(dir,batchKey));
@@ -958,5 +891,61 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       } finally {await release();}
     });
   }
-  return {start, read, refill, appendInputs, control};
+  async function deficits({parentId,planPath,run,batchKey,inputFiles,automatic=false},signal,records=[]) {
+    const {root,parent,dir}=await scope(parentId,true,signal);
+    const dispatch=await readCollectionDispatch(root,parent,{planPath,run,automatic},signal);
+    if (!dispatch) return null;
+    const sourceIdentity=JSON.stringify([dispatch.sourceIdentity,inputFiles || []]);
+    const summary={run:dispatch.runPath,collection_reports:dispatch.reports.map(row=>row.path),
+      deficits:dispatch.deficits.map(({template_id,missing,accepted,issues,coverage,candidate_work,shards})=>({
+        template_id,missing,accepted,failed_records:issues.length,coverage,candidate_work,
+        selection_gaps:Object.assign({},...shards.map(shard=>shard.selection_gaps || {})),
+      }))};
+    if (!batchKey && !automatic) {
+      for (const name of await fs.readdir(dir)) {
+        if (!name.startsWith('batch-') || !name.endsWith('.json')) continue;
+        const saved=await json(path.join(dir,name));
+        if (saved?.parentId===parentId && saved.collectionSourceIdentity===sourceIdentity) {
+          const {parentId,batchKey,planPath,tasks}=saved.identity;
+          return {...await start({parentId,batchKey,planPath,tasks},signal),...summary};
+        }
+      }
+    }
+    const tasks = records.filter(record=>sameWorkspacePath(root,record.planPath,dispatch.planPath)).flatMap(record=>record.tasks)
+      .filter(task=>sameWorkspacePath(root,task.collection_run,dispatch.runPath));
+    const requested = automatic ? dispatch.deficits.filter(row=>!tasks.some(task=>{
+      if (task.collection_template_id!==row.template_id || task.ownerBatchKey) return false;
+      const agent=get('agents')?.get(task.childId);
+      return task.collection_identity===row.identity || ['pending','starting'].includes(task.state) ||
+        task.state==='accepted' && (agent?.status==='running' || agent?.inbox?.nextTurn?.length ||
+          agent?.inbox?.nextStep?.length);
+    })) : dispatch.deficits;
+    // A template that just released its previous owner may need another batch
+    // against the same report. Give that subset its own durable batch identity.
+    if (automatic && requested.length) batchKey = 's3-deficits:' + parentId + ':' + randomUUID();
+    const request=await buildCollectionAssignments(root,parentId,{...dispatch,deficits:requested},{batchKey,inputFiles},signal);
+    if (!request.tasks.length)
+      return {...summary,parentId,batchKey:request.batchKey,state:'completed',tasks:[],acceptedCount:0,failedCount:0};
+    const result=await start(request,signal);
+    await serialized(lockOf(dir,parentId),async()=>{
+      const release=await lock(lockOf(dir,parentId));
+      if (!release) return;
+      try {
+        const file=fileOf(dir,request.batchKey),saved=await json(file);
+        if (saved?.parentId===parentId) {saved.collectionSourceIdentity=sourceIdentity;await write(file,saved);}
+      } finally {await release();}
+    });
+    return {...result,...summary};
+  }
+  // An S5 queue can refill an existing, frozen review even when the production
+  // runner is waiting for that review. Reuse the exact durable assignment.
+  async function resumePending({parentId, batchKey}, signal) {
+    const {dir}=await scope(parentId, true, signal);
+    const record=await json(fileOf(dir,batchKey));
+    if (record?.schema!==SCHEMA || record.parentId!==parentId || record.batchKey!==batchKey)
+      throw new SynthesisError('The original parent review batch is unavailable',404);
+    const {planPath,tasks}=record.identity;
+    return start({parentId,batchKey,planPath,tasks},signal);
+  }
+  return {start, read, refill, appendInputs, control, deficits, resumePending};
 }

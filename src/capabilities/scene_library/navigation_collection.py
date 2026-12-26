@@ -1,0 +1,164 @@
+"""Actuate a scene-certified discrete navigation route through native physics."""
+import math
+
+from capabilities.dataset_authoring.fixed_native import Capture
+from capabilities.dataset_authoring.grid_episodes import MOVES
+from capabilities.dataset_authoring.scene_navigation import (
+    GOAL_RADIUS, POSITION_TOLERANCE, certified_grid, replay_navigation,
+)
+from capabilities.scene_library.trajectory_clearance import _swept_box_distance
+from storage.artifacts import read
+
+
+def validate_plan_shape(plan):
+    navigation = plan['navigation']
+    tracks, samples = plan['tracks'], plan['samples']
+    if (not isinstance(navigation, dict) or set(navigation) != {'category', 'actions', 'budget'}
+            or not isinstance(navigation['category'], str) or not navigation['category']
+            or type(navigation['budget']) is not int
+            or len(tracks) != 1 or set(tracks[0]) != {'body_path', 'camera_path'}
+            or any(key in plan for key in ('event', 'public_sensors', 'sensor_mount_contract'))):
+        raise ValueError('Actuated category navigation needs one dynamic body and one moving camera')
+    actions = navigation['actions']
+    camera = tracks[0]['camera_path']
+    if (not isinstance(actions, list) or len(actions) != len(samples)-1 or len(samples) < 10
+            or actions[-1] != 'STOP' or any(action not in MOVES for action in actions[:-1])
+            or any(len(changes) != 1 or changes[0]['path'] != camera for changes in samples)
+            or plan['capture'].get('indices', list(range(len(samples)))) != list(range(len(samples)))
+            or plan['physics'].get('contacts') is not True
+            or plan['physics']['dt'] != .02 or not 40 <= plan['physics']['steps'] <= 120):
+        raise ValueError('Navigation needs every reference action and contact-enabled native camera sample')
+    return navigation
+
+
+def certified_clearance(scene, plan):
+    """Audit the authored camera route and exact scene-derived body route."""
+    validate_plan_shape(plan)
+    capture = Capture({}, scene['source_directory'], scene)
+    entities = capture.entities()
+    program = read(capture.file('program.json'))
+    track = plan['tracks'][0]
+    actor_path = track['body_path']
+    actor = next((item for item in entities.values()
+                  if actor_path.endswith('/Objects/' + item['id'])), None)
+    if not actor or not actor['dynamic']:
+        raise ValueError('The physical navigation actor must exist in the accepted scene')
+    initial = actor['world_transform'][-1][:3]
+    nav = plan['navigation']
+    params = {'environment': program['scene_id'], 'category': nav['category'],
+              'api': 'north/east/south/west/STOP', 'budget': nav['budget']}
+    grid = certified_grid(capture, params, actor_path, initial)
+    result = replay_navigation(params, grid, [{'action': action} for action in nav['actions']])
+    if (not result['success'] or result['steps'] != result['shortest_path']+1
+            or nav['budget'] != result['shortest_path']+2):
+        raise ValueError('Actuated route must be a shortest certified C77 reference within budget')
+    cells = [[0, 0], *(turn['response']['position'] for turn in result['trajectory'])]
+    expected = [[initial[0] + .5*cell[1], initial[1] - .5*cell[0], initial[2]] for cell in cells]
+    room = next(room for room in program['rooms'] if room['id'] == grid['room'])
+    center, size = room['bounds']['center'], room['bounds']['size']
+    camera_positions = [changes[0]['translation'] for changes in plan['samples']]
+    clearance = plan['clearance']
+    radius = clearance.get('camera_radius_m')
+    margin = clearance.get('margin_m')
+    if (type(radius) not in (float, int) or not math.isfinite(radius) or radius < .02
+            or type(margin) not in (float, int) or not math.isfinite(margin) or margin < .02):
+        raise ValueError('The moving camera needs a measured clearance radius and margin')
+    camera_margin = radius + margin
+    room_geometry = set(room.get('geometry', {}).get('object_ids', ()))
+    unrelated = {identity for other in program['rooms'] if other != room
+                 for identity in other.get('geometry', {}).get('object_ids', ())} - room_geometry
+    obstacles = []
+    for identity, item in entities.items():
+        if identity in unrelated or identity == actor['id']:
+            continue
+        box = item['world_aabb']
+        obstacles.append({'id': identity,
+                          'center': [(low+high)/2 for low, high in zip(box['min'],box['max'])],
+                          'half_extents': [(high-low)/2 for low, high in zip(box['min'],box['max'])]})
+    for before, after in zip(camera_positions, camera_positions[1:]):
+        if math.dist(before, after) < .01:
+            raise ValueError('Each native C77 camera sample must change position')
+        if any(abs(point[i]-center[i])+camera_margin >= size[i]/2
+               for point in (before,after) for i in range(3)):
+            raise ValueError('Navigation camera leaves the accepted room envelope')
+        collision = next((box['id'] for box in obstacles
+                          if _swept_box_distance(before, after, box) <= camera_margin), None)
+        if collision:
+            raise ValueError('Navigation camera swept clearance intersects ' + collision)
+    # Contact with accepted ground or its low support surface is expected.
+    # Resolve those by native object ID, rather than ignoring all contacts.
+    actor_bottom = initial[2] - actor['size'][2]/2
+    supports = sorted(identity for identity,item in entities.items()
+                      if item['world_aabb']['max'][2] <= actor_bottom+.025)
+    goal_ids = grid['goals'][f'{cells[-1][0]},{cells[-1][1]}']
+    targets = [entities[identity]['current_center'][:2] for identity in goal_ids]
+    return {'authority': 'accepted-native-world-navigation-grid',
+            'expected_positions': expected, 'actor_path': actor_path,
+            'supports': supports, 'target_centers': targets,
+            'shortest_path': result['shortest_path'], 'camera_clearance_m': camera_margin}
+
+
+def _body(result, actor):
+    matches = [item for item in result.get('bodies', ()) if item.get('prim_path') == actor]
+    if len(matches) != 1:
+        raise ValueError('Native navigation needs one measured actor state')
+    return matches[0]
+
+
+class NavigationPoseMismatch(ValueError):
+    pass
+
+
+def command(plan, clearance, index, previous, *, correction=False):
+    actor = clearance['actor_path']
+    velocity = [0., 0., 0.]
+    if index and plan['navigation']['actions'][index-1] != 'STOP':
+        action = plan['navigation']['actions'][index-1]
+        dr, dc = MOVES[action]
+        measured = _body(previous, actor)['position_world_m']
+        wanted = clearance['expected_positions'][index]
+        along = (wanted[0]-measured[0])*dc - (wanted[1]-measured[1])*dr
+        lateral = (wanted[0]-measured[0])*dr + (wanted[1]-measured[1])*dc
+        minimum, maximum = (.025, .25) if correction else (.25, .75)
+        if not minimum <= along <= maximum or abs(lateral) > POSITION_TOLERANCE:
+            raise ValueError('Native feedback no longer permits the next single planned navigation cell')
+        # Calibrated from an actual settled AGV using the same native velocity
+        # controller. Feedback from every completed move corrects accumulated drift.
+        speed = min(2.55, math.sqrt(along / .1135))
+        # A logical cardinal action may correct small measured cross-track
+        # drift with the native controller, without entering another grid cell.
+        lateral_speed = 0. if correction else speed*max(-.3, min(.3, lateral/along))
+        velocity = [dc*speed+dr*lateral_speed, -dr*speed+dc*lateral_speed, 0.]
+    return {'body_path': actor, 'linear_velocity_world_m_s': velocity,
+            'angular_velocity_world_rad_s': [0.,0.,0.]}
+
+
+def validate_measurement(plan, clearance, index, stepped, observed, previous=None):
+    actor = clearance['actor_path']
+    state = _body(stepped, actor)
+    if state != _body(observed, actor):
+        raise ValueError('Navigation physics and observation describe different actor states')
+    position = state['position_world_m']
+    expected = clearance['expected_positions'][index]
+    contacts = stepped.get('contacts')
+    if (not isinstance(contacts, dict) or actor not in contacts
+            or contacts != observed.get('contacts')):
+        raise ValueError('Each navigation action needs matched native contact reporting')
+    for contact in contacts[actor]:
+        other = contact['other_prim_path']
+        identity = other.split('/Objects/',1)[-1].split('/',1)[0]
+        if (identity not in clearance['supports']
+                and (contact.get('normal_force_n',0) > .05 or contact.get('separation_m',1) < -.001)):
+            raise ValueError('Native navigation encountered a non-support physical contact: '+other)
+    if math.dist(position, expected) > POSITION_TOLERANCE:
+        raise NavigationPoseMismatch('Native actor did not reach its planned certified navigation cell')
+    if index and previous:
+        before = _body(previous, actor)['position_world_m']
+        if plan['navigation']['actions'][index-1] == 'STOP':
+            if (math.dist(before, position) > .02
+                    or math.hypot(*state['linear_velocity_world_m_s']) > .03
+                    or math.hypot(*state['angular_velocity_world_rad_s']) > .05
+                    or not any(math.dist(position[:2], point) <= GOAL_RADIUS
+                               for point in clearance['target_centers'])):
+                raise ValueError('The native STOP did not retain a stable category target state')
+    return state

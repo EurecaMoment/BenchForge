@@ -31,6 +31,29 @@ def capture_origin(origin):
     return origin
 
 
+def collection_capture_origin(row):
+    """Normalize frame references declared inside a registered episode index."""
+    source = row.get('provenance') or row.get('s3_provenance')
+    if (not isinstance(source, dict) or not isinstance(source.get('task_id'), str)
+            or not source['task_id'] or type(source.get('revision')) is not int or source['revision'] < 0):
+        raise ValueError('Observation provenance requires task_id and revision, which must be a nonnegative integer')
+    source_frames = retained_references(source)
+    episode_ids = source.get('native_episode_ids', [])
+    if (not isinstance(episode_ids, list)
+            or any(not isinstance(value, str) or not value for value in episode_ids)):
+        raise ValueError('Native episode references must be a list of IDs')
+    origin = capture_origin(source)
+    episode = row.get('episode')
+    if not isinstance(episode, dict) or 'retained_frames' not in episode or source_frames:
+        return origin
+    frames = retained_references(episode)
+    episode_id = origin.get('native_episode_id')
+    if (not episode_id or not frames or any(ref is None or ref['batch_id'] != episode_id
+            or not all(isinstance(value, str) and value for value in ref.values()) for ref in frames)):
+        raise ValueError('Episode frame index requires complete references to its registered native episode')
+    return {**origin, 'retained_frames': frames}
+
+
 def frame_keys(origin):
     """Use the same exact identity tuple as the production service."""
     keys = []
@@ -79,8 +102,22 @@ def capture_observation(row, base, receipt):
         if not refs or any(ref is None for ref in refs):
             raise ValueError('The index needs an approved public capture or a complete retained frame reference')
         media = [_certificate(receipt, ref)['rgb_path'] for ref in refs]
-    if not isinstance(media, list) or not media or any(not isinstance(path, str) or not path for path in media):
-        raise ValueError('Capture index media must be a nonempty list of file paths')
+    if not isinstance(media, list) or any(not isinstance(path, str) or not path for path in media):
+        raise ValueError('Capture index media must be a list of file paths')
+    if not media:
+        # A registered sensor table can itself be the observation. It does
+        # not require a decorative RGB attachment to acquire an S3 identity.
+        episode = next((value for value in receipt.get('native_episodes', ())
+                        if value.get('id') == origin.get('native_episode_id') and value.get('succeeded')), None)
+        declared = row.get('observation_inputs') or (row.get('question_spec') or {}).get('observation_inputs') or []
+        assets = row.get('assets')
+        publications = (episode or {}).get('public_sensors', ())
+        certified = {str(Path(name).resolve()) for sensor in publications for name in sensor.get('assets', ())}
+        if (not episode or retained_references(origin) or not isinstance(assets, list) or not assets
+                or any(not isinstance(name, str) or str((Path(base) / name).resolve()) not in certified for name in assets)
+                or not any(isinstance(ref, dict) and ref.get('source') == 'assets'
+                           and ref.get('representation') in ('sensor_table', 'sensor_files') for ref in declared)):
+            raise ValueError('A sensor-only capture index requires an explicit public registered sensor observation')
     observation = {'provenance': origin, 'media': media}
     try:
         observation_sources(observation, base, receipt)
@@ -113,11 +150,11 @@ def _native_pixel_depth(row, observation, template, base, receipt):
     row_index, column = height // 2, width // 2
     version = fixed_program(template['id'])
     source = capture.file('evidence.json')
-    reference_frame = 'USD 相机坐标系，深度沿光轴正向计量'
+    reference_frame = 'USD camera coordinate system, with depth measured positively along the optical axis.'
     record = {
         **observation, 'template_id': template['id'],
-        'parameters': {'image': '图1', 'pixel': {'row': row_index, 'column': column}},
-        'provided_information': ['公开 RGB 图像', '零基像素行列坐标', '深度定义及单位'],
+        'parameters': {'image': 'Figure 1', 'pixel': {'row': row_index, 'column': column}},
+        'provided_information': ['Public RGB images', 'Zero-based pixel row/column coordinates', 'Depth Definition and Units'],
         'oracle_version': version, 'reference_frame': reference_frame, 'derive_answer': True,
         'admission_selector': '/_benchforge_capture_admission',
         'provenance': {**observation['provenance'], 'kind': 'simulation', 'path': str(source),
@@ -125,8 +162,8 @@ def _native_pixel_depth(row, observation, template, base, receipt):
     }
     spec = builtin_spec(template, record)
     spec['stem'] = template['prompt_template'].format(
-        image='图1', pixel=f'（行 {row_index}，列 {column}）')
-    spec['conditions'] = ['图像左上角为原点，行号向下递增，列号向右递增，均从 0 开始。', reference_frame + '。']
+        image='Figure 1', pixel=f'(Row {row_index}, Column {column})')
+    spec['conditions'] = ['The top-left corner of the image is the origin; row numbers increase downwards and column numbers increase to the right, both starting from 0.', reference_frame + '.']
     record['question_spec'] = spec
     return record
 

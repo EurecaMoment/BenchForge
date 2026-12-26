@@ -1,12 +1,38 @@
+import type {JsonValue} from '@deepseek-ai/dsh-util-values';
+export type {JsonValue} from '@deepseek-ai/dsh-util-values';
+
 type ReadView = 'runtime' | 'summary' | 'progress' | 'run' | 'stage_artifacts' | 'catalog' | 'dataset' | 'question_answer' |
   'scene_library' | 'scene_selection' | 'stage_review' | 'stage_release' | 'plan_template' | 'execution_status' | 'synthesis_status' | 'products' | 'workspace_migration';
 
-type WriteView = 'stage_review' | 'stage_release' | 'scene_selection' | 'plan_edit' | 'execution_control' | 'synthesis_start' | 'workspace_migration';
+type WriteView = 'stage_review' | 'stage_release' | 'scene_selection' | 'plan_edit' | 'execution_control' | 'synthesis_start' | 'workspace_migration' | 'session_search_index';
 
-export type ReadQuery = {view: ReadView} & Record<string, string>;
-export type WriteQuery = {view: WriteView} & Record<string, string>;
+type WorkspaceQuery = {
+  workspace_path?: string;
+  session_id?: string;
+};
 
-export type JsonValue = null | boolean | number | string | JsonValue[] | {[key: string]: JsonValue};
+export type ReadQuery = WorkspaceQuery & {
+  view: ReadView;
+  run?: string;
+  scene?: string;
+  task?: string;
+  revision?: string;
+  library?: string;
+  scope?: string;
+  q?: string;
+  origin?: string;
+  capability?: string;
+  page?: string;
+  page_size?: string;
+  dataset?: string;
+  template?: string;
+  split?: string;
+  item?: string;
+  item_id?: string;
+  batch_key?: string;
+};
+
+export type WriteQuery = WorkspaceQuery & {view: WriteView};
 
 export interface ProductsQuery {
   session_id: string;

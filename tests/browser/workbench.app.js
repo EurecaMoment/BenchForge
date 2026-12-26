@@ -48,16 +48,16 @@ function clickLabel(label) {
 }
 const image=path=>new URL(path,location.href).href;
 const sample={
-  row_index:0,item_id:'fixture-question',template_id:'C01-T01',split:'test',question:'哪一侧是桌子？',
+  row_index:0,item_id:'fixture-question',template_id:'C01-T01',split:'test',question:'Which side is the table?',
   media:[image('/related.png'),image('/required.png')],media_types:['image/png','image/png'],
   assets:[image('/sensor.json')],asset_names:['sensor.json'],asset_types:['application/json'],
   question_presentation:{
-    stem:'结合图像与传感器记录，判断桌子的位置。',response:'选择左侧或右侧。',
+    stem:'Combine image and sensor records to determine the table’s position.',response:'Select left or right.',
     observation_inputs:[
-      {source:'media',index:1,label:'作答图像',representation:'image'},
-      {source:'assets',index:0,label:'传感器记录',representation:'sensor_table'},
+      {source:'media',index:1,label:'Answer Image',representation:'image'},
+      {source:'assets',index:0,label:'Sensor records',representation:'sensor_table'},
     ],
-    image_display:{related:[{source:'media',index:0,label:'相关图像'}]},
+    image_display:{related:[{source:'media',index:0,label:'Related Image'}]},
   },
 };
 window.runWorkbenchTests=async()=>{
@@ -160,7 +160,7 @@ window.runWorkbenchTests=async()=>{
     await waitFor(()=>visible===false,'viewport exit');
   });
   await check('question dialog prioritizes declared evidence and keeps related images and answers in their tabs',async()=>{
-    render(h(gallery.QuestionDialog,{item:sample,t,close:reset,templateTitle:'空间关系',
+    render(h(gallery.QuestionDialog,{item:sample,t,close:reset,templateTitle:'Spatial Relationship',
       answer:{value:{available:true,answer:{label:'PRIVATE-ANSWER'}}},retryAnswer:()=>{}}));
     await waitFor(()=>host.querySelector('dialog')?.open,'question dialog');
     await waitFor(()=>host.textContent.includes('fixture-imu'),'sensor evidence');
@@ -191,7 +191,7 @@ window.runWorkbenchTests=async()=>{
   await check('capture dialog loads current native annotations and displays its paired RGB',async()=>{
     render(h(gallery.PreviewDialog,{
       item:{kind:'json',file:'capture/view_0.json',url:image('/frame.json'),image_url:image('/required.png'),
-        title:'视角 1',data:{camera:{calibration_source:'STALE-CAMERA'}}},
+        title:'View 1',data:{camera:{calibration_source:'STALE-CAMERA'}}},
       close:reset,t}));
     await waitFor(()=>host.textContent.includes('current-native-camera'),'native camera annotation');
     assert(!host.textContent.includes('STALE-CAMERA'),'Snapshot reused stale inline annotation');

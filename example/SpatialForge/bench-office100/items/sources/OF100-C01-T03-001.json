@@ -1,52 +1,51 @@
 {
   "id": "OF100-C01-T03-001",
-  "question": "图1、图2（办公室工作区实拍）中黄色十字标记了位置PA01。A01（办公桌）的几何中心到标记位置PA01的直线距离是多少米？",
+  "question": "Use the original images and the matching annotation files. Estimate the straight-line distance from the geometric center of A01 (office desk) to the marked point PA01.\n\nKnown Conditions:\n- The figures show unannotated RGB images. Use the camera names to find the matching numbered boxes, yellow crosses and calibration cards in the attachments.\n- The two calibrated views show the same scene; markers are displayed as yellow crosses with IDs in both images.\n- The calibration cards include camera parameters and depth-reading instructions.\n- The attachments include metric optical-axis depth, a valid-pixel mask, the intrinsic matrix K and the relative camera pose for each view.\n- The attachments specify local axis directions but omit object dimensions and world coordinates.\n- Green boxes and IDs identify objects only. Infer the required geometry from the public evidence.\n\nAnswering Rules:\n- Use the 3D Euclidean distance from the geometric center to the marked point. Round to two decimal places in meters.\n\nAnswer Method: Return a JSON object with a numeric \"value\" and \"unit\" set to \"m\".",
   "unit": "m",
   "parameters": {
-    "media": "图1、图2：办公室工作区 两机位实拍（编号与标记点见同机位附件：PA01）",
-    "A": "A01（办公桌）",
+    "media": "Figures 1 and 2: Office work area, two-camera live shots (IDs and markers see same-camera attachment: PA01).",
+    "A": "A01 (Office desk)",
     "P": "PA01",
-    "unit": "米"
+    "unit": "m"
   },
   "question_spec": {
-    "stem": "观察原始采集图及对应标注附件，估计A01（办公桌）几何中心到标记点PA01的直线距离。",
+    "stem": "Use the original images and the matching annotation files. Estimate the straight-line distance from the geometric center of A01 (office desk) to the marked point PA01.",
     "context": [
-      "图1起为未加标记的原始采集图；同机位带框图片、编号、黄十字标记点和相机尺度卡均在公开附件中，按机位名称一一对应。",
-      "两图为同一场景标定实拍；标记点以黄十字与编号显示在两图中。",
-      "公开相机标定卡见附件；完整数值与深度读取说明见同名附件。",
-      "同源米制光轴深度、有效像素掩码及完整K/相对位姿：见公开附件。",
-      "对象本体局部轴方向见公开附件；没有公开其尺寸或世界坐标。",
-      "绿框及编号只标识对象；三维中心、局部轴和尺寸仍须由公开可见证据确定。"
+      "The figures show unannotated RGB images. Use the camera names to find the matching numbered boxes, yellow crosses and calibration cards in the attachments.",
+      "The two calibrated views show the same scene; markers are displayed as yellow crosses with IDs in both images.",
+      "The calibration cards include camera parameters and depth-reading instructions.",
+      "The attachments include metric optical-axis depth, a valid-pixel mask, the intrinsic matrix K and the relative camera pose for each view.",
+      "The attachments specify local axis directions but omit object dimensions and world coordinates.",
+      "Green boxes and IDs identify objects only. Infer the required geometry from the public evidence."
     ],
     "conditions": [
-      "答案为中心到标记点的三维欧氏距离（米，保留两位小数）。",
-      "距离不是运动路径长度。"
+      "Use the 3D Euclidean distance from the geometric center to the marked point. Round to two decimal places in meters."
     ],
     "options": [],
-    "response": "提交 JSON 对象，value 为数值，unit 固定为 m。",
+    "response": "Return a JSON object with a numeric \"value\" and \"unit\" set to \"m\".",
     "media_labels": [
-      "图1：view_0 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图2：view_1 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图3：view_2 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图4：view_3 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图5：view_4 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图6：view_5 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图7：view_6 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图8：view_7 原始RGB观测（对象编号与点标记见同机位标注附件）"
+      "Figure 1: Raw RGB view view_0. See the matching annotation for IDs and point markers.",
+      "Figure 2: Raw RGB view view_1. See the matching annotation for IDs and point markers.",
+      "Figure 3: Raw RGB view view_2. See the matching annotation for IDs and point markers.",
+      "Figure 4: Raw RGB view view_3. See the matching annotation for IDs and point markers.",
+      "Figure 5: Raw RGB view view_4. See the matching annotation for IDs and point markers.",
+      "Figure 6: Raw RGB view view_5. See the matching annotation for IDs and point markers.",
+      "Figure 7: Raw RGB view view_6. See the matching annotation for IDs and point markers.",
+      "Figure 8: Raw RGB view view_7. See the matching annotation for IDs and point markers."
     ],
     "parameter_bindings": {
-      "media": "图1、图2：办公室工作区 两机位实拍（编号与标记点见同机位附件：PA01）",
-      "A": "A01（办公桌）",
+      "media": "Figures 1 and 2: Office work area, two-camera live shots (IDs and markers see same-camera attachment: PA01).",
+      "A": "A01 (Office desk)",
       "P": "PA01",
-      "unit": "米"
+      "unit": "m"
     },
     "schema": "benchforge.question-writing/v1"
   },
   "split": "train",
   "scene_group_id": "scene-v1:sf_office_work_area",
-  "reference_frame": "Scene 世界坐标(米,Z-up)；相机坐标按 T_world_camera_usd 约定；像素原点左上",
+  "reference_frame": "Scene world coordinates (meters, Z-up); camera coordinates follow the T_world_camera_usd convention; pixel origin at top-left.",
   "output_kind": null,
-  "measurement_variant": "点三维可定位并公开标记；同一真值换算单位",
+  "measurement_variant": "Point is 3D locatable and publicly marked; same ground truth with unit conversion",
   "non_production": false,
   "production_eligible": true,
   "admission": {
@@ -57,6 +56,6 @@
     "information_sufficient": true,
     "media_consistent": true,
     "no_answer_leakage": true,
-    "input_conditions": "同源RGB-D、公开K/相对位姿、编号标识与独立公开测量校验；未完整校验的项目保留为草稿。"
+    "input_conditions": "Homologous RGB-D, public K/relative poses, ID labels, and independent public measurement verification; items without complete verification remain as drafts."
   }
 }

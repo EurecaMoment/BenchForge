@@ -11,7 +11,7 @@ from capabilities.asset_generation.mesh_export import export_mesh
 
 
 class GltfMaterialExportTests(unittest.TestCase):
-    # 将真实的二进制 glTF 经常规登记入口导入，读取传给场景编译器的材质。
+    # Import real binary glTF via the standard registration entry point and read the materials passed to the scene compiler.
     def register(self, **fields):
         geometry = trimesh.creation.box()
         geometry.visual = trimesh.visual.texture.TextureVisuals(
@@ -28,7 +28,7 @@ class GltfMaterialExportTests(unittest.TestCase):
             mesh = export_mesh(asset, root / 'mesh.json', source_frame='y_up')
             return mesh['materials'][0]
 
-    # 缺省乘数应为 1，带 alpha 字节的底色纹理仍按 glTF 缺省的 OPAQUE 登记。
+    # The default multiplier should be 1; base color textures with alpha bytes are still registered as OPAQUE per glTF defaults.
     def test_unspecified_material_properties(self):
         material = self.register()
         self.assertEqual((material['metallic_factor'], material['roughness_factor']), (1., 1.))
@@ -36,7 +36,7 @@ class GltfMaterialExportTests(unittest.TestCase):
         self.assertNotIn('alpha_cutoff', material)
         self.assertIn('base_color', material['textures'])
 
-    # 保留显式零乘数和零阈值，未提供的 MASK 阈值采用 glTF 缺省值。
+    # Preserve explicit zero multipliers and zero thresholds; use glTF default values for unspecified MASK thresholds.
     def test_mask_cutoff_and_zero_factors(self):
         for options, expected in [({}, .5), ({'alphaCutoff': 0.}, 0.), ({'alphaCutoff': .7}, .7)]:
             with self.subTest(options=options):
@@ -46,7 +46,7 @@ class GltfMaterialExportTests(unittest.TestCase):
                 self.assertEqual(material['alpha_mode'], 'MASK')
                 self.assertAlmostEqual(material['alpha_cutoff'], expected)
 
-    # 透明混合不使用裁切阈值，必须独立保留以免误判为不透明。
+    # Transparent blending does not use clipping thresholds and must be preserved independently to avoid misclassification as opaque.
     def test_blend_mode(self):
         material = self.register(alphaMode='BLEND')
         self.assertEqual(material['alpha_mode'], 'BLEND')

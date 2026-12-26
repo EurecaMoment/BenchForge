@@ -8,9 +8,11 @@ from pathlib import Path
 import re
 import time
 
+import grpc
+
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
 from capabilities.isaac_sim.grpc.receipts import retained_observation_timeout
-from capabilities.isaac_sim.grpc.transport import A100Client, RemoteJobFailed, document
+from capabilities.isaac_sim.grpc.transport import A100Client, RemoteJobFailed, TRANSIENT, document
 from capabilities.isaac_sim.grpc.unified_transport import ObservationWindowExpired
 from capabilities.isaac_sim.resource_access import NativeResources
 from capabilities.isaac_sim.retained_views import _source
@@ -19,7 +21,7 @@ from capabilities.scene_library.trajectory_clearance import audit_trajectory_cle
 from capabilities.scene_library.trajectory_geometry import native_geometry
 from capabilities.scene_library.registered_episode_receipts import authored_camera_id, registered_native_episodes
 from capabilities.scene_library.registered_trajectory import (
-    _owned_job, _register_episode, _registration, _requests, _validate,
+    _owned_job, _register_episode, _registration, _requests, _validate, verified_mount_offsets,
 )
 from capabilities.scene_library.sensor_publication import validate_public_request
 from capabilities.scene_library.trajectory_events import event_measurement, event_needs_capture, validate_event
@@ -39,21 +41,32 @@ def _plan(value, *, validate_only=False):
     fields = {'task_id', 'revision', 'import_job_id', 'tracks', 'samples', 'capture', 'physics', 'clearance'}
     allowed_fields = (fields, fields - {'import_job_id'}) if validate_only else (fields,)
     if (not isinstance(value, dict)
-            or set(value) - {'event', 'public_sensors', 'sensor_mount_contract'} not in allowed_fields):
+            or set(value) - {'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id', 'navigation', 'camera_observation_sequence'} not in allowed_fields):
         raise ValueError('Provide task_id, revision, tracks, samples, capture, physics and audited clearance geometry. '
                          'A production route also requires the original native import job ID.')
     if 'import_job_id' in value and (not isinstance(value['import_job_id'], str)
                                      or not re.fullmatch('[0-9a-f]{32}', value['import_job_id'])):
         raise ValueError('Provide an original native import job ID')
+    if 'mount_job_id' in value and (not value.get('sensor_mount_contract')
+            or not isinstance(value['mount_job_id'], str)
+            or not re.fullmatch('[0-9a-f]{32}', value['mount_job_id'])):
+        raise ValueError('Provide the original completed native sensor-mount job ID')
     tracks, samples = value['tracks'], value['samples']
     if not isinstance(tracks, list) or not 1 <= len(tracks) <= 32:
         raise ValueError('A batch requires one to 32 camera tracks')
     for track in tracks:
-        if (not isinstance(track, dict) or set(track) not in ({'camera_path'}, {'body_path'}, {'camera_path', 'body_path'})
-                or any(not isinstance(path, str) or not path.startswith('/World/') for path in track.values())):
+        if not isinstance(track, dict) or set(track) - {'reference_body_paths'} not in (
+                {'camera_path'}, {'body_path'}, {'camera_path', 'body_path'}):
             raise ValueError('Each track requires camera_path or a measured native body_path')
+        paths = [path for key, path in track.items() if key != 'reference_body_paths']
+        references = track.get('reference_body_paths', [])
+        if (not isinstance(references, list) or ('reference_body_paths' in track and ('body_path' not in track or not 1 <= len(references) <= 32))
+                or any(not isinstance(path, str) or not path.startswith('/World/') for path in [*paths, *references])
+                or len(set(paths + references)) != len(paths) + len(references)):
+            raise ValueError('Track paths and explicit reference bodies must be distinct absolute native prim paths')
     cameras = [track['camera_path'] for track in tracks if 'camera_path' in track]
     bodies = [track['body_path'] for track in tracks if 'body_path' in track]
+    bodies.extend(path for track in tracks for path in track.get('reference_body_paths', []))
     if len(set(cameras)) != len(cameras) or set(cameras).intersection(bodies):
         raise ValueError('Track cameras must be distinct and separate from rigid bodies')
     if not isinstance(samples, list) or not 2 <= len(samples) <= 64:
@@ -104,7 +117,8 @@ def _plan(value, *, validate_only=False):
     if 'public_sensors' in value:
         public = value['public_sensors']
         for track in tracks:
-            validate_public_request(public, mount_contract=value.get('sensor_mount_contract'), **track)
+            sensor_track = {key: path for key, path in track.items() if key != 'reference_body_paths'}
+            validate_public_request(public, mount_contract=value.get('sensor_mount_contract'), **sensor_track)
         if 'contact' in public and not physics.get('contacts'):
             raise ValueError('Public contact evidence requires native contact reporting')
         if ('rgbd_point_cloud' in public or value.get('sensor_mount_contract')) and not indices and not (event and event['observations']):
@@ -130,17 +144,52 @@ def _plan(value, *, validate_only=False):
     parked = contract['parked_paths']
     if any(not isinstance(row, dict) or not isinstance(row.get('path'), str) for row in parked):
         raise ValueError('Parked bodies require exact native prim paths')
-    inherited = set(cameras + bodies).union(row['path'] for row in parked) - first_paths
-    if validate_only and not inherited and not value.get('sensor_mount_contract'):
+    moved_bodies = [track['body_path'] for track in tracks if 'body_path' in track]
+    if event:
+        moved_bodies.append(event['subject_path'])
+    inherited = set(cameras + moved_bodies).union(row['path'] for row in parked) - first_paths
+    if 'camera_observation_sequence' in value:
+        from capabilities.scene_library.camera_observation_sequence import validate_plan
+
+        validate_plan(value, cameras)
+    elif 'navigation' in value:
+        from capabilities.scene_library.navigation_collection import validate_plan_shape
+
+        validate_plan_shape(value)
+    elif validate_only and not inherited and not value.get('sensor_mount_contract'):
         audit_trajectory_clearance(value)
     return cameras, sorted(set(bodies))
 
 
-def _frozen_native_clearance(scene, plan, import_root):
+def _verified_mount_offsets(plan, native_session, import_root, result, arguments):
+    offsets = verified_mount_offsets(plan['tracks'], native_session, import_root, result, arguments)
+    if any(change['path'] in offsets for sample in plan['samples'] for change in sample):
+        raise ValueError('A fixed mounted camera must not be independently edited during acquisition')
+    return offsets
+
+
+def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
     """Read the complete accepted native object inventory before a world can be edited."""
     root = Path(scene['source_directory'])
     program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
     evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
+    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
+
+    if (plan.get('sensor_mount_contract') == MOUNT_CONTRACT and not any(plan['samples'])
+            and not any(key in plan for key in ('navigation', 'event', 'camera_observation_sequence'))):
+        # A mounted sensor can sample an accepted, unedited physical world.
+        # There is no authored path to audit; native sampling and registration
+        # still validate the actual measured bodies, mounted frames and ticks.
+        for track in plan['tracks']:
+            path = track['body_path']
+            matches = [obj for obj in program['objects']
+                       if path.startswith(import_root) and path.endswith('/Objects/' + obj['id'])]
+            if (len(matches) != 1 or not matches[0].get('dynamic')
+                    or matches[0]['id'] not in evidence['entities']):
+                raise ValueError('Stationary sensor carrier requires accepted movable native body geometry: ' + path)
+        return {'authority': 'accepted-native-unedited-sensor-observations',
+                'samples': len(plan['samples']), 'tracks': len(plan['tracks']),
+                'physical_route_certified': False}
     moving = {track['body_path'] for track in plan['tracks'] if 'body_path' in track}
     if event := plan.get('event'):
         moving.add(event['subject_path'])
@@ -229,6 +278,16 @@ def _frozen_native_clearance(scene, plan, import_root):
         raise ValueError('Parked paths need matching frozen native object bounds')
     if not inventory:
         raise ValueError('Frozen native clearance obstacle inventory is empty')
+    if mount_offsets is not None:
+        # The accepted scene's original cameras have been reparented. Use
+        # the local mounting transform confirmed by the native edit receipt,
+        # and propagate it through each frozen carrier's swept motion.
+        for track in plan['tracks']:
+            camera, body = track['camera_path'], track['body_path']
+            rotation = geometry[body]['oriented']['initial_rotation']
+            offset = mount_offsets[camera]
+            initial[camera] = [position + sum(axis[i] * offset[i] for i in range(3))
+                               for position, axis in zip(initial[body], rotation)]
     return {'authority': 'accepted-native-world-bounds',
             **audit_trajectory_clearance(plan, native_obstacles=inventory, initial_poses=initial, body_geometry=geometry)}
 
@@ -241,7 +300,9 @@ def collect_trajectories(store, config, value, key):
         plan = json.loads(read_bytes(access.root_path, value['plan_path'], limit=2 * 1024 * 1024))
         cameras, bodies = _plan(plan, validate_only=True)
         return {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
-                'preflight_only': True, 'clearance_authority': 'authored_plan_only',
+                'preflight_only': True, 'clearance_authority': ('authored_observation_envelope_only'
+                    if plan.get('camera_observation_sequence') else 'authored_plan_only'),
+                **({'physical_route_certified': False} if plan.get('camera_observation_sequence') else {}),
                 'samples_total': len(plan['samples']), 'tracks': len(plan['tracks']), 'tracked_bodies': len(bodies)}
     if not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}', key):
         raise ValueError('Provide a stable request_id for this trajectory plan')
@@ -316,19 +377,88 @@ def collect_trajectories(store, config, value, key):
                 if any(not path.startswith(prim_root) for path in paths):
                     raise ValueError('Track and edit paths must be inside the imported accepted scene')
                 verify_import(client, resources, attempt, identity, arguments, set(),
-                              isaac_config(config).get('trajectory_asset_roots', {}))
-                clearance = _frozen_native_clearance(scene, value, prim_root)
+                              isaac_config(config).get('trajectory_asset_roots', {}), verified_import=True)
+                if value.get('camera_observation_sequence'):
+                    from capabilities.scene_library.camera_observation_sequence import certified_observation_envelope
+
+                    clearance = certified_observation_envelope(scene, value, prim_root)
+                elif 'navigation' in value:
+                    from capabilities.scene_library.navigation_collection import certified_clearance
+
+                    clearance = certified_clearance(scene, value)
+                else:
+                    mount_offsets = None
+                    if mount_id := value.get('mount_job_id'):
+                        request_id = owners.require(client.endpoint, mount_id, session)
+                        mount_requests = _requests(config, store, owners, client.endpoint, {request_id})
+                        mount_job, mount_arguments = _owned_job(
+                            mount_id, 'scene.edit', client, owners, mount_requests)
+                        mount_offsets = _verified_mount_offsets(
+                            value, native_session, prim_root, document(mount_job)['result'], mount_arguments)
+                    clearance = _frozen_native_clearance(scene, value, prim_root, mount_offsets=mount_offsets)
                 ledger = {'native_clearance': clearance, 'plan': {'plan': value, 'endpoint': client.endpoint,
                                    'capture_token': identity['capture_token']},
                           'native_session': native_session, 'validated_tracks': validated,
+                          'imu_requested': bool('imu' in value.get('public_sensors', {})
+                                                or 'imu' in value['physics'].get('sensor_history', {})),
                           'samples': [], 'episodes': []}
                 write_json(checkpoint, ledger)
             resources.require('session', ledger['native_session'])
-            return _advance(store, config, value, key, workspace, owners, resources, client,
-                            ledger['native_session'], cameras, bodies, checkpoint, ledger,
-                            retry_capture=retry_capture, submit_only=background)
+            try:
+                return _advance(store, config, value, key, workspace, owners, resources, client,
+                                ledger['native_session'], cameras, bodies, checkpoint, ledger,
+                                retry_capture=retry_capture, submit_only=background)
+            except grpc.RpcError as error:
+                if error.code() not in TRANSIENT:
+                    raise
+                return _progress(key, ledger, len(value['samples']), 'RUNNING',
+                                 transient_native_status=error.code().name)
     finally:
         client.close()
+
+
+def collect_trajectory_batch(store, config, request):
+    """Submit separate native worlds in a bounded batch with independent receipts."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    access = current_access()
+    if access is None:
+        raise PermissionError('Trajectory collection requires a verified original conversation')
+    if not isinstance(request, dict) or set(request) != {'routes'}:
+        raise ValueError('Provide routes with a stable request_id and plan_path per trajectory')
+    routes = request['routes']
+    if not isinstance(routes, list) or not 1 <= len(routes) <= 8:
+        raise ValueError('A trajectory batch supports one to eight scoped routes')
+    keys, imports = set(), set()
+    for route in routes:
+        if (not isinstance(route, dict) or set(route) != {'request_id', 'plan_path'}
+                or not isinstance(route['request_id'], str)
+                or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}', route['request_id'])
+                or not isinstance(route['plan_path'], str) or route['request_id'] in keys):
+            raise ValueError('Trajectory routes need distinct valid request IDs and workspace plan paths')
+        keys.add(route['request_id'])
+        plan = json.loads(read_bytes(access.root_path, route['plan_path'], limit=2 * 1024 * 1024))
+        _plan(plan)
+        import_id = plan['import_job_id']
+        if import_id in imports:
+            raise ValueError('Combine tracks sharing one native world into a single trajectory plan')
+        imports.add(import_id)
+
+    def submit(route):
+        key = route['request_id']
+        try:
+            return collect_trajectories(store, config, {'plan_path': route['plan_path'], 'background': True}, key)
+        except (OSError, ValueError, PermissionError, RemoteJobFailed) as error:
+            return {'action': 'collect_trajectories', 'request_id': key, 'state': 'BLOCKED',
+                    'issue': str(error)[:400]}
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='trajectory-batch') as workers:
+        pending = [workers.submit(copy_context().run, submit, route) for route in routes]
+        results = [work.result() for work in pending]
+    return {'action': 'collect_trajectory_batch', 'routes': results,
+            'state': 'RUNNING' if any(row['state'] == 'RUNNING' for row in results)
+            else 'SUCCEEDED' if all(row['state'] == 'SUCCEEDED' for row in results) else 'BLOCKED'}
 
 
 def _checkpoint_directory(root, namespace, key):
@@ -378,6 +508,7 @@ def _episode_receipt(episode):
             **({'event': episode['event']} if 'event' in episode else {}),
             **({'public_sensors': [{key: item[key] for key in ('sensor', 'manifest', 'assets')}
                                     for item in episode['public_sensors']]} if 'public_sensors' in episode else {}),
+            **({'camera_observation_sequence': True} if episode.get('camera_observation_sequence') else {}),
             'frames': [{**{key: frame[key] for key in ('batch_id', 'job_id', 'view_id', 'physics_tick', 'rgb_path')},
                         'native_camera': frame['frame']['native_camera'],
                         'scene_view_id': authored_camera_id(frame['frame']['native_camera'])}
@@ -414,18 +545,59 @@ def _advance(store, config, value, key, workspace, owners, resources, client,
         while len(ledger['samples']) < sample_count and time.monotonic() < deadline:
             index = len(ledger['samples'])
             changes = value['samples'][index]
+            # Old checkpoints retain their original native request shape on resume.
+            imu = {'imu': True} if ledger.get('imu_requested', bool(bodies)) else {}
             arguments = {
-                'physics_step': {**value['physics'], **({'imu': True, 'sensor_bodies': bodies} if bodies else {})},
+                'physics_step': {**value['physics'], **({'sensor_bodies': bodies, **imu} if bodies else {})},
                 'state_observation': {'contacts': value['physics'].get('contacts', False),
-                                      **({'bodies': bodies, 'imu': True} if bodies else {})},
+                                      **({'bodies': bodies, **imu} if bodies else {})},
             }
+            nav_previous = None
+            correction = None
+            if 'navigation' in value:
+                from capabilities.scene_library.navigation_collection import command
+
+                correction = ledger.get('navigation_corrections', {}).get(str(index))
+                if correction:
+                    nav_previous = document(client.get(correction['state_observation']))['result']
+                    # Move the observation camera a short distance along its
+                    # already audited next segment while the actor corrects.
+                    here, following = changes[0]['translation'], value['samples'][index+1][0]['translation']
+                    length = math.dist(here, following)
+                    ratio = min(.12, .04/length)
+                    changes = [{**changes[0], 'translation': [a+ratio*(b-a) for a,b in zip(here,following)]}]
+                elif index:
+                    nav_previous = document(client.get(ledger['samples'][-1]['state_observation']))['result']
+                mobile_commands = ledger.setdefault('navigation_commands', {})
+                command_key = f'{index}:correction' if correction else str(index)
+                if command_key not in mobile_commands:
+                    if pending_physics := ledger.get('pending', {}).get('physics_step'):
+                        # Recover previously acknowledged commands from the
+                        # original workspace request rather than replaying
+                        # them under changed feedback logic.
+                        request_identity = owners.require(client.endpoint, pending_physics['job_id'], session)
+                        from capabilities.scene_library.registered_trajectory import _native_operation
+
+                        frozen_requests = _requests(config, store, owners, client.endpoint, {request_identity})
+                        folder, frozen = frozen_requests[request_identity]
+                        receipt = json.loads(safe_path(folder, 'receipt.json', must_exist=True).read_bytes())
+                        operation, native_arguments = _native_operation(frozen)
+                        if (frozen['endpoint'] != client.endpoint or receipt['job_id'] != pending_physics['job_id']
+                                or operation != 'physics.step'):
+                            raise ValueError('Navigation checkpoint differs from its acknowledged native command')
+                        mobile_commands[command_key] = native_arguments['body_velocity']
+                    else:
+                        mobile_commands[command_key] = command(
+                            value, ledger['native_clearance'], index, nav_previous, correction=bool(correction))
+                    write_json(checkpoint, ledger)
+                arguments['physics_step']['body_velocity'] = mobile_commands[command_key]
             if changes:
                 arguments['camera_edit'] = {'changes': [{'op': 'transform', **row} for row in changes]}
             if index in indices:
                 arguments['sensor_capture'] = capture_args
             checkpoints = ledger.setdefault('pending', {})
             capture_attempts = ledger.setdefault('capture_retries', {})
-            capture_key = str(index)
+            capture_key = str(index) + (':correction' if correction else '')
             capture = checkpoints.get('sensor_capture')
             if retry_capture and capture and capture['state']=='FAILED' and capture_key not in capture_attempts:
                 failure = document(client.get(capture['job_id'])).get('failure') or {}
@@ -454,6 +626,8 @@ def _advance(store, config, value, key, workspace, owners, resources, client,
                     'session_id': native_session, **arguments[role]}}}
                 resources.check(payload)
                 attempt = ':retry:1' if role=='sensor_capture' and capture_key in capture_attempts else ''
+                if correction:
+                    attempt += ':navigation-correction:1'
                 identity = hashlib.sha256((session + '\0' + key + '\0' + str(index) + ':' + role + attempt).encode()).hexdigest()
                 destination = workspace / '.benchforge' / 'isaac_sim' / identity
                 with persistent_outputs(destination, config, kind='native-requests') as directory:
@@ -488,6 +662,32 @@ def _advance(store, config, value, key, workspace, owners, resources, client,
                     jobs[role] = job.job_id
             if set(jobs) != set(arguments):
                 break
+            if 'navigation' in value:
+                from capabilities.scene_library.navigation_collection import NavigationPoseMismatch, command, validate_measurement
+
+                try:
+                    measured = document(client.get(jobs['state_observation']))['result']
+                    validate_measurement(value, ledger['native_clearance'], index,
+                                         document(client.get(jobs['physics_step']))['result'],
+                                         measured, nav_previous)
+                except NavigationPoseMismatch as error:
+                    if not correction and 0 < index < sample_count-1:
+                        try:
+                            command(value, ledger['native_clearance'], index, measured, correction=True)
+                        except ValueError:
+                            pass
+                        else:
+                            # Preserve the real imperfect action as an additional
+                            # native sample and allow one directional correction.
+                            ledger.setdefault('navigation_corrections', {})[str(index)] = jobs
+                            ledger.pop('pending', None)
+                            write_json(checkpoint, ledger)
+                            continue
+                    return _progress(key, ledger, sample_count, 'BLOCKED', failure={
+                        'sample': index+1, 'role': 'navigation_measurement', 'message': str(error)})
+                except ValueError as error:
+                    return _progress(key, ledger, sample_count, 'BLOCKED', failure={
+                        'sample': index+1, 'role': 'navigation_measurement', 'message': str(error)})
             ledger['samples'].append(jobs)
             if event_sample is not None:
                 ledger.setdefault('event_timeline', []).append(event_sample)
@@ -499,9 +699,17 @@ def _advance(store, config, value, key, workspace, owners, resources, client,
                 for track in value['tracks'][len(ledger['episodes']):]:
                     if time.monotonic() >= deadline:
                         break
-                    request = {**source, **track, 'samples': ledger['samples'],
+                    native_samples = []
+                    action_sample_ends = []
+                    for sample_index, sample_jobs in enumerate(ledger['samples']):
+                        if intermediate := ledger.get('navigation_corrections', {}).get(str(sample_index)):
+                            native_samples.append(intermediate)
+                        native_samples.append(sample_jobs)
+                        if sample_index:
+                            action_sample_ends.append(len(native_samples)-1)
+                    request = {**source, **track, 'samples': native_samples,
                                **({'event': event} if event else {}),
-                               **{key: value[key] for key in ('public_sensors', 'sensor_mount_contract') if key in value}}
+                               **{key: value[key] for key in ('public_sensors', 'sensor_mount_contract', 'mount_job_id', 'camera_observation_sequence') if key in value}}
                     try:
                         _validate(request)
                         episode = _register_episode(*registration, request)
@@ -509,7 +717,9 @@ def _advance(store, config, value, key, workspace, owners, resources, client,
                         return _progress(key, ledger, sample_count, 'BLOCKED', failure={
                             'role': 'episode_registration', 'track': track, 'message': str(error)[:500],
                         })
-                    ledger['episodes'].append({**track, **_episode_receipt(episode)})
+                    ledger['episodes'].append({**track, **_episode_receipt(episode),
+                                               **({'action_sample_ends': action_sample_ends}
+                                                  if 'navigation' in value else {})})
                     write_json(checkpoint, ledger)
     state = 'SUCCEEDED' if len(ledger['episodes']) == len(value['tracks']) else 'RUNNING'
     return _progress(key, ledger, sample_count, state)

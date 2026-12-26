@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-/** 把采集任务标识规范为所属运行标识，兼容任务级输入。 */
+/** Normalize collection task identifiers to their parent run identifiers, supporting task-level inputs. */
 export function captureRunId(value) {
   return typeof value==='string' ? (/^(sf_[A-Za-z0-9_-]+)\.scene\d+$/.exec(value)?.[1] || value) : value;
 }
@@ -20,22 +20,22 @@ export function backgroundWaitRun(value) {
     ? value.run_id : '';
 }
 
-/** 按白名单摘取已定义字段，避免观察摘要暴露无关内部数据。 */
+/** Extract defined fields according to the whitelist to prevent observation summaries from exposing irrelevant internal data. */
 function fields(value, names) {
   return Object.fromEntries(names.filter(name => value?.[name] !== undefined).map(name => [name, value[name]]));
 }
 
 // Keep diagnostics verbatim, including their object/view location. Narrative,
 // inventories and saved plans are read through explicit detail/evidence tools.
-/** 从嵌套诊断中提取可读问题，供精简观察结果引用。 */
+/** Extract readable issues from nested diagnostics for reference in streamlined observation results. */
 function diagnostics(value, source) {
   const rows = [], diagnosticKeys = new Set(['error','errors','issues','repair_suggestions']);
   const documents = new Set(['intent','scene_brief','program','submitted_program','scene_program']);
-  /** 递归遍历诊断对象和列表，将可读错误收集为摘要。 */
+  /** Recursively traverse diagnostic objects and lists, collecting readable errors into a summary. */
   function visit(value, location) {
     if (!value || typeof value !== 'object') return;
     if (Array.isArray(value)) {value.forEach((item, index) => visit(item, location + '[' + index + ']'));return;}
-    // 可选建议及仅由包围盒得出的提示，仍可查完整回执，不能投影成修复失败。
+    // Optional suggestions and hints derived solely from bounding boxes can still query full receipts and must not be projected as repair failures.
     if (value.advisory === true) return;
     const row = {source:location};
     for (const [key, item] of Object.entries(value)) {
@@ -55,7 +55,7 @@ function diagnostics(value, source) {
   return rows;
 }
 
-/** 压缩运行和任务观察数据，保留状态、失败原因、质量与必要产物定位。 */
+/** Compress run and task observation data, preserving status, failure reasons, quality, and necessary artifact locations. */
 export function compactCaptureObservation(value, {artifacts} = {}) {
   const summary = fields(value, ['run_id','state','terminal','changed','waited_seconds','next_poll_seconds','gallery_url','watch','detail_available']);
   if (summary.terminal === undefined && ['SUCCEEDED','FAILED_FINAL','CANCELED'].includes(value.state)) summary.terminal = true;

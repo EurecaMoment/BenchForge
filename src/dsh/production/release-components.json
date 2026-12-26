@@ -1,0 +1,77 @@
+{
+  "schema": "benchforge.dsh-release-components/v1",
+  "host": [
+    {
+      "id": "benchforge-access",
+      "bundle": "access",
+      "service": "benchforgeAccess",
+      "revision_field": "revision",
+      "storage_domain": "benchforge_access"
+    },
+    {
+      "id": "benchforge-session-operations",
+      "bundle": "session-operations",
+      "service": "benchforgeSessions",
+      "revision_field": "revision",
+      "storage_domain": "benchforge_production"
+    },
+    {
+      "id": "benchforge-capture",
+      "bundle": "capture-runtime",
+      "service": "benchforgeCapture",
+      "revision_field": "revision",
+      "storage_domain": "benchforge_capture_continuation"
+    },
+    {
+      "id": "benchforge-workbench-ui",
+      "bundle": "workbench",
+      "revision_field": "uiRevision"
+    },
+    {
+      "id": "benchforge-examples",
+      "bundle": "examples"
+    },
+    {
+      "id": "benchforge-session-query",
+      "bundle": "session-query"
+    },
+    {
+      "id": "benchforge-child-scene-preview",
+      "bundle": "child-scene-preview"
+    }
+  ],
+  "preset": [
+    {
+      "id": "benchforge-tools",
+      "bundle": "benchmark-tools"
+    },
+    {
+      "id": "spatial-learning-tools",
+      "bundle": "spatial-tools"
+    },
+    {
+      "id": "benchforge-scene-tools",
+      "bundle": "scene-tools"
+    },
+    {
+      "id": "benchforge-subagent-policy",
+      "bundle": "subagent-policy"
+    },
+    {
+      "id": "benchforge-invocation",
+      "bundle": "invocation"
+    },
+    {
+      "id": "benchforge-review-policy",
+      "bundle": "review-policy"
+    },
+    {
+      "id": "benchforge-summary-policy",
+      "bundle": "summary-policy"
+    },
+    {
+      "id": "benchforge-skill-files",
+      "bundle": "component-skills"
+    }
+  ]
+}

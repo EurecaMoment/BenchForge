@@ -1,7 +1,6 @@
 """Verify the production route for procedural surfaces and complex reference objects."""
-import json
 
-from capabilities.asset_generation.asset_access import registered_asset_path
+from capabilities.asset_generation.asset_access import registered_asset_record
 from capabilities.scene_authoring.task_scene_builder import COMPLEX_ASSET_FEATURES, requires_detailed_surface
 from capabilities.scene_authoring.validation.policy import structure
 
@@ -12,13 +11,7 @@ FEATURES = CURVED_FEATURES | COMPLEX_ASSET_FEATURES | {'planar', 'analytic_primi
 def trellis_registration(root, asset_id, **access):
     """Check service-owned provenance, independent of the author's route label."""
     try:
-        if access.get('access') is not None:
-            # Shared publication masks private source metadata. Authorize the
-            # asset version first, then read its service-owned provenance.
-            public = json.loads(registered_asset_path(root, asset_id, **access).read_text(encoding='utf-8'))
-            if public.get('asset_id') != asset_id:
-                return False
-        record = json.loads(registered_asset_path(root, asset_id).read_text(encoding='utf-8'))
+        record = registered_asset_record(root, asset_id, **access)
     except (OSError, ValueError):
         return False
     return record.get('status') == 'generated' and any(

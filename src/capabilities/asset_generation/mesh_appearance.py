@@ -1,10 +1,12 @@
 """Describe transported appearance, without claiming rendered or calibrated PBR."""
+from capabilities import legacy_input as historic
+
 import re
 
 import numpy as np
 
 
-# 汇总网格的颜色、材质和纹理传输情况，区分实际外观证据与缺失信息。
+# Summarize color, material, and texture transmission for the grid, distinguishing actual appearance evidence from missing information.
 def inspect_mesh_appearance(mesh):
     materials = mesh.get('materials') or []
     slots = sorted({slot for material in materials for slot, path in material.get('textures', {}).items() if path})
@@ -61,7 +63,7 @@ class CrossedTreeCards(ValueError):
 
 
 def is_tree_label(label):
-    return bool(re.search(r'\b(?:tree|trees|willow|sapling)\b|树|垂柳', label, re.I))
+    return bool(re.search(f'\\b(?:tree|trees|willow|sapling)\\b|{historic.tree}|{historic.willow}', label, re.I))
 
 
 def check_tree_geometry(label, vertices):

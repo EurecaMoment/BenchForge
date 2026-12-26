@@ -1,45 +1,45 @@
 {
   "common_protocol": {
-    "status": "设计稿：模板与测量协议已编写；新样本生成器/验证器尚未部署，不宣称测量效度或训练增益已验证。",
+    "status": "Design draft: Templates and measurement protocols are written; the new sample generator/validator is not yet deployed, so measurement validity or training gains are not claimed as verified.",
     "information_firewall": {
-      "model_visible": "只显示具体模板所需的题干、输入媒体/历史、公开标定、规则、候选及接口；确需给坐标的计算版明确单列。",
-      "verifier_private": "完整场景真值、隐藏对象状态、未来帧、答案、oracle内部中间状态、参考策略与封存划分信息。",
-      "conditional_public": "相机位姿、对象ID、局部地图可作为隔离版已给信息；必须记录provided_information，不能与自然视觉恢复版混评。"
+      "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
+      "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+      "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
     },
     "generation_order": [
-      "选择task_id和template_id，固定测量切片与版本",
-      "先生成/选定场景和真值，检查信息足够和规则可满足",
-      "执行任务oracle与模板变体oracle，产生一个答案或合法答案集合",
-      "渲染媒体并验证标记、尺度、单位、参照系、可见性与文字一致",
-      "构造干扰项或接口；检查唯一性/多解政策、难度和浅线索",
-      "检查来源权限、重复场景及数据分区，冻结协议和版本后入库"
+      "Select task_id and template_id, fix measurement slices and versions",
+      "First generate/select the scene and ground truth, check information sufficiency and rule satisfiability",
+      "Execute task oracle and template variant oracle to produce a single answer or a set of valid answers",
+      "Render media and verify consistency of markers, scale, units, reference frames, visibility, and text.",
+      "Construct distractors or interfaces; check uniqueness/multi-solution policy, difficulty, and shallow cues",
+      "Check source permissions, duplicate scenes, and data partitions; freeze protocol and version before ingestion"
     ],
     "rejection_rules": [
-      "关键变量、轴/单位/时间/规则缺失",
-      "输入证据不足且模板未允许unknown/多解",
-      "正解或隐藏状态泄漏到题干、文件名、候选顺序或媒体水印",
-      "oracle不确定、仿真不稳定、候选无合法项或错误多解",
-      "媒体缺失、标记不对应、尺度与真值冲突",
-      "同源场景/轨迹或其派生模板跨分区，测试题被用于调试后仍冒充封存"
+      "Key variables, axes/units/time/rules missing",
+      "Input evidence is insufficient and the template does not allow unknown/multiple solutions",
+      "Ground truth or hidden state leakage into question stem, filename, candidate order, or media watermark",
+      "Oracle uncertainty, simulation instability, no valid candidates, or multiple erroneous solutions",
+      "Missing media, mismatched annotations, scale and ground truth conflicts",
+      "Same-source scenes/trajectories or their derived templates cross partitions; test questions are falsely claimed as sealed after being used for debugging."
     ],
-    "split_policy": "按底层场景/几何结构/轨迹/规则族分组划分train、dev、test、sealed。同场景视角、问题改写和反事实配对同分区；时间相邻帧同组。seed不是独立场景证据。先冻结，再答题。",
-    "scoring_policy": "选择题按合法ID集合；多解按验证器约束；数值同时报告连续误差及冻结阈值正确率；格式错误保留原答并记0，失败/拒答/超预算单列。不直接平均不同物理量、题型或27能力。",
+    "split_policy": "Split train, dev, test, and sealed sets by grouping underlying scenes/geometry structures/trajectories/rule families. Same-scene views, question rewrites, and counterfactual pairs must be in the same partition; temporally adjacent frames must be in the same group. Seed is not independent scene evidence. Freeze first, then answer.",
+    "scoring_policy": "Multiple-choice questions use valid ID sets; multiple solutions adhere to validator constraints; numerical answers report both continuous error and accuracy against frozen thresholds; format errors retain the original answer and score 0; failures/refusals/budget overruns are listed separately. Do not directly average different physical quantities, question types, or the 27 capabilities.",
     "proposed_thresholds": {
-      "status": "建议初值，须经oracle/测量分辨率校准并在模型测试前冻结；不沿用为既有来源官方阈值",
-      "metric_distance": "tau=max(0.02m,0.05*|gt|)，近零只看绝对误差",
-      "dimension_length": "tau=max(0.005m,0.05*|gt|)，细厚度另按传感器分辨率校准",
-      "area_volume": "相对误差5%；近零设置明确绝对误差，面积/体积单位不混用",
+      "status": "Suggested initial values must be calibrated via oracle/measurement resolution and frozen before model testing; do not reuse as official thresholds from existing sources.",
+      "metric_distance": "tau=max(0.02m,0.05*|gt|); for near-zero values, consider only absolute error.",
+      "dimension_length": "tau=max(0.005m,0.05*|gt|), thin thickness calibrated separately by sensor resolution",
+      "area_volume": "Relative error 5%; near-zero settings specify absolute error, area/volume units are not mixed.",
       "time": "tau=max(0.02s,0.05*|gt|)",
-      "angle": "周期误差≤5度；SO(3)用测地角；对称姿态采用等价集合",
-      "2d_box": "报告IoU与IoU≥0.50命中；像素边界为半开xyxy，完整/可见框单列",
-      "3d_box": "新设计可报IoU@0.25/0.50，来源原评测另报且不覆盖；OBB与AABB分开",
-      "point": "有效掩码命中为主；允许半径按对象尺度和图像分辨率冻结",
-      "relation": "分类边界epsilon由场景单位和渲染分辨率设定，边界±epsilon排除带或专用边界类",
-      "ties": "不靠任意精确浮点相等；排序严格间隔，等距用预定量化分箱，避免相等非传递",
-      "episode": "horizon、目标距离/角/关节阈值、保持时长和非法动作预算必须绑定环境版本；无通用SR阈值"
+      "angle": "Periodic error ≤ 5 degrees; use geodesic angle for SO(3); symmetric poses use equivalence sets.",
+      "2d_box": "Report IoU and IoU≥0.50 hits; pixel boundaries are half-open xyxy; complete/visible boxes are listed separately",
+      "3d_box": "New design may report IoU@0.25/0.50; source original evaluation reports separately and does not override; OBB and AABB are reported separately",
+      "point": "Effective mask hits are primary; allowed radius is frozen based on object scale and image resolution",
+      "relation": "Classification boundary epsilon is set by scene units and rendering resolution; exclude bands or dedicated boundary classes within ±epsilon of the boundary",
+      "ties": "Avoid arbitrary exact floating-point equality; enforce strict spacing in sorting; use predefined quantization bins for equidistant cases to prevent non-transitive equality.",
+      "episode": "Horizon, target distance/angle/joint thresholds, hold duration, and illegal action budgets must be bound to the environment version; no universal SR threshold."
     },
     "interactive_contract": {
-      "loop": "只给当前观测与允许历史→模型动作→格式/范围验证→环境真实执行→新观测与反馈→目标判定→继续或结束。静态动作选择题不是闭环回合。",
+      "loop": "Provide only current observations and allowed history → model action → format/range validation → real environment execution → new observations and feedback → goal determination → continue or end. Static action multiple-choice questions are not closed-loop turns.",
       "required_freeze_fields": [
         "environment_version",
         "asset_hash",
@@ -58,19 +58,19 @@
         "history_access_policy",
         "perturbation_rule"
       ],
-      "invalid_action_policy": "解析失败或越界不执行、不自动改成合法动作，保留原答；占一次决定并按冻结规则消耗控制步。恢复尝试不得超预算。",
-      "preflight": "同接口同预算的可行参考控制/求解器必须能完成；零动作/随机/重复目标负对照保留；可解性预检不看被测模型成绩。",
-      "logging": "episode_id、每步实际提示、媒体hash、原答、解析动作、状态/反馈、预算、停止原因和终态。",
-      "P005_compatibility": "默认保留7×5六区域、4提议/24步、固定执行器、objects/exits、关闭/更新事件口径；它不测自由开放目标或导航控制。",
-      "C81_C83_compatibility": "若复用现有N24 OSC受限协议，沿用7维归一化动作或至多8步小段、64次决定/512控制步，并使用原成功谓词；新环境另冻结，不套用为所有机器人通用预算。"
+      "invalid_action_policy": "Parsing failures or out-of-bounds actions are not executed and are not automatically corrected to valid actions; the original answer is retained. This consumes one decision and control step according to frozen rules. Recovery attempts must not exceed the budget.",
+      "preflight": "Feasible reference controllers/solvers with the same interface and budget must be able to complete the task; zero-action/random/repeated-target negative controls are retained; solvability pre-checks do not consider the performance of the model under test.",
+      "logging": "episode_id, actual prompt per step, media hash, original answer, parsed action, state/feedback, budget, stop reason, and final state.",
+      "P005_compatibility": "Default retention of 7×5 six regions, 4 proposals/24 steps, fixed actuators, objects/exits, and close/update event semantics; it does not test free open goals or navigation control.",
+      "C81_C83_compatibility": "If reusing the existing N24 OSC restricted protocol, continue using 7-dimensional normalized actions or small segments of up to 8 steps, 64 decisions/512 control steps, and use the original success predicates; new environments are frozen separately and not applied as a universal budget for all robots."
     },
     "history_contract": {
       "access_modes": [
-        "full_context:查询时可见原历史，测上下文利用",
-        "streamed_no_replay:按时给历史，查询不回看",
-        "external_memory:固定读写接口和容量"
+        "full_context: Original history is visible during query, testing context utilization.",
+        "streamed_no_replay: Provide history on schedule, queries do not look back",
+        "external_memory: Fixed read/write interface and capacity"
       ],
-      "requirement": "每个实例只能选一种访问模式并冻结；查询答案不能由当前图直接恢复；真值历史不是模型记忆。未观察状态不当事实。"
+      "requirement": "Each instance must select and freeze one access mode; query answers cannot be directly recovered from the current graph; ground-truth history is not model memory. Unobserved states are not treated as facts."
     },
     "item_record_fields": [
       "item_id",
@@ -99,7 +99,7 @@
       "admission_checks",
       "provenance"
     ],
-    "authorization_note": "本交付只新增本地设计与浏览器，不修改远程题库/已有协议，不执行模型训练。"
+    "authorization_note": "This delivery only adds local design and browser, does not modify remote question bank/existing protocols, and does not execute model training."
   },
-  "source_status": "基于现有任务契约与目录关联的新设计；既有协议单独存档，不能声称新模板已完成验证。"
+  "source_status": "New design based on existing task contracts and directory associations; existing protocols are archived separately, and new templates cannot be claimed as validated."
 }

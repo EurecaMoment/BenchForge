@@ -19,7 +19,7 @@ from test_scene_diagnostics import sample, object_record
 
 class CapturePreflightTests(unittest.TestCase):
     def test_repair_can_hand_off_a_missing_prop_to_the_generation_stage(self):
-        """修复计划保存待生成的物件，执行时仍须使用已实现网格通过最终预检。"""
+        """Fix plans to save pending generation objects; execution must still use implemented meshes to pass final pre-checks."""
         from pipelines.scene_production import repair
         program = sample()
         obj = program['objects'][0]
@@ -53,13 +53,13 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertFalse(final['passed'])
         self.assertIn('source_geometry_unavailable', [issue['code'] for issue in final['issues']])
 
-    # 创建相互独立的临时工作区，供程序与适配器批量预检。
+    # Create mutually independent temporary workspaces for batch pre-checks by programs and adapters.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    # 验证同一候选的适配器错误与通用契约错误都进入完整报告。
+    # Verify that both adapter errors and generic contract errors for the same candidate are included in the full report.
     def test_adapter_and_contract_errors_are_collected_from_the_same_candidate(self):
         program = sample()
         program['objects'] = [
@@ -102,7 +102,7 @@ class CapturePreflightTests(unittest.TestCase):
             if brief != good_brief:
                 self.assertEqual(report['issues'][0]['code'], 'scene_design_reference_mismatch')
 
-    # 验证原生资源绑定和别名检查采用本次部署设置。
+    # Verify that native resource binding and alias checks use the current deployment settings.
     def test_native_binding_and_alias_check_use_deployment_settings(self):
         program = sample()
         program['objects'] = [object_record('cup', kind='mesh', asset_id='mug',
@@ -112,7 +112,7 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(capture_requirement_issues(
             program, self.root, {'asset_sources': {'mug': {'asset_id': 'native-cup'}}}), [])
 
-    # 验证编译器沿用同一批适配器约束，不放宽被预检拒绝的字段。
+    # Verify that the compiler adheres to the same batch of adapter constraints, without relaxing fields rejected by pre-checks.
     def test_compiler_uses_the_same_adapter_batch_and_does_not_relax_it(self):
         program = sample()
         program['objects'][0]['appearance'] = {'ior': 1.5, 'specular': .5}
@@ -153,7 +153,7 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(compiled['texture_dependencies'][0]['source_path'], str(source))
         self.assertEqual(len(compiled['light_inputs']), 3)
 
-    # 验证无效提交保存两类完整诊断，但不会创建队列任务。
+    # Verify that invalid submissions save two types of complete diagnostics but do not create queue tasks.
     def test_submission_saves_adapter_and_contract_diagnostics_without_queueing(self):
         workspace = self.root / 'operator_workspaces' / 'test'
         workspace.mkdir(parents=True)
@@ -170,7 +170,7 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(json.loads(Path(report['program_snapshot_path']).read_text(encoding='utf-8')), program)
         self.assertFalse(list(self.root.glob('sf_*')))
 
-    # 验证 HTTP 摘要限制不截断持久报告或客户端收到的完整预检异常。
+    # Verify HTTP digest limits do not truncate persistent reports or full pre-check exceptions received by clients.
     def test_http_summary_does_not_truncate_the_saved_report_or_client_error(self):
         program = sample()
         program['objects'] = [object_record(f'item_{i}', support=f'absent_{i}') for i in range(80)]
@@ -188,7 +188,7 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.preflight, report)
         self.assertIn('absent_79', str(caught.exception))
 
-    # 验证非预检 HTTP 错误保留原状态和响应正文。
+    # Verify that non-preflight HTTP errors retain the original status code and response body.
     def test_unrelated_http_error_keeps_its_status_and_body(self):
         body = b'upstream unavailable'
         with patch('service_access.scene_service.load_service_client_config', return_value={
@@ -200,7 +200,7 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 503)
         self.assertEqual(caught.exception.read(), body)
 
-    # 验证批量校验保留主原生资源身份及阶段要求。
+    # Verify batch validation preserves primary native resource identity and stage requirements.
     def test_main_native_identity_and_stage_requirements_survive_batch_validation(self):
         program = sample()
         design = {'id': 'design', 'name': 'Robot scene', 'summary': 'A recognizable robot on the floor',
@@ -284,7 +284,7 @@ class CapturePreflightTests(unittest.TestCase):
         program['objects'][1]['base_z'] = 0
         self.assertEqual(mount_issues(), [])
 
-    # 验证异常计划角色不使预检崩溃，也不遮蔽其他对象的问题。
+    # Verify that anomalous plan roles do not crash pre-checks nor mask issues with other objects.
     def test_malformed_plan_roles_do_not_crash_or_hide_other_objects(self):
         program = sample()
         program['objects'][0]['size'] = [0, 1, 1]
@@ -407,15 +407,15 @@ class CameraFramingTests(unittest.TestCase):
 
     def test_old_brief_blocks_only_the_declared_frontal_mount_shot(self):
         panel = self.program["objects"][0]
-        panel["label"] = "展示挂板（固定安装）"
-        self.program["assumptions"] = ["展示板 1.00×0.80 m 中心高 1.20 m"]
+        panel["label"] = "Display board (fixed installation)"
+        self.program["assumptions"] = ["Display board 1.00×0.80 m with a center height of 1.20 m."]
         frontal = self.program["cameras"][0]
         self.program["cameras"].append({
             **frontal, "id": "oblique", "position": [-.4, -.4, 1.2], "target": [-.2, .94, 1.2],
         })
         brief = {
-            "layout": "展示板 (0, 1.0, 1.20)",
-            "cameras": "展示板正视与台面俯视用于框标注。",
+            "layout": "Display board (0, 1.0, 1.20)",
+            "cameras": "Display board front view and table top view for bounding box annotation.",
             "relations": [
                 {"source": key, "target": "panel", "type": "mounted_to"}
                 for key in ("tool_left", "tool_right")
@@ -430,7 +430,7 @@ class CameraFramingTests(unittest.TestCase):
         self.assertEqual(mismatch["planned_center_m"][2], 1.2)
         self.assertEqual(mismatch["authored_center_z_m"], 2.4)
 
-        for unrelated in ({**brief, "cameras": "台面俯视用于框标注。"},
+        for unrelated in ({**brief, "cameras": "Top-down view of the countertop for bounding box annotation."},
                           {**brief, "relations": []}):
             with self.subTest(unrelated=unrelated):
                 self.assertTrue(all(row["severity"] == "warning"

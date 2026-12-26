@@ -1,0 +1,422 @@
+"""Durable, step-scoped scheduling state for resumable benchmark runs."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from capabilities.benchmark_design.stages import stage_of
+from pipelines.benchmark.execution.artifact_graph import binding_roots, evidence_refs
+from pipelines.benchmark.execution.decision_policy import dispatch_reason, reserve_attempt, settle_attempt
+
+
+QUEUE_SCHEMA = 'benchforge.pipeline-ready-queue/v1'
+MAX_RETRIES = 6
+WAITING_STEP_STATES = {
+    'needs_evidence', 'needs_input', 'waiting', 'waiting_user', 'paused',
+    'check_failed', 'needs_plan_application', 'needs_plan_revision', 'plan_superseded',
+}
+RESULT_PATH_FIELDS = ('dataset', 'item_quality', 'quality_report', 'report',
+                      'public_bundle', 'authority_bundle', 'delivery_receipt')
+RESULT_SUMMARY_FIELDS = ('state', 'stage', 'items', 'accepted', 'issue', 'shortfall',
+                         'issue_count', 'next', 'repair_progress', 'question_group_ids', 'quantity_status')
+
+
+def _timestamp(value=None):
+    if value is None:
+        value = datetime.now(timezone.utc)
+    if isinstance(value, str):
+        return value
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _path_version(value, workspace=None):
+    if not isinstance(value, str) or not value or value.startswith(('http://', 'https://')):
+        return None
+    path = Path(value)
+    if not path.is_absolute() and workspace:
+        path = Path(workspace) / path
+    try:
+        if path.is_symlink():
+            return ['symlink']
+        info = path.stat()
+    except (OSError, ValueError):
+        return None
+    if path.is_file():
+        kind = 'file'
+    elif path.is_dir():
+        kind = 'directory'
+    else:
+        return None
+    return [kind, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _scoped_bindings(step_id, bindings):
+    result = {}
+    for name, value in bindings.items():
+        if isinstance(value, dict) and name.endswith('_by_step'):
+            value = value.get(step_id)
+        elif isinstance(value, dict) and name in ('item_repairs', 'question_quality_controls'):
+            value = value.get(step_id)
+        elif name == 'scene_sources' and isinstance(value, list):
+            value = [(row.get('task_id'), row.get('revision'), row.get('run_id'))
+                     for row in value if isinstance(row, dict)]
+        if value is not None:
+            result[name] = value
+    return result
+
+
+def _source_paths(step, bindings, prior_result):
+    paths = set(evidence_refs(step.get('arguments', {})))
+    for name in ('evidence', 'question_evidence', 'service_config',
+                 'evidence_by_step', 'question_evidence_by_step'):
+        value = bindings.get(name)
+        if isinstance(value, str):
+            paths.add(value)
+    for name in RESULT_PATH_FIELDS:
+        value = (prior_result or {}).get(name)
+        if isinstance(value, str):
+            paths.add(value)
+    return sorted(paths)
+
+
+def _input_version(step, plan, state, dependencies, plan_path, workspace):
+    step_id = step['id']
+    compiled = 'requirement_contract' in plan
+    bound_inputs = {**plan.get('inputs', {}), **state.get('bindings', {})} if compiled else state.get('bindings', {})
+    bindings = _scoped_bindings(step_id, bound_inputs)
+    # Outputs produced by an attempt cannot count as new inputs to that attempt.
+    prior_result = None if compiled else (state.get('steps', {}).get(step_id) or {}).get('result')
+    dependency_versions = []
+    for name in dependencies:
+        receipt = state.get('steps', {}).get(name) or {}
+        artifact = receipt.get('artifact') or {}
+        dependency_versions.append([name, artifact.get('artifact_id'), receipt.get('state')])
+    return {
+        'plan': _path_version(str(plan_path), workspace),
+        'operation': step.get('uses'),
+        'bindings': bindings,
+        'dependencies': dependency_versions,
+        'sources': [[path, _path_version(path, workspace)]
+                    for path in _source_paths(step, bindings, prior_result)],
+        **({'candidate_lane': state.get('candidate_steps', {}).get(step_id, {}).get('lane')} if compiled else {}),
+    }
+
+
+def _dependencies_ready(dependencies, state, available_steps):
+    steps = state.get('steps', {})
+    return all(name in available_steps or (steps.get(name) or {}).get('state') == 'completed'
+               for name in dependencies)
+
+
+def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_steps=(),
+                        recover_running=False, recover_waiting=False, now=None, legacy_resume=False):
+    """Reconcile the durable queue with receipts, plan inputs and dependencies."""
+    moment = now or datetime.now(timezone.utc)
+    current_time = _timestamp(moment)
+    available_steps = set(available_steps)
+    previous_queue = state.get('ready_queue') or {}
+    previous_items = previous_queue.get('items') or {}
+    items = {}
+    stage_gate = (state.get('stage_review') or {}).get('can_continue') is False
+
+    for step in plan.get('steps', []):
+        step_id = step['id']
+        previous = previous_items.get(step_id) or {}
+        dependencies = [name for name in binding_roots(step.get('arguments', {})) if name != 'inputs']
+        input_version = _input_version(step, plan, state, dependencies, plan_path, workspace)
+        prior_receipt = state.get('steps', {}).get(step_id) or {}
+        receipt_state = prior_receipt.get('state')
+        waiting_for_inputs = (prior_receipt.get('result') or {}).get('wait_for') == 'input_revision'
+        ledger = state.get('dispatch_budget')
+        if (recover_running and ledger and step_id in ledger['reserved']
+                and previous.get('last_attempt_input_version') != input_version):
+            # The exclusive runner has recovered with different inputs. The
+            # previous attempt counts toward budget but cannot reserve the new one.
+            settle_attempt(state, step_id, previous)
+        resume_requested = False
+        if receipt_state == 'completed':
+            status = 'completed'
+            blocked_by = None
+        elif stage_gate:
+            status = 'blocked'
+            blocked_by = 'stage_review'
+        elif not _dependencies_ready(dependencies, state, available_steps):
+            status = 'blocked'
+            blocked_by = 'dependencies'
+        elif previous.get('retry_exhausted') and previous.get('last_attempt_input_version') == input_version:
+            status, blocked_by = 'failed', 'retry_exhausted'
+        elif (previous.get('retry_at') and previous.get('last_attempt_input_version') == input_version
+              and not (legacy_resume and 'requirement_contract' not in plan)):
+            due = datetime.fromisoformat(previous['retry_at'])
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            ready = previous.get('retryable') and moment.astimezone(timezone.utc) >= due
+            status = 'ready' if ready else ('failed' if receipt_state == 'failed' else 'waiting')
+            blocked_by = None if ready else 'retry_at'
+            resume_requested = bool(ready)
+        elif previous.get('state') == 'running' and recover_running:
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif previous.get('state') == 'running':
+            status = 'running'
+            blocked_by = None
+        elif previous.get('state') == 'failed' and recover_running and (
+                previous.get('input_attempts', previous.get('attempt', 0)) < MAX_RETRIES):
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif receipt_state == 'failed' and not previous:
+            # Migrate a failed receipt created before durable queue state existed.
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif waiting_for_inputs and previous.get('last_attempt_input_version') == input_version:
+            status, blocked_by = 'waiting', 'unchanged_inputs'
+        elif recover_waiting and receipt_state in WAITING_STEP_STATES - {'waiting'}:
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif recover_waiting and receipt_state == 'waiting' and (
+                not previous or previous.get('retryable') and previous.get('retry_count', 0) < MAX_RETRIES):
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif previous.get('state') == 'ready' and previous.get('resume_requested'):
+            status = 'ready'
+            blocked_by = None
+            resume_requested = True
+        elif receipt_state in WAITING_STEP_STATES or previous.get('state') == 'waiting':
+            same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
+            status = 'waiting' if same_attempt_inputs else 'ready'
+            blocked_by = 'unchanged_inputs' if status == 'waiting' else None
+        elif receipt_state == 'failed' or previous.get('state') == 'failed':
+            same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
+            status = 'failed' if same_attempt_inputs else 'ready'
+            blocked_by = 'unchanged_inputs' if status == 'failed' else None
+        else:
+            status = 'ready'
+            blocked_by = None
+
+        if status == 'ready' and (reason := dispatch_reason(state, step_id, moment, input_version=input_version)):
+            status, blocked_by = 'blocked', 'budget.' + reason
+        entry = {
+            'step_id': step_id,
+            'stage': stage_of(step),
+            'operation': step.get('uses'),
+            'depends_on': dependencies,
+            'state': status,
+            'attempt': previous.get('attempt', 0),
+            'input_attempts': previous.get('input_attempts', 0),
+            'input_version': input_version,
+            'last_attempt_input_version': previous.get('last_attempt_input_version'),
+            'retryable': previous.get('retryable', False),
+            'resume_requested': resume_requested,
+        }
+        if blocked_by:
+            entry['blocked_by'] = blocked_by
+        if previous.get('context_ref'):
+            entry['context_ref'] = previous['context_ref']
+        if previous.get('retry_at') and not (legacy_resume and resume_requested):
+            entry['retry_at'] = previous['retry_at']
+        if previous.get('started_at'):
+            entry['started_at'] = previous['started_at']
+        if previous.get('finished_at'):
+            entry['finished_at'] = previous['finished_at']
+        for metric in ('execution_id', 'last_elapsed_seconds', 'total_elapsed_seconds',
+                       'last_queue_wait_seconds', 'total_queue_wait_seconds',
+                       'retry_count', 'retry_exhausted', 'input_attempts'):
+            if metric in previous:
+                entry[metric] = previous[metric]
+        if previous.get('state') != status or previous.get('input_version') != input_version:
+            entry['updated_at'] = current_time
+        else:
+            entry['updated_at'] = previous.get('updated_at', current_time)
+        if status == 'ready':
+            entry['ready_at'] = (previous.get('ready_at') if previous.get('state') == 'ready'
+                                 else current_time)
+        items[step_id] = entry
+
+    changed = items != previous_items or previous_queue.get('schema') != QUEUE_SCHEMA
+    queue = {
+        'schema': QUEUE_SCHEMA,
+        'revision': int(previous_queue.get('revision', 0)) + int(changed),
+        'updated_at': current_time if changed else previous_queue.get('updated_at', current_time),
+        'items': items,
+    }
+    state['ready_queue'] = queue
+    state['ready_queue_summary'] = queue_summary(queue)
+    return queue
+
+
+def claim_step(state, step_id, owner, *, context_ref=None, now=None):
+    queue = state.get('ready_queue') or {}
+    entry = (queue.get('items') or {}).get(step_id)
+    if not entry or entry.get('state') != 'ready':
+        raise ValueError(f'Pipeline step is not ready to claim: {step_id}')
+    input_version = entry.get('input_version')
+    reserve_attempt(state, entry, now)
+    if entry.get('last_attempt_input_version') != input_version:
+        entry['retry_count'] = 0
+        entry['input_attempts'] = 0
+    started_at = now or datetime.now(timezone.utc)
+    try:
+        ready_at = datetime.fromisoformat(entry.get('ready_at'))
+        queue_wait = max(0.0, (started_at - ready_at).total_seconds())
+    except (TypeError, ValueError):
+        queue_wait = 0.0
+    entry.update(state='running', attempt=entry.get('attempt', 0) + 1,
+                 input_attempts=entry.get('input_attempts', 0) + 1,
+                 owner=owner, started_at=_timestamp(started_at), finished_at=None,
+                 last_attempt_input_version=input_version, retryable=False,
+                 last_queue_wait_seconds=round(queue_wait, 3),
+                 total_queue_wait_seconds=round(entry.get('total_queue_wait_seconds', 0.0) + queue_wait, 3))
+    entry.pop('ready_at', None)
+    entry.pop('retry_exhausted', None)
+    entry.pop('blocked_by', None)
+    entry.pop('retry_at', None)
+    entry.pop('resume_requested', None)
+    if context_ref:
+        entry['context_ref'] = context_ref
+    queue['revision'] = int(queue.get('revision', 0)) + 1
+    queue['updated_at'] = _timestamp(now)
+    state['ready_queue_summary'] = queue_summary(queue)
+    return entry
+
+
+def settle_step(state, step_id, outcome, *, result_state=None, retryable=False,
+                retry_delay_seconds=15, now=None, consume_budget=True):
+    if outcome not in ('completed', 'waiting', 'failed'):
+        raise ValueError(f'Unknown pipeline queue outcome: {outcome}')
+    queue = state.get('ready_queue') or {}
+    entry = (queue.get('items') or {}).get(step_id)
+    if not entry:
+        raise ValueError(f'Pipeline step is missing from the ready queue: {step_id}')
+    settle_attempt(state, step_id, entry, consume=consume_budget)
+    timestamp = _timestamp(now)
+    finished_at = now or datetime.now(timezone.utc)
+    try:
+        started_at = datetime.fromisoformat(entry.get('started_at'))
+        elapsed = max(0.0, (finished_at - started_at).total_seconds())
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    entry.update(state=outcome, result_state=result_state, finished_at=timestamp,
+                 last_attempt_input_version=entry.get('input_version'),
+                 last_elapsed_seconds=round(elapsed, 3),
+                 total_elapsed_seconds=round(entry.get('total_elapsed_seconds', 0.0) + elapsed, 3),
+                 retryable=bool(retryable), updated_at=timestamp)
+    entry.pop('owner', None)
+    entry.pop('blocked_by', None)
+    entry.pop('resume_requested', None)
+    if retryable:
+        retry_count = entry.get('retry_count', 0) + 1
+        entry['retry_count'] = retry_count
+        entry['retryable'] = retry_count < MAX_RETRIES
+        if entry['retryable']:
+            moment = now or datetime.now(timezone.utc)
+            delay = min(retry_delay_seconds * (2 ** (retry_count - 1)), 60)
+            entry['retry_at'] = _timestamp(moment + timedelta(seconds=delay))
+        else:
+            entry.update(state='failed', retry_exhausted=True)
+            entry.pop('retry_at', None)
+    else:
+        entry['retry_count'] = 0
+        entry.pop('retry_at', None)
+        entry.pop('retry_exhausted', None)
+    queue['revision'] = int(queue.get('revision', 0)) + 1
+    queue['updated_at'] = timestamp
+    state['ready_queue_summary'] = queue_summary(queue)
+    return entry
+
+
+def incomplete_steps(plan, state):
+    # Only persisted completed receipts with results close the frozen plan.
+    receipts = state.get('steps', {})
+    return [step['id'] for step in plan.get('steps', [])
+            if (receipts.get(step['id']) or {}).get('state') != 'completed'
+            or 'result' not in receipts.get(step['id'], {})]
+
+
+def queue_summary(queue):
+    items = queue.get('items') or {}
+    counts = {}
+    for entry in items.values():
+        status = entry.get('state', 'unknown')
+        counts[status] = counts.get(status, 0) + 1
+    elapsed = {}
+    queue_wait = {}
+    for entry in items.values():
+        stage = entry.get('stage', 'unknown')
+        elapsed[stage] = round(elapsed.get(stage, 0.0) + entry.get('total_elapsed_seconds', 0.0), 3)
+        queue_wait[stage] = round(queue_wait.get(stage, 0.0)
+                                  + entry.get('total_queue_wait_seconds', 0.0), 3)
+    return {
+        'revision': queue.get('revision', 0),
+        'counts': counts,
+        'stage_elapsed_seconds': elapsed,
+        'stage_queue_wait_seconds': queue_wait,
+        'ready': [name for name, entry in items.items() if entry.get('state') == 'ready'][:12],
+        'waiting': [name for name, entry in items.items() if entry.get('state') == 'waiting'][:12],
+        'failed': [name for name, entry in items.items() if entry.get('state') == 'failed'][:12],
+    }
+
+
+def build_shard_context(plan, step, state, *, workspace=None, run_path=None, attempt=None):
+    """Create the small, versioned work packet for one production shard."""
+    step_id = step['id']
+    dependencies = [name for name in binding_roots(step.get('arguments', {})) if name != 'inputs']
+    dependency_receipts = []
+    for name in dependencies:
+        receipt = state.get('steps', {}).get(name) or {}
+        artifact = receipt.get('artifact') or {}
+        dependency_receipts.append({
+            'step_id': name,
+            'state': receipt.get('state'),
+            'artifact_id': artifact.get('artifact_id'),
+            'result_path': artifact.get('result_path'),
+        })
+    previous = state.get('steps', {}).get(step_id) or {}
+    result = previous.get('result') or {}
+    summary = {key: result[key] for key in RESULT_SUMMARY_FIELDS if key in result}
+    template_ids = set()
+    for key in ('template_id', 'template_ids', 'evidence_template'):
+        value = step.get('arguments', {}).get(key)
+        if isinstance(value, str):
+            template_ids.add(value)
+        elif isinstance(value, list):
+            template_ids.update(item for item in value if isinstance(item, str))
+    for selection in step.get('arguments', {}).get('selections') or []:
+        if isinstance(selection, dict):
+            template_ids.update(selection.get('template_ids', []))
+    if not template_ids and 'requirement_contract' in plan and step['uses'] == 'collection.validate':
+        template_ids.update(row['id'] for row in plan.get('template_contracts', []))
+    contracts = [row for row in plan.get('template_contracts', []) if row.get('id') in template_ids]
+    queue_item = (state.get('ready_queue', {}).get('items', {}).get(step_id) or {})
+    return {
+        'schema': 'benchforge.pipeline-shard-context/v1',
+        'run_id': state.get('run_id'),
+        'run_path': run_path,
+        'plan_path': state.get('source_plan'),
+        'step_id': step_id,
+        'stage': stage_of(step),
+        'operation': step.get('uses'),
+        'attempt': attempt if attempt is not None else queue_item.get('attempt', 0) + 1,
+        'question_group_ids': step.get('question_group_ids', []),
+        'question_group_count': step.get('question_group_count'),
+        'template_ids': sorted(template_ids),
+        'step_arguments': step.get('arguments', {}),
+        'template_contracts': contracts,
+        'dependency_receipts': dependency_receipts,
+        'source_versions': queue_item.get('input_version', {}).get('sources', []),
+        'prior_receipt': summary,
+        'resume_scope': 'This packet is scoped to one frozen step. Reuse completed sibling receipts and only repair this step and its dependent steps.',
+    }
+
+
+def update_shard_context(context, *, result=None, error=None):
+    updated = dict(context)
+    if result is not None:
+        updated['latest_result'] = {key: result[key] for key in RESULT_SUMMARY_FIELDS if key in result}
+        if witness := result.get('selection_witness'):
+            updated['latest_result']['selection_gaps'] = witness.get('deficits', {})
+    if error is not None:
+        updated['latest_error'] = str(error)[:1200]
+    return updated

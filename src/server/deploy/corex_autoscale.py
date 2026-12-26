@@ -38,6 +38,7 @@ class Donor:
     unit: str
     spec: Path
     port: int
+    family: str = 'trellis'
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class Standby:
     companions: tuple
     donor: Donor | None = None
     scene_port: int | None = None
+    preferred_family: str | None = None
 
 
 def read_standbys(registry, *, enrollment=None):
@@ -85,6 +87,9 @@ def read_standbys(registry, *, enrollment=None):
 
         for record in records:
             family, gpu, port = record['family'], record['gpu'], record['port']
+            preferred = record.get('preferred_family')
+            if preferred not in (None, 'isaac', 'trellis'):
+                raise ValueError(f'Invalid preferred family in {manifest}')
             scene_port = record.get('scene_port')
             if (family not in {*MODEL_PORTS, 'isaac'} or type(gpu) is not int
                     or not 0 <= gpu < CARD_COUNT or type(port) is not int
@@ -101,17 +106,19 @@ def read_standbys(registry, *, enrollment=None):
             if 'donor' in record:
                 donor_unit, donor_spec = unit_and_spec(record['donor'])
                 donor_port = record['donor']['port']
-                if (family != 'isaac' or not donor_unit.startswith('benchforge-corex-trellis-')
+                donor_family = record['donor'].get('family', 'trellis')
+                if (family != 'isaac' or donor_family not in ('trellis', 'da')
+                        or not donor_unit.startswith(f'benchforge-corex-{donor_family}-')
                         or type(donor_port) is not int or not 1 <= donor_port <= 65535
                         or donor_port == port or donor_unit in target_units
                         or (host, gpu) in donor_devices or donor_port in donor_ports):
                     raise ValueError(f'Invalid TRELLIS donor in {manifest}')
-                donor = Donor(donor_unit, donor_spec, donor_port)
+                donor = Donor(donor_unit, donor_spec, donor_port, donor_family)
                 donor_devices.add((host, gpu))
                 donor_ports.add(donor_port)
             units.update((host, item) for item in target_units)
             ports.add(port)
-            standbys.append(Standby(family, host, gpu, port, unit, spec, companions, donor, scene_port))
+            standbys.append(Standby(family, host, gpu, port, unit, spec, companions, donor, scene_port, preferred))
     return standbys
 
 
@@ -150,7 +157,12 @@ def model_demand(family, fleet):
                      row['gpu'], row['port']] for row in rows if row['ready'] and 'port' in row]
     history_routes = [[next(host for host, label in HOSTS.items() if label == row['host']),
                        row['gpu'], row['port']] for row in rows if row.get('history_available') is True]
-    return {'pressure': pressure(workers, waiting), 'standby_routes': routes, 'device_demand': devices,
+    load_pressure = pressure(workers, waiting)
+    if family in ('trellis', 'da') and workers:
+        active = [worker for worker in workers if worker['accepting_placement']]
+        if active and all(worker['demand'] > 0 for worker in active):
+            load_pressure = max(load_pressure, sum(worker['demand'] for worker in active))
+    return {'pressure': load_pressure, 'standby_routes': routes, 'device_demand': devices,
             'idle_routes': idle_routes, 'unbound_routes': donor_routes, 'history_routes': history_routes,
             'ready_routes': ready_routes, 'waiting': waiting}
 
@@ -243,39 +255,51 @@ def select_standbys(standbys, host, idle, families):
     return sorted(eligible, key=lambda worker: (-families[worker.family]['pressure'], worker.gpu))
 
 
+def can_lend(worker, families, *, require_donor_idle=True):
+    model = families.get(worker.donor.family, {})
+    isaac = families.get('isaac', {})
+    route = [worker.host, worker.gpu, worker.donor.port]
+    idle_routes = model.get('idle_routes', ())
+    historical = worker.donor.family != 'trellis' or route in model.get('history_routes', ())
+    return (bool(model) and not model.get('pressure') and not model.get('waiting')
+            and worker.preferred_family != 'trellis'
+            and (isaac.get('streak', 0) >= SUSTAINED_SAMPLES
+                 or worker.preferred_family == 'isaac' and model.get('quiet_streak', 0) >= QUIET_SAMPLES)
+            and (not require_donor_idle or route in idle_routes) and historical
+            and any(other[:2] != route[:2] for other in idle_routes))
+
+
 def select_donors(standbys, host, families):
     isaac = families.get('isaac', {})
-    model = families.get('trellis')
-    if not model or model['pressure'] or model.get('waiting') or isaac.get('streak', 0) < SUSTAINED_SAMPLES:
-        return []
-    idle_routes = model.get('idle_routes', ())
     candidates = [worker for worker in standbys
-            if worker.host == host and worker.donor is not None
-            and [host, worker.gpu, worker.port] in isaac.get('standby_routes', ())
-            and [host, worker.gpu, worker.donor.port] in idle_routes
-            and [host, worker.gpu, worker.donor.port] in model.get('history_routes', ())
-            and any(route[:2] != [host, worker.gpu] for route in idle_routes)]
+                  if worker.host == host and worker.donor is not None
+                  and [host, worker.gpu, worker.port] in isaac.get('standby_routes', ())
+                  and can_lend(worker, families)]
     return sorted(candidates, key=lambda worker: (
         [host, worker.gpu, worker.port] not in isaac.get('requested_routes', ()), worker.gpu,
     ))
 
 
 def select_returns(standbys, host, registry, families):
-    model = families.get('trellis', {})
     isaac = families.get('isaac', {})
-    if not model or not isaac:
+    if not isaac:
         return []
-    return [
-        worker for worker in standbys
-        if worker.host == host and worker.donor is not None
-        and drain_marker(registry, host, worker.donor.port).is_file()
-        and (pending_isaac(registry, host, worker.port).is_file()
-             or paused_loan(registry, host, worker.port).is_file()
-             or model.get('streak', 0) >= SUSTAINED_SAMPLES
-             or (isaac.get('quiet_streak', 0) >= QUIET_SAMPLES
-                 and [host, worker.gpu, worker.port] in isaac.get('idle_routes', ())
-                 and [host, worker.gpu, worker.port] not in isaac.get('requested_routes', ())))
-    ]
+    selected = []
+    for worker in standbys:
+        if (worker.host != host or worker.donor is None or worker.preferred_family == 'trellis'
+                or not drain_marker(registry, host, worker.donor.port).is_file()):
+            continue
+        model = families.get(worker.donor.family, {})
+        if not model:
+            continue
+        if (pending_isaac(registry, host, worker.port).is_file()
+                or paused_loan(registry, host, worker.port).is_file()
+                or model.get('streak', 0) >= SUSTAINED_SAMPLES
+                or (worker.preferred_family != 'isaac' and isaac.get('quiet_streak', 0) >= QUIET_SAMPLES
+                    and [host, worker.gpu, worker.port] in isaac.get('idle_routes', ())
+                    and [host, worker.gpu, worker.port] not in isaac.get('requested_routes', ()))):
+            selected.append(worker)
+    return selected
 
 
 class Admission:
@@ -303,15 +327,17 @@ class Admission:
         if dry_run:
             return result
         for worker in returns:
-            if not self.take_turn(worker):
+            if not self.model_capacity_needed(worker) or not self.take_turn(worker):
                 continue
             try:
                 if give_back(worker, self.registry, self.resources,
                              lambda: self.route_ready(worker, 'isaac', worker.port),
                              lambda: self.gateway_drained(worker),
                              lambda: self.renderer_drained(worker),
-                             lambda: self.route_ready(worker, 'trellis', worker.donor.port)):
-                    LOG.info('Returned %s to TRELLIS and retained Isaac gateway %s', worker.donor.unit, worker.unit)
+                             lambda: self.route_ready(worker, worker.donor.family, worker.donor.port),
+                             **({'allow_start': lambda: self.model_capacity_needed(worker)}
+                                if worker.preferred_family == 'isaac' else {})):
+                    LOG.info('Returned %s to %s and retained Isaac gateway %s', worker.donor.unit, worker.donor.family, worker.unit)
                     return result
             except BlockingIOError:
                 LOG.debug('Card transfer busy while returning %s', worker.donor.unit)
@@ -334,16 +360,9 @@ class Admission:
         for worker in donors:
             if not self.take_turn(worker):
                 continue
-            route = [self.host, worker.gpu, worker.port]
-
             def still_needed():
-                latest = read_signal(self.signal)
-                model, isaac = latest.get('trellis', {}), latest.get('isaac', {})
-                return (bool(model) and not model['pressure'] and not model.get('waiting')
-                        and not paused_loan(self.registry, self.host, worker.port).is_file()
-                        and [self.host, worker.gpu, worker.donor.port] in model.get('history_routes', ())
-                        and any(other[:2] != route[:2] for other in model.get('idle_routes', ()))
-                        and isaac.get('streak', 0) >= SUSTAINED_SAMPLES)
+                return (not paused_loan(self.registry, self.host, worker.port).is_file()
+                        and can_lend(worker, read_signal(self.signal), require_donor_idle=False))
 
             try:
                 if handoff(worker, self.registry, self.resources,
@@ -354,6 +373,13 @@ class Admission:
                 LOG.warning('Could not hand off %s to %s: %s', worker.donor.unit, worker.unit, error)
             break
         return result
+
+    def model_capacity_needed(self, worker):
+        if worker.preferred_family != 'isaac' or worker.donor.family != 'trellis':
+            return True
+        state = read_signal(self.signal).get('trellis', {})
+        # The four dedicated replicas plus at most four elastic replicas.
+        return bool(state) and len(state.get('ready_routes', ())) < 8
 
     def take_turn(self, worker):
         now = time.monotonic()

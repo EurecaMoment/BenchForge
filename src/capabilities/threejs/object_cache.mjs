@@ -159,6 +159,11 @@ async function restoreObject(record) {
   for (const [id, {colors, properties}] of Object.entries(record.materialState)) {
     const material = materials[id];
     Object.assign(material, properties);
+    // JSON represents the physical material's unbounded attenuation as null.
+    // Restore Three.js's default before the object is rendered or re-keyed.
+    if (material.isMeshPhysicalMaterial && properties.attenuationDistance === null) {
+      material.attenuationDistance = Infinity;
+    }
     for (const [name, channels] of Object.entries(colors)) material[name].fromArray(channels);
   }
   const geometries = Object.fromEntries(record.geometries.map(row => [row.uuid, decodeGeometry(row)]));

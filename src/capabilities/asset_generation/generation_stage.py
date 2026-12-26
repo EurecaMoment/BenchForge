@@ -13,7 +13,7 @@ from service_access.progress import record_progress
 TOOLS = {*MODEL_PROVIDERS, 'mesh_import'}
 
 
-# 解析生产输入文件并规范化各生成工具的请求参数。
+# Parse production input files and normalize request parameters for each generation tool.
 def validate_generation_request(tools, name, parameters):
     """Resolve production input files and normalize tool parameters."""
     if name not in TOOLS:
@@ -81,7 +81,7 @@ def validate_generation_request(tools, name, parameters):
 from capabilities.asset_generation.publication import _published
 
 
-# 执行排队的资产生成阶段，将模型输出、登记结果和阶段回执写入任务目录。
+# Execute queued asset generation stages, writing model outputs, registration results, and stage receipts to the task directory.
 def execute_generation_stage(store, task, stop):
     tools = GenerationTools(store.root, engine=store.repo.engine, task_id=task['id'])
     intent = task['unit']['intent']
@@ -181,7 +181,7 @@ def execute_generation_stage(store, task, stop):
              'source_frame': frame}, 'imported')
         result['assets'] = [{'asset_id': registration['asset_id'], 'source_path': str(source),
                              'registration': registration}]
-    # 优先识别分割掩码，再按文件扩展名归类阶段回执中的产物类型。
+    # Prioritize identifying segmentation masks, then classify artifact types in stage receipts by file extension.
     def kind(path):
         if path in masks:
             return 'mask'

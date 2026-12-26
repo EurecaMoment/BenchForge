@@ -1,0 +1,161 @@
+"""A pending shard can revise a failed item while retaining its source and peers."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.production import prepare_item_repair, repaired_question_spec
+from capabilities.dataset_authoring.question_writing import question_text, validate_spec
+from capabilities.evaluation.benchmark.delivery_quality import verify_public_binding
+from pipelines.benchmark.execution.delivery_contract import verify_repaired_dataset
+from pipelines.benchmark.execution.runner import check_item_repairs
+from storage.artifacts import jsonl, rows, write
+
+
+class ItemRepairTests(TestCase):
+    def test_scope_comes_from_pending_quality_receipt(self):
+        plan = {'steps': [
+            {'id': 'questions', 'uses': 'templates.produce'},
+            {'id': 'export', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}},
+        ]}
+        with TemporaryDirectory() as directory:
+            audit = Path(directory) / 'item_quality.json'
+            write(audit, {'issues': [{'item_id': 'item_00000001', 'check': 'review_finding'}]})
+            state = {'steps': {'questions': {'state': 'completed'},
+                               'export': {'state': 'needs_input', 'result': {'item_quality': str(audit)}}}}
+            repair = {'questions': {'item_00000001': {'stem': 'Read the labeled route.'}}}
+            self.assertEqual(check_item_repairs(plan, state, repair, {}), repair)
+            with self.assertRaisesRegex(ValueError, 'current check'):
+                check_item_repairs(plan, state, {'questions': {'item_00000000': {'stem': 'Other'}}}, repair)
+            state['steps']['export'].update(state='failed', error='temporary delivery failure')
+            self.assertEqual(check_item_repairs(plan, state, repair, {}), repair)
+            state['steps']['export']['state'] = 'completed'
+            with self.assertRaisesRegex(ValueError, 'unfinished S5'):
+                check_item_repairs(plan, state, repair, {})
+
+    def test_fields_cannot_change_choice_meanings_or_calibration(self):
+        reference = {'source': 'media', 'index': 0, 'label': 'View', 'representation': 'image'}
+        spec = {'options': ['A: left', 'B: right'], 'observation_inputs': [reference]}
+        reordered = repaired_question_spec(spec, {'options': ['B: right', 'A: left'],
+                                                  'observation_inputs': [{**reference, 'label': 'Side view'}]})
+        self.assertEqual(reordered['options'], ['B: right', 'A: left'])
+        for change in ({'answer': 4}, {'options': ['A: right', 'B: left']},
+                       {'observation_inputs': [{**reference, 'index': 1}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                repaired_question_spec(spec, change)
+
+    def test_s5_candidate_keeps_authority_and_other_items(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / 'source'
+            root.mkdir()
+            questions, authority = [], []
+            for index in range(2):
+                key = f'item_{index:08}'
+                spec = {'schema': 'benchforge.question-writing/v1', 'stem': f'Where is marker {index}?',
+                        'context': [], 'conditions': ['Use the given axis.'], 'options': [],
+                        'response': 'Return a number.', 'media_labels': []}
+                questions.append({'item_id': key, 'template_id': 'T', 'split': 'test',
+                                  'question': spec['stem'], 'question_presentation': spec, 'media': [], 'assets': []})
+                authority.append({'item_id': key, 'template_id': 'T', 'parameters': {}, 'answer': index,
+                                  'quality_input': {'record': {'item_id': key}, 'base': directory},
+                                  'source': f'authority/sources/{key}.json'})
+                write(root / authority[-1]['source'], {'index': index})
+            write(root / 'quality_report.json', {'execution_mode': 'production', 'shortfall': 0})
+            write(root / 'protocols.json', {'templates': [{'id': 'T'}]})
+            jsonl(root / 'questions.jsonl', questions)
+            jsonl(root / 'authority.jsonl', authority)
+            jsonl(root / 'sft.jsonl', [])
+            with patch('capabilities.dataset_authoring.production.validate_choice'), \
+                 patch('capabilities.dataset_authoring.production.requires_wording_review', return_value=True), \
+                 patch('capabilities.dataset_authoring.production.record_identity',
+                       side_effect=lambda template, record, base, presentation: (record['item_id'], presentation['stem'])):
+                repaired, touched = prepare_item_repair(root, directory, {}, {
+                    'item_00000001': {'stem': 'Which coordinate contains marker 1?'}})
+            result = {'source_dataset': str(root), 'repaired_items': sorted(touched)}
+            revised = rows(repaired / 'questions.jsonl')
+            self.assertEqual(revised[0], questions[0])
+            self.assertEqual(rows(root / 'questions.jsonl'), questions)
+            self.assertEqual(revised[1]['question_presentation']['stem'], 'Which coordinate contains marker 1?')
+            verify_repaired_dataset(repaired, result, revised)
+            write(repaired / authority[1]['source'], {'index': 42})
+            with self.assertRaisesRegex(ValueError, 'immutable source'):
+                verify_repaired_dataset(repaired, result, revised)
+
+
+    def test_historical_review_proof_must_bind_the_same_omission_and_wording(self):
+        import json
+        from types import SimpleNamespace
+        from capabilities.evaluation.benchmark import delivery_quality as quality
+
+        review_item = quality.review_item
+
+        spec = {'stem': 'Where is A?', 'context': ['Fact one.', 'Fact two.'],
+                'conditions': [], 'options': [], 'response': 'Use one word.'}
+        row = {'item_id': 'route', 'question_presentation': spec, 'media': [], 'assets': []}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = (f'Where is A?\n\n{historic.conditions}{historic.colon}\n- Fact two.'
+                   f'\n\n{historic.answer_method}{historic.colon}Use one word.')
+            self.assertEqual(review_item(root, row, 0, _signed_text=old)['question'], old)
+            self.assertNotEqual(review_item(root, row, 1, _signed_text=old)['question'], old)
+            updated = review_item(root, row, 0)['question']
+            self.assertIn('Known Conditions:', updated)
+            self.assertNotIn('Fact one.', updated)
+            self.assertEqual(review_item(root, row, 0, _signed_text=old + '!')['question'], updated)
+
+            access = SimpleNamespace(template_key='test-key', root_path=root, scope=SimpleNamespace(session_id='x', workspace_id='demo'))
+            packet = quality.review_payload(root, row, 0)
+            packet['item']['question'] = old
+            payload = json.dumps({'public': packet, 'result': {'status': 'answerable', 'answer': 'left'}})
+            envelope = {'payload': payload, 'signature': quality._sign(access, payload.encode())}
+            with patch.object(quality, 'current_access', return_value=access), \
+                    patch.object(quality, 'read_bytes', side_effect=lambda *a, **kw: json.dumps(envelope)):
+                self.assertEqual(quality.review_receipt(root, row, 0)['public'], packet)
+                self.assertIsNone(quality.review_receipt(root, row, 1))
+                self.assertIsNone(quality.review_receipt(root, {**row, 'item_id': 'another'}, 0))
+                envelope['signature'] = 'invalid'
+                with self.assertRaisesRegex(ValueError, 'Invalid independent'):
+                    quality.review_receipt(root, row, 0)
+
+    def test_repaired_public_binding_checks_original_media_and_authorized_spec(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / 'native.png'
+            native.write_bytes(b'original-observation')
+            public = root / 'media' / 'published.png'
+            public.parent.mkdir()
+            public.write_bytes(native.read_bytes())
+            original = {
+                'schema': 'benchforge.question-writing/v1',
+                'stem': 'Where is the marker?',
+                'context': [],
+                'conditions': ['Use the given axis.'],
+                'options': [],
+                'response': 'Return a number.',
+                'media_labels': ['View'],
+                'parameter_bindings': {},
+            }
+            source = {'question_spec': original, 'parameters': {}, 'media': [str(native)], 'assets': []}
+            repair = {'context': ['The axis is measured in metres.']}
+            presentation = validate_spec(repaired_question_spec(original, repair), {}, 1, [])
+            question = {'question_presentation': presentation, 'question': question_text(presentation),
+                        'media': ['media/published.png'], 'assets': []}
+            self.assertEqual(verify_public_binding(root, question, source, presentation_repair=repair), {public})
+            with self.assertRaisesRegex(ValueError, 'wording differs'):
+                verify_public_binding(root, question, source)
+            old = (f'Where is the marker?\n\n{historic.conditions}{historic.colon}\n- The axis is measured in metres.'
+                   f'\n\n{historic.rules}{historic.colon}\n- Use the given axis.\n\n{historic.answer_method}{historic.colon}Return a number.')
+            self.assertEqual(verify_public_binding(root, {**question, 'question': old}, source,
+                                                   presentation_repair=repair), {public})
+            with self.assertRaisesRegex(ValueError, 'wording differs'):
+                verify_public_binding(root, {**question, 'question': old.replace('metres', 'feet')},
+                                      source, presentation_repair=repair)
+            with self.assertRaisesRegex(ValueError, 'only question presentation fields'):
+                verify_public_binding(root, question, source, presentation_repair={'answer': 3})
+            with self.assertRaisesRegex(ValueError, 'wording differs'):
+                verify_public_binding(root, question, source,
+                                      presentation_repair={'context': ['A different statement.']})
+            public.write_bytes(b'changed-observation')
+            with self.assertRaisesRegex(ValueError, 'differs from the admitted source'):
+                verify_public_binding(root, question, source, presentation_repair=repair)

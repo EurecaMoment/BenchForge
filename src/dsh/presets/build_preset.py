@@ -51,26 +51,26 @@ PRESETS = {
 }
 MODEL_TOOLS = ['model_infer', 'model_eval']
 DEFAULT_SERVICE_CONFIG = Path('config/generated/benchforge-client.local.json')
-# 集中设置预设声明编号和展示元数据，使身份与工具组合保持一致。
+# Centrally set preset declaration numbers and display metadata to ensure consistency between identity and tool combinations.
 def set_identity(row, preset_id):
     """Keep preset metadata in one place, independent of tool composition."""
     row['id'] = 'preset-' + preset_id
     row['config'].update(id=preset_id, **PRESETS[preset_id])
 
 
-# 便携包使用相对配置引用，具体部署覆盖则使用规范绝对路径。
+# Portable packages use relative configuration references, while specific deployment overrides use canonical absolute paths.
 def config_reference(path, package_imports=False):
     """Bundle defaults stay relative; deployment overlays use absolute paths."""
     path = Path(path)
     return path.as_posix() if package_imports else str(path.resolve())
 
 
-# 返回指定仓库根下的默认生成服务配置路径。
+# Return the default generation service configuration path under the specified repository root.
 def default_service_config(root=Path('.')):
     return root / DEFAULT_SERVICE_CONFIG
 
 
-# 通过 DSH 包公开导出解析官方预设资源，源码根仅用作包查找位置。
+# Publicly export parsed official preset resources via the DSH package; use source root only as package lookup location.
 def load_sources(dsh_root=None, node=None, resolve_from=None):
     """Resolve official preset assets through the package's supported exports."""
     if resolve_from is None:
@@ -97,7 +97,7 @@ process.stdout.write(readFileSync(asset, 'utf8'));"""
     return yaml.load(result.stdout, Loader=Loader)
 
 
-# 为构建入口添加 DSH 查找根、公开包解析位置和 Node 解释器参数。
+# Add DSH lookup roots, public package resolution locations, and Node interpreter parameters to the build entry point.
 def add_source_arguments(parser):
     parser.add_argument('--dsh-root',type=Path,help='Compatibility lookup root for an existing DSH source installation')
     parser.add_argument('--dsh-resolve-from',type=Path,help='Package manifest used as the Node public-package lookup location')
@@ -129,7 +129,7 @@ def _dsh_model_provider(model, name):
     return provider
 
 
-# 从统一模型配置投影 DSH 角色的提供方及默认模型声明。
+# Project DSH role provider and default model declarations from the unified model configuration.
 def model_patches(config_path):
     """Project the default model and optional interactive profiles from the shared registry."""
     path = Path(config_path)
@@ -137,6 +137,7 @@ def model_patches(config_path):
         return []
     registry = json.loads(path.read_text(encoding='utf-8'))
     providers = {}
+    named_defaults = []
     for name, spec in provider_config.dsh_model_profiles(registry).items():
         # Evaluation limits belong to the scoring requests, not the DSH conversation.
         interactive = {key: value for key, value in spec.items() if key not in {'max_tokens', 'retries'}}
@@ -147,11 +148,20 @@ def model_patches(config_path):
         if spec.get('reasoning_effort'):
             provider['reasoning'] = spec['reasoning_effort']
         providers[name] = provider
+        if spec.get('dsh_default') is True:
+            named_defaults.append((name, spec))
+    if len(named_defaults) > 1:
+        raise ValueError('Select at most one named profile as dsh_default')
     selection = None
     model = provider_config.selected_model(registry, 'dsh')
     if model.get('model') and not str(model['model']).startswith('YOUR_'):
         providers['benchforge-models'] = _dsh_model_provider(model, provider_config.llm_provider_name(registry))
         selection = {'provider': 'benchforge-models', 'model': model['model']}
+        if model.get('reasoning_effort'):
+            selection['reasoningEffort'] = model['reasoning_effort']
+    if named_defaults:
+        name, model = named_defaults[0]
+        selection = {'provider': name, 'model': model['model']}
         if model.get('reasoning_effort'):
             selection['reasoningEffort'] = model['reasoning_effort']
     patches = [{'id': 'llm-pi-ai', 'config': {'providers': providers}}] if providers else []
@@ -160,7 +170,7 @@ def model_patches(config_path):
     return patches
 
 
-# 按便携构建模式或标注模型是否完整配置，决定启用哪些模型工具。
+# Determine which model tools to enable based on portable build mode or whether the annotated model is fully configured.
 def model_tools(config_path, *, portable=False):
     if portable:
         return MODEL_TOOLS
@@ -177,13 +187,13 @@ def model_tools(config_path, *, portable=False):
     return tools
 
 
-# 只从具有插件列表的预设配置中提取稳定预设编号。
+# Extract stable preset IDs only from preset configurations that include a plugin list.
 def preset_id(row):
     config = row.get('config')
     return config.get('id') if isinstance(config, dict) and isinstance(config.get('plugins'), list) else None
 
 
-# 在加载插件前迁移旧预设别名、默认选择及已退役附加项声明。
+# Migrate legacy preset aliases, default selections, and retired add-on declarations before loading plugins.
 def refresh_preset_identity(profile):
     """Update saved profile declarations before DSH loads their plugins."""
     previous_addons = {'benchforge-tool-executor', 'persistent-shell', 'tool-presentation'}
@@ -206,7 +216,7 @@ def refresh_preset_identity(profile):
             plugins[:] = [plugin for plugin in plugins if plugin.get('id') not in previous_addons]
 
 
-# 刷新已保存预设的身份、宿主配置、模型选择及 BenchForge 工具选项。
+# Refresh saved preset identities, host configurations, model selections, and BenchForge tool options.
 def refresh_model_patches(preset_path, config_path, *, refresh_host=None):
     """Refresh model selection and generated BenchForge plugin options."""
     preset_path = Path(preset_path)
@@ -241,7 +251,7 @@ def refresh_model_patches(preset_path, config_path, *, refresh_host=None):
         temporary.replace(preset_path)
 
 
-# 在宿主 profile 中更新或移除 BenchForge 提供方及默认模型覆盖。
+# Update or remove the BenchForge provider and default model overrides in the host profile.
 def refresh_host_models(profile, patches):
     """Refresh the BenchForge model provider in the host's profile."""
     changed = False
@@ -273,7 +283,7 @@ def refresh_host_models(profile, patches):
     return changed
 
 
-# 从官方 patch 中复制标准预设声明，避免修改原始装配资源。
+# Copy standard preset declarations from the official patch, avoiding modification of original assembly resources.
 def compose_standard(standard):
     return deepcopy(next(row for patch in standard for row in patch.get('insert', [])
                          if row['id'] == 'preset-standard'))

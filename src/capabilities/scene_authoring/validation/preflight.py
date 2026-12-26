@@ -33,12 +33,12 @@ from capabilities.scene_authoring.validation.asset_policy import (
 )
 
 
-# 判断三维点是否位于给定中心和尺寸的轴对齐范围内。
+# Determine if a 3D point lies within an axis-aligned range defined by a given center and dimensions.
 def _inside(point: list[float], center: list[float], size: list[float]) -> bool:
     return all(abs(point[i] - center[i]) <= size[i] / 2 for i in range(3))
 
 
-# 检查相机与房间位置约束，保留显式外部相机声明并报告垂直越界。
+# Check camera and room position constraints, preserving explicit external camera declarations and reporting vertical out-of-bounds.
 def preflight_scene(program: dict[str, Any], *, vertical_tolerance_m: float = 0.05) -> dict[str, Any]:
     rooms = [room for room in program.get("rooms", []) if isinstance(room, dict)]
     records = []
@@ -85,18 +85,18 @@ def preflight_scene(program: dict[str, Any], *, vertical_tolerance_m: float = 0.
             "limits": ["declared room bounds only", "does not infer walls or occlusion", "external cameras are allowed"]}
 
 
-# 仅返回场景字段中的列表记录，其他类型视为空以继续批量诊断。
+# Return only list records from scene fields; treat other types as empty to continue batch diagnostics.
 def _records(program, field):
     value = program.get(field, [])
     return value if isinstance(value, list) else []
 
 
-# 判断指定路径或其子字段是否已经存在合同错误。
+# Determine whether a contract error exists for the specified path or its subfields.
 def _invalid_at(issues, path):
     return any(row['path'] == path or row['path'].startswith(path + '/') for row in issues)
 
 
-# 筛选可安全诊断的独立几何组件，保持原始提交完全不变。
+# Filter independently diagnosable geometry components, leaving original submissions unchanged.
 def _independent_geometry(program, contract_issues, diagnostics):
     """Select safe components for diagnostics only; the submitted input is intact."""
     selected = {}
@@ -141,7 +141,7 @@ def _independent_geometry(program, contract_issues, diagnostics):
     return list(selected.values()), indexes
 
 
-# 独立检查保存计划、几何例外和场景简报，并记录依赖失败导致的跳过项。
+# Independently inspect saved plans, geometry exceptions, and scene briefings, logging items skipped due to dependency failures.
 def _design_diagnostics(root, program, policy, diagnostics):
     path = '/provenance/sources'
     ok, saved = diagnostics.attempt('scene_plan', path, lambda: saved_design(program, policy),
@@ -157,7 +157,7 @@ def _design_diagnostics(root, program, policy, diagnostics):
     return declaration, brief, declared
 
 
-# 检查前景资产、简化声明及静态安装关系，收集对象级准入问题。
+# Inspect foreground assets, simplification declarations, and static mounting relationships, collecting object-level admission issues.
 def _object_admission(root, program, objects, indexes, policy, declaration, brief, declared,
                       diagnostics, allow_generated, reviewed_authored_meshes):
     by_id = {obj['id']: obj for obj in objects}
@@ -282,7 +282,7 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
             path = f'/objects/{indexes[obj["id"]]}'
             if relation['type'] == 'mounted_to':
                 if obj['id'] not in mounts:
-                    # 字段错误已由挂载校验报告，避免再把非法声明误报为未填写。
+                    # Field errors are already reported by mount validation, avoiding misreporting illegal declarations as unfilled.
                     continue
                 mount = mounts[obj['id']]
                 actual = mount['target'] if mount else None
@@ -326,7 +326,7 @@ def _object_admission(root, program, objects, indexes, policy, declaration, brie
     return mounts, simplified
 
 
-# 使用只读网格预览检查真实尺寸、支撑和潜在重叠，汇总几何准入问题。
+# Use a read-only mesh preview to inspect true dimensions, supports, and potential overlaps, summarizing geometric admission issues.
 def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
                           policy, allow_generated, diagnostics, *, cached_rows=None, cached_warnings=(),
                           reviewed_authored_meshes=frozenset()):
@@ -334,7 +334,7 @@ def _geometry_diagnostics(root, program, objects, indexes, mounts, simplified,
     assets_root = Path(root) / 'generated_assets'
     resolved_assets_root = assets_root.resolve()
 
-    # 受限读取并缓存登记网格供几何和实际渲染审查使用。
+    # Restricted read and cache registered meshes for geometry and actual rendering review.
     def mesh(asset_id):
         if asset_id not in cache:
             from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
@@ -499,7 +499,7 @@ def _asset_reference_context(root, brief, prior_directory, reference_estimate, p
     return reference_estimate, previous_program, (approved_objects, approved_brief or {})
 
 
-# 批量诊断所有可安全检查的独立组件，不启动采集、生成或修改提交。
+# Batch diagnose all independently checkable components without initiating collection, generation, or modification submissions.
 def inspect_program(root, program, *, policy=None, execution_mode=None, allow_generated=True,
                     additional_issues=(), reference_estimate=None, previous_program=None,
                     prior_scene_directory=None, enforce_reference_assets=False, reviewed_authored_meshes=frozenset(),

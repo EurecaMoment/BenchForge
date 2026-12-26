@@ -7,9 +7,16 @@ import {retainedObservation,trajectoryObservation} from './retained_watch.mjs';
 import {captureNotice} from './notice.mjs';
 import {budgetMatches, captureBudgetCode} from './budget.mjs';
 
-/** 组合会话所有者与采集运行标识，生成持久化续接记录键。 */
+/** Combine session owner and collection run identifiers to generate persistent continuation record keys. */
 const keyOf = (owner, run) => `${owner}:${run}`;
-/** 判断复核是否处于需要暂停自动采集推进的状态。 */
+// Completion closes older obligations. A scoped submission accepted afterward owns its own wait.
+const superseded = (record,context) => context && (
+  context.taskSeq > (record.task_seq || 0) ||
+  context.completed && record.completion_seq !== context.completedSeq
+);
+const cancelled = (record,context) => record.completion_seq !== undefined &&
+  context?.cancelled.includes(record.run_id);
+/** Determine whether the review is in a state requiring suspension of automatic collection progression. */
 const suspendedReview = review => review && ['paused','needs_input','check_failed'].includes(review.state);
 const reviewUnavailable = Symbol('review temporarily unavailable');
 const retryableStatus = new Set([408,429,502,503,504]);
@@ -17,15 +24,15 @@ const retryableConnection = new Set(['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EA
   'UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET']);
 const retryableObservation = error => error?.name === 'TimeoutError' || retryableStatus.has(error?.status) ||
   retryableConnection.has(error?.code) || retryableConnection.has(error?.cause?.code);
-/** 兼容旧版由请求截止时间引发的观察失败，已保存的人工阻塞或暂停仍有效。 */
+/** Maintain compatibility with legacy observation failures caused by request deadlines; saved manual blocks or pauses remain valid. */
 const savedObservationTimeout = record => /^(?:TimeoutError|The operation was aborted due to timeout)\.?$/i.test(record?.error || '') &&
   !terminalCapture(record.observation) && (['watching','observer_failed','delivered'].includes(record.state) ||
     record.state === 'blocked' && record.blocker?.kind === 'execution');
-/** 判断持久化续接记录是否仍需要后台观察或最终结果投递。 */
+/** Determine whether persisted continuation records still require background observation or final result delivery. */
 const observable = record => savedObservationTimeout(record) || ['watching','terminal','observer_failed','delivered'].includes(record?.state);
-/** 把采集终态和诊断转换为用于通知的结果类别。 */
+/** Convert collection final state and diagnostics into result categories for notifications. */
 const outcome = record => record.error ? 'observer_failed' : record.observation?.state || record.state;
-/** 最后一次已拍的场景仍要正常验收，只有已失败且用完预算才结束自动修图。 */
+/** The last captured scene must still undergo normal acceptance; automatic retouching ends only if it has failed and exhausted the budget. */
 const exhausted = record => record?.observation?.tasks?.length === 1 && record.observation.tasks.find(task =>
   task.state === 'FAILED_FINAL' && (task.failure?.stage === 'capture_budget' || task.failure?.code === captureBudgetCode ||
    (task.failure?.scene_review?.passed === false && task.capture_budget?.remaining === 0)))?.capture_budget;
@@ -44,48 +51,48 @@ function recoverableServiceTask(observation) {
   return task?.id?.split('.')[0]===observation?.run_id ? task : undefined;
 }
 const workflowOf = record => record.observation?.tasks?.find(task=>task.workflow)?.workflow || 'scene';
-/** 根据运行、代际和任务上下文生成稳定通知键，避免旧结果重复续接新任务。 */
+/** Generate stable notification keys based on run, generation, and task context to prevent old results from redundantly continuing new tasks. */
 const noticeKey = (record,context) => `capture:${record.owner}:${record.run_id}:${record.generation}:${outcome(record)}` +
   (!record.error && context.activeTurn && context.disposalSeq ? `:disposal:${context.disposalSeq}` : '');
-/** 将结构化采集结果序列化为通知所需的文本内容。 */
+/** Serialize structured collection results into text content required for notifications. */
 const text = record => {
   const state = outcome(record);
   if (record.retained?.request) {
     const result=record.observation?.tasks[0]?.result;
-    const instruction=state==='SUCCEEDED' ? '使用 resume 读取已登记的 episode 和帧，绑定正式证据。' :
-      '读取下方的具体缺项并处理。沿原 request_id 恢复，保留已完成样本。';
-    return '原生轨迹作业 '+state+'。'+instruction+'\n'+JSON.stringify({request_id:record.retained.request,
+    const instruction=state==='SUCCEEDED' ? 'Use resume to read registered episodes and frames, binding formal evidence.' :
+      'Read and address specific missing items below. Resume along the original request_id, preserving completed samples.';
+    return 'Native trajectory job: '+state+'. '+instruction+'\n'+JSON.stringify({request_id:record.retained.request,
       ...result,error:record.error});
   }
   if (record.retained) {
     const result = record.observation?.tasks[0]?.result;
-    return '补采作业状态 ' + state + '。沿当前计划和同一批次继续。' +
-      (state === 'SUCCEEDED' ? '用 resume 原样调用 benchforge_isaac_sim 取回原作业的机位 ZIP，再按原计划验证并登记证据。' :
-        '按原作业状态排查，保留同批次已经完成的机位。') +
+    return 'Supplementary collection job: ' + state + '. Continue along the current plan and within the same batch.' +
+      (state === 'SUCCEEDED' ? 'Call benchforge_isaac_sim with the resume flag to retrieve the camera position ZIP from the original job, then verify and register evidence according to the original plan.' :
+        'Troubleshoot based on the original job status, preserving completed camera positions from the same batch.') +
       '\n' + JSON.stringify({...result,batch:record.retained.batch,operation_id:record.retained.operation,error:record.error});
   }
   if (workflowOf(record) !== 'scene') {
-    const instruction = record.error ? '用 benchforge_wait(background=true) 恢复原作业跟踪。' :
-      '读取已保存的实际作业回执和产物，继续依赖步骤；场景验收和阶段审核照常执行。';
-    return `后台作业结果通知：${state}。${instruction}\n` +
+    const instruction = record.error ? 'Use benchforge_wait(background=true) to resume tracking the original job.' :
+      'Read saved actual job receipts and artifacts to continue dependent steps; scenario acceptance and stage reviews proceed as usual.';
+    return `Background job result notification: ${state}. ${instruction}\n` +
       JSON.stringify(captureNotice({...record.observation,run_id:record.run_id},record.error));
   }
   const notice=captureNotice({...record.observation,run_id:record.run_id},record.error);
   const recovery=notice.tasks.some(task=>task.recovery);
-  return `采集结果通知：${state}。${exhausted(record) ?
-    '本场景的正式采集预算已用完。展示现有实拍和已验收结果；若旧图可以按当前任务标准复核，复用原作业。仍影响使用的缺项据实报告，结束本场景的自动重拍。' : recovery ?
-    '采集执行中断。对需要恢复的工作项直接使用下方 recovery 中的工具及原样参数。它会在原作业上续接已保存的原生回执。其他正在运行的作业由宿主分别跟踪。' :
+  return `Capture result notification: ${state}. ${exhausted(record) ?
+    'The formal capture budget for this scene is exhausted. Display existing real shots and accepted results; if old images can be reviewed against current task standards, reuse the original job. Report missing items affecting usage truthfully and end automatic re-shooting for this scene.' : recovery ?
+    'Capture execution interrupted. For work items requiring recovery, directly use the tools and original parameters in the recovery section below. It will continue from saved native receipts on the original job. Other running jobs are tracked separately by the host.' :
     (record.observation?.tasks || []).some(task=>task.failure?.scene_review || task.quality?.scene_quality_passed === false) ?
-    '场景尚未通过。保留原始硬要求。先看本通知的实拍，按 repair_evidence 用 benchforge_scene_evidence 读完整报告和起点程序。仅修妨碍原任务的问题，将同一原因的缺陷一并处理。回退时从指定 program 重做，切换失效的资产或摆放方式。先查能复用的已验收场景。每个场景最多十次正式尝试，通过就推进；到限时展示真实结果和具体缺项。' :
-    record.error ? '后台查询失败，保留原作业，先用 benchforge_wait(background=true) 恢复跟踪。不要重复提交仍在运行的作业。' :
-    captureFailure(record.observation) ? '读取对应工作项的 detail 与失败阶段，按服务回执恢复原任务。' :
-    '提交受理、采集完成和场景验收是不同状态。读取实际回执，验收通过后续跑原评测；单次采集结束不等于整项任务交付。'}
+    'The scene has not passed. Retain original hard requirements. First review the real shots in this notification, then use benchforge_scene_evidence via repair_evidence to read the full report and starting program. Fix only issues hindering the original task, addressing defects with the same cause together. When rolling back, redo from the specified program, switching failed assets or placements. First check for reusable accepted scenes. Each scene allows a maximum of ten formal attempts; proceed upon passing; display real results and specific missing items when the limit is reached.' :
+    record.error ? 'Background query failed. Retain the original job and first use benchforge_wait(background=true) to resume tracking. Do not resubmit jobs that are still running.' :
+    captureFailure(record.observation) ? 'Read the detail and failure stage of the corresponding work item, and restore the original task according to the service receipt.' :
+    'Submission acceptance, collection completion, and scene acceptance are distinct states. Read actual receipts; if acceptance passes, continue the original evaluation. A single collection session does not equal full task delivery.'}
 ${JSON.stringify(notice)}
-如果真实外部条件阻止修复，使用 benchforge_scene_blocker 保存具体证据与缺失条件，然后向用户说明。可执行的下一步必须现在执行，不能只列计划就结束。`;
+If real external conditions prevent repair, use benchforge_scene_blocker to save specific evidence and missing conditions, then explain to the user. Executable next steps must be performed now; do not end with only a plan.`;
 };
 
 /** Durable host-owned observations. Only the service decides task outcomes. */
-/** 创建由宿主持有的持久化采集观察器，协调重载恢复、暂停、去重投递和任务归属。 */
+/** Create a host-held persistent collection observer to coordinate reload recovery, pausing, deduplicated delivery, and task ownership. */
 export function createCaptureContinuation({table, artifacts, read, observeRetained, advanceTrajectory, retryService, resolveAgent, readOwner, deliverMessage, createMessage, repairImages,
   readReview = () => null, signal, onError = () => {}, now = Date.now,
   delay = (ms,signal) => sleep(ms,undefined,{signal,ref:false})}) {
@@ -94,18 +101,18 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   const lifecycle = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal,lifecycle.signal]) : lifecycle.signal;
   let closed = false;
-  /** 按拥有者和运行更新续接记录，拒绝旧代际覆盖或意外解除人工暂停。 */
+  /** Update continuation records by owner and run, rejecting overwrites from older generations or unintended unpausing of manual pauses. */
   const save = async (record, {replace = false} = {}) => {
     const key = keyOf(record.owner,record.run_id);
     if (!table.get(key)) {await table.put(key,record); return record;}
     return table.update(key, current => !replace && (current.generation !== record.generation ||
       ['blocked','paused'].includes(current.state) && current.state !== record.state) ? current : record);
   };
-  /** 生成后台等待已接管的工具回执，说明宿主将在终态后返回当前会话。 */
+  /** Generate a background wait receipt indicating that the host will return to the current session after the terminal state is reached. */
   const receipt = record => ({...record.observation,run_id:record.run_id,
     watch:{background:true,accepted:true,state:record.state,
       instruction:'The host owns this wait and restores it after reload. Terminal success or failure returns to this session.'}});
-  /** 列出指定会话拥有的全部持久化采集续接记录。 */
+  /** List all persistent collection continuation records owned by specified session. */
   const records = owner => [...table.entries()].map(([,row])=>row).filter(row=>row.owner === owner);
   function exhaustedBudget(record, context) {
     if (!record || record.retained || record.task_seq !== context.taskSeq) return;
@@ -123,7 +130,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     const record = table.get(keyOf(agent.id, latest.run_id));
     return exhaustedBudget(record || {run_id:latest.run_id,task_seq:latest.task_seq}, context);
   }
-  /** 只有本轮生产提交已由活跃观察器接管，才能在等待采集时正常收尾。 */
+  /** Normal finalization during collection wait is permitted only if the current production submission has been taken over by an active observer. */
   function waitingForCapture(agent) {
     const context = history(agent.session);
     const latest = context.captures.at(-1);
@@ -134,11 +141,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       Boolean(recoverableServiceTask(record.observation))) && record.task_seq === context.taskSeq &&
       active.get(key)?.generation === record.generation;
   }
-  /** 优先使用已持有的 Agent，否则通过原生控制器恢复记录所有者。 */
+  /** Prefer using the held Agent; otherwise, restore the record owner via the native controller. */
   async function ownerOf(record, signal=lifetime) {
     return readOwner ? await readOwner(record.owner,signal) : agents.get(record.owner) || await resolveAgent(record.owner);
   }
-  /** 区分审核服务短暂超时与调用方明确取消，前者不得结束原生对话轮次。 */
+  /** Distinguish between transient review service timeouts and explicit caller cancellations; the former must not end the native dialogue turn. */
   async function currentReview(agent,signal) {
     try {
       return await readReview(agent.session.header.cwd,agent.id,now(),signal);
@@ -148,7 +155,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       throw error;
     }
   }
-  /** 后台持有原作业；审核暂不可读时退避，读取确切状态后再投递。 */
+  /** The background holds the original job; back off when audits are unreadable, and deliver only after reading the exact state. */
   async function allowed(agent,signal=lifetime) {
     for (let backoff=1000;agent && !history(agent.session).interrupted;backoff=Math.min(30000,backoff*2)) {
       const review=await currentReview(agent,signal);
@@ -158,16 +165,16 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     }
     return false;
   }
-  /** 仅向仍拥有该生产任务且允许继续的会话投递终态结果，并持久化通知状态。 */
+  /** Deliver terminal results only to sessions that still own the production task and are allowed to continue, persisting notification state. */
   async function deliver(record,signal=lifetime) {
     if (!record.error && !terminalCapture(record.observation)) return record;
     const agent = await ownerOf(record,signal);
     if (closed || lifetime.aborted) return record;
     let context = agent && history(agent.session);
-    if (retainedWasCollected(record,context) || context?.completed || context?.taskSeq > (record.task_seq || 0)) return save({...record,state:'settled'});
+    if (retainedWasCollected(record,context) || superseded(record,context) || cancelled(record,context)) return save({...record,state:'settled'});
     if (!await allowed(agent,signal)) return save({...record,state:'paused'});
     context=history(agent.session);
-    if(retainedWasCollected(record,context)||context.completed||context.taskSeq>(record.task_seq||0))return save({...record,state:'settled'});
+    if(retainedWasCollected(record,context)||superseded(record,context)||cancelled(record,context))return save({...record,state:'settled'});
     const latest = table.get(keyOf(record.owner,record.run_id));
     if (closed || latest?.generation !== record.generation || record.error && latest.error !== record.error ||
         ['blocked','paused','settled'].includes(latest?.state)) return latest;
@@ -184,17 +191,17 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           signal.throwIfAborted();
           onError(error);
         }
-        // 读图期间会话可能已停止、换任务或由另一观察器投递。
+        // The session may have stopped, switched tasks, or been delivered by another observer during image reading.
         const refreshed = await ownerOf(record,signal);
         const after = history(refreshed.session);
         const stored = table.get(keyOf(record.owner,record.run_id));
-        if (after.interrupted || after.completed || after.taskSeq > (record.task_seq || 0) ||
+        if (after.interrupted || superseded(record,after) || cancelled(record,after) ||
           stored?.generation !== record.generation || ['blocked','paused','settled'].includes(stored?.state) ||
           noticeDelivered(refreshed,key) || !await allowed(refreshed,signal)) return stored;
         if (!exhausted(record) && exhaustedBudget(record, history(refreshed.session)))
           return save({...record,state:'settled'});
       }
-      const message = createMessage({source:{kind:'benchforge/capture-watch',noticeKey:key,form:'notice',summary:`采集状态：${outcome(record)}`,
+      const message = createMessage({source:{kind:'benchforge/capture-watch',noticeKey:key,form:'notice',summary:`Collection status: ${outcome(record)}`,
         capture:{run_id:record.run_id,state:outcome(record),failed:captureFailure(record.observation),...(record.error && {error:String(record.error)}),workflow:record.retained?.request ? 'native_trajectory' : record.retained ? 'retained_views' : workflowOf(record),...(budget && {capture_budget:budget})}},
         content:[{type:'text',text:text(record)},...images]});
       // steer wakes a driver even if it is crossing the final-response boundary.
@@ -213,11 +220,15 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     const identity = JSON.stringify([task.id,task.revision,task.phase,task.failure.stage,task.failure.code || task.failure.error]);
     for (let backoff=2000; !signal.aborted; backoff=Math.min(backoff*2,60000)) {
       if (!await allowed(agent,signal)) return save({...record,state:'paused'});
+      const context = history(agent.session);
+      if (superseded(record,context) || cancelled(record,context)) return save({...record,state:'settled'});
       const latest = table.get(key);
       if (latest?.generation!==record.generation || ['blocked','paused','settled','cancelled'].includes(latest.state))
         return latest;
       const previous = latest.service_recovery;
-      if (previous?.identity===identity && previous.attempts>=3) return latest;
+      const sameFailure = previous?.identity === identity;
+      const probeFailures = sameFailure ? previous.probe_failures || 0 : 0;
+      if (sameFailure && (previous.attempts >= 3 || probeFailures >= 3)) return latest;
       try {
         await retryService(task.id,record.owner,signal);
       } catch (error) {
@@ -226,6 +237,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         if (!retryableObservation(error) &&
             !['SERVICE_RECOVERY_PENDING','MODEL_TRANSPORT_RECOVERY_PENDING','service_recovery_pending','model_transport_recovery_pending'].includes(code))
           return latest;
+        const failures = probeFailures + 1;
+        const saved = await save({...latest,service_recovery:{
+          identity, attempts:sameFailure ? previous.attempts : 0, probe_failures:failures,
+        }});
+        if (failures >= 3 || saved.generation !== record.generation) return saved;
         await delay(backoff,signal);
         continue;
       }
@@ -237,7 +253,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     }
     return record;
   }
-  /** 启动一个采集代际的后台观察；重入时复用观察器，代际变化时取消旧观察后重启。 */
+  /** Start a background observation for a collection generation; reuse the observer on re-entry, and cancel the old observation and restart when the generation changes. */
   function start(record, {restart = false} = {}) {
     if (closed || lifetime.aborted || !observable(record)) return;
     const key = keyOf(record.owner,record.run_id);
@@ -252,11 +268,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([lifetime,controller.signal]);
     const observer = {generation:record.generation,controller,restart:false};
-    observer.work = Promise.resolve().then(/** 在当前采集代际内循环观察服务；持续核对任务归属、暂停状态和取消信号后投递终态。 */ async () => {
+    observer.work = Promise.resolve().then(/** Loop-observe the service within the current capture generation; continuously verify task ownership, pause status, and cancellation signals before delivering the final state. */ async () => {
       let current = record, failures = 0;
       const agent = await ownerOf(current,requestSignal), context = agent && history(agent.session);
       if (closed || requestSignal.aborted) return;
-      if (context?.completed || context?.taskSeq > (current.task_seq || 0)) {
+      if (superseded(current,context) || cancelled(current,context)) {
         await save({...current,state:'settled'});return;
       }
       if (current.state === 'delivered' && !savedObservationTimeout(current)) {
@@ -264,7 +280,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       }
       if (!await allowed(agent,requestSignal)) {await save({...current,state:'paused'});return;}
       const updated=history(agent.session);
-      if(updated.completed||updated.taskSeq>(current.task_seq||0)){await save({...current,state:'settled'});return;}
+      if(superseded(current,updated)||cancelled(current,updated)){await save({...current,state:'settled'});return;}
       let route = current.observation ? '/wait' : '/observe';
       if (savedObservationTimeout(current)) {
         current = await table.update(key, stored => {
@@ -286,6 +302,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       }
       let backoff = 1000;
       while (!closed && !requestSignal.aborted) {
+        const latestContext = history(agent.session);
+        if (superseded(current,latestContext) || cancelled(current,latestContext)) {
+          await save({...current,state:'settled'});
+          return;
+        }
         const stored = table.get(key);
         if (stored?.generation !== current.generation || stored.state !== 'watching') return;
         let raw;
@@ -338,6 +359,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         if (closed || requestSignal.aborted) return;
         const latest = table.get(key);
         if (latest?.generation !== current.generation || latest.state !== 'watching') return;
+        const afterRead = history(agent.session);
+        if (superseded(current,afterRead) || cancelled(current,afterRead)) {
+          await save({...current,state:'settled'});
+          return;
+        }
         const sceneIds = raw.tasks.map(task => task.failure?.scene_review?.production_acceptance?.scene_id ||
           task.result?.scene_review?.production_acceptance?.scene_id || task.unit?.submitted_program?.program?.scene_id).filter(Boolean);
         current = {...current,observation:compactCaptureObservation(raw,{artifacts}),
@@ -382,7 +408,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     });
     active.set(key,observer);
   }
-  /** 串行登记当前会话的采集提交，保留幂等关系并按需恢复已暂停观察。 */
+  /** Serially register collection submissions for the current session, preserving idempotency relationships and resuming paused observations as needed. */
   async function register(agent, submission, {resume = false, observation, observedAfter} = {}) {
     if (closed) throw Error('Capture tracking is unloading; the submitted task is retained by the service');
     const run = captureRunId(submission.run_id), owner = agent.id;
@@ -392,9 +418,16 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       : !/^sf_[A-Za-z0-9_-]+$/.test(run))) throw Error('Capture tracking requires a native session and run identity');
     if (!readOwner) agents.set(owner,agent);
     const key = keyOf(owner,run), previous = registration.get(key) || Promise.resolve();
-    const operation = previous.catch(()=>{}).then(/** 在同一会话运行队列内建立或升级续接记录，再启动对应代际的宿主观察器。 */ async()=>{
+    const operation = previous.catch(()=>{}).then(/** Create or upgrade the continuation record within the same session run queue, then start the host observer for the corresponding generation. */ async()=>{
       let record = table.get(key);
-      const taskSeq = submission.task_seq ?? history(agent.session).taskSeq;
+      const context = history(agent.session);
+      const taskSeq = submission.task_seq ?? context.taskSeq;
+      const completionSeq = submission.completion_seq ?? (context.completed && !retained ? context.completedSeq : undefined);
+      if (completionSeq !== undefined && (!context.completed || completionSeq !== context.completedSeq ||
+          taskSeq !== context.taskSeq || context.cancelled.includes(run) ||
+          context.pendingCalls.some(call=>call.id===submission.call_id && call.seq<=completionSeq))) {
+        return {run_id:run,watch:{background:true,accepted:false,state:'settled'}};
+      }
       const submittedRetry = submission.retry && submission.call_id && record?.generation !== submission.call_id;
       // A retry from outside this host can leave a delivered record behind.
       // Only a service read begun after settlement may reopen that record.
@@ -405,8 +438,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         const generation = submittedRetry ? submission.call_id :
           observedRetry ? record.generation + ':resume:' + observedAfter : submission.call_id || run;
         record = await save({owner,run_id:run,generation,task_seq:taskSeq,state:'watching',
+          ...(completionSeq !== undefined && {completion_seq:completionSeq}),
           submitted_at:submission.submitted_at || now(),...(retained ? {retained} : {}),...(observation ? {observation} : {})}, {replace:!!record});
       }
+      if (superseded(record,context) || cancelled(record,context))
+        return {run_id:run,watch:{background:true,accepted:false,state:'settled'}};
       const restart = resume && (['paused','observer_failed'].includes(record.state) || record.error && record.state === 'delivered');
       if (restart) {
         const {error,notice_key,...retained} = record;
@@ -432,12 +468,14 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   // Only host-owned waits with a live observer for the current task can park a turn.
   function hasPendingWait(agent) {
     const context = history(agent.session);
-    if (closed || context.interrupted || context.completed) return false;
-    return [...context.waits,...context.retained.filter(row=>row.state==='pending').map(row=>row.run_id)].some(run=>{
+    if (closed || context.interrupted) return false;
+    const waits = context.completed ? context.lateWaits.map(row=>row.run_id)
+      : [...context.waits,...context.retained.filter(row=>row.state==='pending').map(row=>row.run_id)];
+    return waits.some(run=>{
       const key = keyOf(agent.id,run), row = table.get(key);
       return (row?.state === 'watching' || row?.retained && ['terminal','observer_failed'].includes(row.state) ||
         retryService && row?.state === 'terminal' && recoverableServiceTask(row.observation)) &&
-        row.task_seq === context.taskSeq &&
+        row.task_seq === context.taskSeq && !superseded(row,context) &&
         active.get(key)?.generation === row.generation;
     });
   }
@@ -469,32 +507,47 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       }
     }
   }
-  /** 从最新原生采集事件协调续接记录，只恢复仍属于当前任务的运行。 */
+  /** Coordinate continuation records from the latest native collection events, restoring only runs still belonging to the current task. */
   async function reconcile(agent, {recover = false,signal:turnSignal} = {}) {
     const signal=turnSignal?AbortSignal.any([lifetime,turnSignal]):lifetime;
     signal.throwIfAborted();
     const context = history(agent.session);
-    if (context.interrupted || context.completed || recover && !context.production) return;
+    if (context.interrupted || recover && !context.production) return;
+    if (context.completed) {
+      for (const wait of context.lateWaits) {
+        signal.throwIfAborted();
+        await register(agent,wait);
+      }
+      return;
+    }
     await reconcileRetained(agent,context);
     const latest = context.captures.at(-1);
     if (!latest) return;
-    if (waitingForCapture(agent) || currentBudget(agent)) return;
-    // Upgrade old production sessions only at their latest capture. Never replay
-    // historical failed attempts or acquire an unrelated ordinary conversation.
+    const missingWaits = new Set(context.waits.filter(run => !table.get(keyOf(agent.id,run))));
+    if (!missingWaits.size && (waitingForCapture(agent) || currentBudget(agent))) return;
+    // Recover known live submissions for this task alongside the most recent
+    // capture. Historical results without a wait are left alone.
     const review = await currentReview(agent,signal);
     signal.throwIfAborted();
     if (review===reviewUnavailable) return;
     const updated=history(agent.session);
     if(updated.interrupted||updated.completed||updated.taskSeq!==context.taskSeq)return;
-    if (context.production || latest.turn === context.turn) await register(agent,latest,
-      {resume:context.activeTurn && !suspendedReview(review) && table.get(keyOf(agent.id,latest.run_id))?.state === 'paused'});
+    const latestRun = updated.captures.at(-1)?.run_id;
+    for (const submitted of updated.captures) {
+      if (submitted.run_id !== latestRun &&
+          !(missingWaits.has(submitted.run_id) && updated.waits.includes(submitted.run_id))) continue;
+      if (updated.production || submitted.turn === updated.turn) await register(agent,submitted,
+        {resume:updated.activeTurn && !suspendedReview(review) &&
+          table.get(keyOf(agent.id,submitted.run_id))?.state === 'paused'});
+    }
   }
-  /** 会话停止前核对最新采集和复核状态，登记仍需宿主持有的后台等待。 */
+  /** Verify the latest collection and review status before session stop, registering background waits that must still be held by the host. */
   async function stopping({agent,signal:turnSignal}) {
     const signal=turnSignal?AbortSignal.any([lifetime,turnSignal]):lifetime;
     signal.throwIfAborted();
     const context = history(agent.session);
-    if (context.interrupted || context.completed || !context.activeTurn) return;
+    if (context.interrupted || !context.activeTurn) return;
+    if (context.completed) return reconcile(agent,{signal:turnSignal});
     await reconcileRetained(agent,context);
     if (hasPendingWait(agent)) return;
     const latest = context.captures.at(-1);
@@ -524,19 +577,19 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     await save({...record,continuation});
     signal.throwIfAborted();
     if (count >= 2) {
-      const reason='执行未推进：连续三次收尾仍无新采集提交或后续阶段回执。保留失败证据，停止自动催促；任务尚未完成，可在修复后重新提交。';
+      const reason='Execution stalled: three consecutive finalizations without new data collection submissions or subsequent stage receipts. Preserve failure evidence and stop automatic prompting; the task is incomplete and can be resubmitted after fixes.';
       await save({...record,continuation,state:'blocked',blocked_at:now(),blocker:{kind:'execution',reason,event_seq:context.activitySeq}});
       signal.throwIfAborted();
       agent.steer(createMessage({source:{kind:'benchforge/capture-watch',noticeKey:key+':blocked',form:'notice',summary:reason,
         capture:{run_id:record.run_id,state:'blocked',failed:true,blocked:true}},content:[{type:'text',text:
-        reason+' 请向用户明确说明任务未完成及真实缺项；不能宣称交付成功。'}]}));
+        reason+'Clearly inform the user that the task is incomplete and specify actual missing items; do not claim successful delivery.'}]}));
       return;
     }
-    agent.steer(createMessage({source:{kind:'benchforge/capture-continuation',noticeKey:key,form:'notice',summary:'采集或生产仍未完成，继续修复。'},content:[{type:'text',text:
-      `采集 ${record.run_id} 的结果没有变化。完整缺项见 benchforge_scene_status(run_id="${record.run_id}",detail=true)。`+
-      '继续必要的检查与修复，并提交新采集或推进已通过的阶段；不要降低硬要求。若确有阻塞，保存具体证据并说明。重复进度说明和空命令不算推进。'}]}));
+    agent.steer(createMessage({source:{kind:'benchforge/capture-continuation',noticeKey:key,form:'notice',summary:'Collection or production incomplete; continue fixing.'},content:[{type:'text',text:
+      `Collecting results for ${record.run_id} yielded no changes. For a complete list of missing items, see benchforge_scene_status(run_id="${record.run_id}",detail=true).`+
+      'Continue necessary checks and fixes, and submit newly collected data or advance passed stages; do not lower hard requirements. If genuinely blocked, save specific evidence and explain. Repeated progress updates and empty commands do not count as progress.'}]}));
   }
-  /** 仅允许为本会话已经结束的采集记录具体阻塞条件和证据，避免遗弃仍在运行的任务。 */
+  /** Allow specific blocking conditions and evidence only for collection records already ended in this session, avoiding abandonment of running tasks. */
   async function block(agent, {run_id,reason,missing_condition,evidence,kind}) {
     const record = table.get(keyOf(agent.id,captureRunId(run_id)));
     if (!record || !terminalCapture(record.observation) || record.observation.state === 'CANCELED') throw Error('Only a settled task owned by this session can record a blocker; active work remains tracked');
@@ -561,11 +614,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     await save({...record,state:'blocked',blocker:{kind,reason,missing_condition,evidence},blocked_at:now()});
     return {run_id:record.run_id,state:'blocked',reason,missing_condition,evidence,accepted:false};
   }
-  /** 宿主重载后为所有仍可观察的持久化记录重新启动后台观察。 */
+  /** Restart background observation for all still-observable persistent records after host reload. */
   function restore() {
     for (const [,record] of table.entries()) if (observable(record)) start(record);
   }
-  /** 重新绑定已恢复的 Agent，并启动其尚未结算的采集观察。 */
+  /** Rebind recovered Agents and start their unsettled collection observations. */
   async function resume(agent) {
     if (!readOwner) agents.set(agent.id,agent);
     await reconcileRetained(agent,history(agent.session));
@@ -573,12 +626,12 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       if (observable(record)) start(record);
     }
   }
-  /** 持续等待正在登记与观察的采集操作全部结算。 */
+  /** Continuously wait for all registering and observing collection operations to settle. */
   async function settled() {
     while (registration.size || active.size)
       await Promise.allSettled([...registration.values(),...[...active.values()].map(observer=>observer.work)]);
   }
-  /** 禁止新增观察、取消整个续接寿命，并等待已持有任务退出。 */
+  /** Prohibit new observations, cancel the entire continuation lifetime, and wait for held tasks to exit. */
   async function dispose() {closed = true;lifecycle.abort();await settled();}
   return {register,wait,hasPendingWait,reconcile,reconcileRetained,stopping,block,restore,resume,dispose,settled,records,waitingForCapture,currentBudget,pendingOwner};
 }

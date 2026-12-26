@@ -16,6 +16,7 @@ from google.protobuf.json_format import ParseDict
 
 from database.access import AccessScope
 
+from capabilities import legacy_input as historic
 from capabilities.isaac_sim.grpc import native_pb2
 from capabilities.scene_library import registered_trajectory as service
 from capabilities.scene_library.registered_episode_receipts import receipt_path, registered_native_episodes
@@ -49,6 +50,168 @@ def native_sample(index):
 
 
 class RegisteredEpisodeAuthorityTests(unittest.TestCase):
+    def test_shared_sensor_mount_receipt_binds_each_carrier_without_allowing_other_edits(self):
+        root = '/World/Scene'
+        tracks = [{'camera_path': f'{root}/Objects/cart_{i}/View{i}',
+                   'body_path': f'{root}/Objects/cart_{i}'} for i in range(2)]
+        changes = [{'op': 'mount_camera', 'path': f'{root}/Cameras/View{i}',
+                    'carrier_path': track['body_path']} for i, track in enumerate(tracks)]
+        changes.extend({'op': 'transform', 'path': track['camera_path'], 'translation': [.1, 0, .9]}
+                       for track in tracks)
+        arguments = {'session_id': 'native-session', 'changes': changes}
+        matrix = [[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]
+        receipt = {'session_id': 'native-session',
+                   'camera_mounts': {f'{root}/Cameras/View{i}': track['camera_path'] for i, track in enumerate(tracks)},
+                   'camera_world': {track['camera_path']: matrix for track in tracks}}
+        self.assertEqual(service.verified_mount_offsets(tracks[:1], 'native-session', root, receipt, arguments),
+                         {tracks[0]['camera_path']: [.1, 0, .9]})
+        self.assertEqual(service.verified_mount_offsets(tracks[1:], 'native-session', root, receipt, arguments),
+                         {tracks[1]['camera_path']: [.1, 0, .9]})
+        with self.assertRaisesRegex(ValueError, 'only the newly mounted cameras'):
+            service.verified_mount_offsets(tracks, 'native-session', root, receipt,
+                {**arguments, 'changes': [*changes, {'op': 'transform', 'path': tracks[0]['body_path'], 'translation': [1, 2, 3]}]})
+        with self.assertRaisesRegex(ValueError, 'different native world'):
+            service.verified_mount_offsets(tracks, 'other-session', root, receipt, arguments)
+
+    def test_explicit_reference_body_requires_same_tick_native_measurements(self):
+        jobs = native_sample(0)
+        reference = '/World/Scene/reference'
+        reference_state = {'prim_path': reference, 'position_world_m': [0, 1, 2],
+                           'orientation_xyzw': [0, 0, 0, 1],
+                           'linear_velocity_world_m_s': [0, 0, 0],
+                           'angular_velocity_world_rad_s': [0, 0, 0]}
+        for role in ('physics_step', 'state_observation'):
+            job = jobs[role][0]
+            job.result['bodies'].append(reference_state)
+        previous = {'created': 1, 'tick': 0, 'dt': None}
+        sample = sample_evidence(jobs, 'native-session', '/World/Scene', previous,
+                                 body_path='/World/Scene/cup', require_imu=False,
+                                 reference_body_paths=[reference])
+        self.assertEqual([body['prim_path'] for body in sample['bodies']],
+                         ['/World/Scene/cup', reference])
+        # Existing callers still receive only their explicit primary body.
+        original = sample_evidence(jobs, 'native-session', '/World/Scene', previous,
+                                   body_path='/World/Scene/cup', require_imu=False)
+        self.assertEqual(len(original['bodies']), 1)
+        jobs['state_observation'][0].result['bodies'][1]['position_world_m'][0] = 1
+        with self.assertRaisesRegex(ValueError, 'observer disagree'):
+            sample_evidence(jobs, 'native-session', '/World/Scene', previous,
+                            body_path='/World/Scene/cup', require_imu=False,
+                            reference_body_paths=[reference])
+
+    def test_native_historic_location_uses_room_and_visibility(self):
+        from capabilities.dataset_authoring.fixed_temporal import historic_location
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        program = root / 'program.json'
+        write_json(program, {'objects': [{'id': 'cup'}], 'rooms': [
+            {'name': 'A', 'bounds': {'center': [0, 0, 1], 'size': [3, 3, 2]}},
+            {'name': 'B', 'bounds': {'center': [4, 0, 1], 'size': [3, 3, 2]}}]})
+        rows = []
+        for index in range(7):
+            pose = np.eye(4)
+            pose[0, 3] = 4 if index == 6 else 0
+            rows.append({'step': index + 1, 'frame': {'camera_world': pose.tolist()}, 'bodies': []})
+        episode = SimpleNamespace(public=lambda: rows)
+        capture = Mock()
+        capture.file.return_value = program
+        capture.entities.return_value = {'cup': {'settled_center': [0, 0, 1], 'dynamic': False}}
+        capture.view.side_effect = lambda index: {'index': index, 'instance_info': {'idToLabels': {
+            '1': '/World/Scene/Scene/Objects/cup/Part1', '2': '/World/Scene/Scene/Objects/cupboard'}}}
+        capture.array.side_effect = lambda view, channel: np.full((20, 20), 1 if view['index'] < 6 else 2)
+        params = {'history': [{'time': index + 1} for index in range(7)], 'time': 7, 'object': 'cup'}
+        self.assertEqual(historic_location(episode, capture, params), {'location': 'A'})
+        injected = {**params, 'history': [{'time': index + 1, 'cup': 'B'} for index in range(7)]}
+        with self.assertRaisesRegex(ValueError, 'six ordered historical frames'):
+            historic_location(episode, capture, injected)
+        capture.array.side_effect = lambda view, channel: np.ones((20, 20), dtype=int)
+        with self.assertRaisesRegex(ValueError, 'absent at the query tick'):
+            historic_location(episode, capture, params)
+
+    def test_historic_relation_and_goal_use_declared_calibrated_camera_frame(self):
+        from capabilities.dataset_authoring.fixed_temporal import historic_relation, destination_frames
+
+        A, B, cam = '/World/Scene/A', '/World/Scene/B', '/World/Scene/Camera'
+        # Camera x points world +Y and camera y points world -X.
+        first = {'step': 10, 'camera': cam,
+                 'frame': {'camera_world': [[0, -1, 0, 0], [1, 0, 0, 0],
+                                            [0, 0, 1, 3], [0, 0, 0, 1]]},
+                 'bodies': [{'prim_path': A, 'position_world_m': [0, 2, 0]},
+                            {'prim_path': B, 'position_world_m': [0, 0, 0]}]}
+        second = {'step': 20, 'camera': cam,
+                  'frame': {'camera_world': [[0, -1, 0, 1], [1, 0, 0, 0],
+                                             [0, 0, 1, 3], [0, 0, 0, 1]]},
+                  'bodies': first['bodies']}
+        episode = SimpleNamespace(rows={0: first, 1: second}, public=lambda: [first, second])
+        parameters = {'time': 10, 'A': A, 'B': B, 'frame': f'{historic.world}XYZ'}
+        self.assertEqual(historic_relation(episode, parameters), {'label': '+Y'})
+        parameters['frame'] = f'{historic.historical_frame}{historic.open_paren}{historic.right}{historic.list_separator}{historic.up}{historic.list_separator}{historic.back}{historic.close_paren}'
+        self.assertEqual(historic_relation(episode, parameters), {'label': 'right'})
+        parameters['frame'] = 'historical camera frame (right, up, back)'
+        self.assertEqual(historic_relation(episode, parameters), {'label': 'right'})
+        goal = {'object': cam, 'position_world_m': [0, 0, 0], 'radius_m': 1,
+                'distance': 'horizontal_xy', 'boundary': 'exclusive'}
+        self.assertEqual(destination_frames(episode, {'goal': goal, 'frames': {'A': 0, 'B': 1}}),
+                         {'ids': ['A']})
+        goal['boundary'] = 'inclusive'
+        self.assertEqual(destination_frames(episode, {'goal': goal, 'frames': {'A': 0, 'B': 1}}),
+                         {'ids': ['A', 'B']})
+
+    def test_execution_evidence_requires_native_velocity_and_observed_body_motion(self):
+        path = '/World/Scene/cart'
+        def sample(step, position):
+            return {'step': step, 'bodies': [{'prim_path': path, 'position_world_m': position}]}
+
+        samples = [sample(10, [0., 0., 1.]), sample(20, [.2, 0., 1.])]
+        references = [{'physics_step': 'step-1', 'state_observation': 'observe-1'},
+                      {'physics_step': 'step-2', 'state_observation': 'observe-2'}]
+        command = {'body_velocity': {'body_path': path, 'linear_velocity_world_m_s': [1., 0., 0.],
+                                     'angular_velocity_world_rad_s': [0., 0., 0.]}}
+        lookup = lambda identity, operation: (None, command if identity == 'step-2' else {})
+        evidence = service._executed_body_motion(samples, references, path, lookup)
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]['physics_step_job_id'], 'step-2')
+        self.assertEqual(evidence[0]['measured_displacement_world_m'], [.2, 0., 0.])
+        self.assertEqual(service._executed_body_motion(samples, references, None, lookup), [])
+        self.assertEqual(service._executed_body_motion(samples, references, path, lambda *_: (None, {})), [])
+        self.assertEqual(service._executed_body_motion([samples[0], sample(20, [0., 0., 1.])],
+                                                        references, path, lookup), [])
+        self.assertEqual(service._executed_body_motion([samples[0], sample(20, [-.2, 0., 1.])],
+                                                        references, path, lookup), [])
+        edited = [references[0], {**references[1], 'body_edit': 'teleport'}]
+        self.assertEqual(service._executed_body_motion(samples, edited, path, lookup), [])
+        disguised_edit = [references[0], {**references[1], 'camera_edit': 'teleport'}]
+        def edited_lookup(identity, operation):
+            if identity == 'teleport':
+                return None, {'changes': [{'op': 'transform', 'path': '/World/Scene'}]}
+            return lookup(identity, operation)
+        self.assertEqual(service._executed_body_motion(samples, disguised_edit, path, edited_lookup), [])
+        self.assertEqual(service._executed_body_motion([samples[0], {'step': 20, 'bodies': []}],
+                                                        references, path, lookup), [])
+
+    def test_body_scoped_observation_may_omit_optional_full_inventory(self):
+        body = '/World/Scene/cup'
+        first = {key: pair for key, pair in native_sample(0).items()
+                 if key in ('physics_step', 'state_observation')}
+        first['state_observation'][0].result['object_inventory'] = ['/World/Scene/Objects/cup']
+        initial = sample_evidence(first, 'native-session', '/World/Scene',
+                                  {'created': 1, 'tick': 0, 'dt': None},
+                                  body_path=body, require_imu=False)
+        self.assertEqual(initial['object_inventory'], ['/World/Scene/Objects/cup'])
+        next_jobs = {key: pair for key, pair in native_sample(1).items()
+                     if key in ('physics_step', 'state_observation')}
+        previous = {**initial, 'tick': initial['step']}
+        with self.assertRaisesRegex(ValueError, 'complete native object inventory'):
+            sample_evidence(next_jobs, 'native-session', '/World/Scene', previous, body_path=body, require_imu=False)
+        next_jobs['state_observation'][1]['bodies'] = [body]
+        result = sample_evidence(next_jobs, 'native-session', '/World/Scene', previous,
+                                 body_path=body, require_imu=False)
+        self.assertEqual(result['bodies'][0]['prim_path'], body)
+        self.assertNotIn('object_inventory', result)
+        next_jobs['state_observation'][1]['bodies'] = ['/World/Scene/other']
+        with self.assertRaisesRegex(ValueError, 'complete native object inventory'):
+            sample_evidence(next_jobs, 'native-session', '/World/Scene', previous, body_path=body, require_imu=False)
+
     def test_same_tick_observations_may_be_acquired_in_either_order(self):
         jobs = native_sample(0)
         jobs['state_observation'][0].created_at_unix = 15
@@ -251,6 +414,109 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
                                         for tick, value in [(10, None), (11, 0), (12, None)]])
         self.assertEqual(summary['onset_tick'], 11)
 
+    def test_batched_body_and_camera_edit_reuses_one_original_job(self):
+        jobs = native_sample(0)
+        camera = '/World/Scene/Camera'
+        body = '/World/Scene/cup'
+        edit, args = jobs['camera_edit']
+        args['changes'].append({'op': 'transform', 'path': body, 'translation': [1, 2, 3]})
+        edit.result['changes_applied'] = 2
+        jobs['body_edit'] = (edit, args)
+        frame = jobs['sensor_capture'][0].result['frames'][0]
+        frame.update({'image': 'rgb', 'annotations': {'arrays': 'arrays', 'labels': 'labels'}})
+        row = sample_evidence(jobs, 'native-session', '/World/Scene',
+                              {'created': 1, 'tick': 0, 'dt': None},
+                              camera_path=camera, body_path=body, require_imu=False)
+        self.assertEqual(row['bodies'][0]['prim_path'], body)
+        self.assertEqual(row['jobs']['camera_edit'], row['jobs']['body_edit'])
+        samples = [{role: job.job_id for role, (job, _) in jobs.items()}]
+        samples.append({role: f'{int(job, 16) + 100:032x}' for role, job in samples[0].items()})
+        request = {'task_id': 'scene', 'revision': 0, 'import_job_id': 'f' * 32,
+                   'camera_path': camera, 'body_path': body, 'samples': samples}
+        service._validate(request)
+        with self.assertRaisesRegex(ValueError, 'distinct native job IDs'):
+            service._validate({key: value for key, value in request.items() if key != 'body_path'})
+        with self.assertRaisesRegex(ValueError, 'target the measured rigid body'):
+            sample_evidence(jobs, 'native-session', '/World/Scene',
+                            {'created': 1, 'tick': 0, 'dt': None},
+                            camera_path=camera, body_path='/World/Scene/other', require_imu=False)
+
+    def test_registered_velocity_motion_publishes_an_executed_interaction(self):
+        from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
+                 'source_directory': str(folder / 'scene')}
+        body = '/World/Scene/cup'
+        imported_id = 'f' * 32
+        binding = {'path': '/World/Scene', 'session_id': 'native-session'}
+        batch = {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+        refs = []
+        for index, position in enumerate((0., .2, .4)):
+            jobs = native_sample(index)
+            selected = {key: jobs[key] for key in ('physics_step', 'state_observation')}
+            for job, _ in selected.values():
+                job.result['bodies'][0]['position_world_m'] = [position, 0., 0.]
+            if index:
+                selected['physics_step'][1]['body_velocity'] = {
+                    'body_path': body, 'linear_velocity_world_m_s': [1., 0., 0.],
+                    'angular_velocity_world_rad_s': [0., 0., 0.],
+                }
+            batch.update({pair[0].job_id: pair for pair in selected.values()})
+            refs.append({role: job.job_id for role, (job, _) in selected.items()})
+        request = {'task_id': 'scene', 'revision': 0, 'import_job_id': imported_id,
+                   'body_path': body, 'samples': refs}
+        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
+        access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
+        with (
+            patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
+            patch.object(service, 'NativeResources'),
+            patch.object(service, 'verify_import', return_value={'fixture': True}),
+        ):
+            receipt = service._register_episode({}, ['h', 's', 'w', 'u'], scene, None, {},
+                                                SimpleNamespace(endpoint='fixture'), lambda: (None, {}),
+                                                lambda job_id, _: batch[job_id], request)
+            self.assertEqual(receipt['action'], 'physx_interaction')
+            self.assertEqual(len(receipt['executed_body_motion']), 2)
+            evidence = receipt['executed_body_motion'][0]
+            self.assertEqual(evidence['before_state_observation_job_id'], refs[0]['state_observation'])
+            self.assertEqual(evidence['state_observation_job_id'], refs[1]['state_observation'])
+            self.assertEqual(evidence['before_position_world_m'], [0., 0., 0.])
+            self.assertEqual(evidence['after_position_world_m'], [.2, 0., 0.])
+            validate_native_episode({'provenance': {'native_episode_id': receipt['id']}},
+                                    {'native_episodes': [receipt]}, required=True, interaction=True)
+
+    def test_body_motion_registration_requires_only_requested_imu(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
+                 'source_directory': str(folder / 'scene')}
+        imported_id = 'f' * 32
+        binding = {'path': '/World/Scene', 'session_id': 'native-session'}
+        batch = {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+        samples = []
+        for index in range(2):
+            jobs = native_sample(index)
+            selected = {key: jobs[key] for key in ('physics_step', 'state_observation')}
+            batch.update({pair[0].job_id: pair for pair in selected.values()})
+            samples.append({role: job.job_id for role, (job, _) in selected.items()})
+        request = {'task_id': 'scene', 'revision': 0, 'import_job_id': imported_id,
+                   'body_path': '/World/Scene/cup', 'samples': samples}
+        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
+        access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
+        with (
+            patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
+            patch.object(service, 'NativeResources'),
+            patch.object(service, 'verify_import', return_value={'fixture': True}),
+        ):
+            registration = ({}, ['h', 's', 'w', 'u'], scene, None, {},
+                            SimpleNamespace(endpoint='fixture'), lambda: (None, {}),
+                            lambda job_id, _: batch[job_id])
+            receipt = service._register_episode(*registration, request, validate_only=True)
+            self.assertEqual(receipt['samples'], 2)
+            batch[samples[0]['physics_step']][1]['imu'] = True
+            with self.assertRaisesRegex(ValueError, 'IMU reading is missing'):
+                service._register_episode(*registration, request, validate_only=True)
+
     def test_v2_registration_replays_native_jobs_and_rejects_a_changed_event_index(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
@@ -428,6 +694,38 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
                 verify_import(*args, {'cuda_ad_rgb'}, mount)
 
 
+    def test_acknowledged_packaged_import_reuses_exact_private_upload_receipt(self):
+        import hashlib
+
+        tmp_path = Path(self.enterContext(TemporaryDirectory()))
+        attempt = tmp_path / 'attempt'
+        export = attempt / 'jobs/export'
+        package = export / 'artifacts/p/scene.usdz'
+        package.parent.mkdir(parents=True)
+        package.write_bytes(b'ORIGINAL')
+        digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        write_json(export / 'request.json', {'endpoint': 'local', 'request_id': 'export-r', 'payload': {
+            'extension': {'operation': 'scene.export', 'arguments': {'format': 'usdz', 'session_id': 'production'}}}})
+        write_json(export / 'receipt.json', {'job_id': 'export-j', 'request_id': 'export-r', 'state': 'SUCCEEDED',
+            'operation': 'extension.scene.export', 'result': {'package': 'artifact://p', 'session_id': 'production'}})
+        write_json(export / 'artifacts/files.json', {'job_id': 'export-j', 'files': [
+            {'name': 'scene.usdz', 'artifact_id': 'p', 'size_bytes': package.stat().st_size, 'sha256': digest}]})
+        client = Mock(endpoint='local')
+        client.call.side_effect = AssertionError('A certified whole package needs no asset inventory')
+        resources = Mock()
+        resources.access.root_path = str(tmp_path / 'workspace')
+        arguments = {'source': {'asset_id': 'uploaded', 'relative_path': 'scene.usdz'}, 'path': '/World/Scene'}
+        receipt = {'document': {'asset_id': 'uploaded', 'relative_path': 'scene.usdz',
+                                'size': package.stat().st_size, 'sha256': digest}}
+        with patch('capabilities.scene_library.trajectory_lineage.read_document', return_value=receipt):
+            proof = verify_import(client, resources, attempt, {'session_id': 'production'}, arguments,
+                                  set(), {}, verified_import=True)
+            self.assertEqual(proof['export_sha256'], digest)
+            package.write_bytes(b'ALTERED!')
+            with self.assertRaisesRegex(ValueError, 'Imported package differs'):
+                verify_import(client, resources, attempt, {'session_id': 'production'}, arguments,
+                              set(), {}, verified_import=True)
+
     def test_private_receipt_binding_and_file_versions(self):
         tmp_path = Path(self.enterContext(TemporaryDirectory()))
         owner = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
@@ -453,6 +751,25 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
             access.scope = replace(access.scope, session_id='foreign')
             with self.assertRaises(PermissionError):
                 registered_native_episodes(scene, [episode])
+            exact_owner = ('h', 's', 'w', 'u', 1, 1)
+            reader = object()
+            with patch('capabilities.scene_library.registered_episode_receipts._direct_child_episode_owners',
+                       return_value={exact_owner[:4]}) as children:
+                handed_off, = registered_native_episodes(scene, [episode], handoff_engine=reader)
+                self.assertEqual(handed_off['path'], str(path))
+                children.assert_called_once_with(reader)
+                with self.assertRaisesRegex(PermissionError, 'verified collection-child handoff'):
+                    registered_native_episodes(scene, [episode], handoff_engine=reader, allowed_owners={})
+            with patch('capabilities.scene_library.registered_episode_receipts._direct_child_episode_owners',
+                       return_value={('h', 's', 'wrong-workspace', 'u')}):
+                with self.assertRaisesRegex(PermissionError, episode):
+                    registered_native_episodes(scene, [episode], handoff_engine=reader)
+            shared, = registered_native_episodes(scene, [episode], allowed_owners={episode: exact_owner})
+            self.assertEqual(shared['path'], str(path))
+            with self.assertRaises(PermissionError):
+                registered_native_episodes(scene, [episode], allowed_owners={episode: ('h', 's', 'w', 'u', 2, 1)})
+            with self.assertRaisesRegex(ValueError, 'lineage'):
+                registered_native_episodes({**scene, 'capture_token': 'changed'}, [episode], allowed_owners={episode: exact_owner})
             access.scope = replace(access.scope, session_id='s')
             with self.assertRaisesRegex(ValueError, 'lineage'):
                 registered_native_episodes({**scene, 'capture_token': 'changed'}, [episode])

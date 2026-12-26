@@ -3,27 +3,31 @@ from itertools import product
 import math
 import re
 
+from capabilities import legacy_input as historic
 from capabilities.scene_authoring.geometry.parts import rotation_matrix
 
 
 _PRIMITIVES = {'box', 'cylinder', 'sphere', 'composite'}
 _EPSILON_M = 1e-8
-_METRIC_LENGTH = r'([0-9]+(?:\.[0-9]+)?)\s*(cm|m|厘米|公分|米)(?=$|[\s,.;，。；、])'
+_METRIC_LENGTH = f'([0-9]+(?:\\.[0-9]+)?)\\s*(cm|m|{historic.centimeter}|{historic.cm}|{historic.meter})(?=$|[\\s,.;{historic.comma}{historic.period}{historic.semicolon}{historic.list_separator}])'
 _CLEARANCE_TEXT = re.compile(
-    r'(?:净(?:空|宽|距)(?:宽度)?\s*(?:至少|不小于|不低于|为|[:：≥])?\s*'
+    f'(?:{historic.net}(?:{historic.empty}|{historic.wide}|{historic.distance})(?:{historic.width})?\\s*(?:{historic.at_least}|{historic.no_less_than}|{historic.no_lower_than}|{historic.is_value}|[:{historic.colon}≥])?\\s*'
     r'|(?:\bminimum\s+(?:gap|clearance)|\bclearance|\bclear\s+width)'
-    r'\s*(?:of\s+|is\s+|at\s+least\s+|[:=≥]\s*)?)' + _METRIC_LENGTH,
+    r'\s*(?:of\s+|is\s+|at\s+least\s+|not\s+less\s+than\s+|[:=≥]\s*)?)' + _METRIC_LENGTH,
     re.IGNORECASE,
 )
-_LEGACY_GAP = re.compile(r'间距\s*' + _METRIC_LENGTH, re.IGNORECASE)
-_CENTRE_DISTANCE = re.compile(r'中心|轴线|\bcent(?:er|re)(?:line)?\b', re.IGNORECASE)
+_LEGACY_GAP = re.compile(f'{historic.spacing}\\s*' + _METRIC_LENGTH, re.IGNORECASE)
+_CENTRE_DISTANCE = re.compile(f'{historic.center}|{historic.axis}|\\bcent(?:er|re)(?:line)?\\b', re.IGNORECASE)
 _UNCERTAIN_OR_OTHER_DIMENSION = re.compile(
-    r'约|至多|最多|最大|不超过|(?<!不)小于|以内|以下|竖向|垂直|净高|高度|(?:打开|开启|关上|关闭)后'
+    f'{historic.circa}|{historic.at_most}|{historic.max_count}|{historic.maximum}|{historic.not_exceed}|(?<!{historic.negation}){historic.less_than}|{historic.within_limit}|{historic.below_limit}|{historic.vertical}|{historic.upright}|{historic.clear_height}|{historic.height}|(?:{historic.open}|{historic.enable}|{historic.shut}|{historic.close}){historic.back}'
     r'|\b(?:approx\w*|about|roughly|maximum|at most|(?<!not )less than|or less|vertical|headroom|height)\b'
     r'|\b(?:when|after|with) [^,;]*\b(?:opens?|opened|closes?|closed)\b',
     re.IGNORECASE,
 )
-_CIRCULATION = re.compile(r'通行|通道|动线|绕行')
+_CIRCULATION = re.compile(r'\b(?:passage|walkways?|corridors?|circulation|aisles?)\b|' f'{historic.passage}|{historic.corridor}|{historic.circulation}|{historic.detour}')
+
+
+_ENGLISH_GAP = re.compile(r'\b([0-9]+(?:\.\d+)?)\s*(cm|m)\s+(?:spacing|gap)\b', re.I)
 
 
 def _minimum_clearance(relation):
@@ -38,13 +42,13 @@ def _minimum_clearance(relation):
     # Legacy plans can state a pairwise gap as a concise clause. A centre
     # separation or an approximate/maximum distance carries different meaning.
     amounts = []
-    for clause in re.split(r'[,;，；\n]|(?<!\d)\.|\.(?!\d)|。', description):
+    for clause in re.split(rf'[,;{historic.comma}{historic.semicolon}\n]|(?<!\d)\.|\.(?!\d)|{historic.period}', description):
         if _CENTRE_DISTANCE.search(clause) or _UNCERTAIN_OR_OTHER_DIMENSION.search(clause):
             continue
         matches = list(_CLEARANCE_TEXT.finditer(clause))
         if not matches and _CIRCULATION.search(description):
-            matches = list(_LEGACY_GAP.finditer(clause))
-        amounts.extend(float(value) / (100 if unit.lower() in {'cm', '厘米', '公分'} else 1)
+            matches = list(_LEGACY_GAP.finditer(clause)) + list(_ENGLISH_GAP.finditer(clause))
+        amounts.extend(float(value) / (100 if unit.lower() in {'cm', historic.centimeter, historic.cm} else 1)
                        for value, unit in (match.groups() for match in matches))
     if len(amounts) == 1 and 0 < amounts[0] < math.inf:
         return amounts[0], 'explicit_dimension_in_saved_relation'

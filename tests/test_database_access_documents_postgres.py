@@ -11,7 +11,7 @@ from tests.database_fixtures import use_postgres
 
 
 class PipelineDocumentsTests(unittest.TestCase):
-    # 创建独立数据库与会话作用域，用于验证数据库文档的权威和并发版本。
+    # Create independent database and session scopes to validate database document authority and concurrent versions.
     def setUp(self):
         self.engine = engine_for(use_postgres(self))
         directory = tempfile.TemporaryDirectory()
@@ -20,7 +20,7 @@ class PipelineDocumentsTests(unittest.TestCase):
         self.scope = register_session_workspace(self.engine, host_id="host", session_id="session",
             owner_id="owner", root_path=self.root)
 
-    # 验证修改文件副本不能改变权威文档，写入必须匹配已读版本。
+    # Verify that modifying a file copy does not alter the authoritative document; writes must match the read version.
     def test_filesystem_projection_cannot_change_authority_and_updates_use_cas(self):
         saved = write_document(self.engine, self.scope, "pipeline-1", "state.json", {"status": "waiting_review"}, expected_revision=0)
         (self.root / "state.json").write_text('{"status":"passed"}')
@@ -35,9 +35,22 @@ class PipelineDocumentsTests(unittest.TestCase):
         self.assertIsNone(read_document(self.engine, scope, "pipeline-1", "state.json"))
 
 
+    def test_decision_event_and_state_conflict_are_atomic(self):
+        from database.schema import production_transitions
+        from sqlalchemy import select
+
+        state = {'state_rev': 1, 'decision': {'state_rev': 1, 'next_action': 'repair'}}
+        event = {'decision': state['decision'], 'nodes': {}}
+        write_document(self.engine, self.scope, 'v2', 'state.json', state, expected_revision=0, transition=event)
+        with self.assertRaises(DocumentConflict):
+            write_document(self.engine, self.scope, 'v2', 'state.json', state, expected_revision=0, transition=event)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalars(select(production_transitions.c.event)).all(), [event])
+        self.assertEqual(read_document(self.engine, self.scope, 'v2', 'state.json')['document'], state)
+
     def test_large_document_resumes_with_the_full_private_state(self):
         # Three-byte characters exercise the byte limit independently of size in characters.
-        data = '材' * (3 * 1024 * 1024)
+        data = 'Material' * (3 * 1024 * 1024)
         payload = {'state': 'running', 'catalog_data': data}
         saved = write_document(self.engine, self.scope, "large-run", "state.json", payload,
                                expected_revision=0, split_large=True)

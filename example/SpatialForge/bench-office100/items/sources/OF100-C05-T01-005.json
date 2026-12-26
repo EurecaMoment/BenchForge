@@ -1,54 +1,54 @@
 {
   "id": "OF100-C05-T01-005",
-  "question": "从图1（起居会客角 · view_5 机位）观察：B07（茶几书）中心的光轴深度相对B08（书柜）是更小、更大还是相同？",
+  "question": "Use the original images and the matching annotation files. Compare the optical-axis depths of B07 (coffee table book) and B08 (bookshelf) in the camera frame of Figure 1.\n\nKnown Conditions:\n- The figures show unannotated RGB images. Use the camera names to find the matching numbered boxes, yellow crosses and calibration cards in the attachments.\n- Both targets are in front of this camera and marked with numbered boxes.\n- The calibration cards include camera parameters and depth-reading instructions.\n- The attachments include metric optical-axis depth, a valid-pixel mask, the intrinsic matrix K and the relative camera pose for each view.\n- The attachments specify local axis directions but omit object dimensions and world coordinates.\n- Green boxes and IDs identify objects only. Infer the required geometry from the public evidence.\n\nAnswering Rules:\n- Use signed camera-space depth z in meters along the optical axis.\n- Answer \"Same\" when the absolute difference is at most 0.1 m. Otherwise choose \"Smaller\" for a smaller z or \"Larger\" for a larger z.\n\nAnswer Method: Return a JSON object with \"label\" set to \"Smaller\", \"Larger\", or \"Same\" for the first object relative to the second.",
   "unit": null,
   "parameters": {
-    "camera": "起居会客角 · view_5 拍摄机位",
-    "image": "图1：起居会客角 · view_5 实拍（对象编号见同机位附件）",
-    "A": "B07（茶几书）",
-    "B": "B08（书柜）",
+    "camera": "Lounge and meeting area, view_5",
+    "image": "Figure 1: Lounge and meeting area, view_5. See the matching annotations for object IDs.",
+    "A": "B07 (Coffee table book)",
+    "B": "B08 (Bookshelf)",
     "epsilon": 0.1
   },
   "question_spec": {
-    "stem": "观察原始采集图及对应标注附件，比较B07（茶几书）与B08（书柜）在图1相机坐标系中的光轴深度。",
+    "stem": "Use the original images and the matching annotation files. Compare the optical-axis depths of B07 (coffee table book) and B08 (bookshelf) in the camera frame of Figure 1.",
     "context": [
-      "图1起为未加标记的原始采集图；同机位带框图片、编号、黄十字标记点和相机尺度卡均在公开附件中，按机位名称一一对应。",
-      "两目标均在该相机前方并以编号框标出。",
-      "公开相机标定卡见附件；完整数值与深度读取说明见同名附件。",
-      "同源米制光轴深度、有效像素掩码及完整K/相对位姿：见公开附件。",
-      "对象本体局部轴方向见公开附件；没有公开其尺寸或世界坐标。",
-      "绿框及编号只标识对象；三维中心、局部轴和尺寸仍须由公开可见证据确定。"
+      "The figures show unannotated RGB images. Use the camera names to find the matching numbered boxes, yellow crosses and calibration cards in the attachments.",
+      "Both targets are in front of this camera and marked with numbered boxes.",
+      "The calibration cards include camera parameters and depth-reading instructions.",
+      "The attachments include metric optical-axis depth, a valid-pixel mask, the intrinsic matrix K and the relative camera pose for each view.",
+      "The attachments specify local axis directions but omit object dimensions and world coordinates.",
+      "Green boxes and IDs identify objects only. Infer the required geometry from the public evidence."
     ],
     "conditions": [
-      "坐标系为该次拍摄相机的光轴深度 z（沿视线的有符号深度，单位米）。",
-      "容差 epsilon=0.1 米：两者光轴深度差不超过 0.1 米时判为相同。"
+      "Use signed camera-space depth z in meters along the optical axis.",
+      "Answer \"Same\" when the absolute difference is at most 0.1 m. Otherwise choose \"Smaller\" for a smaller z or \"Larger\" for a larger z."
     ],
     "options": [],
-    "response": "提交 JSON 对象，label 为更小、更大或相同，表示第一个对象相对第二个对象的光轴深度。",
+    "response": "Return a JSON object with \"label\" set to \"Smaller\", \"Larger\", or \"Same\" for the first object relative to the second.",
     "media_labels": [
-      "图1：view_5 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图2：view_0 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图3：view_1 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图4：view_2 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图5：view_3 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图6：view_4 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图7：view_6 原始RGB观测（对象编号与点标记见同机位标注附件）",
-      "图8：view_7 原始RGB观测（对象编号与点标记见同机位标注附件）"
+      "Figure 1: Raw RGB view view_5. See the matching annotation for IDs and point markers.",
+      "Figure 2: Raw RGB view view_0. See the matching annotation for IDs and point markers.",
+      "Figure 3: Raw RGB view view_1. See the matching annotation for IDs and point markers.",
+      "Figure 4: Raw RGB view view_2. See the matching annotation for IDs and point markers.",
+      "Figure 5: Raw RGB view view_3. See the matching annotation for IDs and point markers.",
+      "Figure 6: Raw RGB view view_4. See the matching annotation for IDs and point markers.",
+      "Figure 7: Raw RGB view view_6. See the matching annotation for IDs and point markers.",
+      "Figure 8: Raw RGB view view_7. See the matching annotation for IDs and point markers."
     ],
     "parameter_bindings": {
-      "camera": "起居会客角 · view_5 拍摄机位",
-      "image": "图1：起居会客角 · view_5 实拍（对象编号见同机位附件）",
-      "A": "B07（茶几书）",
-      "B": "B08（书柜）",
+      "camera": "Lounge and meeting area, view_5",
+      "image": "Figure 1: Lounge and meeting area, view_5. See the matching annotations for object IDs.",
+      "A": "B07 (Coffee table book)",
+      "B": "B08 (Bookshelf)",
       "epsilon": 0.1
     },
     "schema": "benchforge.question-writing/v1"
   },
   "split": "dev",
   "scene_group_id": "scene-v1:sf_lounge_meeting_corner",
-  "reference_frame": "Scene 世界坐标(米,Z-up)；相机坐标按 T_world_camera_usd 约定；像素原点左上",
+  "reference_frame": "Scene world coordinates (meters, Z-up); camera coordinates follow the T_world_camera_usd convention; pixel origin at top-left.",
   "output_kind": null,
-  "measurement_variant": "使用光轴深度z；epsilon=0.1判相同",
+  "measurement_variant": "Use optical axis depth z; epsilon=0.1 to determine equality",
   "non_production": false,
   "production_eligible": true,
   "admission": {
@@ -59,6 +59,6 @@
     "information_sufficient": true,
     "media_consistent": true,
     "no_answer_leakage": true,
-    "input_conditions": "同源RGB-D、公开K/相对位姿、编号标识与独立公开测量校验；未完整校验的项目保留为草稿。"
+    "input_conditions": "Homologous RGB-D, public K/relative poses, ID labels, and independent public measurement verification; items without complete verification remain as drafts."
   }
 }

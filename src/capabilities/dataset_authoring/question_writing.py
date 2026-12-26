@@ -7,6 +7,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 from random import Random
+from capabilities import legacy_input as historic
 from capabilities.task_catalog.public_parameters import public_value
 from service_access.tool_names import NAMES
 
@@ -15,52 +16,81 @@ STEP_ONLY_SCHEMA = 'benchforge.question-writing/v2'
 AUTHORING_SCHEMA = 'benchforge.question-writing/v3'
 DIFFICULTY_BANDS = ((1, 2, 15), (3, 4, 25), (5, 7, 35), (8, 12, 25))
 DIFFICULTY_NAMESPACE = 'benchforge-question-difficulty-v1'
+PUBLIC_TERMS = {
+    'T_world_camera_usd': 'camera-to-world transformation matrix',
+    'longest_local_span': 'Maximum local span',
+    'longest_local_span_m': 'Maximum local span (meters)',
+}
+PUBLIC_TERM_PATTERN = re.compile(r'\b(?:' + '|'.join(PUBLIC_TERMS) + r')\b')
+INTERNAL_REFERENCE = re.compile(
+    r'(?:/(?:home|var|shared|tmp|root)/|[A-Za-z]:[\\/]|\b(?:cam|view|sf)_[A-Za-z0-9_]+\b)')
+ENGLISH_PRODUCTION_NOTES = re.compile(
+    r'\b(?:this question has (?:only )?one (?:correct |unique )?answer|accepted scene|'
+    r'(?:depth )?(?:gap|difference) is (?:far|much) (?:larger|greater) than)\b', re.I)
 ANSWER_DISCLOSURE = re.compile(
-    r'(?:correct\s+answer\s*(?:is|:)|the\s+answer\s+is|(?:正确|参考|标准|本题)答案\s*(?:是|为|：|:)|(?:答案|正确选项)\s*[:：])',
+    f'(?:correct\\s+answer\\s*(?:is|:)|the\\s+answer\\s+is|(?:{historic.correct}|{historic.reference}|{historic.standard}|{historic.this_question}){historic.answer}\\s*(?:{historic.is_verb}|{historic.is_value}|{historic.colon}|:)|(?:{historic.answer}|{historic.correct_option})\\s*[:{historic.colon}])',
     re.I)
 DIFFICULTY_DIMENSIONS = {
-    'evidence_integration': '组合单独不足以作答的公开观测、状态或时序证据。',
-    'cross_view': '跨机位确定同一实体或部件，再使用各视图的空间信息。',
-    'reference_frame': '从观察者、物体或场景的已知方向重建参照，再转换目标关系。',
-    'path_constraints': '联合使用连通、净空、顺序或预算条件，判断可行路线或状态。',
-    'counterfactual': '用公开的条件变化及状态证据推导同一任务的答案变化。',
+    'evidence_integration': 'Combine public observations, states, or temporal evidence that are individually insufficient to answer.',
+    'cross_view': 'Identify the same entity or part across camera views, utilizing spatial information from each view.',
+    'reference_frame': 'Reconstruct references from known directions of observers, objects, or scenes, then transform target relations.',
+    'path_constraints': 'Determine feasible routes or states by jointly applying connectivity, clearance, sequence, or budget conditions.',
+    'counterfactual': 'Derive answer variations for the same task using public condition changes and state evidence.',
 }
 DIMENSIONS_PER_BAND = {1: 1, 3: 1, 5: 2, 8: 3}
 DIFFICULTY_INSTRUCTIONS = (
-    '题位使用固定生产种子和模板内从零开始的 slot。'
-    '已有推理合同的模板，按答案程序的关键步骤、依赖深度和消融控制确定结构档位。'
-    '需要其他结构档位时，在 S1 为同一任务分配对应的组合模板。'
-    '基础模板沿用可回放的测量操作，作者只需提交 seed 和 slot。'
-    '闭环组合模板仍需为每项省略约束提交可回放的替代动作序列。'
+    'Question slots use a fixed production seed and zero-based indexing within the template. '
+    'For templates with existing inference contracts, determine the structural tier based on key steps, dependency depth, and ablation controls of the answer program. '
+    'When additional structural tiers are required, assign the corresponding combination template to the same task in S1. '
+    'Base templates reuse replayable measurement operations; authors only need to submit seed and slot. '
+    'Closed-loop combination templates still require replayable alternative action sequences for each omitted constraint.'
 )
 INSTRUCTIONS = (
-    '新写的题面使用 benchforge.question-writing/v3，并填写私有 difficulty。'
-    '若所选模板包含 reasoning_profile，difficulty 只填 seed 和 slot；解题链、关键步骤数、依赖深度与结构档位由固定模板程序自动计算。题面必须要求考生完成模板声明的空间推理，不能用额外条件或表面线索绕开。'
-    '每题提交 question_spec：简短自然题干 stem、公开已知条件 context、必要作答规则 conditions、'
-    '候选 options、作答说明 response、逐项媒体标题 media_labels，以及与 parameters 完全一致的 parameter_bindings。'
-    '用 image_display 按顺序声明需要首屏展示的材料和相关图像。evaluation 与 related 都是列表，'
-    '每项填 source（media 或 assets）、从 0 开始的 index 和用户可读的 label。'
-    '标记图用于答题时放入 evaluation，辅助对照的底图放入 related。'
-    '先说看哪张图和要判断什么。只保留答题需要的条件。坐标定义、单位、边界和容差要说清楚。'
-    '对象称呼必须对应公开图片中的真实名称或编号；禁止凭空命名物体。'
-    '整份公开题面统一用图上的物体名称、编号或选项字母。内部对象ID、相机字段、验收状态和生成日志留在记录里。交互题按公开接口给出必要动作、预算和停止条件。'
-    '中心、采样点、参照轴必须能从公开证据确定。物体中心投影处的表面深度不能当作中心深度。正文、图号、标记和附件顺序逐项对齐。'
-    '保留准确模板的目标、参照系、单位、容差、候选和输出合同；改表达不能改变问题。'
-    '选择题使用公开字母、编号或可读名称提交答案。若评分合同绑定实体标识，保持该映射准确，公开标记优先在证据制作时建立。'
-    '尺寸比较的标记方向必须对应裁判实际测量轴。边界计数明确写出是否含边界。'
-    '动作和路径可有多个合法答案时按约束验收，要求还原具体轨迹时提供足以识别该轨迹的观测。'
-    '干扰项来自当前题的具体误判，逐项用同一评分规则复算，排除同义、容差重叠和其他可成立答案。按批次检验正确项位置、措辞和视觉捷径。排序示例使用与本题无关的符号。不要提前描述实际差值或排除已有选项。逐模板先用公开成品独立作答，再核对程序答案。用常规、边界和单因素反事实样例验证区分度潜力。'
+    'Write new questions, options, captions, response instructions and answer labels in English. '
+    'Preserve identifiers, numeric values, units, and the exact schema keys. Use only the declared case-sensitive labels. '
+    'Use schema benchforge.question-writing/v3 and include the private difficulty field. '
+    'If the selected template includes a reasoning_profile, fill only seed and slot for difficulty; the solution chain, number of key steps, dependency depth, and structural tier are automatically calculated by the fixed template program. The problem statement must require the candidate to complete the spatial reasoning declared by the template, without bypassing it via extra conditions or superficial clues. '
+    'Submit question_spec for each item: concise natural language stem, known facts in context, and measurement rules in conditions. '
+    'Include options, response instructions, per-item media_labels, and parameter_bindings identical to parameters. '
+    'List the images needed to answer the question in image_display.evaluation. Put supporting previews in image_display.related. Use lists and omit related when empty. '
+    'Specify source (media or assets), a zero-based index and a readable label for each entry. '
+    'Marked images are placed in evaluation for answering, while base images for reference are placed in related. Depth maps and valid bitmasks are placed in evaluation if used for answering. Use observation_inputs to declare ordered images and public JSON calibration cards (public_json) or sensor manifests. '
+    'First specify which image to view and what to judge. Retain only conditions necessary for answering. Clearly define coordinates, units, boundaries, and tolerances. '
+    'Object names must correspond to real names or IDs in public images; naming objects out of thin air is prohibited. '
+    'Use object names, IDs, or option letters from the image consistently throughout the public problem statement. Internal object IDs, camera fields, acceptance status, and generation logs remain in the records. For interactive tasks, provide necessary actions, budgets, and stopping conditions via the public interface. '
+    'Centers, sampling points, and reference axes must be determinable from public evidence. Surface depth at the projected object center cannot be treated as center depth. Align text, figure numbers, markers, and attachment order item by item. '
+    'Preserve the accurate template’s targets, reference frames, units, tolerances, candidates, and output contracts; rephrasing must not change the problem. '
+    'Multiple-choice questions require answers submitted via public letters, numbers, or readable names. If the scoring contract binds to entity identifiers, maintain accurate mapping; prioritize establishing public markers during evidence creation. '
+    'Marker directions for size comparisons must correspond to the actual measurement axes of the judge. Boundary counts must explicitly state whether boundaries are included. '
+    'When actions and paths have multiple valid answers, accept based on constraints; when specific trajectory reconstruction is required, provide observations sufficient to identify that trajectory. '
+    'Distractors stem from specific misjudgments in the current question. Recalculate each item using the same scoring rules to exclude synonyms, tolerance overlaps, and other valid answers. Verify correct item positions, wording, and visual shortcuts by batch. Use symbols unrelated to this question for sorting examples. Do not pre-describe actual differences or exclude existing options. For each template, answer independently using public finished products first, then verify against programmatic answers. Validate discriminative potential using standard, boundary, and single-factor counterfactual examples.'
 )
 
 
-# 返回题目编写模式、必填字段、规则与示例，供编写和校验使用。
-def contract():
-    return {'schema': AUTHORING_SCHEMA, 'instructions': INSTRUCTIONS,
+# Return problem authoring modes, required fields, rules, and examples for authoring and validation.
+def contract(requirements=None):
+    value = {'schema': AUTHORING_SCHEMA, 'instructions': INSTRUCTIONS,
             'evidence_field': 'question_spec',
             'optional_fields': ['image_display', 'observation_inputs'],
+            'assessment_input_contract': {
+                'schema': 'benchforge.assessment-input/v1',
+                'scope': 'Frozen by the selected template version and applied by the packet projector.',
+                'fields': ['target_capability', 'allowed_roles', 'required_roles',
+                           'target_roles', 'forbidden_json_fields', 'calibration_fields',
+                           'feedback_fields'],
+                'enforcement': 'Immutable per template version. Item authors cannot expand the approved roles.',
+            },
             'observation_inputs': {'source': 'media or assets', 'index': 'zero-based public file index',
                                    'label': 'public observation title', 'timestamp_s': 'optional simulation time',
-                                   'representation': ['image', 'sensor_table', 'sensor_files']},
+                                   'representation': ['image', 'public_json', 'sensor_table', 'sensor_files'],
+                                   'camera_pose': {
+                                       'scope': 'Optional raw calibration for the matching public media image. '
+                                                'Required by metric camera pose operators. '
+                                                'The values must match the accepted capture.',
+                                       'position_world_m': 'required camera position, world XYZ in metres',
+                                       'forward_world': 'optional unit camera forward direction in world XYZ',
+                                       'entity_centers_world_m': 'optional named entity centers in world XYZ metres',
+                                   }},
             'difficulty': {
                 'instructions': DIFFICULTY_INSTRUCTIONS,
                 'verified_program': {
@@ -73,19 +103,45 @@ def contract():
             'scope': 'Private authoring and S4 validation. Fixed program and omission controls provide the measured structure. Legacy author traces are accepted as optional metadata.',
             },
             'image_display': {
-                'evaluation': [{'source': 'assets', 'index': 0, 'label': '图1：中心标记图'}],
-                'related': [{'source': 'media', 'index': 0, 'label': '同机位实拍底图'}],
+                'evaluation': [{'source': 'assets', 'index': 0, 'label': 'Figure 1: Center Marker Diagram'}],
+                'related': [{'source': 'media', 'index': 0, 'label': 'Same-camera real-shot base image'}],
             },
             'required_fields': ['stem', 'context', 'conditions', 'options', 'response', 'media_labels', 'parameter_bindings', 'difficulty'],
-            'example': {'schema': AUTHORING_SCHEMA, 'stem': '看图1，标记A的物体在标记B的哪一侧？',
-                        'context': ['图中编号用于识别物体。'],
-                        'conditions': ['以画面为参照，按图中中心标记判断方向。'],
-                        'options': ['左侧', '右侧', '上方', '下方'],
-                        'response': '按当前模板的输出合同提交一个方向。',
-                        'media_labels': ['图1：场景与物体中心标记'],
+            'example': {'schema': AUTHORING_SCHEMA, 'stem': 'Look at Figure 1: On which side of marker B is the object marked A?',
+                        'context': ['Numbers in the figure are used to identify objects.'],
+                        'conditions': ['Use the image as reference and determine direction based on the central marker in the figure.'],
+                        'options': ['Left Side', 'Right Side', 'Above', 'Below'],
+                        'response': 'Submit one direction according to the current template’s output contract.',
+                        'media_labels': ['Figure 1: Scene and object center markers'],
                         'parameter_bindings': 'copy the exact evidence parameters object',
                         'difficulty': {'seed': 20261013, 'slot': 0}},
             'validation_scope': 'writing structure and exact source bindings; human answerability requires real media review'}
+    from capabilities.task_catalog.observation_contracts import sensor_channels
+
+    requirements = requirements or {}
+    sensors = sensor_channels(requirements.get('channels', ()))
+    value['conditional_fields'] = {
+        'observation_inputs': 'Required when the frozen template needs imu, contact or rgbd_point_cloud; '
+                              'otherwise optional. Each sensor entry references a public JSON manifest in assets. '
+                              'For other public JSON, use public_json and reference the published asset.',
+    }
+    if sensors:
+        value['optional_fields'].remove('observation_inputs')
+        value['required_observation_channels'] = sorted(sensors)
+        value['required_evidence_fields'] = ['question_spec.observation_inputs']
+        value['observation_requirements'] = deepcopy(requirements)
+        representations = requirements.get('sensor_representations') or ['sensor_table', 'sensor_files']
+        representation = next((kind for kind in representations if kind in ('sensor_table', 'sensor_files')), 'sensor_table')
+        value['example']['observation_inputs'] = [
+            {'source': 'media', 'index': 0, 'label': 'Figure 1: Scene and object center markers', 'representation': 'image'},
+            {'source': 'assets', 'index': 0, 'label': 'Synchronized sensor recording', 'representation': representation},
+        ]
+        value['observation_inputs']['sensor_manifest'] = (
+            'Copy the public manifest exported from the certified sensor episode, including its channel, '
+            'clock, frame and units. Each required channel must have a corresponding declared public asset.'
+        )
+    return value
+
 
 
 
@@ -157,7 +213,15 @@ def validate_difficulty(spec, template_id, seed, *, template=None):
     return {'seed': seed, 'slot': record['slot'], 'answer_program': fixed_program(template_id),
             'verification': 'fixed_answer_program'}
 
-# 验证题干、作答规则、媒体标签和原始参数绑定的一致性。
+# Verify consistency between question stems, answer rules, media tags, and raw parameter bindings.
+def normalize_public_text(text):
+    if INTERNAL_REFERENCE.search(text):
+        raise ValueError('Internal paths, run IDs and camera codes do not belong in public question text')
+    if ANSWER_DISCLOSURE.search(text):
+        raise ValueError('Public question contains a direct answer disclosure')
+    return PUBLIC_TERM_PATTERN.sub(lambda match: PUBLIC_TERMS[match[0]], text).strip()
+
+
 def validate_spec(spec, parameters, media_count, assets=()):
     if not isinstance(spec, dict):
         raise ValueError(f'Source evidence needs question_spec; read {NAMES["pipeline_catalog"]} section=plan_template, field question_authoring')
@@ -179,54 +243,70 @@ def validate_spec(spec, parameters, media_count, assets=()):
     public = '\n'.join([main, spec['response'], *spec['options'], *spec['media_labels']])
     if re.search(r'\{[A-Za-z_][\w]*\}', public):
         raise ValueError('Unbound question writing parameter')
-    if re.search(r'(?:/home/|/var/|[A-Za-z]:[\\/]|\b(?:cam|view|sf)_[A-Za-z0-9_]+\b|\bT_world_camera_usd\b|\blongest_local_span\b)', public):
+    if INTERNAL_REFERENCE.search(public):
         raise ValueError('Internal paths, run IDs and camera codes do not belong in public question text')
-    if re.search(r'本题答案唯一|本题.{0,24}(?:差距|差值|深度差)远大于|已验收场景', public):
+    if ENGLISH_PRODUCTION_NOTES.search(public) or re.search(f'{historic.unique_answer}|{historic.this_question}.{{0,24}}(?:{historic.gap}|{historic.difference}|{historic.depth_difference}){historic.far_greater}|{historic.accepted_scene}', public):
         raise ValueError('Remove production notes and statements that reveal the answer margin')
     if ANSWER_DISCLOSURE.search(public):
         raise ValueError('Public question contains a direct answer disclosure')
     if len(set(spec['options'])) != len(spec['options']):
         raise ValueError('Question options must be distinct')
-    # Older source writers emitted the complete v1 fields without the version
-    # label. Normalize that metadata after validating every substantive field.
-    presentation = {'schema': SCHEMA, **{key: deepcopy(spec[key]) for key in
+    # Historic input schemas retain their original evidence and normalize to the public format.
+    presentation = {'schema': AUTHORING_SCHEMA, **{key: deepcopy(spec[key]) for key in
                     ('stem', 'context', 'conditions', 'options', 'response', 'media_labels')}}
     for key in ('stem', 'response'):
-        presentation[key] = re.sub(r'([？?])[。.]', r'\1', presentation[key].strip())
+        presentation[key] = re.sub(rf'([{historic.question_mark}?])[{historic.period}.]', r'\1', normalize_public_text(presentation[key]))
     for key in ('context', 'conditions', 'options', 'media_labels'):
-        presentation[key] = [value.strip() for value in presentation[key]]
+        presentation[key] = [normalize_public_text(value) for value in presentation[key]]
     if len(set(presentation['options'])) != len(presentation['options']):
         raise ValueError('Question options must be distinct')
+    from capabilities.dataset_authoring.observation_inputs import validate
+
+    entries = deepcopy(spec.get('observation_inputs'))
     if 'image_display' in spec:
         display = spec['image_display']
-        groups = ('evaluation', 'related')
-        if not isinstance(display, dict) or set(display) != set(groups):
-            raise ValueError('question_spec.image_display needs evaluation and related lists')
+        if (not isinstance(display, dict) or 'evaluation' not in display
+                or set(display) - {'evaluation', 'related'}):
+            raise ValueError('question_spec.image_display needs an evaluation list and optional related list')
         counts = {'media': media_count, 'assets': len(assets)}
+        normalized = {'evaluation': [], 'related': []}
+        legacy_observations = []
+        legacy_json = False
         seen = set()
-        for group in groups:
-            if not isinstance(display[group], list):
+        for group in normalized:
+            if not isinstance(display.get(group, []), list):
                 raise ValueError(f'question_spec.image_display.{group} must be a list')
-            for entry in display[group]:
+            for entry in display.get(group, []):
                 if not isinstance(entry, dict) or set(entry) != {'source', 'index', 'label'}:
                     raise ValueError('Each image_display entry requires source, index and label')
                 source, index, label = entry['source'], entry['index'], entry['label']
                 if (source not in ('media', 'assets') or type(index) is not int or not 0 <= index < counts[source]
                         or not isinstance(label, str) or not label.strip()):
                     raise ValueError('Invalid image_display public file reference or label')
-                if source == 'assets' and Path(assets[index]).suffix.lower() not in {
+                if (source, index) in seen:
+                    raise ValueError('Each public file may be assigned once in image_display')
+                seen.add((source, index))
+                ref = {**entry, 'label': normalize_public_text(label)}
+                suffix = Path(assets[index]).suffix.lower() if source == 'assets' else None
+                if suffix == '.json' and group == 'evaluation' and 'observation_inputs' not in spec:
+                    legacy_observations.append({**ref, 'representation': 'public_json'})
+                    legacy_json = True
+                    continue
+                if suffix is not None and suffix not in {
                     '.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.tif', '.tiff', '.webp',
                     '.avi', '.m4v', '.mkv', '.mov', '.mp4', '.webm',
                 }:
                     raise ValueError('image_display assets must be images or videos')
-                if (source, index) in seen:
-                    raise ValueError('Each public file may be assigned once in image_display')
-                seen.add((source, index))
-        presentation['image_display'] = deepcopy(display)
-    if 'observation_inputs' in spec:
-        from capabilities.dataset_authoring.observation_inputs import validate
-        entries = spec['observation_inputs']
+                normalized[group].append(ref)
+                if group == 'evaluation':
+                    legacy_observations.append({**ref, 'representation': 'image'})
+        presentation['image_display'] = normalized
+        if legacy_json:
+            entries = legacy_observations
+    if entries is not None or 'observation_inputs' in spec:
         validate(entries, media_count, assets)
+        for entry in entries:
+            entry['label'] = normalize_public_text(entry['label'])
         if 'image_display' in presentation:
             image_order = [(entry['source'], entry['index'], entry['label']) for entry in entries
                            if entry['representation'] == 'image']
@@ -234,11 +314,11 @@ def validate_spec(spec, parameters, media_count, assets=()):
                              for entry in presentation['image_display']['evaluation']]
             if image_order != display_order:
                 raise ValueError('observation_inputs images must match image_display.evaluation order and labels')
-        presentation['observation_inputs'] = deepcopy(entries)
+        presentation['observation_inputs'] = entries
     return presentation
 
 
-# 使用已经审查的公开参数与标记媒体构建内置题目表述。
+# Construct built-in question statements using reviewed public parameters and marked media.
 def validate_public_metadata(value):
     if isinstance(value, dict):
         for key, child in value.items():
@@ -251,6 +331,23 @@ def validate_public_metadata(value):
     elif isinstance(value, str) and ANSWER_DISCLOSURE.search(value):
         raise ValueError('Public metadata contains a direct answer disclosure')
 
+
+
+def internal_reference_mentions(presentation, parameters):
+    """Find parameter IDs appearing in prose, excluding displayed answer keys."""
+    def labels(value):
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from labels(child)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                yield from labels(child)
+        elif isinstance(value, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+', value):
+            yield value
+
+    prose = ' '.join([presentation['stem'], *presentation['context'], *presentation['conditions']])
+    return tuple(sorted({label for label in labels(parameters)
+                         if re.search(r'(?<![A-Za-z0-9_])' + re.escape(label) + r'(?![A-Za-z0-9_])', prose)}))
 
 def requires_wording_review(template, presentation, parameters):
     """Allow equivalent prompt formatting. Independently verify custom wording."""
@@ -265,10 +362,10 @@ def requires_wording_review(template, presentation, parameters):
     joined = normalized(''.join([presentation['stem'], *presentation['conditions']]))
     # Additional free-form context can disclose the result or change the task.
     canonical_response = {
-        'choice': '只填所选选项的标记。', 'numeric': '写出数值和单位。',
-        'ordered_ids': '按要求的顺序写出图中标记，用逗号分隔。',
-    }.get(template.get('output_kind'), '按题目要求作答。')
-    options_need_review = any(':' in option or '：' in option for option in presentation['options'])
+        'choice': 'Mark only the selected option.', 'numeric': 'Write values with units.',
+        'ordered_ids': 'Write the markers in the figure in the required order, separated by commas.',
+    }.get(template.get('output_kind'), 'Answer according to question requirements.')
+    options_need_review = any(':' in option or historic.colon in option for option in presentation['options'])
     return (bool(presentation['context']) or expected not in (actual, joined)
             or presentation['response'] != canonical_response or options_need_review)
 
@@ -276,29 +373,65 @@ def requires_wording_review(template, presentation, parameters):
 def builtin_spec(template, sample):
     """Built-in generators use already reviewed public parameters and marked media."""
     text = template['prompt_template'].format_map({key: public_value(value) for key, value in sample['parameters'].items()})
-    parts = [part.strip() for part in re.split(r'(?<=[？?。；;])', text) if part.strip()]
+    parts = [part.strip() for part in re.split(rf'(?<=[{historic.question_mark}?{historic.period}])', text) if part.strip()]
     stem, *conditions = parts
     options = []
     if template.get('output_kind') == 'choice':
         options = [row['id'] for row in sample['source'].get('objects', [])]
         if template.get('task_id') == 'C04':
             options = options[1:]
-    return {'schema': SCHEMA, 'stem': stem, 'context': [],
+    return {'schema': AUTHORING_SCHEMA, 'stem': stem, 'context': [],
             'conditions': conditions or [public_value(sample['reference_frame'])], 'options': options,
             'response': {
-                'choice': '只填所选选项的标记。',
-                'numeric': '写出数值和单位。',
-                'ordered_ids': '按要求的顺序写出图中标记，用逗号分隔。',
-            }.get(template.get('output_kind'), '按题目要求作答。'),
-            'media_labels': [f'图{index + 1}：公开观测' for index in range(len(sample['media']))],
+                'choice': 'Mark only the selected option.',
+                'numeric': 'Write values with units.',
+                'ordered_ids': 'Write the markers in the figure in the required order, separated by commas.',
+            }.get(template.get('output_kind'), 'Answer according to question requirements.'),
+            'media_labels': [f'Figure {index + 1}: Public Observations' for index in range(len(sample['media']))],
             'parameter_bindings': sample['parameters']}
 
 
-# 把题干、条件、选项和作答方式组合成完整题面。
+# Combine stem, conditions, options, and response methods into a complete question face.
 def question_text(presentation):
+    from capabilities.dataset_authoring.assessment_input_contracts import allows_camera_pose
+    from capabilities.dataset_authoring.observation_inputs import camera_pose_lines
+
     parts = [presentation['stem']]
-    for key, title in [('context', '已知条件'), ('conditions', '作答规则'), ('options', '选项')]:
-        if presentation[key]:
-            parts.append(title + '：\n' + '\n'.join('- ' + value for value in presentation[key]))
-    parts.append('作答方式：' + presentation['response'])
+    for key, title in [('context', 'Known Conditions'), ('conditions', 'Answering Rules'), ('options', 'Options')]:
+        lines = presentation[key]
+        if key == 'context' and ('assessment_input_contract' not in presentation or allows_camera_pose(presentation)):
+            lines = [*lines, *camera_pose_lines(presentation.get('observation_inputs', ()))]
+        if lines:
+            parts.append(title + ':\n' + '\n'.join('- ' + value for value in lines))
+    parts.append('Answer Method: ' + presentation['response'])
     return '\n\n'.join(parts)
+
+
+def require_no_visibility_answer_hint(presentation):
+    """Reject numerical mask-count disclosures in a visibility recognition item."""
+    for text in [presentation['stem'], *presentation['context'], *presentation['conditions']]:
+        if re.search(f'{historic.mask_pixel_count}\\s*(?:{historic.respectively})?{historic.is_value}\\s*\\d', text) or re.search(
+                r'instance mask pixel counts?(?: for (?:the )?(?:two |both )?(?:images|views))?\s*(?:are|=)\s*\d', text, re.I):
+            raise ValueError('Public visibility question discloses the answer through numerical instance-mask pixel counts')
+
+
+def require_independent_visibility_reference(media, assets):
+    """Reject target references that are evaluated frames with only a local annotation."""
+    from PIL import Image, ImageChops
+
+    reference_paths = [Path(path) for path in assets if Path(path).name == 'target_reference.png']
+    for reference_path in reference_paths:
+        with Image.open(reference_path) as source:
+            reference = source.convert('RGB')
+        for index, media_path in enumerate(media, 1):
+            with Image.open(media_path) as source:
+                if source.size != reference.size:
+                    continue
+                observation = source.convert('RGB')
+            bbox = ImageChops.difference(reference, observation).getbbox()
+            if bbox is not None:
+                changed_area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+                if changed_area > .02 * reference.width * reference.height:
+                    continue
+            raise ValueError(f'The target reference is identical to evaluated image {index} outside '
+                             'a small annotation region; use an independent observation of the same target')

@@ -334,14 +334,13 @@ def review_first_build(store, value):
         if row['object_id'] not in objects:
             raise ValueError('First-build mesh import has no authored object ID')
         if row.get('asset_id'):
-            from capabilities.asset_generation.asset_access import registered_asset_path
+            from capabilities.asset_generation.asset_access import registered_asset_path, registered_asset_record
 
             identity = row['asset_id']
-            registered_asset_path(store.root, identity, access=current_access(), engine=store.repo.engine)
-            record = json.loads(registered_asset_path(store.root, identity).read_text())
+            record = registered_asset_record(store.root, identity, access=current_access(), engine=store.repo.engine)
             original = record.get('provenance', {}).get('input', {}).get('path')
             candidate = workspace_path(str(folder / row['mesh']))
-            canonical = registered_asset_path(store.root, identity, 'asset.glb')
+            canonical = registered_asset_path(store.root, identity, 'asset.glb', access=current_access(), engine=store.repo.engine)
             sources = [canonical, Path(original)] if original else [canonical]
             if (not candidate.is_relative_to(folder) or not any(
                     source.is_file() and filecmp.cmp(candidate, source, shallow=False) for source in sources)):
@@ -578,13 +577,8 @@ def validate_review_program(root, design, review_id, program, *, prepare_imports
             original_mesh = review.get('first_build_imports', {}).get(oid)
             if not original_mesh:
                 raise ValueError(f'{oid}: an object without a defect must retain its authored representation')
-            from capabilities.asset_generation.asset_access import registered_asset_path
-            # The shared bundle deliberately omits private source paths. Authorize
-            # this asset version first, then inspect its service-owned registration.
-            published = registered_asset_path(root, asset_id, access=current_access())
-            if json.loads(published.read_text()).get('asset_id') != asset_id:
-                raise ValueError(f'{oid}: asset publication identity mismatch')
-            registration = json.loads(registered_asset_path(root, asset_id).read_text())
+            from capabilities.asset_generation.asset_access import registered_asset_path, registered_asset_record
+            registration = registered_asset_record(root, asset_id, access=current_access())
             imported_from = registration.get('provenance', {}).get('input', {}).get('path')
             if registration.get('source') != ['mesh_import'] or imported_from != original_mesh:
                 raise ValueError(f'{oid}: required the registered mesh from this same first-build object')

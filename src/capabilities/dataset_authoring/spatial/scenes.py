@@ -6,19 +6,19 @@ COLORS={'red':'#c94842','blue':'#356bb1','green':'#438763','orange':'#d88a30','p
 SHAPES=['rectangle','ellipse','triangle','pentagon','hexagon','cross','ring','arrow']
 
 
-# 按给定角度旋转二维向量，返回旋转后的坐标。
+# Rotate a 2D vector by a given angle and return the rotated coordinates.
 def rotate(p, degrees):
     a=math.radians(degrees);c,s=math.cos(a),math.sin(a)
     return [c*p[0]-s*p[1],s*p[0]+c*p[1]]
 
 
-# 由对象中心位置和尺寸计算二维轴对齐边界框。
+# Compute a 2D axis-aligned bounding box from an object's center position and dimensions.
 def bbox(o):
     x,y=o['position'];w,h=o['size']
     return [x-w/2,y-h/2,x+w/2,y+h/2]
 
 
-# 按模板、种子和难度构造对象、运动、变换及交互剧本的私有场景。
+# Construct private scenarios for objects, motion, transformations, and interaction scripts based on templates, seeds, and difficulty levels.
 def create_scene(template, seed, difficulty=1, group=None):
     rng=random.Random(seed);profile=template['scene_profile'];family=template['scene_family']
     count=min(8,4+difficulty+rng.randrange(2))
@@ -203,7 +203,7 @@ def create_scene(template, seed, difficulty=1, group=None):
                    'budget':18+2*difficulty,'failure':profile if 'failure' in profile else None}}
 
 
-# 把私有米制合成几何渲染为公开观察图，按需选择帧或隐藏标识。
+# Render private metric synthetic geometry into public observation images, selecting frames or hiding identifiers as needed.
 def render(scene, path, frame=None, hide_labels=False):
     """Metric synthetic diagram. Geometry is private; pixels are the observation."""
     from PIL import Image

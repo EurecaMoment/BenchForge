@@ -1,10 +1,9 @@
 """Lossless Zstandard storage for NumPy capture arrays."""
 
 from contextlib import contextmanager
-import io
 from pathlib import Path
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 
 import numpy as np
 
@@ -45,17 +44,40 @@ def save_capture_array(path, array):
 def open_capture_array(path):
     path = Path(path)
     if path.suffix == '.zst':
-        raw = subprocess.check_output(['zstd', '-q', '-dc', '--', str(path)])
-        with io.BytesIO(raw) as stream:
+        with _decompressed_stream(path) as stream:
             yield stream
     else:
         with path.open('rb') as stream:
             yield stream
 
 
+def _decompressed_stream(path):
+    """Let zstd stream bounded blocks into a seekable, automatically removed file."""
+    stream = TemporaryFile(mode='w+b', prefix='.benchforge-capture-', dir=Path(path).parent)
+    try:
+        subprocess.run(['zstd', '-q', '-dc', '--', str(path)], stdout=stream,
+                       stderr=subprocess.PIPE, check=True)
+        stream.seek(0)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
 def load_capture_array(path):
     path = capture_array_path(path) if Path(path).suffix == '.npy' else Path(path)
     if path.suffix == '.zst':
-        raw = subprocess.check_output(['zstd', '-q', '-dc', '--', str(path)])
-        return np.load(io.BytesIO(raw), allow_pickle=False)
+        stream = _decompressed_stream(path)
+        try:
+            value = np.load(stream, allow_pickle=False)
+        except BaseException:
+            stream.close()
+            raise
+        if isinstance(value, np.lib.npyio.NpzFile):
+            # np.load owns a filename-opened archive in the same way. Transfer
+            # this stream so archive.close()/context exit also removes its file.
+            value.fid = stream
+        else:
+            stream.close()
+        return value
     return np.load(path, allow_pickle=False)

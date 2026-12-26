@@ -8,7 +8,7 @@ from capabilities.dataset_authoring.spatial.task_generators.graph import path_co
 
 
 class Manipulation:
-    # 复制操作剧本并按目标和故障配置建立夹爪、物体与装配状态。
+    # Duplicate operation scripts and establish gripper, object, and assembly states based on target and fault configurations.
     def __init__(self,scene,objective='insert'):
         self.spec=deepcopy(scene['episode']);self.objective=objective
         if objective=='recover_rotation':self.spec['failure']='rotation_failure'
@@ -26,51 +26,58 @@ class Manipulation:
         if profile=='multi_stage':self.state['support_clear']=False
         self.feedback='ready';self.trace=[]
 
-    # 公开操作状态、动作语义和预算，隐藏一次性故障是否已触发的内部标记。
+    # Expose operation state, action semantics, and budget, while hiding internal flags indicating whether one-time faults have triggered.
     def observation(self):
         state={k:v for k,v in self.state.items() if k!='failure_used'}
         return {'state':state,'feedback':self.feedback,'objective':self.objective,
             'goal_location':self.destination,'required_angle':self.spec['slot_angle'],'symmetry':self.spec['symmetry'],
             'sorting_rule':'polygon classes rectangle/triangle/cross/arrow -> bin; other classes -> shelf' if self.objective=='sort' else None,
+            'rotation_feedback':'delayed_wait_required' if self.spec['profile']=='delayed_feedback' else 'immediate',
             'budget':self.spec['budget'],'actions':['move(home|part|slot|shelf|bin|inspection)','grasp','rotate(degrees)','wait','open','inspect','clear_support','fasten','insert','place','release'],
-            'semantics':'Moves transport a held part. Grasp at the part; retrieving from a container requires open first. Rotate while holding. Insert needs open container, slot location, aligned angle and clear support. Place needs destination, alignment and clear support. Stack requires clear_support. Assembly requires fasten after insertion. Release follows insertion or placement. Inspect_then_act requires inspection before grasp. Feedback may report failed actions; pending motion requires wait.'}
+            'semantics':'Moves transport a held part. Grasp at the part; retrieving from a container requires open first. Rotate while holding. Insert needs open container, slot location, aligned angle and clear support. Place needs destination, alignment and clear support. Stack requires clear_support. Assembly requires fasten after insertion. Release follows insertion or placement. Inspect_then_act requires inspection before grasp. Feedback reports failed actions. With delayed rotation feedback, the next legal action is wait to apply the rotation. Moving a held part away from its insertion or placement location clears that state.'}
 
-    # 按当前操作目标确定物体最终应到达的位置。
+    # Determine the final target position for the object based on the current operation goal.
     @property
     def destination(self):
         return self.sort_bin if self.objective=='sort' else 'shelf' if self.objective in ['stack','place','retrieve'] else 'bin' if self.objective=='transfer' else 'slot'
 
-    # 考虑物体对称周期，判断物体与目标槽角度是否对齐。
+    # Consider object symmetry periods to determine if the object and target slot angles are aligned.
     @property
     def aligned(self):
         return abs((self.state['angle']-self.spec['slot_angle']+self.spec['symmetry']/2)%self.spec['symmetry']-self.spec['symmetry']/2)<1e-6
 
-    # 依据目标检查对齐、插入或放置、释放及必要检查或紧固条件。
+    # Verify alignment, insertion or placement, release, and necessary inspection or fastening conditions against targets.
     def success(self):
         if self.objective=='align':return self.aligned and self.state['inspected']
         inserted=self.objective not in ['stack','place','retrieve','sort','transfer']
         return self.state['part_location']==self.destination and self.state['released'] and self.aligned and (self.state['inserted'] if inserted else self.state['placed']) and (self.objective!='inspect_then_act' or self.state['inspected']) and (self.objective!='assemble' or self.state['fastened'])
 
-    # 执行一个满足前置条件的操作动作，处理故障反馈并记录状态轨迹。
+    # Execute an action that meets the preconditions, handle fault feedback, and record the state trajectory.
     def step(self,action):
         if self.state['steps']>=self.spec['budget']:raise ValueError('Episode budget exhausted')
         before=deepcopy(self.observation());s=self.state;s['steps']+=1;name=action['action'];self.feedback='ok';valid=True
-        if name=='move':
+        if 'pending_angle' in s and name!='wait':
+            valid=False
+        elif name=='move':
             where=action.get('destination');valid=where in ['home','part','slot','shelf','bin','inspection']
             if valid:
                 s['gripper']=where
-                if s['holding']:s['part_location']=where
+                if s['holding'] and where!=s['part_location']:
+                    s['part_location']=where
+                    s.update(inserted=False, placed=False, fastened=False)
         elif name=='grasp':
             valid=not s['holding'] and s['gripper']==s['part_location'] and (self.objective!='retrieve' or s['container_open']) and (self.objective!='inspect_then_act' or s['inspected'])
             if valid and self.spec['failure']=='grasp_failure' and not s['failure_used']:
                 s['failure_used']=True;self.feedback='grasp_failed'
             elif valid:s['holding']=True;s['released']=False
         elif name=='rotate':
-            valid=s['holding'] and isinstance(action.get('degrees'),(int,float))
+            valid=s['holding'] and type(action.get('degrees')) in (int,float) and math.isfinite(action['degrees'])
             if valid and self.spec['failure']=='rotation_failure' and not s['failure_used']:
                 s['failure_used']=True;self.feedback='rotation_failed_angle_unchanged'
             elif valid and self.spec['profile']=='delayed_feedback':s['pending_angle']=(s['angle']+action['degrees'])%360;self.feedback='rotation_pending_wait'
             elif valid:s['angle']=(s['angle']+action['degrees'])%360
+            if valid and self.feedback!='rotation_failed_angle_unchanged' and action['degrees']%360:
+                s.update(inserted=False, placed=False, fastened=False)
         elif name=='wait':
             valid='pending_angle' in s
             if valid:s['angle']=s.pop('pending_angle')
@@ -95,7 +102,7 @@ class Manipulation:
         self.trace.append({'observation':before,'action':action,'response':deepcopy(response)})
         return response
 
-    # 根据当前反馈与前置条件给出下一步示范动作，处理等待和故障恢复。
+    # Provide the next demonstration action based on current feedback and preconditions, handling waits and fault recovery.
     def expert_action(self):
         s=self.state
         if 'pending_angle' in s:return {'action':'wait'}
@@ -115,7 +122,7 @@ class Manipulation:
 
 
 class Navigation:
-    # 复制导航图并设置顺序目标、预算、配送要求及一次性封路故障。
+    # Duplicate the navigation graph and set sequential targets, budgets, delivery requirements, and one-time road closure faults.
     def __init__(self,scene,objective='navigate'):
         self.graph=deepcopy(scene['graph']);self.objective=objective;self.position=self.graph['start'];self.steps=0;self.cost=0;self.feedback='ready';self.trace=[];self.visited={self.position}
         self.goals=[self.graph['goal']]
@@ -132,7 +139,7 @@ class Navigation:
             if route and len(route)>1:
                 edge=next(e for e in self.graph['edges'] if {e['a'],e['b']}==set(route[:2]));self.failure_edge=(edge['a'],edge['b'])
 
-    # 返回当前位置、局部边、已知地图和导航目标的公开执行规则。
+    # Return public execution rules for current position, local edges, known maps, and navigation targets.
     def observation(self):
         outgoing=[{'to':e['b'] if e['a']==self.position else e['a'],'width':e['width'],'cost':e['cost'],'open':e['open']} for e in self.graph['edges'] if e['a']==self.position or not self.graph['directed'] and e['b']==self.position]
         return {'position':self.position,'goals':self.goals[:],'local_edges':outgoing,'feedback':self.feedback,
@@ -140,11 +147,11 @@ class Navigation:
             'known_map':self.graph,'carrying_delivery':self.picked_up,'scanned':sorted(self.scanned),'actions':['move(neighbor)','pickup','scan','declare_unreachable'],
             'semantics':'Move follows one traversable directed edge. Goal order matters. Collect_delivery requires pickup at the waypoint before leaving it. Explore_then_go requires scan at the waypoint. Shortest_navigation requires minimum travel cost. Budget_navigation requires total cost <= budget; declare_unreachable is valid when no path fits that remaining budget. Closed-door feedback updates the map. Other unreachable declarations need no legal path.'}
 
-    # 检查目标完成、配送或扫描要求及最短路径等任务约束。
+    # Check task constraints such as goal completion, delivery or scanning requirements, and shortest paths.
     def success(self):
         return self.impossible or not self.goals and (self.objective!='collect_delivery' or self.picked_up) and (self.objective!='shortest_navigation' or self.cost==self.initial_optimal) and (self.objective!='explore_then_go' or self.graph['waypoint'] in self.scanned)
 
-    # 执行移动、取件、扫描或不可达声明，校验通行与预算并记录反馈。
+    # Perform move, pick, scan, or unreachable declaration actions, validate traversability and budget, and record feedback.
     def step(self,action):
         before=deepcopy(self.observation());self.steps+=1;self.feedback='ok';valid=True
         if action['action']=='declare_unreachable':
@@ -174,7 +181,7 @@ class Navigation:
         self.trace.append({'observation':before,'action':action,'response':deepcopy(response)})
         return response
 
-    # 根据当前地图、任务前置条件和剩余预算选择下一步导航动作。
+    # Select the next navigation action based on the current map, task preconditions, and remaining budget.
     def expert_action(self):
         if self.objective=='explore_then_go' and self.graph['waypoint'] not in self.scanned:
             if self.position==self.graph['waypoint']:return {'action':'scan'}
@@ -189,7 +196,7 @@ class Navigation:
 
 class Inquiry:
     """Finite hypothesis observations with actual budget and terminal diagnosis."""
-    # 构建隐藏假设、可付费传感器和查询预算，并应用噪声或分阶段观察条件。
+    # Construct hidden assumptions, payable sensors, and query budgets, applying noise or staged observation conditions.
     def __init__(self,scene,objective='identify'):
         rng=random.Random(scene['seed']);self.objective=objective;profile=scene['episode']['profile']
         profile_index=['reliable','rotation_failure','grasp_failure','blocked_route','reordered_goals','limited_budget','symmetry','distractor','delayed_feedback','multi_stage'].index(profile)
@@ -226,7 +233,7 @@ class Inquiry:
         self.goal_field={'hidden_door':'door','hidden_target':'location','discover_edge':'door','locate_change':'location','diagnose_failure':'fault'}.get(objective)
         if objective=='budget_query':self.budget=count*2
 
-    # 返回当前可用传感器、剩余假设、预算及答案字段的公开查询规则。
+    # Expose public query rules for available sensors, remaining hypotheses, budget, and answer fields.
     def observation(self):
         visible=self.sensors if self.spent>=self.reveal_after else self.sensors[:6]
         return {'objective':self.objective,'hypotheses':self.hypotheses,'sensors':visible,'remaining':self.remaining[:],
@@ -234,7 +241,7 @@ class Inquiry:
             'answer_field':self.goal_field or 'id','confirmation_required':self.noise,'inspection_available_after_cost':self.reveal_after,'actions':['observe(sensor_id)','answer(hypothesis)','answer(value)'],
             'semantics':'A sensor reports membership in its positive set. Identify the hidden hypothesis, or its requested answer_field. Noisy-repeat tasks require two observations of a sensor before a confirmed reading; the first is explicitly unconfirmed. Two-stage tasks reveal close inspection after two cost units. All observations consume budget.'}
 
-    # 执行付费观察或终局回答，按确认反馈缩小假设集并记录轨迹。
+    # Execute paid observations or final answers, narrow hypothesis sets via confirmed feedback, and record trajectories.
     def step(self,action):
         if self.done:raise ValueError('Episode ended')
         before=deepcopy(self.observation())
@@ -253,10 +260,10 @@ class Inquiry:
         response={**self.observation(),'done':self.done,'success':self.correct}
         self.trace.append({'observation':before,'action':action,'response':deepcopy(response)});return response
 
-    # 返回终局诊断是否正确。
+    # Return whether the final diagnosis is correct.
     def success(self):return self.correct
 
-    # 已能确定答案时回答，否则用公开假设求最坏成本最小的查询策略。
+    # Provide the answer if determinable; otherwise, compute the query strategy minimizing worst-case cost using public assumptions.
     def expert_action(self):
         if self.goal_field and len({str(self.hypotheses[h][self.goal_field]) for h in self.remaining})==1:
             return {'action':'answer','value':self.hypotheses[self.remaining[0]][self.goal_field]}
@@ -308,7 +315,7 @@ class Inquiry:
 
 class Goals:
     """Select a useful reachable goal, then execute its path to earn utility."""
-    # 建立可达目标及奖励、风险等属性，初始化目标选择与执行预算。
+    # Establish reachable targets with attributes such as reward and risk, initializing target selection and execution budgets.
     def __init__(self,scene,objective='utility'):
         self.graph=deepcopy(scene['graph']);rng=random.Random(scene['seed']+91);self.objective=objective
         self.position=self.graph['start'];self.budget=24;self.cost=0;self.steps=0;self.selected=None;self.done=False;self.earned=0;self.feedback='ready';self.trace=[];self.completed=[]
@@ -317,7 +324,7 @@ class Goals:
         self.required_goals=2 if objective=='multi_goal' else 1
         if objective=='budget_goal':self.budget=8
 
-    # 按任务效用规则计算剩余预算内可行目标的价值。
+    # Calculate the value of feasible targets within the remaining budget according to task utility rules.
     def utilities(self):
         result={}
         for goal in self.goals:
@@ -335,7 +342,7 @@ class Goals:
             result[goal['node']]=value
         return result
 
-    # 公开地图、目标属性、剩余预算及效用计算与执行规则。
+    # Expose map data, goal attributes, remaining budget, utility calculations, and execution rules.
     def observation(self):
         return {'map':self.graph,'goals':self.goals,'position':self.position,'selected':self.selected,'remaining_budget':self.budget-self.cost,
             'objective':self.objective,'feedback':self.feedback,'actions':['select(goal_node)','move(neighbor)','finish'],
@@ -347,7 +354,7 @@ class Goals:
                 'multi_goal':'reward+coverage-.1*cost'}[self.objective],
             'semantics':'Select a maximum-utility reachable goal within remaining budget and execute a feasible route to it. Finish records arrival; multi_goal repeats this until two goals, or until no further goal fits the remaining budget. If none is reachable, finish without selecting.'}
 
-    # 执行最优目标选择、合法移动或完成确认，累计成本并记录已完成目标。
+    # Execute optimal goal selection, legal moves, or completion confirmation, accumulating costs and recording completed goals.
     def step(self,action):
         before=deepcopy(self.observation());self.steps+=1;self.feedback='ok'
         if action['action']=='select':
@@ -369,10 +376,10 @@ class Goals:
         response={**self.observation(),'done':self.done or self.steps>=40,'success':self.done,'utility':self.earned if self.done else 0}
         self.trace.append({'observation':before,'action':action,'response':deepcopy(response)});return response
 
-    # 返回目标执行流程是否已按要求结束。
+    # Return whether the target execution flow has ended as required.
     def success(self):return self.done
 
-    # 选择当前效用最大的可行目标，并沿最短可行路径执行到达与完成。
+    # Select the feasible goal with maximum current utility and execute arrival and completion along the shortest feasible path.
     def expert_action(self):
         if self.selected is None:
             choices=self.utilities()
@@ -382,12 +389,12 @@ class Goals:
         return {'action':'move','destination':route[1]}
 
 
-# 按能力编号创建对应的操作、导航、主动查询或目标选择环境。
+# Create corresponding manipulation, navigation, active query, or target selection environments by capability ID.
 def environment(scene,nid,query):
     return {'N22':Manipulation,'N24':Manipulation,'N25':Navigation,'N26':Inquiry,'N27':Goals}[nid](scene,query)
 
 
-# 最多执行四十步专家动作，返回初始观察、完整轨迹和最终成功状态。
+# Execute up to forty expert steps, returning initial observations, full trajectories, and final success states.
 def demonstration(env):
     initial=deepcopy(env.observation())
     for _ in range(40):

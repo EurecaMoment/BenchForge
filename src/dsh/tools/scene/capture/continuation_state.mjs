@@ -2,27 +2,32 @@ import {canonicalToolName} from '../../invocation/identifiers.mjs';
 import {checkpointedCapture} from './retained_watch.mjs';
 import {budgetRejection, captureProducers} from './budget.mjs';
 import {backgroundWaitRun, trackedSubmission} from './capture_watch.mjs';
-import {completedRunStatus,newPlanAfterCompletion,sameWorkspacePath,toolReceipt} from '../../../production/receipts.mjs';
-/** 合并消息中的文本块，供识别生产请求与通知内容使用。 */
+import {historicalReplacement,completedRunStatus,newPlanAfterCompletion,sameWorkspacePath,toolReceipt} from '../../../production/receipts.mjs';
+/** Merge text blocks in messages for identifying production requests and notification content. */
 const body = message => (message?.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
-/** 容错解析工具事件中的 JSON 文本，忽略无法解析的内容。 */
+/** Fault-tolerantly parse JSON text in tool events, ignoring unparseable content. */
 const json = text => {try {return JSON.parse(text);} catch {return null;}};
 
-/** 创建空的采集历史归约状态，初始化轮次、调用、任务代际和中断标记。 */
-const initial = (workspace='') => ({calls:new Map(),captures:new Map(),retained:new Map(),budgets:new Map(),waits:new Set(),turn:0,production:false,completed:false,workspace,plan:'',run:'',
+/** Create an empty collection history reduction state, initializing rounds, calls, task generations, and interruption flags. */
+const initial = (workspace='') => ({calls:new Map(),captures:new Map(),retained:new Map(),budgets:new Map(),waits:new Set(),lateWaits:new Map(),cancelled:new Set(),turn:0,production:false,completed:false,workspace,plan:'',run:'',
   interrupted:false,disposalSeq:0,workflowSeq:0,activitySeq:0,activeTurn:false,taskSeq:0,taskKey:'',seq:-1});
-/** 按事件序号增量归约原生历史，追踪生产任务、采集提交、停止及交付状态。 */
+/** Incrementally reduce native history by event sequence number, tracking production tasks, collection submissions, stops, and delivery states. */
 function consume(state, events, start = 0) {
-  const {calls,captures,retained,budgets,waits} = state;
+  const {calls,captures,retained,budgets,waits,lateWaits,cancelled} = state;
   for (let index = start; index < events.length; index++) {
     const event = events[index];
     if (event.seq != null && event.seq <= state.seq) continue;
     state.seq = event.seq ?? state.seq;
+    if (historicalReplacement(event)) continue;
     const data = event.data;
     if (event.type === 'turn/start') {state.turn = data.turn; state.interrupted = false; state.disposalSeq = 0; state.activeTurn = false;}
     if (event.type === 'user/message' && ['benchforge/capture-watch','benchforge/capture-continuation','benchforge/production-resume'].includes(data.source?.kind)) state.activeTurn = true;
     if (event.type === 'user/message' && data.source?.kind === 'benchforge/capture-watch' &&
-        data.source.capture?.state !== 'observer_failed') waits.delete(data.source.capture?.run_id);
+        data.source.capture?.state !== 'observer_failed') {
+      const run = data.source.capture?.run_id;
+      waits.delete(run);
+      lateWaits.delete(run);
+    }
     if (event.type === 'turn/end' && data.reason?.kind === 'aborted') {
       state.interrupted = data.reason.reason?.kind !== 'disposed';
       if (!state.interrupted) state.disposalSeq = event.seq;
@@ -33,7 +38,6 @@ function consume(state, events, start = 0) {
     if (ptc) state.activitySeq = event.seq;
     const message = ptc ? {content:data.content,isError:data.isError} : data.message;
     const callId = ptc ? data.subCallId : message?.source?.callId || message?.toolCallId;
-    if(event.surfaceOp==='replace')continue;
     const call = ptc ? {...data,seq:event.seq,turn:state.turn} : calls.get(callId);
     calls.delete(callId);
     if (!call || call.seq < state.taskSeq) continue;
@@ -57,6 +61,8 @@ function consume(state, events, start = 0) {
         retained.clear();
         budgets.clear();
         waits.clear();
+        lateWaits.clear();
+        cancelled.clear();
         state.taskSeq = event.seq;
         state.taskKey = key;
         state.workflowSeq = 0;
@@ -74,9 +80,21 @@ function consume(state, events, start = 0) {
         state.workflowSeq = event.seq;
     }
     if (['benchforge_scene_status','benchforge_scene_evidence','benchforge_wait'].includes(name)) state.activeTurn = true;
-    if ((name === 'benchforge_wait' && backgroundWaitRun(receipt)) || (captureProducers.has(name) && trackedSubmission(receipt))) waits.add(receipt.run_id);
-    if ((['benchforge_scene_status','benchforge_wait'].includes(name) && terminalCapture(receipt)) ||
-        (name === 'benchforge_cancel' && receipt.cancel_requested === true)) waits.delete(receipt.run_id);
+    const acceptedWait = (name === 'benchforge_wait' && backgroundWaitRun(receipt)) ||
+      (captureProducers.has(name) && trackedSubmission(receipt));
+    if (acceptedWait && !state.completed) waits.add(receipt.run_id);
+    if (acceptedWait && state.completed && call.seq > state.completedSeq &&
+        /^sf_[A-Za-z0-9_-]+$/.test(receipt.run_id) && !cancelled.has(receipt.run_id)) {
+      waits.add(receipt.run_id);
+      lateWaits.set(receipt.run_id,{run_id:receipt.run_id,call_id:callId,task_seq:state.taskSeq,
+        completion_seq:state.completedSeq,submitted_at:event.time, retry:name==='benchforge_retry'});
+    }
+    const cancelledRun = name === 'benchforge_cancel' && receipt.cancel_requested === true;
+    if (cancelledRun) cancelled.add(receipt.run_id);
+    if ((['benchforge_scene_status','benchforge_wait'].includes(name) && terminalCapture(receipt)) || cancelledRun) {
+      waits.delete(receipt.run_id);
+      lateWaits.delete(receipt.run_id);
+    }
     if (receipt.production_contract === 'benchforge.production-stages/v1') state.production = true;
     if (name==='benchforge_pipeline_run' && receipt.run && !state.completed) state.run=receipt.run;
     if (!state.completed && receipt.state==='completed' && (name==='benchforge_pipeline_run' ||
@@ -84,8 +102,9 @@ function consume(state, events, start = 0) {
       if(receipt.run)state.run=receipt.run;
       state.completed=true;state.completedSeq=event.seq;waits.clear();
     }
-    const retainedView = checkpointedCapture(name,receipt);
-    if (retainedView) {
+    const captured = name === 'benchforge_isaac_sim' && receipt.action === 'collect_trajectory_batch'
+      ? (Array.isArray(receipt.routes) ? receipt.routes.slice(0,8) : []) : [receipt];
+    for (const retainedView of captured.map(row=>checkpointedCapture(name,row)).filter(Boolean)) {
       const previous = retained.get(retainedView.run_id);
       if (retainedView.request || retainedView.state !== 'pending' || !previous || previous.state !== 'pending')
         retained.set(retainedView.run_id,{...retainedView,seq:event.seq,task_seq:state.taskSeq,submitted_at:event.time || 0});
@@ -98,19 +117,21 @@ function consume(state, events, start = 0) {
       submitted_at:event.time || 0,turn:call.turn,production:state.production,task_seq:state.taskSeq});
     state.activeTurn = true;
   }
-  const {calls:ignored,workspace,plan,run,...value} = state;
-  return {...value,captures:[...captures.values()],retained:[...retained.values()],budgets:[...budgets.values()],waits:[...waits]};
+  const {workspace,plan,run,calls:ignored,...value} = state;
+  return {...value,captures:[...captures.values()],retained:[...retained.values()],budgets:[...budgets.values()],waits:[...waits],
+    lateWaits:[...lateWaits.values()],cancelled:[...cancelled],
+    pendingCalls:[...calls].map(([id,call])=>({id,seq:call.seq}))};
 }
 
 /** Recover ownership and obligations from standard DSH events, including PTC. */
-/** 从完整事件历史构建采集续接上下文。 */
+/** Build collection continuation context from the full event history. */
 export function captureContinuations(events, workspace='') {return consume(initial(workspace),events);}
 
 /** Parse each settled tool result once, even in long-running conversations. */
-/** 按会话弱引用缓存增量归约状态，历史回退时重建缓存。 */
+/** Cache incremental reduction states via weak references per session, rebuilding caches on history rollback. */
 export function createCaptureHistory() {
   const sessions = new WeakMap();
-  return /** 根据会话最新事件序号增量更新历史缓存；事件回退时重新构建归约状态。 */ session => {
+  return /** Incrementally update the history cache based on the latest session event sequence number; rebuild the reduced state when events regress. */ session => {
     let cached = sessions.get(session);
     const end = Number.isInteger(session.seq) ? session.seq : undefined;
     if (!cached || end !== undefined && end <= cached.state.seq) {
@@ -135,37 +156,37 @@ export function createCaptureHistory() {
   };
 }
 
-/** 同时检查待处理收件箱和已持久化历史，判断同一通知是否已经投递。 */
+/** Check both the pending inbox and persisted history simultaneously to determine if the same notification has already been delivered. */
 export function noticeDelivered(agent, key) {
   const pending = [...(agent.inbox?.nextStep || []), ...(agent.inbox?.nextTurn || [])];
   return (agent.status !== 'inactive' && pending.some(message => message.source?.noticeKey === key)) ||
     agent.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source?.noticeKey === key);
 }
 
-/** 识别显式终态或成功、最终失败、取消等采集结束状态。 */
+/** Identify explicit terminal states such as success, final failure, or cancellation to determine collection completion. */
 export function terminalCapture(value) {
   return value?.terminal === true || ['SUCCEEDED','FAILED_FINAL','CANCELED'].includes(value?.state);
 }
 
-/** 综合运行状态、任务失败和场景质量判定采集是否存在实质失败。 */
+/** Determine if collection has substantive failures by synthesizing runtime status, task failures, and scenario quality. */
 export function captureFailure(value) {
   return value?.state === 'FAILED_FINAL' || (value?.tasks || []).some(task =>
     task.state === 'FAILED_FINAL' || task.failure?.scene_review?.passed === false ||
     task.result?.scene_review?.passed === false || task.quality?.scene_quality_passed === false);
 }
 
-/** 对去重后的失败诊断生成稳定标识，使相同错误不会反复触发新通知。 */
+/** Generate stable identifiers for deduplicated failure diagnostics to prevent identical errors from repeatedly triggering new notifications. */
 export function failureIdentity(value) {
   const failures = (value?.tasks || []).flatMap(task => task.diagnostics || []).flatMap(row => [
     ...(Array.isArray(row.issues) ? row.issues : []), ...(Array.isArray(row.errors) ? row.errors : []), ...(row.error ? [row.error] : []),
   ]);
-  /** 递归排序对象键并保留数组次序，生成与字段插入顺序无关的诊断表示。 */
+  /** Recursively sort object keys while preserving array order, generating a diagnostic representation independent of field insertion order. */
   const stable = value => value && typeof value === 'object' ? Array.isArray(value) ? value.map(stable) :
     Object.fromEntries(Object.keys(value).sort().map(key => [key,stable(value[key])])) : value;
   return failures.length ? JSON.stringify([...new Set(failures.map(value=>JSON.stringify(stable(value))))].sort()) : '';
 }
 
-/** 由服务端对同一基线的两份回执确认未推进，评审的自由文本可以改变措辞。 */
+/** The server confirms no advancement for two receipts against the same baseline; reviewer free text may alter wording. */
 export function repeatedRepairFailure(previous, current) {
   const progress = observation => observation?.tasks?.length === 1 ?
     observation.tasks[0].failure?.scene_review?.repair_progress : undefined;

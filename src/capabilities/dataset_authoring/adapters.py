@@ -8,7 +8,7 @@ from capabilities.task_catalog.execution_support import BUILTINS as BUILTINS, su
 PALETTE = [(56, 117, 167), (191, 76, 74), (68, 147, 101), (164, 106, 190), (213, 152, 56), (60, 146, 154)]
 
 
-# 创建用于合成题目观察的浅色RGB画布及绘图接口。
+# Create a light-colored RGB canvas and drawing interface for synthesizing question observations.
 def canvas(path, width=640, height=360):
     from PIL import Image
     from PIL import ImageDraw
@@ -16,7 +16,7 @@ def canvas(path, width=640, height=360):
     return image, ImageDraw.Draw(image)
 
 
-# 渲染三个显式标定的正交视图，使全部对象在每个视图中完整可见。
+# Render three explicitly calibrated orthogonal views, ensuring all objects are fully visible in each view.
 def calibrated_views(scene, directory):
     """Three explicitly calibrated orthographic views, all objects fully visible."""
     images = []
@@ -42,7 +42,7 @@ def calibrated_views(scene, directory):
     return images
 
 
-# 按随机种子构造不穿透且投影可区分的米制球体场景。
+# Construct a metric sphere scene with non-penetrating and distinguishable projections based on a random seed.
 def sphere_world(rng, count):
     # Distinct x/y/z slots ensure identification and no overlapping projections.
     slots = list(range(1, 10))
@@ -53,7 +53,7 @@ def sphere_world(rng, count):
             'grid_spacing_m': 1, 'shape': 'sphere', 'nonpenetrating': True}
 
 
-# 仅从私有源世界独立重算模板答案，不读取公开题目中的答案文字。
+# Independently recompute template answers solely from the private source world, without reading answer text from public prompts.
 def oracle(template_id, source):
     """Recompute independently from the private source world, not public answer text."""
     from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS
@@ -85,9 +85,14 @@ def oracle(template_id, source):
         return {'value': source['distance']/source['speed'], 'unit': 's'} if variant == 1 else {'value': sum(s['speed']*s['duration'] for s in source['segments']), 'unit': 'm'}
     if task == 'C44':
         speed, gravity, height = source.get('v0', 0), source['gravity'], source['height']
-        return {'value': (math.sqrt(speed*speed+2*gravity*height)-speed)/gravity, 'unit': 's'}
+        if not (math.isfinite(speed) and speed >= 0 and math.isfinite(height) and height >= 0
+                and math.isfinite(gravity) and gravity > 0):
+            raise ValueError('Expected finite nonnegative height and downward speed, and positive gravity')
+        # Rationalize the positive root to avoid cancellation at high downward speed.
+        half_root = math.hypot(speed / 2, math.sqrt(gravity) * math.sqrt(height) / math.sqrt(2))
+        return {'value': height / (half_root + speed / 2) if height else 0.0, 'unit': 's'}
     if task == 'P001':
-        # 用鞋带公式计算二维多边形面积。
+        # Calculate the area of a 2D polygon using the shoelace formula.
         def area(points):
             return abs(sum(a[0]*b[1]-b[0]*a[1] for a, b in zip(points, points[1:]+points[:1])))/2
         areas = {key: area(value['boundary']) - sum(area(hole) for hole in value.get('holes', [])) for key, value in source['regions'].items()}
@@ -102,7 +107,7 @@ def oracle(template_id, source):
     raise ValueError(f'No built-in oracle for {template_id}; use source evidence')
 
 
-# 按内置模板与随机种子生成私有世界、公开观察及可重算证据。
+# Generate private worlds, public observations, and recomputable evidence using built-in templates and random seeds.
 def generate(template_id, seed, directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -125,15 +130,15 @@ def generate(template_id, seed, directory):
             source['requested_unit'] = rng.choice(['m', 'cm']) if variant == 3 else 'm'
             parameters = {'A': 'A', 'B': 'B', 'P': 'B', 'unit': source['requested_unit']}
         media = calibrated_views(source, directory)
-        parameters['media'] = '所附三张标定正交视图，黑十字表示球心，每格1米'
+        parameters['media'] = 'the three calibrated orthographic views (black crosses mark sphere centers and each grid interval represents 1 m)'
         provided = ['projection', 'grid_spacing_m', 'object_identity', 'sphere_shape', 'axis_labels']
     elif task == 'C43':
         if variant == 1:
             source = {'speed': round(rng.uniform(.2, 12), 2), 'distance': round(rng.uniform(.5, 120), 2)}
             parameters = source.copy()
         else:
-            source = {'segments': [{'speed': round(rng.uniform(.2, 8), 2), 'duration': round(rng.uniform(.5, 15), 2), 'direction': rng.choice(['正向', '反向'])} for _ in range(rng.randint(2, 4))]}
-            parameters['segments'] = '；'.join(f"速率{s['speed']}米/秒，持续{s['duration']}秒，{s['direction']}" for s in source['segments'])
+            source = {'segments': [{'speed': round(rng.uniform(.2, 8), 2), 'duration': round(rng.uniform(.5, 15), 2), 'direction': rng.choice(['Forward', 'Reverse'])} for _ in range(rng.randint(2, 4))]}
+            parameters['segments'] = '; '.join(f"Speed {s['speed']} m/s, duration {s['duration']} s, direction {s['direction']}" for s in source['segments'])
         provided = ['speed', 'time_or_distance', 'straight_motion_rule']
     elif task == 'C44':
         source = {'height': round(rng.uniform(.2, 20), 2), 'gravity': rng.choice([1.62, 3.71, 9.8, 12.0])}
@@ -154,20 +159,33 @@ def generate(template_id, seed, directory):
             draw.text((75, 16), 'Height scale: metres; ground=0', fill=(25, 40, 55))
             image.save(path)
             media = [path]
-            parameters = {'scene': '所附竖直标尺图，球心为释放点，地面标为0', 'gravity': source['gravity']}
+            parameters = {'scene': 'the vertical scale diagram (the ball center marks its release height above ground at zero)', 'gravity': source['gravity']}
             provided.append('calibrated_height_scale')
     elif task == 'P001':
-        # Vary position, aspect, size and color; polygon area is independent of paint.
-        aw, ah = rng.randint(65, 190), rng.randint(70, 230)
-        bw, bh = rng.randint(65, 190), rng.randint(70, 230)
-        ax, ay, bx, by = 80, 80, 360, 80
+        # Sample the net-area margin before assigning labels, sides or paint.
+        rng = random.Random(f'{seed}:{template_id}')
+        aw, ah = rng.randint(100, 145), rng.randint(110, 150)
+        cut = rng.uniform(.26, .48)
+        remaining = 1 - (1-cut)**2 if variant == 2 else 1 - cut**2 if variant == 3 else 1
+        bw = round(aw * rng.uniform(.85, 1.15))
+        bh = round(aw * ah * remaining * (1 + rng.choice([-1, 1]) * rng.uniform(.12, .23)) / bw)
+        first_label, second_label = rng.sample(['A', 'B'], 2)
+        ax, bx = rng.sample([80, 360], 2)
+        ay, by = rng.randint(72, 90), rng.randint(72, 90)
         a = [[ax, ay], [ax+aw, ay], [ax+aw, ay+ah], [ax, ay+ah]]
         if variant == 2:
-            a = [[ax, ay], [ax+aw, ay], [ax+aw, ay+ah*.35], [ax+aw*.35, ay+ah*.35], [ax+aw*.35, ay+ah], [ax, ay+ah]]
+            a = [[ax, ay], [ax+aw, ay], [ax+aw, ay+ah*cut], [ax+aw*cut, ay+ah*cut], [ax+aw*cut, ay+ah], [ax, ay+ah]]
+            if rng.randrange(2):
+                a = [[2*ax+aw-x, y] for x, y in a]
+            if rng.randrange(2):
+                a = [[x, 2*ay+ah-y] for x, y in a]
         b = [[bx, by], [bx+bw, by], [bx+bw, by+bh], [bx, by+bh]]
-        source = {'regions': {'A': {'boundary': a, 'holes': []}, 'B': {'boundary': b, 'holes': []}}, 'unit': 'pixel^2'}
+        holes = []
         if variant == 3:
-            source['regions']['A']['holes'] = [[[ax+aw*.2, ay+ah*.2], [ax+aw*.8, ay+ah*.2], [ax+aw*.8, ay+ah*.8], [ax+aw*.2, ay+ah*.8]]]
+            hx, hy = ax+aw*rng.uniform(.12, .36), ay+ah*rng.uniform(.12, .36)
+            holes.append([[hx, hy], [hx+aw*cut, hy], [hx+aw*cut, hy+ah*cut], [hx, hy+ah*cut]])
+        source = {'regions': {first_label: {'boundary': a, 'holes': holes},
+                              second_label: {'boundary': b, 'holes': []}}, 'unit': 'pixel^2'}
         try:
             oracle(template_id, source)
         except ValueError:
@@ -179,12 +197,12 @@ def generate(template_id, seed, directory):
             draw.polygon([tuple(p) for p in region['boundary']], fill=colors[i])
             for hole in region['holes']:
                 draw.polygon([tuple(p) for p in hole], fill=(245, 246, 248))
-            draw.text((region['boundary'][0][0], 50), key, fill=(25, 40, 55))
+            draw.text((min(p[0] for p in region['boundary']), 50), key, fill=(25, 40, 55))
         draw.line((35, 330, 135, 330), fill=(20, 30, 40), width=2)
         draw.text((40, 335), '100 pixels', fill=(25, 40, 55))
         image.save(path)
         media = [path]
-        parameters = {'image': '所附同平面正交图，标尺单位像素', 'A': 'A', 'B': 'B'}
+        parameters = {'image': 'the orthographic view of two coplanar regions (scale in pixels)', 'A': first_label, 'B': second_label}
         provided = ['region_identity', 'orthographic_plane', 'fill_and_hole_convention']
     elif task == 'P002':
         from PIL import Image
@@ -209,7 +227,7 @@ def generate(template_id, seed, directory):
         image.save(path)
         source = {'image_size': list(image.size), 'visible_boxes': [list(m.getbbox()) for m in masks], 'category': 'disk', 'coordinate_convention': 'pixel half-open xyxy', 'box_definition': 'visible'}
         media = [path]
-        parameters = {'image': '所附640×360像素图，左上原点，半开xyxy边界', 'object': '唯一彩色圆盘', 'category': '彩色圆盘(disk)', 'box_definition': '可见'}
+        parameters = {'image': 'the 640 × 360 image (top-left origin, half-open xyxy bounds)', 'object': 'colored disk', 'category': 'disk', 'box_definition': 'visible'}
         provided = ['image_size', 'pixel_axes', 'half_open_box_convention', 'category_dictionary', 'visible_box_definition']
     else:
         raise ValueError(f'{template_id} needs source evidence, not a substituted legacy task')

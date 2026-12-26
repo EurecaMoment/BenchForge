@@ -1,3 +1,5 @@
+from dataclasses import replace
+import gzip
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -103,9 +105,13 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.primary.scene_status.update(sensor_history=True, gateway_sensor_history=True, retained_joint_control=True)
         self.primary.scene_status.update(gateway_retained_control=True)
         self.peer.scene_status.update(retained_control=True, gateway_retained_control=True)
+        self.primary.scene_status.update(retained_multi_room=True, gateway_retained_multi_room=True,
+                                         retained_imu=True)
+        self.peer.scene_status.update(retained_multi_room=True, gateway_retained_multi_room=True,
+                                      retained_imu=True, gateway_retained_imu=True)
         self.router.relay = AsyncMock()
         for capability, target in [('retained_interaction', self.peer), ('retained_control', self.peer),
-                                   ('sensor_history', self.primary)]:
+                                   ('sensor_history', self.primary), ('retained_imu', self.peer)]:
             request = pb.SubmitJobRequest(request_id=capability)
             request.native_task.extension.operation = 'asset.import'
             request.native_task.extension.arguments.update({'path': '/World/Scene'})
@@ -113,6 +119,16 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             self.router.relay.return_value = SimpleNamespace(id=capability + '-job')
             await self.router.SubmitJob(request, context)
             self.assertIs(self.router.lookup('job', capability + '-job'), target)
+
+    async def test_full_fleet_health_metadata_fits_grpc_budget(self):
+        self.router.nodes = [replace(self.primary, port=18500 + index) for index in range(32)]
+        context = Mock(send_initial_metadata=AsyncMock())
+        response = await self.router.Health(pb.HealthRequest(), context)
+        metadata = dict(context.send_initial_metadata.await_args.args[0])
+        payload = metadata['x-benchforge-fleet-runtime-gzip-bin']
+        self.assertEqual(response.status, 'ready')
+        self.assertLess(len(payload), 6000)
+        self.assertEqual(len(json.loads(gzip.decompress(payload))['workers']), 32)
 
     async def test_unavailable_renderer_blocks_new_placements_and_keeps_job_owner(self):
         self.router.remember("job", "retained", self.primary)
@@ -418,6 +434,53 @@ class HistoricalTrellisTests(unittest.TestCase):
 
 
 class TransferTests(unittest.TestCase):
+    def test_isaac_preferred_elastic_card_does_not_return_when_idle(self):
+        from server.deploy.corex_autoscale import Donor, Standby, select_returns, select_donors, can_lend
+        from server.deploy.corex_resources import drain_marker
+
+        with TemporaryDirectory() as directory:
+            registry = Path(directory)
+            local = registry / "gpu2"
+            local.mkdir()
+            donor = Donor("trellis", local / "trellis.json", 19408)
+            worker = Standby("isaac", "gpu2", 8, 18608, "target", local / "isaac.json", (),
+                             donor, preferred_family="isaac")
+            marker = drain_marker(registry, worker.host, donor.port)
+            marker.touch()
+            families = {"isaac": {"quiet_streak": 10, "idle_routes": [["gpu2", 8, 18608]], "streak": 0},
+                        "trellis": {"pressure": 0, "streak": 0, "quiet_streak": 8}}
+            self.assertEqual(select_returns([worker], worker.host, registry, families), [])
+            families["trellis"]["streak"] = 3
+            self.assertEqual(select_returns([worker], worker.host, registry, families), [worker])
+            families["isaac"]["standby_routes"] = [["gpu2", 8, 18608]]
+            families["trellis"].update(streak=0, idle_routes=[["gpu2", 8, 19408], ["gpu2", 0, 19400]],
+                                       history_routes=[["gpu2", 8, 19408]])
+            self.assertEqual(select_donors([worker], worker.host, families), [worker])
+            families["trellis"]["idle_routes"].pop(0)
+            self.assertTrue(can_lend(worker, families, require_donor_idle=False))
+            from dataclasses import replace
+            self.assertEqual(select_donors([replace(worker, preferred_family="trellis")], worker.host, families), [])
+
+    def test_da_elastic_card_responds_to_da_pressure(self):
+        from server.deploy.corex_autoscale import Donor, Standby, select_returns, select_donors
+        from server.deploy.corex_resources import drain_marker
+
+        with TemporaryDirectory() as directory:
+            registry = Path(directory)
+            local = registry / "gpu1"
+            local.mkdir()
+            donor = Donor("da", local / "da.json", 9045, "da")
+            worker = Standby("isaac", "gpu1", 11, 19611, "target", local / "isaac.json", (),
+                             donor, preferred_family="isaac")
+            drain_marker(registry, worker.host, donor.port).touch()
+            families = {"isaac": {"quiet_streak": 10, "streak": 0, "standby_routes": [["gpu1", 11, 19611]]},
+                        "da": {"pressure": 1, "streak": 3, "quiet_streak": 0},
+                        "trellis": {"streak": 0}}
+            self.assertEqual(select_returns([worker], worker.host, registry, families), [worker])
+            families["da"].update(pressure=0, streak=0, quiet_streak=8,
+                                  idle_routes=[["gpu1", 11, 9045], ["gpu2", 11, 8045]])
+            self.assertEqual(select_donors([worker], worker.host, families), [worker])
+
     def test_donor_requires_another_ready_idle_model_card(self):
         from server.deploy.corex_autoscale import Donor, Standby, select_donors
 

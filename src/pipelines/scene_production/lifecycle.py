@@ -117,12 +117,12 @@ def review_retry_evidence(directory, unit, *, archived):
 
 
 class SceneLifecycle:
-    # 绑定场景工作区，供策略解析和生命周期操作使用。
+    # Bind the scene workspace for policy resolution and lifecycle operations.
     def __init__(self, root, *, capture_settings=None):
         self.root = Path(root)
         self.capture_settings = capture_settings
 
-    # 提取提交程序及其回执的稳定身份，用于幂等任务比对。
+    # Extract stable identities for submitted programs and their receipts for idempotent task comparison.
     def auxiliary_cleanup_only(self, previous, current):
         from capabilities.scene_authoring.validation.program import is_auxiliary_scene_object
 
@@ -150,7 +150,7 @@ class SceneLifecycle:
     def submission_identity(self, submission):
         return submission_identity(submission)
 
-    # 按工作流及执行模式校验引用与显式程序要求，决定是否准入场景任务。
+    # Validate references and explicit program requirements by workflow and execution mode to determine scenario task admission.
     def admit(self, intents, workflow, submitted_programs):
         frozen_design = None
         scene_modes = (
@@ -201,7 +201,7 @@ class SceneLifecycle:
                 validate_scene_requirements(submission["program"])
         return frozen_design
 
-    # 在场景工作流完成前要求有效的生产验收回执。
+    # Require valid production acceptance receipt before scene workflow completion.
     def require_success(self, directory, unit):
         if unit.get("workflow", "scene") == "scene":
             require_accepted(self.root, directory, unit.get("intent", {}).get("execution_mode"))
@@ -229,10 +229,13 @@ class SceneLifecycle:
             return {**unit, 'review_transport_capture_versions': versions, 'review_transport_resumes': resumes + 1}
         receipt = review_retry_evidence(directory, unit, archived=False)
         if (receipt.get('enforced') is True and receipt.get('passed') is False
-                and incomplete_only(receipt.get('issues', []))):
+                and (incomplete_only(receipt.get('issues', []))
+                     or receipt.get('review_schema_retryable') is True
+                     and bool(receipt.get('review_schema_issues'))
+                     and set(receipt['issues']) <= set(receipt['review_schema_issues']))):
             resumes = unit.get('review_transport_resumes', 0)
             if resumes >= 2:
-                raise ValueError('Retained review still has incomplete visual evidence after two retries')
+                raise ValueError('Retained review still has incomplete or conflicting review evidence after two retries')
             return {**unit, 'review_transport_capture_versions': receipt['evidence_versions'],
                     'review_transport_resumes': resumes + 1}
         old_policy = receipt.get('policy_version', 1)
@@ -254,7 +257,7 @@ class SceneLifecycle:
         return {**unit, 'scene_review_policy_version': SCENE_ACCEPTANCE_POLICY_VERSION,
                 **({'review_amendment': amendment} if amendment else {})}
 
-    # 依据失败阶段、操作反馈和恢复模式构造下一次尝试，同时保留既有成功产物。
+    # Construct the next attempt based on failed stages, operation feedback, and recovery modes, preserving existing successful artifacts.
     def interrupted_layout(self, task):
         if task['state'] != 'SUCCEEDED' or task['unit'].get('workflow') != 'layout':
             return False

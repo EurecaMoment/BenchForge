@@ -19,7 +19,7 @@ from storage.file_lock import file_lock
 from storage.files import safe_path, write_json
 
 
-# 将可读 USDA 层无损导出为紧凑 USDC，保留同目录贴图引用并降低 gRPC 上传体积。
+# Losslessly export the readable USDA layer to compact USDC, preserving texture references in the same directory and reducing gRPC upload size.
 def export_binary_usd(source, destination):
     source, destination = Path(source), Path(destination)
     if source.parent.resolve() != destination.parent.resolve() or destination.suffix.lower() != '.usdc':
@@ -209,7 +209,7 @@ def capture_layer(directory, scene_text, packed_meshes):
     return export_binary_usd(source, destination)
 
 
-# 新采集保留源贴图字节，已上传的旧包沿用其冻结清单。
+# New collections retain source texture bytes; previously uploaded packages reuse their frozen manifests.
 def stage_texture_dependencies(dependencies, directory):
     staged = []
     manifest = next((directory / name for name in ('asset.json', 'asset-upload-progress.json')
@@ -260,7 +260,7 @@ def stage_texture_dependencies(dependencies, directory):
     return staged
 
 
-# 对场景和侧车文件生成不可变清单，并核验每个 A100 上传回执。
+# Generate immutable manifests for scenarios and sidecar files, and verify each A100 upload receipt.
 def upload_asset_bundle(client, source, directory, dependencies=(), *, stop=None):
     with file_lock(directory / '.asset-upload.lock'):
         return _upload_asset_bundle(client, source, directory, dependencies, stop)

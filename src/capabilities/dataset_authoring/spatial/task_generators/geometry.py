@@ -1,40 +1,48 @@
 """Geometric oracle programs. Prompts never contain their queried answer."""
 import math
+import random
 from itertools import combinations
 from capabilities.dataset_authoring.spatial.scenes import bbox
 from capabilities.dataset_authoring.spatial.scenes import rotate
 
 
-# 计算两个点之间的欧氏距离。
+# Calculate the Euclidean distance between two points.
 def distance(a,b):return math.dist(a,b)
-# 由对象的二维尺寸计算矩形面积。
+# Calculate the rectangular area from an object's 2D dimensions.
 def area(o):return math.prod(o['size'])
-# 读取对象声明的中心坐标。
+# Read the center coordinates from the object declaration.
 def center(o):return o['position']
 
 
-# 计算两个对象轴对齐边界框的相交面积。
+# Calculate intersection area of axis-aligned bounding boxes of two objects.
 def intersection(a,b):
     a,b=bbox(a),bbox(b)
     return max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
 
 
-# 按包含、相交、接触和分离的优先级判定二维拓扑关系。
+# Determine 2D topological relationships based on priority: contains, intersects, touches, and disjoint.
 def relation(a,b):
     x,y=bbox(a),bbox(b)
-    if all([x[0]>=y[0],x[1]>=y[1],x[2]<=y[2],x[3]<=y[3]]):return 'inside'
-    if all([y[0]>=x[0],y[1]>=x[1],y[2]<=x[2],y[3]<=x[3]]):return 'contains'
-    if intersection(a,b)>1e-8:return 'overlap'
-    if max(x[0],y[0])<=min(x[2],y[2])+1e-8 and max(x[1],y[1])<=min(x[3],y[3])+1e-8:return 'touch'
+    # Bound accumulated endpoint rounding in each axis, relative to its scale.
+    tolerance = [4 * max(math.ulp(v) for v in (x[i], x[i+2], y[i], y[i+2])) for i in range(2)]
+    if all(x[i] >= y[i]-tolerance[i] and x[i+2] <= y[i+2]+tolerance[i] for i in range(2)):
+        return 'inside'
+    if all(y[i] >= x[i]-tolerance[i] and y[i+2] <= x[i+2]+tolerance[i] for i in range(2)):
+        return 'contains'
+    overlaps = [min(x[i+2],y[i+2])-max(x[i],y[i]) for i in range(2)]
+    if all(amount > error for amount, error in zip(overlaps,tolerance)):
+        return 'overlap'
+    if all(amount >= -error for amount, error in zip(overlaps,tolerance)):
+        return 'touch'
     return 'disjoint'
 
 
-# 组合题面、私有答案和评分类型，并附加任务专用字段。
+# Combine question text, private answers, and scoring types, appending task-specific fields.
 def result(text,answer,kind='numeric',**extra):
     return {'question':text,'answer':answer,'scorer':kind,**extra}
 
 
-# 从私有场景计算目标与参考对象的几何关系，生成所选几何任务及评分依据。
+# Compute geometric relationships between target and reference objects from private scenes to generate selected geometry tasks and scoring criteria.
 def task(scene,nid,op):
     obs=scene['objects'];target=next(o for o in obs if o['id']==scene['target_id']);ref=next(o for o in obs if o['id']==scene['reference_id'])
     t,r=target['id'],ref['id'];p,q=center(target),center(ref);others=[o for o in obs if o['id']!=t]
@@ -150,6 +158,13 @@ def task(scene,nid,op):
           'missing_category':(f'Is category {category} absent?',not matches)}
     elif nid=='N11':
         b=bbox(target);px=lambda v:[20+60*x for x in v];corners={'top_left':[0,0],'top_right':[10,0],'bottom_left':[0,10],'bottom_right':[10,10]}
+        if op == 'correction':
+            rng = random.Random(f'{scene["seed"]}:N11:correction')
+            dx, dy = [rng.choice([-1,1])*rng.uniform(.15,.55) for _ in range(2)]
+            scale_x, scale_y = [rng.uniform(.62,1.38) for _ in range(2)]
+            guess = [round(p[i%2] + [dx,dy][i%2] + (v-p[i%2])*[scale_x,scale_y][i%2],3)
+                     for i,v in enumerate(b)]
+            return result(f'{title}Correct this erroneous bounding box to the actual one: {guess}.', b)
         values={'center':('Give target center [x,y] in grid units.',p),'bbox':('Give its bounding rectangle [xmin,ymin,xmax,ymax] in grid units.',b),
           'center_pixels':('Give target center in pixels, origin at top left.',px(p)),
           'bbox_pixels':('Give target bounding rectangle in pixels.',px(b)),
@@ -157,7 +172,6 @@ def task(scene,nid,op):
           'quadrant':('Name target quadrant relative to (5,5), using top_left/top_right/bottom_left/bottom_right.',('top_' if p[1]<5 else 'bottom_')+('left' if p[0]<5 else 'right')),
           'nearest_corner':('Which grid corner is nearest the target center?',min(corners,key=lambda k:distance(p,corners[k]))),
           'visible_area':('Give the area of the target bounding rectangle.',area(target)),
-          'correction':(f'Correct this erroneous bounding box to the actual one: {[round(v+(.3 if i%2==0 else -.4),3) for i,v in enumerate(b)]}.',b),
           'translation_to_center':('Give [dx,dy] to move the target center to (5,5).',[5-p[0],5-p[1]]),
           'region':('Give its 3x3 grid cell as [column,row], zero based from top left.',[min(2,int(p[0]/(10/3))),min(2,int(p[1]/(10/3)))])}
     elif nid=='N12':

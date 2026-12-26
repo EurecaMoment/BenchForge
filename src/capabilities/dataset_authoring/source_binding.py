@@ -1,119 +1,46 @@
 """Bind observations and deterministic answers to service-certified inputs."""
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import zipfile
 
+from capabilities.dataset_authoring.legacy_answers import canonical_answer
 from capabilities.dataset_authoring.adapters import BUILTINS, oracle
+from capabilities.dataset_authoring.evidence_contract import (
+    ReplayMismatch, NativeInputError, MissingNativeDerivation, MissingObservation,
+    open_workspace_source, _matches_rgb, _certificate, observation_sources, retained_artifact,
+)
 from capabilities.dataset_authoring.replay_cache import cached_file, version
-from capabilities.task_catalog.execution_support import CAMERA_SELECTORS, DEPTH_LABELS, INTERACTIVE_PROGRAM_IDS, NATIVE_CENTER_COUNT, TRAJECTORY_PROGRAM_INPUTS, fixed_program
+from capabilities.task_catalog.execution_support import (
+    CAMERA_SELECTORS, DEPTH_LABELS, INTERACTIVE_PROGRAM_IDS, NATIVE_CENTER_COUNT,
+    TRAJECTORY_PROGRAM_INPUTS, execution_template_id, fixed_program, template_program_binding,
+)
 from capabilities.scene_library.registered_episode_receipts import authored_camera_id
-from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import retained_references
+from service_access.access_scope import workspace_path
+from service_access.production_receipts import approved_artifact_paths, retained_references
 from storage.artifacts import read, select
-from storage.confined_files import open_read
 
 
-class ReplayMismatch(ValueError):
-    """An authored answer needs correction before this record can be admitted."""
 
 
-class NativeInputError(ValueError):
-    """A repairable per-record error in the shape or contents of oracle inputs."""
 
 
-class MissingNativeDerivation(ValueError):
-    """A workspace-authored answer still needs a supported replay declaration."""
 
 
-class MissingObservation(ValueError):
-    """The declared frame or its required provenance is not available yet."""
 
 
-def open_workspace_source(path):
-    path = workspace_path(path)
-    if os.name == 'posix':
-        return open_read(current_access().root_path, path)
-    return path.open('rb')
 
 
-def _matches_rgb(stream, certificate):
-    if certificate['sha256']:
-        return hashlib.file_digest(stream, 'sha256').hexdigest() == certificate['sha256']
-    # Older terminal native jobs can omit a transport digest. Compare the
-    # service-owned RGB file directly instead of trusting the submitted archive.
-    with Path(certificate['rgb_path']).open('rb') as native:
-        while chunk := native.read(1024 * 1024):
-            if stream.read(len(chunk)) != chunk:
-                return False
-        return not stream.read(1)
 
 
-def _certificate(receipt, ref):
-    cert = next((row for row in receipt.get('retained_frames', [])
-                 if all(row.get(key) == value for key, value in ref.items())), None)
-    if cert is None:
-        raise MissingObservation('No certified retained frame matches the declared batch, job and view IDs')
-    return cert
 
 
-def observation_sources(record, base, receipt):
-    """Bind each original capture path or exact retained RGB copy and its optional export."""
-    provenance = record.get('provenance') or {}
-    refs = retained_references(provenance)
-    media = record.get('media', [])
-    if refs and len(refs) != len(media):
-        raise MissingObservation('Retained frame references must align one-for-one with media')
-    dependencies, files = set(), set()
-    for index, name in enumerate(media):
-        path = Path(base) / name
-        ref = refs[index] if refs else None
-        if ref is None:
-            file = path.resolve()
-            capture = Path(receipt['source_directory']).resolve() / 'capture'
-            if not file.is_relative_to(capture) or str(file) not in receipt.get('artifacts', []):
-                raise ValueError('S3 public observations must come from the accepted scene capture or a certified retained frame')
-        else:
-            cert = _certificate(receipt, ref)
-            native = Path(cert['rgb_path'])
-            file = native if path == native else workspace_path(path)
-            def verify_rgb():
-                with (native.open('rb') if file == native else open_workspace_source(path)) as stream:
-                    if os.fstat(stream.fileno()).st_size != cert['size'] or not _matches_rgb(stream, cert):
-                        raise ValueError('Public observation bytes differ from the certified retained RGB')
-
-            rgb_identity = (str(native), version(native), cert['size'], cert['sha256'])
-            cached_file(file, 'verified_rgb', verify_rgb, binding=rgb_identity, capacity=4096)
-            raw = provenance['retained_frames'][index] if 'retained_frames' in provenance else provenance
-            archive_name = raw.get('frame_source_archive', raw.get('zip_path'))
-            if archive_name:
-                archive = workspace_path(Path(base) / archive_name)
-                def verify_archive():
-                    with open_workspace_source(archive) as stream, zipfile.ZipFile(stream) as bundle:
-                        if (bundle.namelist().count('frame.json') != 1 or bundle.namelist().count('rgb.png') != 1
-                                or bundle.getinfo('frame.json').file_size > 128 * 1024
-                                or bundle.getinfo('rgb.png').file_size != cert['size']
-                                or json.loads(bundle.read('frame.json')) != cert['frame']):
-                            raise ValueError('Frame archive disagrees with its certified retained frame')
-                        with bundle.open('rgb.png') as rgb:
-                            if not _matches_rgb(rgb, cert):
-                                raise ValueError('Frame archive RGB differs from the certified retained RGB')
-
-                receipt_path = Path(cert['receipt_path'])
-                cached_file(archive, 'verified_archive', verify_archive,
-                            binding=(rgb_identity, str(receipt_path), version(receipt_path)), capacity=4096)
-                dependencies.add(archive)
-            dependencies.update((native, Path(cert['receipt_path'])))
-        files.add(file)
-    return files, dependencies
 
 
 def fill_certified_derivation_source(record, template, receipt):
     """Bind a derived annotation to the service's exact accepted scene source."""
     origin = record['provenance']
-    record.setdefault('oracle_version', fixed_program(template['id']))
+    record.setdefault('oracle_version', template_program_binding(template))
     if origin.get('path'):
         return
     source = Path(receipt['source_directory']).resolve() / 'capture' / 'evidence.json'
@@ -122,20 +49,6 @@ def fill_certified_derivation_source(record, template, receipt):
         origin.setdefault('kind', 'simulation')
 
 
-def retained_artifact(cert, name):
-    if name not in cert.get('private_inputs', {}):
-        raise ValueError('Retained oracle input must use certified frame calibration, labels or native arrays')
-    file = cert['private_inputs'][name]
-    path = Path(file['path'])
-
-    def verify():
-        with path.open('rb') as stream:
-            if os.fstat(stream.fileno()).st_size != file['size'] or (
-                    file['sha256'] and hashlib.file_digest(stream, 'sha256').hexdigest() != file['sha256']):
-                raise ValueError('Retained annotation bytes differ from the native delivery')
-
-    cached_file(path, 'verified_native', verify, binding=(file['size'], file['sha256']), capacity=4096)
-    return path
 
 
 def _retained_input(node, refs, receipt, dependencies, cache):
@@ -190,7 +103,7 @@ def _radius_count(native_inputs, parameters):
     return {'value': sum(math.dist(anchor, center) <= radius for center in centers.values())}
 
 
-# 验证答案直接来自已验收文件，或可由受支持裁判从全部已验收输入精确重算。
+# Verify that answers come directly from accepted files or can be precisely recomputed by supported judges from all accepted inputs.
 def _camera_depth_order(native_inputs, parameters):
     camera = native_inputs['camera']
     if (camera['id'] != parameters['camera'] or camera['matrix_layout'] != 'usd_row_vectors'
@@ -221,10 +134,9 @@ _DERIVE_ANSWER = object()
 
 def derive_source_answer(template, record, base, receipt):
     """Run a registered answer program on a declared set of existing observations."""
-    binding = fixed_program(template['id'])
-    base_id = template.get('base_template_id', template['id'])
-    if (not binding or template['protocol']['interaction_required'] or base_id == 'C47-T01'
-            or ('operator_program' not in template and binding != base_id.lower() + '/v1')):
+    binding = template_program_binding(template)
+    base_id = execution_template_id(template)
+    if not binding or template['protocol']['interaction_required'] or base_id == 'C47-T01':
         raise MissingNativeDerivation('Automatic answers require a fixed replay program over existing observations')
     if record.get('oracle_version') != binding:
         raise MissingNativeDerivation('Use the registered oracle_version for ' + template['id'])
@@ -237,7 +149,6 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     The template selects the answer program. The submitted declaration binds its
     inputs to the public problem or to evidence accepted by the scene service.
     """
-    approved = {Path(name).resolve() for name in receipt.get('artifacts', [])}
     provenance = record.get('provenance') or {}
     source = Path(provenance['path'])
     source = source.resolve() if source.is_absolute() else (Path(base) / source).resolve()
@@ -251,9 +162,10 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             raise MissingNativeDerivation('Use the published answer program for ' + template['id'])
         if template['protocol']['interaction_required']:
             from capabilities.dataset_authoring.pipeline_interaction import answer_from_trace, replay_template
+            from capabilities.task_catalog.interactive_programs import controller_id
 
             episode = replay_template(template, record['parameters'], derivation, derivation.get('actions'))
-            replayed = answer_from_trace(template['base_template_id'], episode, derivation.get('turn'))
+            replayed = answer_from_trace(controller_id(template), episode, derivation.get('turn'))
             dependencies = set()
         else:
             from capabilities.dataset_authoring.composed_execution import execute_static
@@ -262,7 +174,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         dependencies.add(source)
         if answer is _DERIVE_ANSWER:
             return replayed, dependencies
-        if replayed != answer:
+        if replayed != canonical_answer(template.get('base_template_id', template['id']), answer):
             raise ReplayMismatch(f"Answer differs from fixed replay for {template['id']}")
         return dependencies
     parent = template.get('base_template_id')
@@ -279,8 +191,10 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         'C43-T01': ('distance', 'speed'),
         'C44-T01': ('height', 'gravity'),
     }.get(template['id'])
-    if not derivation and analytic_fields and source in approved:
+    if not derivation and analytic_fields and source in approved_artifact_paths(receipt):
         replayed = oracle(template['id'], {key: record['parameters'][key] for key in analytic_fields})
+        if answer is _DERIVE_ANSWER:
+            return replayed, {source}
         if replayed != answer:
             raise ReplayMismatch(f"Answer differs from fixed replay for {template['id']}")
         return {source}
@@ -297,9 +211,37 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         parameters = record['parameters']
         task_id = template['id']
         if task_id in INTERACTIVE_PROGRAM_IDS:
-            from capabilities.dataset_authoring.pipeline_interaction import interaction_turn
+            from capabilities.dataset_authoring.pipeline_interaction import answer_from_trace, interaction_turn
 
-            replayed = interaction_turn(task_id, parameters, derivation)
+            if task_id == 'C77-T01' and provenance.get('native_episode_id'):
+                from capabilities.dataset_authoring.scene_navigation import validate_native_reference
+
+                requirements = template.get('observation_requirements')
+                result, native_dependencies = validate_native_reference(
+                    record, base, receipt, derivation, requirements=requirements,
+                    require_initial_goal=bool((requirements or {}).get('require_physical_interaction')))
+                dependencies.update(native_dependencies)
+                replayed = answer_from_trace(task_id, result, derivation.get('turn'))
+            elif task_id == 'C77-T01' and 'native_navigation' in derivation:
+                raise MissingNativeDerivation('Scene navigation requires native registered reference evidence')
+            elif task_id in ('C80-T01', 'P006-T01') and 'native_exploration' in derivation:
+                from capabilities.dataset_authoring.scene_exploration import validate_exploration_reference
+
+                result, native_dependencies = validate_exploration_reference(
+                    task_id, record, base, receipt, derivation, requirements=template.get('observation_requirements'))
+                dependencies.update(native_dependencies)
+                replayed = answer_from_trace(task_id, result, derivation.get('turn'))
+            elif task_id == 'P005-T01' and 'native_information' in derivation:
+                from capabilities.dataset_authoring.scene_information import validate_information_reference
+
+                result, native_dependencies = validate_information_reference(
+                    record, base, receipt, derivation, requirements=template.get('observation_requirements'))
+                dependencies.update(native_dependencies)
+                replayed = answer_from_trace(task_id, result, derivation.get('turn'))
+            elif task_id in ('C80-T01', 'P006-T01', 'P005-T01') and (template.get('observation_requirements') or {}).get('require_physical_interaction'):
+                raise MissingNativeDerivation('Physical inquiry requires native registered movement and observed facts')
+            else:
+                replayed = interaction_turn(task_id, parameters, derivation)
         elif task_id == 'C47-T01':
             from capabilities.dataset_authoring.physx_episodes import release_outcome
 
@@ -319,6 +261,24 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                 raise ValueError('Public history differs from the registered native full object inventories')
             replayed = PROGRAMS[task_id]({**parameters, 'history': inventories})
             dependencies.add(trajectory.path)
+        elif task_id == 'C74-T01' and provenance.get('native_episode_id') and (
+                provenance.get('require_physical_interaction') or
+                (template.get('observation_requirements') or {}).get('require_physical_interaction')):
+            from capabilities.dataset_authoring.fixed_native import Capture
+            from capabilities.dataset_authoring.fixed_temporal import Trajectory, native_region_history
+
+            trajectory = Trajectory(record, receipt)
+            capture = Capture(record, base, receipt)
+            replayed = native_region_history(trajectory, capture, parameters)
+            dependencies.update(capture.dependencies | {trajectory.path})
+        elif task_id == 'C72-T01' and provenance.get('native_episode_id'):
+            from capabilities.dataset_authoring.fixed_native import Capture
+            from capabilities.dataset_authoring.fixed_temporal import Trajectory, historic_location
+
+            trajectory = Trajectory(record, receipt)
+            capture = Capture(record, base, receipt)
+            replayed = historic_location(trajectory, capture, parameters)
+            dependencies.update(capture.dependencies | {trajectory.path})
         elif task_id in PUBLIC_PROGRAMS:
             replayed = PUBLIC_PROGRAMS[task_id](parameters)
         elif task_id in TRAJECTORY_PROGRAM_INPUTS:
@@ -340,45 +300,29 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             dependencies.update(capture.dependencies)
         if answer is _DERIVE_ANSWER:
             return replayed, dependencies
-        if replayed != answer:
+        if replayed != canonical_answer(task_id, answer):
             raise ReplayMismatch(f"Answer differs from fixed replay for {template['id']}")
         return dependencies
-    if derivation.get('schema') == 'benchforge.native-derivation/v1':
-        view_oracles = {'C03-T01': 'native-camera-distance/v1', 'C06-T01': 'native-pixel-depth-groups/v1'}
-        if template['id'] in view_oracles and derivation.get('oracle') == view_oracles[template['id']]:
-            from capabilities.dataset_authoring.native_view_measurements import validate_native_view
-            return {source, *validate_native_view(template, record, base, receipt, derivation, answer)}
-        if template['id'] == 'C07-T02' and derivation.get('oracle') == 'native-longest-span/v1':
-            from capabilities.dataset_authoring.native_axis import validate_longest_span
-            return {source, *validate_longest_span(record, receipt, derivation.get('entity_id'), answer)}
-    if (derivation.get('schema') == 'benchforge.native-derivation/v1'
-            and derivation.get('oracle') == 'native-mesh-axis/v1'):
-        from capabilities.dataset_authoring.native_axis import validate_mesh_axis
-        return {source, *validate_mesh_axis(template, record, receipt, derivation.get('entity_id'), answer)}
-    if derivation.get('schema') == 'benchforge.native-derivation/v1' and derivation.get('oracle') == 'native-mesh-size-order/v1':
-        from capabilities.dataset_authoring.native_axis import validate_mesh_size_order
-        return {source, *validate_mesh_size_order(template, record, receipt, answer)}
-    native_count = template['id'] == 'C11-T01' and derivation.get('oracle') == NATIVE_CENTER_COUNT
-    camera_depth_order = template['id'] == 'C05-T01' and derivation.get('oracle') == 'native-camera-depth-order/v1'
-    builtin = template['id'] in BUILTINS and derivation.get('oracle') == 'builtin-template/v1'
-    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count or camera_depth_order):
-        raise MissingNativeDerivation(
-            'Answer source is not covered by the service acceptance and has no supported native derivation. '
-            'Set provenance.derivation on the evidence record with schema=benchforge.native-derivation/v1, '
-            'a supported oracle for this template, and its accepted input references.')
+    approved = approved_artifact_paths(receipt)
     dependencies = {source}
     refs = retained_references(provenance)
     cache = {}
+    derive = answer is _DERIVE_ANSWER
 
-    # 递归解析派生裁判输入，每个叶子必须引用已验收JSON字段。
+    def accepted_path(name):
+        path = Path(name)
+        resolved = (Path(base) / path).resolve()
+        if not path.is_absolute() and resolved not in approved:
+            resolved = (Path(receipt['source_directory']) / path).resolve()
+        if resolved not in approved:
+            raise ValueError('Derived answer inputs must be covered by the service acceptance')
+        return resolved
+
     def resolve(node):
         if isinstance(node, dict) and set(node) == {'media_index', 'artifact', 'selector'}:
             return _retained_input(node, refs, receipt, dependencies, cache)
         if isinstance(node, dict) and set(node) == {'path', 'selector'}:
-            path = Path(node['path'])
-            path = path.resolve() if path.is_absolute() else (Path(base) / path).resolve()
-            if path not in approved:
-                raise ValueError('Derived answer inputs must be covered by the service acceptance')
+            path = accepted_path(node['path'])
             dependencies.add(path)
             if path not in cache:
                 cache[path] = cached_file(path, 'native_json', lambda: read(path))
@@ -391,6 +335,46 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         if isinstance(node, list) and node:
             return [resolve(value) for value in node]
         raise ValueError('Every derived oracle input must reference an accepted native JSON field')
+
+    def native_field(name):
+        inputs = derivation.get('inputs')
+        nested = inputs.get(name) if isinstance(inputs, dict) else None
+        direct = derivation.get(name)
+        values = [resolve(value) if isinstance(value, dict) else value
+                  for value in (direct, nested) if value is not None]
+        if len(values) == 2 and values[0] != values[1]:
+            raise NativeInputError(f'Conflicting native input bindings for {name}')
+        return values[0] if values else None
+
+    def include_native(result):
+        if derive:
+            replayed, sources = result
+            return replayed, dependencies | sources
+        return dependencies | result
+
+    if binding != 'builtin-template/v1':
+        view_oracles = {'C03-T01': 'native-camera-distance/v1', 'C06-T01': 'native-pixel-depth-groups/v1'}
+        if template['id'] in view_oracles and derivation.get('oracle') == view_oracles[template['id']]:
+            from capabilities.dataset_authoring.native_view_measurements import validate_native_view
+            fields = {**derivation, 'frame_id': native_field('frame_id'), 'entity_id': native_field('entity_id')}
+            return include_native(validate_native_view(template, record, base, receipt, fields, answer, derive=derive))
+        if template['id'] == 'C07-T02' and derivation.get('oracle') == 'native-longest-span/v1':
+            from capabilities.dataset_authoring.native_axis import validate_longest_span
+            return include_native(validate_longest_span(record, receipt, native_field('entity_id'), answer, derive=derive))
+        if derivation.get('oracle') == 'native-mesh-axis/v1':
+            from capabilities.dataset_authoring.native_axis import validate_mesh_axis
+            return include_native(validate_mesh_axis(template, record, receipt, native_field('entity_id'), answer, derive=derive))
+        if derivation.get('oracle') == 'native-mesh-size-order/v1':
+            from capabilities.dataset_authoring.native_axis import validate_mesh_size_order
+            return include_native(validate_mesh_size_order(template, record, receipt, answer, derive=derive))
+    native_count = template['id'] == 'C11-T01' and derivation.get('oracle') == NATIVE_CENTER_COUNT
+    camera_depth_order = template['id'] == 'C05-T01' and derivation.get('oracle') == 'native-camera-depth-order/v1'
+    builtin = template['id'] in BUILTINS and derivation.get('oracle') == 'builtin-template/v1'
+    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count or camera_depth_order):
+        raise MissingNativeDerivation(
+            'Answer source is not covered by the service acceptance and has no supported native derivation. '
+            'Set provenance.derivation on the evidence record with schema=benchforge.native-derivation/v1, '
+            'a supported oracle for this template, and its accepted input references.')
 
     try:
         if camera_depth_order and refs and any(refs):
@@ -445,7 +429,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             if any(not isinstance(node, dict) or set(node) != {'path','selector'} for node in camera.values()):
                 raise NativeInputError("Each inputs.camera field requires {path, selector} in the public frame JSON")
             camera_nodes = camera.values()
-            if not selected_view or any(Path(node['path']).resolve() != expected_camera for node in camera_nodes):
+            if not selected_view or any(accepted_path(node['path']) != expected_camera for node in camera_nodes):
                 raise ValueError('Optical-depth truth must use the public image’s calibrated native observation')
             for key, selector in CAMERA_SELECTORS.items():
                 if camera[key]['selector'] != selector:
@@ -455,7 +439,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                 entity_id=resolve(node['id'])
                 entity_path=Path(receipt['source_directory']).resolve()/'capture/evidence.json'
                 expected_center = f'/entities/{entity_id}/current_center'
-                if Path(center['path']).resolve()!=entity_path:
+                if accepted_path(center['path']) != entity_path:
                     raise NativeInputError("Depth comparison centers must come from the accepted scene's capture/evidence.json")
                 if center.get('selector') != expected_center:
                     raise NativeInputError(f"Depth comparison center selector for {entity_id!r} must be {expected_center!r}")
@@ -472,6 +456,10 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise NativeInputError(f"{template['id']} cannot replay provenance.derivation.inputs with "
                                f"record.parameters: {type(error).__name__} {error}") from error
+    if derive:
+        return replayed, dependencies
+    if camera_depth_order and canonical_answer(template['id'], answer) == replayed:
+        return dependencies
     if replayed != answer:
         if camera_depth_order and isinstance(answer, dict) and answer.get('label') not in DEPTH_LABELS:
             raise ReplayMismatch("Depth answer.label and public options must use " + ", ".join(DEPTH_LABELS))

@@ -32,7 +32,7 @@ class ClearancePreflightTests(unittest.TestCase):
         ]
 
     def test_saved_relation_checks_true_parts_at_shared_height(self):
-        check, issues = _inspect(self.pair, description='柜与柱间距 0.9 m，保留绕行通道，柱不阻挡柜门开启')
+        check, issues = _inspect(self.pair, description='Maintain 0.9 m spacing between cabinets and columns, preserving walkways, ensuring columns do not block cabinet door opening.')
         self.assertEqual(check['status'], 'below_minimum')
         self.assertAlmostEqual(check['lower_bound_m'], .565)
         self.assertAlmostEqual(check['upper_bound_m'], .565)
@@ -57,15 +57,15 @@ class ClearancePreflightTests(unittest.TestCase):
                 self.assertEqual(issues, [])
 
     def test_clear_metric_dimension_excludes_approximate_centre_and_vertical_text(self):
-        for description in ('净宽不小于 90 厘米', 'Minimum clearance of 90 cm'):
+        for description in ('Clear width not less than 90 cm', 'Minimum clearance of 90 cm'):
             with self.subTest(description=description):
                 check, issues = _inspect(self.pair, description=description)
                 self.assertEqual(check['minimum_clearance_m'], .9)
                 self.assertEqual(len(issues), 1)
-        for description in ('中心间距 0.9 m，留通道', '间距约 0.9 m，留通道', '净空 0.9 m 以下',
-                            '宽 0.9 m 的柜旁有通道', 'Approximate clearance of 0.9 m',
+        for description in ('Center spacing 0.9 m, leaving a passage.', 'Spacing of approximately 0.9 m, leaving a passage', 'Clearance below 0.9 m',
+                            'Passage next to a 0.9 m wide cabinet.', 'Approximate clearance of 0.9 m',
                             'Vertical clearance of 0.9 m', 'Clearance of 0.9 m or less',
-                            '柜门开启后净宽 0.9 m', 'With the door open clearance 0.9 m'):
+                            'Net width of 0.9 m after cabinet door opening', 'With the door open clearance 0.9 m'):
             with self.subTest(description=description):
                 check, issues = _inspect(self.pair, description=description)
                 self.assertEqual(check['reason'], 'no_unambiguous_clearance_dimension')

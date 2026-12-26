@@ -1,6 +1,7 @@
 """Bind interactive answers to recorded service episodes, not a boolean claim."""
 import math
-from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES
+from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id
+from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, controller_id
 from service_access.production_receipts import retained_references
 
 
@@ -20,17 +21,40 @@ TRAJECTORY_REQUIREMENTS = {
 }
 
 
-# 将证据绑定到已验收的原生执行录像，按需检查真实交互和机器人运动采样。
+def item_episode_options(template, *, retained=False, require_registered=False, robot_locomotion=False):
+    """Apply one episode policy to item admission, production and delivery replay."""
+    intrinsic = episode_requirements(template, {})
+    separate_trajectory = intrinsic['registered_trajectory'] or robot_locomotion
+    if retained and not separate_trajectory:
+        return None
+    registered = separate_trajectory or require_registered
+    interaction = intrinsic['interactive_episode'] and not retained
+    return {
+        'required': registered or interaction, 'interaction': interaction,
+        'require_registered': registered, 'robot_locomotion': robot_locomotion,
+        'required_event': intrinsic.get('event'), 'template': template,
+        **({'require_physical_interaction': True} if intrinsic.get('require_physical_interaction') else {}),
+    }
+
+
+# Bind evidence to accepted native execution recordings, inspecting real interactions and robot motion sampling on demand.
 def validate_native_episode(record, receipt, *, required=False, interaction=False, robot_locomotion=False,
-                            require_registered=False, required_event=None):
-    template_id = record.get('template_id', '').partition('-V-')[0].partition('-X-')[0]
-    if (template_id in INTERACTIVE_PROGRAM_IDS and interaction and not robot_locomotion and not require_registered
+                            require_registered=False, required_event=None, template=None,
+                            require_physical_interaction=False):
+    template_id = (execution_template_id(template) if template is not None else
+                   record.get('template_id', '').partition('-V-')[0].partition('-X-')[0])
+    adapter = controller_id(template) if template is not None else template_id
+    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
+
+    embodied_sensor = ((template or {}).get('observation_requirements') or {}).get('sensor_mount_contract') == MOUNT_CONTRACT
+    if (adapter in INTERACTIVE_PROGRAM_IDS and interaction and not robot_locomotion and not require_registered
+            and not require_physical_interaction and not embodied_sensor
             and not (record.get('provenance') or {}).get('native_episode_id')):
         from capabilities.dataset_authoring.pipeline_interaction import replay_interaction
 
         derivation = record['provenance'].get('derivation') or {}
         try:
-            trace = replay_interaction(template_id, record['parameters'], derivation, derivation.get('actions'))
+            trace = replay_interaction(adapter, record['parameters'], derivation, derivation.get('actions'))
         except (KeyError, TypeError) as error:
             raise ValueError('Provide the frozen public parameters and episode replay inputs') from error
         if not trace['success']:
@@ -38,9 +62,9 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         initial = trace['trajectory'][0].get('observation')
         return {'id': record['item_id'], 'samples': trace['steps'], 'succeeded': True,
                 'decision_instance_key': initial,
-                'action': 'physx_interaction' if template_id in NATIVE_EPISODES else 'symbolic_interaction'}
+                'action': 'physx_interaction' if adapter in NATIVE_EPISODES else 'symbolic_interaction'}
     identifier = (record.get('provenance') or {}).get('native_episode_id')
-    if not (required or require_registered or required_event or identifier):
+    if not (required or require_registered or required_event or require_physical_interaction or embodied_sensor or identifier):
         return
     if not identifier:
         raise ValueError('Set provenance.native_episode_id to the registered episode for this accepted scene revision. '
@@ -54,6 +78,19 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         raise ValueError('Native episode is unavailable for this scene revision and conversation. '
                          'Verify the episode ID, source revision and owner against the registration receipt. '
                          'S3 resolves newly registered episodes on the same run without a new S2 review.')
+    if embodied_sensor:
+        validate_sensor_mount(episode.get('sensor_mount'), require_movable=True)
+        carrier = episode.get('sensor_carrier_path')
+        if not isinstance(carrier, str) or not carrier.startswith('/World/'):
+            raise ValueError('The sensor episode must identify its measured embodied carrier')
+    if episode.get('camera_observation_sequence'):
+        from capabilities.scene_library.camera_observation_sequence import MIN_PUBLIC_FRAMES
+
+        exact_template = record.get('template_id')
+        if (exact_template not in MIN_PUBLIC_FRAMES or interaction or robot_locomotion
+                or required_event or require_physical_interaction or embodied_sensor):
+            raise ValueError('Independent camera observations cannot certify physical routes or interaction actions')
+        required_observations = max(required_observations, MIN_PUBLIC_FRAMES[exact_template])
     if 'frames' in episode and channel == 'rgb':
         frames = {(frame['job_id'], frame['view_id']) for frame in episode['frames']}
         refs = retained_references(record['provenance'])
@@ -70,6 +107,15 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         validate_event_evidence(record, episode, required_event)
     if interaction and episode['action'] == 'record_trajectory':
         raise ValueError('Camera recording alone does not establish an executed object or robot interaction')
+    if require_physical_interaction:
+        action = episode.get('action')
+        moved = action == 'physx_interaction' and bool(episode.get('executed_body_motion'))
+        if action == 'robot_locomotion':
+            positions = [row['position'] for row in episode.get('actor_states', ())]
+            moved = bool(positions and any(math.dist(positions[0], position) > .001
+                                           for position in positions[1:]))
+        if not moved:
+            raise ValueError('A physical interaction requires registered native action and measured body movement')
     if robot_locomotion:
         actor = (record.get('provenance') or {}).get('robot_actor_id')
         samples = episode.get('actor_states') or []

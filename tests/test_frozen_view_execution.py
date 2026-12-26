@@ -6,6 +6,7 @@ import unittest
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
+from capabilities.isaac_sim.grpc.transport import ObservationWindowExpired
 from capabilities.isaac_sim.view_execution import capture_authored_views, frozen_render_modes, frozen_view_execution
 
 
@@ -144,6 +145,82 @@ class FrozenViewExecutionTests(unittest.TestCase):
                     self.assertEqual(args['spp'], 1024)
                     self.assertEqual(args['frozen_cameras' if frozen else 'cameras'],
                                      [cameras[index] for index in group])
+
+    def test_ready_view_is_published_and_refills_while_an_earlier_view_is_running(self):
+        class OutOfOrderClient(RetainedClient):
+            def submit(self, payload, identity, **kwargs):
+                job = super().submit(payload, identity, **kwargs)
+                if job.job_id == 'job-0':
+                    job.state = pb.RUNNING
+                return job
+
+            def wait(self, job, **kwargs):
+                if job.state != pb.SUCCEEDED:
+                    raise AssertionError("A ready camera must be received before watching a slow camera")
+                return super().wait(job, **kwargs)
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            client = OutOfOrderClient()
+            client.disconnect = False
+            cameras = [f'/Camera/{index}' for index in range(9)]
+            requests = DurableTasks(client, root / 'jobs', 'attempt')
+            stream = capture_authored_views(requests, 'retained', cameras, list(range(9)),
+                                            {'size': 1024, 'spp': 32}, frozen=True, yield_windows=True)
+            first = next(stream)
+            self.assertEqual([row[0] for row in first], [[index] for index in range(1, 8)])
+            self.assertEqual(first[0][1].job_id, 'job-1')
+            self.assertEqual(client.jobs['job-0'].state, pb.RUNNING)
+            self.assertEqual(len(client.jobs), 9)
+            self.assertTrue((root / 'jobs/views-8/request.json').is_file())
+            stream.close()
+
+            client.jobs['job-0'].state = pb.SUCCEEDED
+            resumed = list(capture_authored_views(
+                DurableTasks(client, root / 'jobs', 'attempt'), 'retained', cameras,
+                list(range(9)), {'size': 1024, 'spp': 32}, frozen=True))
+            self.assertEqual([row[0] for row in resumed], [[index] for index in range(9)])
+            self.assertEqual(len(client.jobs), 9)
+
+    def test_bounded_observation_rotates_without_waiting_for_the_first_job_to_finish(self):
+        class WatchingClient(RetainedClient):
+            def submit(self, payload, identity, **kwargs):
+                job = super().submit(payload, identity, **kwargs)
+                job.state = pb.RUNNING
+                return job
+
+            def wait(self, job, *, stop, on_status, timeout):
+                self.events.append(('watch', job.job_id, timeout))
+                on_status(job)
+                if job.job_id == 'job-0':
+                    raise ObservationWindowExpired('still running')
+                job.state = pb.SUCCEEDED
+                return job
+
+        with TemporaryDirectory() as temporary:
+            client = WatchingClient()
+            stream = capture_authored_views(
+                DurableTasks(client, Path(temporary) / 'jobs', 'attempt'), 'retained',
+                ['/A', '/B'], [0, 1], {'size': 1024, 'spp': 32}, frozen=True)
+            self.assertEqual(next(stream)[0], [1])
+            self.assertEqual([event for event in client.events if event[0] == 'watch'],
+                             [('watch', 'job-0', 1), ('watch', 'job-1', 1)])
+            stream.close()
+
+    def test_completion_refresh_rejects_a_changed_request_identity(self):
+        class ChangedClient(RetainedClient):
+            def get(self, identity):
+                job = pb.Job()
+                job.CopyFrom(super().get(identity))
+                job.request_id = 'another-request'
+                return job
+
+        with TemporaryDirectory() as temporary:
+            client = ChangedClient()
+            with self.assertRaisesRegex(ValueError, 'Different native job'):
+                list(capture_authored_views(
+                    DurableTasks(client, Path(temporary) / 'jobs', 'attempt'), 'retained',
+                    ['/A'], [0], {'size': 1024, 'spp': 32}, frozen=True))
 
     def test_prior_serial_job_keeps_original_batch_and_request_key(self):
         with TemporaryDirectory() as path:

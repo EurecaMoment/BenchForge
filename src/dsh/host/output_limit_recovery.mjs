@@ -13,10 +13,10 @@ const State = z.object({
   queuedStopSeq: z.number(),
 });
 
-/** 持久记录所有 DSH 会话的输出截断状态和自动续跑次数。 */
+/** Persistently record output truncation status and auto-resume counts for all DSH sessions. */
 export const outputLimitProjection = {
   key: 'dshOutputLimitRecovery',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema: State,
   init: () => ({turn: 0, stopReason: '', stopSeq: 0, recoveryCount: 0, queuedStopSeq: 0}),
   apply(state, event) {
@@ -50,7 +50,7 @@ export const outputLimitProjection = {
   wire: {viewSchema: State, view: state => state},
 };
 
-/** 在模型因输出预算结束后续接同一请求，并以持久次数限制重复触顶。 */
+/** Resume the same request when the model ends due to output budget, enforcing persistent limits on repeated cap hits. */
 export function createOutputLimitRecovery({projection, createMessage, maxRecoveries = 4,
   canRecoverTransport = () => true, canRecover = () => true}) {
   const queued = new WeakMap();
@@ -62,7 +62,7 @@ export function createOutputLimitRecovery({projection, createMessage, maxRecover
     const hostReload = state.stopReason === 'host-reload';
     // A next-step message cannot start an idle driver after its middleware failed.
     // The bounded host recovery wakes that original inbox without replacing it.
-    if (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length && !hostReload) return false;
+    if (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length && !hostReload && !transport) return false;
     const stopError = state.stopError || state.stopReason;
     const same = (state.stoppedAtProgress || 0)===(state.progressSeq || 0) && state.recoveredReason===stopError;
     if ((transport || hostReload ? !canRecoverTransport(agent) : state.stopReason !== 'max-tokens') || !state.stopSeq ||
@@ -71,10 +71,10 @@ export function createOutputLimitRecovery({projection, createMessage, maxRecover
     if (queued.get(agent.session) === state.stopSeq) return false;
     const attempt = same ? state.recoveryCount + 1 : 1;
     const text = hostReload
-      ? '宿主更新时旧的阶段状态连接已关闭。读取最后成功的回执，沿原会话、原计划和原作业继续尚未完成的操作，保留已完成采集和产物。'
+      ? 'When the host updates, old stage state connections are closed. Read the last successful receipt, continue unfinished operations along the original session, plan, and job, and preserve completed collections and artifacts.'
       : transport
-      ? '上一轮模型响应流中断。先读取最后成功的工具回执和在途作业状态，再沿原会话、原计划和原批次从未完成的一步继续。保留已采证据、正式回执和原配额。'
-      : '上一轮因模型输出达到上限而中断。请从已经完成的内容之后继续，不重复已完成部分。需要长内容时分段完成并保存；不要把本轮结束当作整个请求已完成。';
+      ? 'The previous model response stream was interrupted. First read the last successful tool receipt and in-flight job status, then continue from the incomplete step along the original session, plan, and batch. Preserve collected evidence, formal receipts, and original quotas.'
+      : 'The previous round was interrupted due to the model output limit. Please continue from after the completed content without repeating completed parts. For long content, complete in segments and save; do not treat the end of this round as the completion of the entire request.';
     agent.followup(createMessage({
       source: {kind: 'dsh/output-limit-continue', attempt, stopSeq: state.stopSeq, stoppedTurn: state.turn, progressSeq:state.progressSeq || 0, stopError},
       content: [{type: 'text', text}],

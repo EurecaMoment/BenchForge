@@ -8,7 +8,7 @@ FIELDS = {
     'target_face': 'string "min" or "max" opposite object_face',
 }
 
-# 供目录、规划器和诊断工具复用的机器可读挂载合同。
+# Machine-readable mount contract for reuse by catalog, planner, and diagnostic tools.
 CONTRACT = {
     'relation': 'mounted_to',
     'field_path': 'objects[].metadata.spatial_attachment',
@@ -37,7 +37,7 @@ SCHEMA = ('Mounting and attachment: for a mounted_to scene-brief relation, set '
 
 
 class AttachmentError(ValueError):
-    """保留原始目标和每个错误字段，供预检与验收共用。"""
+    """Preserve the original target and each erroneous field for shared use in pre-checks and acceptance."""
 
     def __init__(self, object_id, raw, problems):
         missing = [row['field'] for row in problems if row['reason'] == 'missing']
@@ -56,7 +56,7 @@ class AttachmentError(ValueError):
 
 
 def attachment(obj, declared_objects):
-    """校验挂载字段和两端物体的静态声明，几何可用性另由预检判断。"""
+    """Validate mount fields and static declarations for both objects; geometric availability is determined separately by pre-checks."""
     metadata = obj.get('metadata', {})
     if not isinstance(metadata, dict):
         return None

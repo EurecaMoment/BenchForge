@@ -1,7 +1,7 @@
 """Static execution coverage; catalog reads never import dataset generators."""
 
 from capabilities.task_catalog.interactive_programs import (
-    INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, SYMBOLIC_EPISODES,
+    INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, SYMBOLIC_EPISODES, LONG_HORIZON_STRUCTURED_SCHEMA,
 )
 
 BUILTINS = {
@@ -10,7 +10,8 @@ BUILTINS = {
 
 
 NATIVE_CENTER_COUNT = "native-center-count/v1"
-DEPTH_LABELS = ("更小", "更大", "相同")
+DEPTH_LABELS = ("Smaller", "Larger", "Same")
+MOUNT_CONTRACT = 'benchforge.embodied-sensor-mount/v1'
 CAMERA_SELECTORS = {
     "id": "/frame_id",
     "convention": "/camera/convention",
@@ -39,29 +40,29 @@ NATIVE_PROGRAM_INPUTS = {
     'C12-T01': 'One target of the accepted geometry kind; candidate ID to AABB [min,max], metres; IoU >= 0.5.',
     'C13-T01': 'Exact unique accepted object label and candidate ID to AABB [min,max], metres.',
     'C14-T01': 'First public image; exact unique object label; candidate ID to [column,row].',
-    'C22-T01': 'Building entity ID; first image is the north reference, second image is the query.',
+    'C22-T01': 'Building entity ID; first image is the north reference, second image is the query. Use north, south, east or west.',
     'C27-T01': 'Two calibrated images with optical depth; first point [column,row], second candidate IDs to pixels.',
-    'C28-T03': 'Two public captures in A/B order and an accepted entity ID.',
+    'C28-T03': 'Two public captures in A/B order and an accepted entity ID. Use A, B, both or neither.',
     'C32-T01': 'Fixed world XYZ dominant signed axis; candidate IDs map to described relations.',
     'C55-T01': 'First calibrated public view, entity IDs A/B and signed yaw in degrees (positive turns right).',
     'C63-T03': 'Target entity ID and a map from viewpoint ID to public image index.',
-    'C65-T03': 'Single accepted primitive entity and explicit mutually exclusive classes.',
+    'C65-T03': 'Single accepted primitive and mutually exclusive classes from sphere, cylinder, cone, cube and cuboid.',
     'C66-T01': 'Accepted world AABBs and the declared class set of geometry kinds.',
     'C68-T01': 'First calibrated image and polygon vertices [column,row]; boundary counts.',
     'C69-T01': 'Two accepted axis-aligned closed box primitives; only positive volume counts.',
     'C02-T01': 'First public image; parameters.pixel={row,column}, zero based.',
-    'C17-T01': 'First public image at zero pitch; convention=绕相机后向轴按右手定则.',
-    'C20-T01': 'parameters.A/B are zero-based public image indices; axes=右、上、后.',
+    'C17-T01': 'First public image at zero pitch; convention=right-hand rule about the camera back axis.',
+    'C20-T01': 'parameters.A/B are zero-based public image indices; axes=right, up, back. Use left, right, up, down, in front or behind.',
     'C21-T01': 'parameters.A/B are zero-based public image indices.',
-    'C24-T01': 'Accepted entity IDs A/B; frame=世界XYZ.',
-    'C25-T01': 'Accepted entity IDs A/B/C, world +Z up.',
+    'C24-T01': 'Accepted entity IDs A/B; frame=world XYZ.',
+    'C25-T01': 'Accepted entity IDs A/B/C, world +Z up. Use left, right, in front or behind.',
     'C60-T01': 'Accepted entity IDs A/B, expressed in world XYZ metres.',
 }
 
 
 TRAJECTORY_PROGRAM_INPUTS = {
-    'C15-T01': 'Registered native public frames with fixed camera orientation.',
-    'C16-T01': 'Registered native fixed-camera frames; exact native object prim path; world XYZ.',
+    'C15-T01': 'Registered native public frames with fixed camera orientation. Use left, right, up, down, forward or backward.',
+    'C16-T01': 'Registered native fixed-camera frames; exact native object prim path; world XYZ. Use stationary or a signed world axis.',
     'C33-T01': 'Registered native body motion and candidate descriptions under world XYZ.',
     'C48-T01': 'Public labels to displayed frame indices and a declared monotonic world-axis cue.',
     'C56-T01': 'Registered robot end-effector samples and a frozen world-axis step/action interface.',
@@ -104,6 +105,22 @@ def fixed_program(template_id):
     return entry['oracle'] if entry else None
 
 
+def execution_template_id(template):
+    """V3 parents describe lineage. Legacy variants inherit their parent's execution rules."""
+    if 'composition_anchor' in template:
+        return template['id']
+    return template.get('base_template_id', template['id'])
+
+
+def template_program_binding(template):
+    """Resolve the answer program from a compiled V3 contract or the registered catalog."""
+    if 'composition_anchor' in template and 'operator_program' in template:
+        from capabilities.task_catalog.composed_templates import program_binding
+
+        return program_binding(template['id'])
+    return fixed_program(template['id'])
+
+
 def camera_inputs(view_path):
     return {name: {"path": str(view_path), "selector": pointer}
             for name, pointer in CAMERA_SELECTORS.items()}
@@ -117,9 +134,41 @@ def center_inputs(evidence_path, entity_ids):
             for entity in entity_ids]
 
 
-# 报告模板是否有内置程序生成器及证据绑定能力，并明确验证范围。
-def supports(template_id):
-    parent, composed, revision = template_id.partition('-X-')
+def _retained_support(adapter, requirements=None):
+    from capabilities.task_catalog.observation_contracts import MULTI_ROOM_CONTROLLER_VERSION
+
+    required = requirements or {}
+    live = required.get('retained_sensor_channels', [])
+    horizon = required.get('long_horizon_controller')
+    if adapter == 'C82-T01':
+        return {
+            'schema': 'benchforge.retained-interaction/v1', 'controller_version': 'ovphysx-single-dof/v1',
+            'required_scene': ['fixed_base_articulation', 'one_driven_prismatic_or_revolute_joint',
+                               'enabled_link_colliders', 'perspective_camera'],
+            'required_controls': ['success', 'budget_failure'],
+        }
+    versions = {
+        'C81-T01': ['ovphysx-contact-gripper/v1', MULTI_ROOM_CONTROLLER_VERSION],
+        'C83-T01': ['ovphysx-contact-gripper-joint/v1'],
+    }.get(adapter)
+    if not versions:
+        return None
+    selected = horizon or (MULTI_ROOM_CONTROLLER_VERSION if live else None)
+    return {
+        'schema': 'benchforge.retained-interaction/v2',
+        'controller_versions': [selected] if selected else versions,
+        'long_horizon_controller_versions': [selected] if selected else versions,
+        'required_controls': ['success', 'budget_failure'],
+        'answer_step': 'Use the executed action index from the successful control.',
+        **({'required': True} if selected else {}),
+        **({'sensor_channels': live} if live else {}),
+        **({'long_horizon_required': True} if horizon else {}),
+    }
+
+
+# Report whether templates include built-in procedural generators and evidence binding capabilities, clarifying verification scope.
+def supports(template_id, *, observation_requirements=None):
+    _, composed, revision = template_id.partition('-X-')
     if composed:
         from capabilities.task_catalog.catalog_source import builtin_templates
         from capabilities.task_catalog.composed_templates import program_binding
@@ -128,23 +177,44 @@ def supports(template_id):
 
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', revision):
             return {}
-        bases = [row for row in builtin_templates() if row['id'] == parent]
+        bases = builtin_templates()
         rows = approved_templates(bases, template_id)
         row = rows[0] if rows else planned_templates().get(template_id)
         if row is None:
             return {}
-        return {'program_generator': False, 'evidence_binding': True,
-                'native_derivation': {
+        adapter = row.get('controller_id')
+        requirements = row.get('observation_requirements') if observation_requirements is None else observation_requirements
+        retained = _retained_support(adapter, requirements)
+        if retained and retained.get('long_horizon_controller_versions'):
+            retained['long_horizon_schema'] = LONG_HORIZON_STRUCTURED_SCHEMA
+        shortcuts = {}
+        if row['protocol']['interaction_required'] and row.get('reasoning_contract'):
+            if not (retained or {}).get('required'):
+                shortcuts['shortcut_actions'] = (
+                    'Map each omission control ID to a completed base-task action sequence satisfying only the reduced goal.'
+                )
+            if retained:
+                shortcuts['shortcut_executions'] = (
+                    'Map each omission control ID to an item-bound retained execution receipt satisfying only the reduced goal.'
+                )
+        return {
+            'program_generator': False, 'evidence_binding': True,
+            'native_derivation': {
                     'schema': 'benchforge.native-derivation/v1', 'oracle': program_binding(template_id),
                     'program': row['operator_program'],
                     'inputs': row['candidate_design']['evidence_requirements'],
-                    **({'shortcut_actions': 'Map each omission control ID to a completed base-task action sequence satisfying only the reduced goal.'
-                        } if row['protocol']['interaction_required'] and row.get('reasoning_contract') else {}),
-                }}
+                    **({'evidence_roles': row['evidence_roles']} if 'evidence_roles' in row else {}),
+                    **shortcuts,
+            },
+            **({'controller_id': adapter} if adapter else {}),
+            **({'retained_interaction': retained} if retained else {}),
+        }
     base_id, separator, _ = template_id.partition('-V-')
     if separator:
-        return {**supports(base_id), 'program_generator': False, 'reviewed_variant_of': base_id}
+        return {**supports(base_id, observation_requirements=observation_requirements),
+                'program_generator': False, 'reviewed_variant_of': base_id}
     if template_id in NATIVE_EPISODES or template_id == 'C47-T01':
+        retained = _retained_support(template_id, observation_requirements)
         return {
             'program_generator': False, 'evidence_binding': True, 'scope': 'native CPU PhysX execution',
             'native_derivation': {
@@ -153,12 +223,7 @@ def supports(template_id):
             },
             **({'fixed_parameters': native_interaction_parameters(template_id)}
                if template_id in NATIVE_EPISODES else {}),
-            **({'retained_interaction': {
-                'schema': 'benchforge.retained-interaction/v1', 'controller_version': 'ovphysx-single-dof/v1',
-                'required_scene': ['fixed_base_articulation', 'one_driven_prismatic_or_revolute_joint',
-                                   'enabled_link_colliders', 'perspective_camera'],
-                'required_controls': ['success', 'budget_failure'],
-            }} if template_id == 'C82-T01' else {}),
+            **({'retained_interaction': retained} if retained else {}),
         }
     if template_id in SYMBOLIC_EPISODES:
         return {
@@ -314,21 +379,29 @@ def event_requirement(template, requirements=None):
 
 def episode_requirements(template, annotations):
     """Keep capture requirements per template, with a separate batch policy."""
-    base = template.get('base_template_id', template['id'])
+    base = (template.get('controller_id') if 'composition_anchor' in template
+            else template.get('base_template_id', template['id']))
     robot = bool(annotations.get('require_robot_locomotion'))
     event = event_requirement(template)
     requirements = template.get('observation_requirements') or {}
+    physical_interaction = requirements.get('require_physical_interaction', False)
+    embodied_sensor = requirements.get('sensor_mount_contract') == MOUNT_CONTRACT
+    if type(physical_interaction) is not bool:
+        raise ValueError('require_physical_interaction must be a boolean')
     channels = requirements.get('channels', ())
     from capabilities.task_catalog.observation_contracts import sensor_channels
 
     sensors = sensor_channels(channels)
+    kinds = {role['kind'] for role in template.get('evidence_roles', {}).values()}
     return {
         **({'sensor_channels': sorted(sensors)} if sensors else {}),
         'motion_source': ('body' if base in {'C16-T01', 'C33-T01', 'C47-T01', 'C73-T01'}
-                          or robot or event else 'camera'),
+                          or robot or event or physical_interaction else 'camera'),
         **({'event': event} if event else {}),
-        'registered_trajectory': bool(robot or event or annotations.get('require_native_episode')
-                                      or sensors or base in TRAJECTORY_PROGRAM_INPUTS
+        **({'require_physical_interaction': True} if physical_interaction else {}),
+        'registered_trajectory': bool(robot or event or physical_interaction or embodied_sensor
+                                      or annotations.get('require_native_episode')
+                                      or sensors or 'trajectory' in kinds or base in TRAJECTORY_PROGRAM_INPUTS
                                       or (base == 'C75-T03' and requirements.get('native_object_lifecycle') is True)),
         'interactive_episode': template['protocol']['interaction_required'],
         'history_access': template['protocol'].get('history_access_required', False),

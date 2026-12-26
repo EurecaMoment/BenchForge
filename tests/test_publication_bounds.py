@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from service_access.http_tools import _SameOriginRedirects
+from service_access.provider_transport import _SameOriginRedirects
 from storage import confined_files
 from storage.operation_outputs import OperationOutputs
 

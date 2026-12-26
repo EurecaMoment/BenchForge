@@ -5,24 +5,24 @@ import {createWriteStream} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 
 export class AccessError extends Error {
-  /** 创建带稳定业务错误码的访问异常，供宿主识别迁移和工作区授权失败。 */
+  /** Create access exceptions with stable business error codes for hosts to identify migration and workspace authorization failures. */
   constructor(message, code = 'BENCHFORGE_ACCESS_DENIED') { super(message); this.code = code; }
 }
-/** 按路径分段判断候选是否位于根目录内，防止上级跳转和绝对路径逃逸。 */
+/** Determine if candidates are within the root directory by path segment analysis, preventing parent directory traversal and absolute path escapes. */
 export const within = (root, value) => {
   const relative = path.relative(root, value);
   return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
-/** 校验持久化会话标识的类型、长度和控制字符，拒绝无效归属信息。 */
+/** Validate the type, length, and control characters of persisted session identifiers, rejecting invalid ownership information. */
 const identity = value => {
   if (typeof value !== 'string' || !value || value.length > 256 || /[\0\r\n]/.test(value))
     throw new AccessError('Invalid session identity');
   return value;
 };
-/** 复制绑定记录，避免调用方直接修改持久化状态。 */
+/** Copy binding records to prevent callers from directly modifying persistent state. */
 const copy = value => structuredClone(value);
 
-/** 通过受限文件句柄读取工作区内的有界普通文件，并核对真实路径仍属于源工作区。 */
+/** Read bounded regular files within the workspace via restricted file handles, and verify that the real path still belongs to the source workspace. */
 async function readOwnedFile(root, source, limit = 16 * 1024 * 1024) {
   const actual = await fs.realpath(source);
   if (!within(root, actual)) throw new AccessError('Input leaves its owning workspace');
@@ -46,7 +46,7 @@ async function readOwnedFile(root, source, limit = 16 * 1024 * 1024) {
   } finally { await handle.close(); }
 }
 
-/** 复制已批准的工作区文件，同时核验文件版本、真实归属及取消状态。 */
+/** Copy approved workspace files while verifying file versions, true ownership, and cancellation status. */
 async function copyOwnedFile(root, source, destination, signal, version) {
   const actual = await fs.realpath(source);
   if (!within(root, actual)) throw new AccessError('Migration file leaves its approved source workspace');
@@ -81,19 +81,21 @@ async function sameFile(left, right) {
         const [x,y] = await Promise.all([first.read(one,0,size,offset),second.read(two,0,size,offset)]);
         if (x.bytesRead !== size || y.bytesRead !== size || !one.subarray(0,size).equals(two.subarray(0,size))) return false;
       }
-      return (await second.stat()).mtimeMs === b.mtimeMs;
+      const [afterA, afterB] = await Promise.all([first.stat(), second.stat()]);
+      return afterA.size === a.size && afterA.mtimeMs === a.mtimeMs && afterA.ctimeMs === a.ctimeMs &&
+        afterB.size === b.size && afterB.mtimeMs === b.mtimeMs && afterB.ctimeMs === b.ctimeMs;
     } finally {await second.close();}
   } finally {await first.close();}
 }
 
 /** Durable Host-owned bindings; no model file or path is an ownership record. */
 export class WorkspaceBindings {
-  /** 保存绑定表、宿主及所有者身份和两个受管根目录，并初始化每会话的串行队列。 */
+  /** Save binding tables, host and owner identities, and two managed root directories, and initialize per-session serial queues. */
   constructor({table, hostId, ownerId, workspaceRoot, resourceRoot}) {
     Object.assign(this, {table, hostId, ownerId, workspaceRoot, resourceRoot});
     this.pending = new Map();
   }
-  /** 创建并解析受管工作区和资源根目录，确保两个根目录互不包含。 */
+  /** Create and resolve managed workspace and resource root directories, ensuring the two roots do not contain each other. */
   async initialize() {
     for (const key of ['workspaceRoot', 'resourceRoot']) {
       if (!path.isAbsolute(this[key])) throw new AccessError('Managed roots must be absolute');
@@ -103,20 +105,20 @@ export class WorkspaceBindings {
     if (within(this.workspaceRoot, this.resourceRoot) || within(this.resourceRoot, this.workspaceRoot))
       throw new AccessError('Workspace and read-only resource roots must be disjoint');
   }
-  /** 按会话串行执行绑定变更；先前失败不会阻断后续任务，完成后清理队列。 */
+  /** Execute binding changes serially per session; prior failures do not block subsequent tasks; clean up queue upon completion. */
   async serial(sessionId, operation) {
     identity(sessionId);
     const task = (this.pending.get(sessionId) || Promise.resolve()).catch(() => {}).then(operation);
     this.pending.set(sessionId, task);
     try { return await task; } finally { if (this.pending.get(sessionId) === task) this.pending.delete(sessionId); }
   }
-  /** 读取会话绑定的副本；没有受管工作区时要求显式迁移。 */
+  /** Read copies bound to the session; require explicit migration if no managed workspace exists. */
   get(sessionId) {
     const row = this.table.get(identity(sessionId));
     if (!row) throw new AccessError('This conversation has no managed workspace; explicit migration is required.', 'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED');
     return copy(row);
   }
-  /** 为新会话建立独立目录与保留状态；重入时核对父会话归属并复用已有绑定。 */
+  /** Establish independent directories and retained state for new sessions; verify parent session ownership and reuse existing bindings upon re-entry. */
   async reserve(sessionId, parentSessionId, project) {
     return this.serial(sessionId, async () => {
       const prior = this.table.get(sessionId);
@@ -131,7 +133,7 @@ export class WorkspaceBindings {
         const parent = this.get(parentSessionId);
         if (parent.state !== 'active') throw new AccessError('Parent workspace is not active');
       }
-      // 侧栏移除后重新登记同一路径会分配新 ID，已持久化的数据库项目身份仍须复用。
+      // Re-registering the same path after sidebar removal assigns a new ID, but persisted database project identities must still be reused.
       const previousProject = project && [...this.table.entries()].find(([, row]) => row.registeredProject &&
         row.hostId === this.hostId && row.ownerId === this.ownerId && row.rootPath === project.path)?.[1];
       const workspaceId = project ? (previousProject?.workspaceId ?? project.id) : randomUUID();
@@ -211,7 +213,7 @@ export class WorkspaceBindings {
       return true;
     }));
   }
-  /** 确认工作区真实目录仍匹配持久化身份，拒绝丢失、替换或越界的目录。 */
+  /** Confirm that the workspace's real directory still matches the persisted identity, rejecting lost, replaced, or out-of-bounds directories. */
   async verifyRoot(row) {
     let actual;
     try { actual = await fs.realpath(row.rootPath); }
@@ -225,7 +227,7 @@ export class WorkspaceBindings {
       throw new AccessError('Managed workspace identity changed');
     return actual;
   }
-  /** 核对会话头中的目录和父会话绑定，将通过校验的预留工作区标为激活。 */
+  /** Verify directory and parent session bindings in the session header, marking validated reserved workspaces as active. */
   async activate(header) {
     return this.serial(header.id, async () => {
       const row = this.get(header.id);
@@ -236,7 +238,7 @@ export class WorkspaceBindings {
       return copy(row);
     });
   }
-  /** 发布父输入的只读快照；已激活的子会话须显式追加新版本。 */
+  /** Publish read-only snapshots of parent inputs; activated child sessions must explicitly append new versions. */
   async snapshotInput(childId,parentId,source,{append=false,signal}={}){
     return this.serial(childId,async()=>{
       const child=this.get(childId),parent=this.get(parentId),actual=await fs.realpath(source);
@@ -283,7 +285,58 @@ export class WorkspaceBindings {
     });
   }
 
-  /** 校验父子绑定后把准备产物复制到父会话草稿目录，并限制文件类型与复制预算。 */
+  /** Make exact frozen-plan scene references selectable by the assigned worker. */
+  async inheritSceneSelection(childId, parentId, planPath, {sourceSnapshot} = {}) {
+    return this.serial(childId, async () => {
+      const child = this.get(childId), parent = this.get(parentId);
+      const grant = child.grants.filter(row => row.source === planPath).at(-1);
+      if (child.parentSessionId !== parentId || !grant)
+        throw new AccessError('Scene inputs require the assigned parent plan snapshot');
+      await Promise.all([this.verifyRoot(child), this.verifyRoot(parent)]);
+      const plan = JSON.parse((await readOwnedFile(this.resourceRoot, grant.path)).data);
+      let collected = [];
+      if (sourceSnapshot) {
+        const input = child.grants.find(row=>row.path===sourceSnapshot && row.parentSessionId===parentId);
+        if (!input) throw new AccessError('Collection source selection requires a granted report snapshot');
+        const report=JSON.parse((await readOwnedFile(this.resourceRoot,input.path)).data);
+        if (report.schema!=='benchforge.collection-shard-handoff/v1' || report.plan!==planPath)
+          throw new AccessError('Collection source report belongs to another plan');
+        collected=Array.isArray(report.scene_sources) ? report.scene_sources : [];
+      }
+      const sources = [...(Array.isArray(plan.inputs?.scene_sources) ? plan.inputs.scene_sources : []),
+        ...(Array.isArray(plan.assessment?.scenes?.selected_scenes) ? plan.assessment.scenes.selected_scenes : []),
+        ...collected];
+      const selected = new Map();
+      for (const source of sources) {
+        const id = source?.task_id ?? source?.id;
+        if (typeof id !== 'string' || !/^sf_[A-Za-z0-9_-]+\.scene[0-9]+$/.test(id) ||
+            !Number.isInteger(source.revision) || source.revision < 0) continue;
+        selected.set(id + ':' + source.revision, {id, revision: source.revision});
+      }
+      if (!selected.size) return;
+      // The normal shared-library reader still checks acceptance, version and owner.
+      const directory = path.join(child.rootPath, 'scene-library', 'selections');
+      for (const folder of [path.dirname(directory), directory]) {
+        await fs.mkdir(folder, {mode: 0o700}).catch(error => {if (error.code !== 'EEXIST') throw error;});
+        if (await fs.realpath(folder) !== folder) throw new AccessError('Worker scene selection was redirected');
+      }
+      const destination = path.join(directory, child.sessionId + '.json');
+      try {
+        await fs.writeFile(destination, JSON.stringify({
+          schema: 'benchforge.scene-selection/v1', session_id: child.sessionId, version: 1,
+          selected: [...selected.values()], allow_new_scenes: true, updated_at: Date.now() / 1000,
+        }), {flag: 'wx', mode: 0o600});
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        // A live worker's own selection is retained on dispatch recovery.
+        const saved = JSON.parse((await readOwnedFile(child.rootPath, destination)).data);
+        if (saved.schema !== 'benchforge.scene-selection/v1' || saved.session_id !== child.sessionId)
+          throw new AccessError('Worker scene selection has another owner');
+      }
+    });
+  }
+
+  /** After validating parent-child bindings, copy prepared artifacts to the parent session's draft directory, restricting file types and copy budgets. */
   async exportPreparation(childId, parentId, destination, assignedDirectory, signal) {
     return this.serial(childId, async () => {
       const child = this.get(childId), parent = this.get(parentId);
@@ -437,7 +490,7 @@ export class WorkspaceBindings {
     });
   }
   /** Host-derived manifest, after the owner selected native/PG-proven candidates. */
-  /** 只向全新预留工作区迁入已批准且版本一致的文件，并在提交前再次验证源会话。 */
+  /** Migrate only approved and version-consistent files to newly reserved workspaces, re-verifying the source session before commit. */
   async migrateFiles(newSessionId, sourceHeader, sourceRevision, files, signal, verifySource = async () => {}) {
     return this.serial(newSessionId, async () => {
       const row = this.get(newSessionId);
@@ -489,7 +542,7 @@ export class WorkspaceBindings {
       return {...copy(row), importedFiles: entries.length, productionAuthorityTransferred: false};
     });
   }
-  /** 从已激活且目录匹配的绑定生成冻结的访问凭据，包含宿主、所有者和策略代际。 */
+  /** Generate frozen access credentials from activated and directory-matched bindings, including host, owner, and policy generation. */
   scope(session) {
     const row = this.get(session.header.id);
     if (row.state !== 'active' || session.header.cwd !== row.rootPath)

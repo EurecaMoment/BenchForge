@@ -1,681 +1,681 @@
-# 室内场景空间理解评测集（办公室·起居·阅览三角色，100题）生产计划
+# Indoor Scene Spatial Understanding Evaluation Set (Office, Living, Reading Roles, 100 Questions) Production Plan
 
-本轮分区规则：办公室训练40题，会客验证30题，阅览测试30题；每模板分别4/3/3题。评测包保留全部分区，SFT只含训练题，混合数据不生成训练压缩包。
+This round's partitioning rules: 40 training questions for the office, 30 validation questions for the meeting room, and 30 test questions for the reading area; 4/3/3 questions per template respectively. The evaluation package retains all partitions, SFT includes only training questions, and mixed data does not generate a training archive.
 
 
-本计划针对三个全新建造的室内仿真场景（办公室工作区、起居会客角、阅览茶水角），按 89 任务/267 模板目录中 10 个精确测量模板各生产 10 题，共 100 题，覆盖距离感知、尺寸感知、相机参照系深度比较与条件计数四类室内空间能力。所有真值仅来自官方资产测量、SceneProgram  authored 几何与 Isaac 采集回执（沉降后实体中心/位姿），公开媒体为真实采集图的标注版本，题目不泄露答案。场景选择约束：selected_scenes 为空、allow_new_scenes=true，因此本计划不引用任何历史场景与其派生产物；场景库 policy.json 中被删除的立方体/几何盒替代场景及其派生物一律禁止复用。执行分为 S1 计划、S2 场景采集与验收、S3 标注与真值、S4 按模板出题、S5 质检打包五阶段，每阶段落盘可查看的真实产物并等待用户审阅。
+This plan targets three newly constructed indoor simulation scenes (office workspace, living reception corner, reading tea corner), producing 10 questions for each of the 10 precise measurement templates from the 89-task/267-template catalog, totaling 100 questions. These cover four indoor spatial capabilities: distance perception, size perception, camera-reference depth comparison, and conditional counting. All ground truths derive exclusively from official asset measurements, SceneProgram authored geometry, and Isaac collection receipts (post-settling entity centers/poses). Public media consists of annotated versions of real captured images, with questions designed not to leak answers. Scene selection constraints: `selected_scenes` is empty and `allow_new_scenes=true`, so this plan references no historical scenes or their derivatives. Reuse of deleted cube/geometric box replacement scenes and their derivatives from the scene library `policy.json` is strictly prohibited. Execution is divided into five stages: S1 Planning, S2 Scene Collection and Acceptance, S3 Annotation and Ground Truth, S4 Template-based Question Generation, and S5 Quality Inspection and Packaging. Each stage produces verifiable artifacts on disk and awaits user review.
 
-## 评测目标与边界
+## Evaluation Goals and Boundaries
 
-- 
-  测量能力: N01 距离感知（实体间与相机参照系）
-  具体评测问题: 在被测模型只看到带尺度线索的多机位实拍时，它能否正确估计物体几何中心间距、表面最短间距、物体到标记点的距离，并在相机坐标系下正确比较光轴深度？
-  成功条件: 设计目标：C01/C03/C04/C05 六个模板共 60 题全部满足信息防火墙与协议绑定；数值题按 tau=max(0.02m, 0.05*|gt|) 报告容差内正确率与 MAE；比较/排序题按准确率与 Kendall tau 报告。
-  范围边界: 不测真实机器人操作成功率、不测动态运动学（无 C43/C44 类时序题）、不以单张无尺度 RGB 出绝对距离题（协议禁止）。
-- 
-  测量能力: N02 尺寸感知
-  具体评测问题: 给定标定多视图与对象编号标记，被测模型能否正确估计物体局部包围盒最长边（厘米），并在透视差异下正确比较两物体的真实长度？
-  成功条件: 设计目标：C07-T02 与 C09-T01 共 20 题；长度题按 tau=max(0.005m, 0.05*|gt|) 评分；比较题保证两对象同维度定义且非等长，含像素大小与真实长度相反的近远配对干扰。
-  范围边界: 不测世界轴 AABB 尺寸（与局部轴单列）、不测薄片厚度亚毫米级样本。
-- 
-  测量能力: 条件对象计数（C11，关联 N10/N11）
-  具体评测问题: 被测模型能否在标定室内场景中按『到锚点中心距离不超过给定半径』的谓词正确去重计数？
-  成功条件: 设计目标：C11-T01 共 10 题；整数精确率与绝对计数误差；边界含 ≤，锚点自身不计入；半径取远离实际距离值的档位，杜绝边界歧义。
-  范围边界: 不测跨视图身份对应推断（C11-T03 不选），不测遮挡比例阈值类计数。
+-
+  Measurement capability: N01 distance perception (between entities and camera reference frame)
+  Specific evaluation question: When the model under test sees only multi-view real captures with scale cues, can it correctly estimate the geometric center distance between objects, the shortest surface distance, the distance from objects to marker points, and correctly compare optical axis depth in the camera coordinate system?
+  Success criteria: Design goal: All 60 questions across 6 templates in C01/C03/C04/C05 satisfy information firewall and protocol binding; numerical questions report accuracy within tolerance and MAE using tau=max(0.02m, 0.05*|gt|); comparison/ranking questions report accuracy and Kendall tau.
+  Scope boundary: Does not test real robot operation success rate, does not test dynamic kinematics (no C43/C44 type temporal questions), does not issue absolute distance questions from single scale-less RGB images (prohibited by protocol).
+-
+  Measurement capability: N02 Size Awareness
+  Specific evaluation question: Given calibrated multi-views and object ID markers, can the model under test correctly estimate the longest edge of an object's local bounding box (in cm) and correctly compare the true lengths of two objects under perspective differences?
+  Success criteria: Design goal: 20 questions total for C07-T02 and C09-T01; length questions scored using tau=max(0.005m, 0.05*|gt|); comparison questions ensure both objects have same-dimension definitions and are not equal length, including near-far pairing distractors where pixel size contradicts real length.
+  Scope Boundaries: Do not measure world-axis AABB dimensions (listed separately from local axes); do not measure sub-millimeter thin-slice thickness.
+-
+  Measurement capability: Conditional object counting (C11, associated with N10/N11)
+  Specific evaluation question: Can the model under test correctly deduplicate and count in a calibrated indoor scene using the predicate 'distance to anchor center not exceeding given radius'?
+  Success condition: Design goal: C11-T01 total 10 items; integer precision and absolute count error; boundary includes ≤, anchor itself is not counted; radius takes tiers far from actual distance values to eliminate boundary ambiguity.
+  Scope Boundaries: Do not test cross-view identity correspondence inference (C11-T03 not selected); do not test occlusion ratio threshold-based counting.
 
-## 能力、模板与题量分配
+## Capabilities, templates, and question volume allocation
 
-- 
-  模板: C01-T01
-  题数: 10
-  难度: 中：中心距离 0.4–3.5 m 混合，含遮挡与离轴样本
-  测量条件: 标定多视图实拍（同一相机两张不同机位或单张含地面标尺与已知家具尺度线索），对象以绿色框+编号标记，声明米制与中心距离定义
-  选择理由: 三维中心距离是 N01 主测变体，模板带程序生成器；室内家具对丰富，均分基线 10 题
-- 
-  模板: C01-T02
-  题数: 10
-  难度: 中高：表面间距 0.03–1.2 m，剔除穿透与非水平对
-  测量条件: 同上；表面最近点由 authored 网格/解析 AABB 最近点程序求解，接触为 0 的情形不进题
-  选择理由: 表面间距与中心距离分开报告，是距离感知核心混淆项；带程序生成器
-- 
-  模板: C01-T03
-  题数: 10
-  难度: 中：标记点取地面十字标记或台面角点，公开媒体上绘制 P 标记
-  测量条件: 点必须三维可定位并在公开图中标出；单位米；不把路径长度当答案
-  选择理由: 考察点-对象距离泛化；模板带程序生成器，GT 由 authored 坐标直接给出
-- 
-  模板: C03-T01
-  题数: 10
-  难度: 中：相机光心到对象中心 1.0–4.5 m，覆盖不同离轴角
-  测量条件: 采集回执提供每机位标定相机矩阵（对外只声明『标定相机』，不泄露数值位姿），输入具有尺度；对象唯一编号
-  选择理由: 相机参照系测距是室内空间理解基本操作；无程序生成器，由程序 oracle 按仿真相机与实体中心绑定证据
-- 
-  模板: C04-T01
-  题数: 10
-  难度: 易中：4–6 个候选对象，最近与第二名差 >0.15 m
-  测量条件: 统一中心距离定义；锚点以编号标记；全部候选在同一媒体可见
-  选择理由: 锚点最近对象是 N01/N11 关系判别主测变体；带程序生成器
-- 
-  模板: C04-T02
-  题数: 10
-  难度: 中：4–5 个对象全排序，相邻名次差 >0.12 m，剔除等距
-  测量条件: 严格排序，输出 ID 序列；只评整序与 Kendall tau，不只评第一名
-  选择理由: 全排序比二选一更能区分排序捷径；带程序生成器
-- 
-  模板: C05-T01
-  题数: 10
-  难度: 易中：光轴深度差 ≥0.25 m 才出『更小/更大』，|Δz|≤0.1 m 判『相同』（该容差写入题目条件）
-  测量条件: 两个目标均在该相机前方且中心在画面内；坐标系为相机光轴 z（米），在题目条件中声明
-  选择理由: 光轴深度与欧氏距离的口径分离是协议要求的主测切片
-- 
-  模板: C07-T02
-  题数: 10
-  难度: 中：最长边 20–222 cm，含旋转摆放对象（yaw 已声明）
-  测量条件: 局部包围盒最长边；单位厘米；对象局部轴定义随 authored 元数据在公开标定卡中给出轴向示意
-  选择理由: 尺寸感知主测变体，与真实资产测量直接绑定；避免世界轴 AABB 捷径
-- 
-  模板: C09-T01
-  题数: 10
-  难度: 中难：至少 4 题为像素尺寸与真实长度排序相反的近远配对
-  测量条件: 同一维度（最长边）比较；两对象非等长（差 ≥8%）；多视图提供尺度线索
-  选择理由: 透视干扰是 N02 协议的关键难度轴，室内场景易构造
-- 
-  模板: C11-T01
-  题数: 10
-  难度: 中：半径 0.8/1.2/1.8/2.4 m 档位，边界距离与半径差 >0.15 m
-  测量条件: 中心距离谓词、锚点不计入、全集为该场景内全部静态实体（公开图含全景视图供核对）
-  选择理由: 条件计数直接检验场景级空间整合；整数答案对 GT 依赖最清晰
+-
+  Template: C01-T01
+  Number of questions: 10
+  Difficulty: Medium: Mixed center distances 0.4–3.5 m, including occluded and off-axis samples
+  Measurement conditions: Calibrated multi-view real captures (two different camera positions from the same camera or a single image containing ground scale and known furniture scale cues), objects marked with green boxes + IDs, declaring metric units and center distance definitions
+  Selection reason: 3D center distance is the primary test variant for N01, with a template generator; rich indoor furniture pairs, baseline average of 10 questions.
+-
+  Template: C01-T02
+  Number of questions: 10
+  Difficulty: Medium-High: Surface spacing 0.03–1.2 m, excluding penetrations and non-horizontal pairs
+  Measurement conditions: Same as above; nearest surface points are solved programmatically from authored meshes/analytical AABB nearest points, cases with zero contact are excluded from questions
+  Selection rationale: Reporting surface distance and center distance separately is a core confusion item for distance perception; includes a procedural generator
+-
+  Template: C01-T03
+  Number of questions: 10
+  Difficulty: Medium: Mark points at floor crosshairs or table corners; draw P markers on public media.
+  Measurement conditions: Points must be 3D-locatable and marked in public images; units in meters; do not treat path length as the answer
+  Selection reason: Tests generalization of viewpoint-object distance; template includes a procedural generator, with GT provided directly from authored coordinates
+-
+  Template: C03-T01
+  Number of questions: 10
+  Difficulty: Medium: Camera optical center to object center 1.0–4.5 m, covering various off-axis angles.
+  Measurement conditions: Collection receipts provide calibrated camera matrices per station (externally declare only 'calibrated camera', do not leak numerical poses), inputs have scale; unique object IDs
+  Selection reason: Camera reference frame ranging is a basic operation for indoor spatial understanding; no program generator, program oracle binds evidence via simulation camera and entity centers
+-
+  Template: C04-T01
+  Number of questions: 10
+  Difficulty: Easy-Medium: 4–6 candidate objects, difference between nearest and second nearest >0.15 m
+  Measurement conditions: Unified center distance definition; anchors marked by numbers; all candidates visible in the same media
+  Selection rationale: The nearest anchor object is the primary test variant for N01/N11 relationship discrimination; includes a procedural generator
+-
+  Template: C04-T02
+  Number of questions: 10
+  Difficulty: Medium: Full ranking of 4–5 objects, adjacent rank difference > 0.12 m, excluding equidistant cases
+  Measurement condition: Strict ranking, output ID sequence; evaluate only the full order and Kendall tau, not just the top rank
+  Selection rationale: Full ranking better distinguishes ranking shortcuts than binary choice; includes a procedural generator.
+-
+  Template: C05-T01
+  Number of questions: 10
+  Difficulty: Easy-Medium: Optical axis depth difference ≥0.25 m yields 'smaller/larger', |Δz|≤0.1 m yields 'same' (this tolerance is written into the question conditions)
+  Measurement Conditions: Both targets are in front of the camera with centers within the frame; coordinate system is camera optical axis z (meters), declared in the question conditions.
+  Selection rationale: The separation of optical axis depth and Euclidean distance metrics is a primary test slice required by the protocol.
+-
+  Template: C07-T02
+  Number of questions: 10
+  Difficulty: Medium: Longest edge 20–222 cm, includes rotated objects (yaw declared)
+  Measurement condition: Longest edge of the local bounding box; unit: centimeters; object local axis definitions are provided with axial diagrams in the public calibration card along with authored metadata
+  Selection rationale: Dimension-aware primary test variant, directly bound to real asset measurements; avoids world-axis AABB shortcuts
+-
+  Template: C09-T01
+  Number of questions: 10
+  Difficulty: Medium-Hard: At least 4 questions involve near-far pairs where pixel size and real length sorting are reversed
+  Measurement conditions: Compare along the same dimension (longest edge); two objects are non-equal length (difference ≥ 8%); multi-view provides scale cues
+  Selection Rationale: Perspective interference is a key difficulty axis for the N02 protocol, easily constructed in indoor scenes
+-
+  Template: C11-T01
+  Number of questions: 10
+  Difficulty: Medium: Radius tiers of 0.8/1.2/1.8/2.4 m, with boundary distance and radius difference >0.15 m
+  Measurement conditions: Center distance predicate, anchors excluded, full set comprises all static entities in the scene (public images include panoramic views for verification)
+  Selection rationale: Conditional counting directly tests scene-level spatial integration; integer answers have the clearest dependency on GT
 
-## 场景与采集设计
+## Scenario and collection design
 
-来源策略: 本会话场景选择 selected_scenes 为空、allow_new_scenes=true：不引用任何历史场景/task_id/revision；三个场景全部新建于本会话，采集验收通过后登记进 scene-library/catalog.json。场景库 policy.json 删除清单（立方体与几何盒替代场景及其派生产物）不可复用。默认使用 Isaac 官方可辨识家具资产，不启用任何简化几何例外（geometry_exceptions 为空即声明：本计划不含简化几何实验）。
-选用场景: 
+Source strategy: selected_scenes is empty and allow_new_scenes=true for this session: no historical scenes/task_id/revision are referenced; all three scenes are newly created in this session and registered in scene-library/catalog.json after passing collection acceptance. The scene library policy.json deletion list (cube and geometric box replacement scenes and their derived artifacts) is not reusable. Default Isaac official recognizable furniture assets are used, with no simplified geometry exceptions enabled (empty geometry_exceptions declares: this plan contains no simplified geometry experiments).
+Selected Scene:
 
-允许新增场景: True
-目标场景数: 3
-场景设计: 
-  - 
-    场景名称: 办公室工作区
-    测量用途: 承担办公场景下的距离、尺寸、相机参照系与计数测量；一项目一场景，供 C01/C03/C04/C05/C07/C09/C11 的 train 分区题目。
-    布局: 6.0×5.0×2.8 m 矩形房间，实体墙面四片+地板+吊顶，南墙内嵌 3 m 模块化窗提供天光方向感；办公桌靠北墙居中，办公椅面向桌面留出腿部空间；书柜贴西墙，文件柜靠东墙，饮水机置于东南角，盆栽立于窗侧墙角，垃圾桶在桌侧可取用处。动线：从东侧通行带到桌前通道 ≥0.9 m。
-    物体配置: 办公桌、办公转椅、显示器、书柜、文件收纳柜、台灯、盆栽、饮水机、单本书×3、马克杯×2、收纳盒，加 authored 墙体/地板/天花 composite 与 窗；小物件（马克杯、书本、笔筒类 收纳盒）置于桌面/柜顶支撑面上，动态质量与摩擦按合成先验声明。
-    视角与采集: view_0 全景对角机位（覆盖 ≥12 个对象）、view_1 侧向机位（与 view_0 形成基线，供多视图尺度恢复）、view_2 桌面特写（monitor/马克杯/books 近景）、view_3 书柜-文件柜侧近景；均为标定相机，水平视角由 focal/aperture 记录于采集回执。
-    变化维度: 与其余两场景变化维度：家具品类组合（办公类）、对象数 16、锚点候选（桌、柜、机位）；对象间距与角度按 15 度以上 yaw 散布以避免轴向捷径。
-    场景摘要: 这是一间供单人日常办公的仿真房间，用于测量模型在办公环境中的距离、尺寸与计数能力。房间 6.0×5.0 米、高 2.8 米，木地板（wood_laminate 纹理）、四片实体墙与吊顶围合成封闭室内，南墙内嵌 3 米模块窗给出一侧天光方向，配合顶部面光使全部家具在实拍中可辨识。办公桌贴北墙居中摆放，桌面上依次放显示器（居中朝椅）与两只马克杯（左侧、前缘），显示器由桌面真实支撑；官方笔记本资产在实拍中呈 1.9cm 薄板不可辨识，已从软设计移除（非用户硬要求）；办公椅在桌前就坐区，正面朝向显示器屏幕并保留腿部空间；屏幕朝向对应办公椅，功能朝向按已校准的原生资产正面和目标位置计算。西墙立书柜（柜格留空以如实反映可验证支撑面），三件书类分别竖放在办公桌左角、桌面前缘与文件柜顶；东墙放文件柜，柜顶居中竖放书组；台灯移至办公桌右端桌面作为读写照明；东南角饮水机靠墙，取其不遮窗；窗前角落放盆栽；桌旁地面放收纳 收纳盒。从东侧通行带到桌前形成连续通路，净宽不小于 0.9 米，柜门开启方向不与椅位冲突。所有大件静态、小件带质量与摩擦先验，沉降后中心由仿真回执提供，作为公开媒体标记与真值的双重来源。
-    必须满足的要求: 
-      - 室内场景，真实可辨识资产，禁止立方体/几何盒替代家具（scene-library policy.json 删除清单）
-      - 目标题量 100 条，本场景承担 train 分区约 34 题
-      - GT 仅来自官方资产测量、SceneProgram authored 几何与 Isaac 仿真采集回执；模型预测不得充当 GT
-      - 公开题目不泄露答案；单张无尺度 RGB 不出绝对距离题
-    物体用途: 
-      - 
-        用途与位置: 房间地面，支撑全部家具，world Z=0 起算面
-      - 
-        用途与位置: 北墙，办公桌贴靠的边界
-      - 
-        用途与位置: 南墙，内嵌模块窗，界定天光方向
-      - 
-        用途与位置: 西墙，书柜贴靠
-      - 
-        用途与位置: 东墙，文件柜贴靠，留出入口通道
-      - 
-        用途与位置: 吊顶，封闭室内体积
-      - 
-        用途与位置: 南窗，真实窗资产，提供尺度与方向线索
-      - 
-        用途与位置: 办公桌主体，北墙居中，桌面高约 0.76 m，承载显示器/书组/两只马克杯
-      - 
-        用途与位置: 桌前就坐区的办公椅，正面朝向显示器并留出腿部空间，功能朝向由新采集核对。
-      - 
-        用途与位置: 显示器，桌面居中朝椅
-      - 
-        用途与位置: 马克杯，桌面左侧可取用处
-      - 
-        用途与位置: 马克杯，桌面前缘靠通道侧
-      - 
-        用途与位置: 书柜，贴西墙，格内放书
-      - 
-        用途与位置: 书组，办公桌左角竖放
-      - 
-        用途与位置: 书组，文件柜顶竖放居中
-      - 
-        用途与位置: 单本书，桌面前缘竖放，验证厚度方向
-      - 
-        用途与位置: 文件柜，靠东墙，柜顶放书组
-      - 
-        用途与位置: 台灯，办公桌右端桌面，读写照明
-      - 
-        用途与位置: 饮水机，东南角不遮窗
-      - 
-        用途与位置: 盆栽，窗侧墙角，界定软分区
-      - 
-        用途与位置: 收纳 收纳盒，桌旁地面，可取用位置
-    空间与使用关系: 
-      - 
-        关系: supported_by
-        具体说明: 四脚落地贴北墙，工作主面
-      - 
-        关系: facing
-        具体说明: 在对应桌前就坐，正面朝向显示器并保留腿部净空，由新采集核对可正常使用。
-      - 
-        关系: supported_by
-        具体说明: 底座落在桌面，朝向椅位
-      - 
-        关系: supported_by
-        具体说明: 动态小件，沉降由仿真回执确认接触
-      - 
-        关系: supported_by
-        具体说明: 同上，位置与 马克杯1 拉开便于计数与排序
-      - 
-        关系: supported_by
-        具体说明: 平放叠置，验证厚度方向
-      - 
-        关系: supported_by
-        具体说明: 贴西墙落地，柜格真实层板
-      - 
-        关系: supported_by
-        具体说明: 书组竖放于办公桌左角，由桌面真实支撑
-      - 
-        关系: supported_by
-        具体说明: 书组竖放文件柜顶面中央，比例与柜体协调
-      - 
-        关系: supported_by
-        具体说明: 台灯底座落在办公桌右端桌面，高度与显示器齐平
-      - 
-        关系: near
-        具体说明: 靠东墙，开门方向避开椅位
-      - 
-        关系: near
-        具体说明: 东南角取用点，不遮挡窗
-      - 
-        关系: supported_by
-        具体说明: 窗侧墙角，界定动线
-      - 
-        关系: near
-        具体说明: 桌旁 0.5 m 地面，取用方便
-      - 
-        关系: mounted_to
-        具体说明: 内嵌于南墙开口平面
-    物理假设与验证范围: 
-      - 家具静态件 mass_kg=0（static），其位置即 authored 位姿，碰撞体由原生 USD 几何提供
-      - 马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。
-      - 台灯为办公桌右端桌面静态摆件，底座由桌面支撑；不测倾覆动力学。
-      - 墙体/地板/天花为显式 authored 几何，support=ground 仅相对 Z=0 定位，地面由 floor_a 实体提供
-  - 
-    场景名称: 起居会客角
-    测量用途: 会客/休息类室内布局，测同一批模板在软体家具主导空间下的表现；承担 dev 分区约 33 题。
-    布局: 5.6×4.8×2.8 m 房间；长沙发贴北墙、单人扶手椅两只分列东西两侧均朝向茶几，形成围合谈话区；地毯居中界定活动区，茶几上放两只马克杯与一本合上的书；西墙书柜、东墙边柜（file_cabinet 复用为边柜），台灯在边柜上，盆栽在南窗角，收纳盒 在沙发侧。动线：南侧入口至围合区外缘 ≥1.0 m，椅前留 ≥0.45 m 腿部空间。
-    物体配置: 双人沙发、扶手椅×2、茶几、书柜、文件收纳柜、台灯、盆栽、窗、马克杯×2、单本书×2、收纳盒、rug（织物纹理 composite，厚 1.5 cm）+ 墙体/地板/吊顶。
-    视角与采集: view_0 全景（自南向北含围合区）、view_1 低机位斜向（强化近远对象透视差，供 C09 反转配对）、view_2 茶几特写、view_3 沙发-书柜侧向近景。
-    变化维度: 对象数 15；软体家具体量相近，制造更难的尺寸比较；锚点候选为茶几中心与沙发。
-    场景摘要: 这是一个供三四人在此交谈、喝茶、取阅书刊的起居会客仿真空间，用于测量模型在软体家具环境中的空间判断。房间 5.6×4.8 米、高 2.8 米，木地板与浅色墙面围合，南墙整幅 3 米模块窗引入天光，与顶面面光共同照亮全场。北墙前放双人布艺长沙发，四脚落地、靠墙留出 5 cm 安装余量；东西两侧各一只单人扶手椅，均正面朝向房间中央的长方形茶几，椅前与茶几之间留约 0.45 米腿部距离，构成可围坐谈话的动线。羊毛质感地毯平铺中央，茶几落在地毯上，台面摆放两只马克杯与一本竖放的书，均由台面支撑并等待沉降验证。西墙立书柜（柜格留空以保证支撑可验证）；东墙边柜上放台灯，灯高约 1.85 米在可及范围；南窗东南角放盆栽软化边界；沙发侧边地面放收纳 收纳盒。会客座椅正面朝向茶几，沙发正面朝南、背靠北墙；围坐区域外侧保留通行路径，净空由新采集与平面布局核对，不将沙发背后的安装余量作为通道。大件静态，杯书本动态，质量摩擦为合成先验，最终接触与位置以仿真采集回执为准。
-    必须满足的要求: 
-      - 室内场景，真实可辨识资产，禁止几何盒替代家具
-      - 承担 dev 分区约 33 题，GT 仅来自官方/程序/仿真
-      - 围合朝向与通道净空在实拍中可验证；扶手椅必须正立并面向茶几
-      - 公开题目不泄露答案
-    物体用途: 
-      - 
-        用途与位置: 地面，支撑全部家具
-      - 
-        用途与位置: 北墙，沙发贴靠
-      - 
-        用途与位置: 南墙，整幅窗
-      - 
-        用途与位置: 西墙，书柜贴靠
-      - 
-        用途与位置: 东墙，边柜贴靠
-      - 
-        用途与位置: 吊顶，封闭室内体积
-      - 
-        用途与位置: 南窗，主采光与尺度线索
-      - 
-        用途与位置: 双人沙发，北墙居中，主要坐具
-      - 
-        用途与位置: 扶手椅，西侧面向茶几
-      - 
-        用途与位置: 扶手椅，东侧面向茶几，与 b1 成镜像围合
-      - 
-        用途与位置: 茶几，围合中心，台面承载杯与书
-      - 
-        用途与位置: 地毯，界定谈话活动区，1.5 cm 薄片真实厚度
-      - 
-        用途与位置: 马克杯，茶几台面
-      - 
-        用途与位置: 马克杯，茶几台面另一侧
-      - 
-        用途与位置: 书，茶几台面竖放
-      - 
-        用途与位置: 书柜，贴西墙
-      - 
-        用途与位置: 书组，边柜台面竖放于台灯旁
-      - 
-        用途与位置: 边柜（文件柜资产），东墙，柜顶放灯
-      - 
-        用途与位置: 台灯，边柜顶，会客照明
-      - 
-        用途与位置: 盆栽，南窗角
-      - 
-        用途与位置: 收纳 收纳盒，沙发侧地面
-    空间与使用关系: 
-      - 
-        关系: near
-        具体说明: 贴北墙留 5 cm 余量，正面朝南
-      - 
-        关系: facing
-        具体说明: 自西面向茶几，椅前留 0.45 m 腿部空间
-      - 
-        关系: facing
-        具体说明: 自东面向茶几，与 b1 围合
-      - 
-        关系: supported_by
-        具体说明: 四角落在地毯平面，地毯 1.5 cm 抬升由沉降回执确认
-      - 
-        关系: supported_by
-        具体说明: 台面动态件，沉降后接触
-      - 
-        关系: supported_by
-        具体说明: 台面另一侧，间距明确
-      - 
-        关系: supported_by
-        具体说明: 单本书竖放茶几台面，由台面支撑
-      - 
-        关系: supported_by
-        具体说明: 书组竖放边柜顶面，与台灯相邻由柜顶支撑
-      - 
-        关系: supported_by
-        具体说明: 柜顶放置，位置与朝向符合声明的使用功能
-      - 
-        关系: near
-        具体说明: 贴东墙，抽屉开启方向避开通道
-      - 
-        关系: near
-        具体说明: 贴西墙落地，位置与朝向符合声明的使用功能
-      - 
-        关系: supported_by
-        具体说明: 平铺地面，位置与朝向符合声明的使用功能
-      - 
-        关系: near
-        具体说明: 窗角绿化，不阻动线
-      - 
-        关系: near
-        具体说明: 沙发扶手侧，取用方便
-      - 
-        关系: mounted_to
-        具体说明: 内嵌南墙，位置与朝向符合声明的使用功能
-    物理假设与验证范围: 
-      - 沙发/扶手椅/茶几/柜类静态（原生 USD 碰撞体，mass_kg=0）
-      - 马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。
-      - 地毯为静态薄板，声明真实厚度 1.5 cm，不声称织物形变
-      - 光照为渲染先验，按新采集的物体可辨识性调整；不声明实测照度或光学标定。
-  - 
-    场景名称: 阅览茶水角
-    测量用途: 学习+茶水混合功能区，提供第三组对象间距分布；承担 test 分区约 33 题（sealed 留待后续冻结）。
-    布局: 5.4×4.6×2.8米房间；两张办公桌沿北墙并排，间隔30厘米，各配转椅面向对应工作目标。东墙两组书柜开口朝室内；西墙文件柜作为收纳柜，柜顶只放一个收纳盒，饮水机在柜体北侧约0.9米处。两只马克杯和两组书分别放在两桌上，台灯放左桌右前区域。南窗下阅读椅面朝房内，盆栽在其东侧1.2米中心距离处。侧方与中央安排通行，东侧连续净宽至少0.75米；不把阅读椅背后的安装间隙作为通道。
-    物体配置: 办公桌×2、办公转椅×2、书柜×2、显示器×1、文件收纳柜、饮水机、台灯、盆栽、窗、扶手椅（窗边阅读椅）、马克杯×2、收纳盒×1、书组×2。
-    视角与采集: view_0 全景、view_1 对角高机位、view_2 茶水角近景、view_3 书柜墙面近景。
-    变化维度: 对象数 18（最多），双桌双椅同型号对象测试身份去重与计数；柜顶平放书与竖放书混布测厚度/长度维度混淆。
-    场景摘要: 这是一间兼具办公、阅览与饮水功能的小型仿真房间，服务两到三人，并为评测提供同型号多实例的计数与身份去重条件。房间5.4×4.6米、高2.8米，木地板与浅色墙，南墙嵌3米模块窗。北墙并排两张办公桌，中间留30厘米缝，每桌配一把转椅并留出腿部空间；左桌转椅面向对应显示器，显示器屏幕面向左桌转椅，右桌转椅面向右桌工作区，朝向按已校准的原生资产正面计算。总共只有两只马克杯，各放在一张桌面的可取用处；两组书也分别放在两桌的左侧，右桌已有书和杯，不以单个视角的遮挡认定为空。台灯放在左桌右前区域，由桌面支撑，与显示器及书组错开。东墙相邻两组书柜，开口朝室内，柜格留空以保证支撑可验证。西墙文件柜用于日常收纳，柜顶只放一个收纳盒，柜顶作为收纳平面，不作为食品操作台；饮水机在柜体北侧约0.9米处贴墙。窗下偏西放一只阅读扶手椅，背部朝南窗、正面朝房内，后方留约0.3米安装余量，通行安排在侧方及房间中央。盆栽移至阅读椅东侧，两者中心相距1.2米，东侧连续通道净宽至少0.75米，并由最终采集检查。大件静态，杯、书和收纳盒带合成质量与摩擦，最终接触、姿态和中心以新仿真沉降回执为准；公开媒体标记与真值同源。
-    必须满足的要求: 
-      - 室内场景，真实可辨识资产，禁止几何盒替代家具
-      - 承担 test 分区约 33 题；同场景题目同分区，禁止跨分区泄漏
-      - GT 仅来自官方/程序/仿真；双桌双椅同型号必须可按持久 ID 区分
-      - 公开题目不泄露答案
-    物体用途: 
-      - 
-        用途与位置: 地面，支撑全部家具并作为高度起算面
-      - 
-        用途与位置: 北墙，双桌贴靠
-      - 
-        用途与位置: 南墙，窗与阅读椅
-      - 
-        用途与位置: 西墙，茶水角
-      - 
-        用途与位置: 东墙，双书柜
-      - 
-        用途与位置: 吊顶，封闭室内体积
-      - 
-        用途与位置: 南窗，提供采光与尺度线索
-      - 
-        用途与位置: 办公桌1，北墙西侧，配显示器
-      - 
-        用途与位置: 办公桌2，北墙东侧，配马克杯与书组，与 c1 间隔 30 cm
-      - 
-        用途与位置: 转椅1，正对 办公桌1
-      - 
-        用途与位置: 转椅2，正对 办公桌2
-      - 
-        用途与位置: 显示器，办公桌1 桌面
-      - 
-        用途与位置: 马克杯，办公桌1 桌面
-      - 
-        用途与位置: 马克杯，办公桌2 桌面
-      - 
-        用途与位置: 书柜1，东墙南侧
-      - 
-        用途与位置: 书柜2，东墙北侧，与 c1 相邻
-      - 
-        用途与位置: 书组，办公桌1 桌面左角竖放
-      - 
-        用途与位置: 书组，办公桌2桌面左角竖放
-      - 
-        用途与位置: 西墙文件收纳柜，柜顶只放一个收纳盒，按日常收纳用途使用。
-      - 
-        用途与位置: 收纳盒，边柜台面
-      - 
-        用途与位置: 饮水机，西墙边柜北侧 0.8 m
-      - 
-        用途与位置: 台灯，办公桌1桌面右前角，阅读照明
-      - 
-        用途与位置: 窗侧盆栽，位于阅读椅东侧，两者中心相距1.2米，保留东侧连续通道。
-      - 
-        用途与位置: 单人阅读椅，窗下面朝房内
-    空间与使用关系: 
-      - 
-        关系: near
-        具体说明: 贴北墙，桌面工作区
-      - 
-        关系: near
-        具体说明: 贴北墙与 c1 间隔 30 cm
-      - 
-        关系: facing
-        具体说明: 正对桌面留腿部空间
-      - 
-        关系: facing
-        具体说明: 正对桌面，位置与朝向符合声明的使用功能
-      - 
-        关系: supported_by
-        具体说明: 底座由左桌支撑，屏幕正面面向左桌转椅，采用已校准的原生资产正面计算朝向。
-      - 
-        关系: supported_by
-        具体说明: 动态件，台面沉降
-      - 
-        关系: supported_by
-        具体说明: 动态件，台面沉降
-      - 
-        关系: supported_by
-        具体说明: 书组竖放办公桌1左角，由桌面真实支撑
-      - 
-        关系: supported_by
-        具体说明: 书组竖放办公桌2桌面左角，由桌面真实支撑，与办公桌1桌面书组构成同型号双桌区分
-      - 
-        关系: near
-        具体说明: 文件柜作为西墙日常收纳柜，柜顶放收纳盒，不作为食品操作台。
-      - 
-        关系: supported_by
-        具体说明: 台面放置，位置与朝向符合声明的使用功能
-      - 
-        关系: near
-        具体说明: 文件收纳柜北侧约0.9米的贴墙取水点。
-      - 
-        关系: near
-        具体说明: 窗下阅读位，背部朝南窗、正面朝房内，背后留约0.3米安装余量，通行在侧方。
-      - 
-        关系: supported_by
-        具体说明: 台灯底座落在办公桌1桌面右前角，与左角显示器、书组错开，提供有效桌面照明
-      - 
-        关系: supported_by
-        具体说明: 窗侧地面，界定软分区
-      - 
-        关系: mounted_to
-        具体说明: 内嵌南墙，位置与朝向符合声明的使用功能
-    物理假设与验证范围: 
-      - 桌/椅/柜/窗静态（原生 USD 碰撞体）；双桌双椅同型号但世界坐标与 ID 持久可分
-      - 马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。
-      - 台灯为左桌右前区域的静态摆件，底座由办公桌1桌面支撑；不测倾覆。
-      - 窗资产透明度用 native_opacity_multiplier 先验调节，不声称光学实测透射率
-复用约束: 禁止复用 selected_scenes 之外的任何历史场景、其采集目录与派生数据集（含 policy.json 删除清单及 operations/fr-eval100 等旧产物）；历史产物仅可作为接口格式参考，不进入本次 GT、媒体或统计。新场景验收后登记 scene-library/catalog.json（记录 task_id、revision、程序路径、验收回执）。
-视频或全景展示: 每个 SceneProgram 先经 spatialforge_preview 检查支撑链与包围盒冲突，修复后再进入 spatialforge_capture 采集；采集后逐图检查真实图像与原生回执，scene_admission.json 与 scene_acceptance.json 双通过方可进入 S3；最多两次自动修复，仍失败则停在本阶段并如实报告缺口。
+Allow new scenes: True
+Target scene count: 3
+Scene design:
+  -
+    Scene Name: Office Workspace
+    Measurement Purpose: Handles distance, dimension, camera reference frame, and counting measurements in office scenarios; one project per scene, providing train partition questions for C01/C03/C04/C05/C07/C09/C11.
+    Layout: 6.0×5.0×2.8 m rectangular room with four solid walls, floor, and ceiling; a 3 m modular window embedded in the south wall provides directional daylight; the office desk is centered against the north wall, with the office chair facing the desk and leaving legroom; the bookshelf is against the west wall, the filing cabinet against the east wall, the water dispenser in the southeast corner, the potted plant in the corner near the window, and the trash bin within reach beside the desk. Circulation: The pathway from the east circulation band to the desk area is ≥0.9 m.
+    Object configuration: office desk, office swivel chair, monitor, bookcase, file storage cabinet, desk lamp, potted plant, water dispenser, single books ×3, mugs ×2, storage boxes, plus authored wall/floor/ceiling composite and window; small items (mugs, books, pen holders/storage boxes) placed on desk/cabinet top support surfaces, dynamic mass and friction declared per synthetic priors.
+    View and Capture: view_0 panoramic diagonal camera (covering ≥12 objects), view_1 lateral camera (forming a baseline with view_0 for multi-view scale recovery), view_2 desktop close-up (monitor/mug/books), view_3 bookshelf-file cabinet side close-up; all are calibrated cameras, with horizontal field of view recorded in the capture receipt via focal/aperture.
+    Variation Dimensions: Variation dimensions compared to the other two scenes: furniture category combination (office type), object count 16, anchor candidates (desk, cabinet, camera position); object spacing and angles scattered with yaw >15 degrees to avoid axial shortcuts.
+    Scene Summary: This is a simulated room for single-person daily office work, designed to measure model capabilities in distance, size, and counting within an office environment. The room measures 6.0×5.0 meters with a height of 2.8 meters, featuring wood_laminate flooring, four solid walls, and a ceiling enclosing the space. A 3-meter modular window embedded in the south wall provides directional daylight, complemented by top area lighting to ensure all furniture is identifiable in real captures. The office desk is centered against the north wall, with a monitor (centered, facing the chair) and two mugs (left side, front edge) placed on the surface; the monitor is physically supported by the desk. The official laptop asset, appearing as an unidentifiable 1.9cm thin plate in captures, has been removed from the soft design (not a hard user requirement). The office chair is positioned in the seating area in front of the desk, facing the monitor screen with legroom preserved; screen orientation corresponds to the office chair, with functional orientation calculated based on calibrated native asset fronts and target positions. A bookshelf stands against the west wall (shelves left empty to accurately reflect verifiable support surfaces), with three books placed vertically on the desk's left corner, the desk's front edge, and the filing cabinet top. A filing cabinet is placed against the east wall, with a group of books centered vertically on its top. The desk lamp is moved to the right end of the desk surface for reading/writing illumination. The water dispenser is placed against the wall in the southeast corner, ensuring it does not block the window. A potted plant is placed in the corner by the window, and a storage box is placed on the floor beside the desk. A continuous pathway is formed from the east-side circulation zone to the front of the desk, with a clear width of at least 0.9 meters, ensuring cabinet door opening directions do not conflict with the chair position. All large items are static, while small items have mass and friction priors; post-settlement centers are provided by simulation receipts, serving as the dual source for public media markers and ground truth.
+    Requirements to be met:
+      - Indoor scenes with realistic, identifiable assets. Cubes/geometric boxes as furniture substitutes are prohibited (see deletion list in scene-library policy.json).
+      - Target volume: 100 items; this scenario accounts for approximately 34 questions in the train split.
+      - GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation capture receipts; model predictions must not serve as GT
+      - Public questions do not leak answers; no absolute distance questions from single-scale RGB images.
+    Object purpose:
+      -
+        Usage and location: room floor, supports all furniture, reference plane starting at world Z=0
+      -
+        Purpose and Location: North wall, boundary adjacent to the desk
+      -
+        Purpose and location: South wall, embedded module window, defining the direction of skylight
+      -
+        Purpose and location: West wall, bookcase attached
+      -
+        Purpose and location: East wall, file cabinet against the wall, leaving an entry passage.
+      -
+        Purpose and location: Ceiling, enclosing indoor volume
+      -
+        Usage and position: South window, real window asset, provides scale and direction cues
+      -
+        Purpose and location: Main office desk body, centered on the north wall, desktop height approx. 0.76 m, supporting monitor/book group/two mugs
+      -
+        Purpose and location: Office chair in the seating area in front of the desk, facing the monitor with legroom; functional orientation verified by new captures.
+      -
+        Usage and location: Monitor, centered on desk facing the chair
+      -
+        Purpose and Location: Mug, accessible on the left side of the desk
+      -
+        Usage & Location: Mug, front edge of desk near aisle
+      -
+        Purpose and Location: Bookcase, against the west wall, books placed in compartments
+      -
+        Usage and location: Book group, placed vertically at the left corner of the desk
+      -
+        Purpose and location: Book group, placed vertically centered on top of file cabinet
+      -
+        Purpose and location: Single book, standing upright on the front edge of the desk, verifying thickness direction
+      -
+        Usage and position: File cabinet, against the east wall, with a book group on top
+      -
+        Purpose and location: Desk lamp, right end of the office desk surface, for reading/writing illumination
+      -
+        Usage and location: Water dispenser, southeast corner, not blocking the window
+      -
+        Usage and position: Potted plant, corner by the window, defining soft zoning
+      -
+        Purpose and location: Storage storage box, floor beside desk, accessible position
+    Spatial and usage relationships:
+      -
+        Relation: supported_by
+        Specific Description: Four legs on the ground against the north wall, main working surface
+      -
+        Relation: facing
+        Specific Description: Sit at the corresponding desk, face the monitor directly, and maintain leg clearance; verified as usable via new capture.
+      -
+        Relation: supported_by
+        Specifics: Base rests on desk surface, oriented towards chair
+      -
+        Relation: supported_by
+        Specifics: Dynamic small object; settling contact confirmed by simulation receipt
+      -
+        Relation: supported_by
+        Specific description: Same as above, positioned away from Mug 1 to facilitate counting and sorting
+      -
+        Relation: supported_by
+        Specific description: Flat stacked, verify thickness direction
+      -
+        Relation: supported_by
+        Details: Against the west wall, floor-standing; real cabinet shelves
+      -
+        Relation: supported_by
+        Specific description: Book group placed vertically at the left corner of the desk, realistically supported by the desktop
+      -
+        Relation: supported_by
+        Specific Description: Book group placed vertically on center of filing cabinet top, proportionate to cabinet
+      -
+        Relation: supported_by
+        Specific Description: The lamp base rests on the right end of the office desk surface, with height aligned with the monitor.
+      -
+        Relation: near
+        Details: Against the east wall; door swing avoids chair position
+      -
+        Relation: near
+        Specifics: Southeast corner access point, does not obstruct window
+      -
+        Relation: supported_by
+        Specific Description: Corner near window, defines traffic flow
+      -
+        Relation: near
+        Specific description: Floor 0.5 m beside the desk, convenient for access
+      -
+        Relation: mounted_to
+        Specific description: Embedded in the south wall opening plane
+    Physical assumptions and verification scope:
+      - Static furniture parts mass_kg=0 (static), their position is the authored pose, collision bodies are provided by native USD geometry
+      - Mug 0.35 kg, single book 0.4 kg, book group 2.0 kg, storage box 0.5 kg, static friction 0.45, dynamic friction 0.38 are all synthetic priors; contact and settling are based on this native collection receipt, not declared as real measurements.
+      - The desk lamp is a static object on the right end of the desk surface, supported by the desk; tipping dynamics are not tested.
+      - Walls/floors/ceilings are explicit authored geometry; support=ground positions only relative to Z=0; ground is provided by the floor_a entity.
+  -
+    Scene name: Living room reception corner
+    Measurement Purpose: Reception/rest indoor layouts, testing same template batch performance in spaces dominated by soft furniture; covers ~33 items in dev partition.
+    Layout: 5.6×4.8×2.8 m room; sofa against the north wall, two armchairs on the east and west sides facing the coffee table to form a conversational cluster; central rug defines the activity zone; coffee table holds two mugs and a closed book; bookshelf on the west wall, side cabinet on the east wall (reusing file_cabinet), table lamp on the side cabinet, potted plant in the south window corner, storage box beside the sofa. Circulation: ≥1.0 m from the south entrance to the cluster edge, ≥0.45 m legroom in front of chairs.
+    Object configuration: two-seater sofa, 2 armchairs, coffee table, bookshelf, file storage cabinet, desk lamp, potted plant, window, 2 mugs, 2 single books, storage box, rug (fabric texture composite, 1.5 cm thick) + walls/floor/ceiling.
+    Viewpoints and collection: view_0 panorama (south to north including enclosed area), view_1 low-angle oblique (enhancing perspective difference between near and far objects for C09 reversal pairing), view_2 coffee table close-up, view_3 sofa-bookshelf lateral close-up.
+    Variation dimensions: 15 objects; similar soft furniture volumes, harder size comparisons; anchor candidates are the coffee table center and the sofa.
+    Scene Summary: This is a simulated living and reception space for three to four people to converse, drink tea, and browse books, designed to measure model spatial judgment in soft-furniture environments. The room is 5.6×4.8 meters with a height of 2.8 meters, enclosed by wood flooring and light-colored walls. A full-width 3-meter modular window on the south wall introduces daylight, working with top area lighting to illuminate the entire space. A two-seater fabric sofa is placed against the north wall, with all four legs on the floor and a 5 cm installation clearance from the wall. One single-seater armchair is placed on each of the east and west sides, both facing the rectangular coffee table in the center of the room. A leg clearance of approximately 0.45 meters is maintained between the chairs and the coffee table, forming a circulation path for seated conversation. A wool-textured carpet is laid flat in the center, with the coffee table resting on it. Two mugs and one upright book are placed on the table surface, supported by the table and awaiting settling verification. A bookshelf stands against the west wall (with empty shelves to ensure verifiable support); a desk lamp is placed on the sideboard against the east wall, with a height of approximately 1.85 meters within reach. A potted plant is placed in the southeast corner near the south window to soften the boundary; a storage box is placed on the floor beside the sofa. Reception seats face the coffee table; the sofa faces south with its back against the north wall. A circulation path is retained outside the seating area, with clearance verified by new captures and floor plan layouts; the installation clearance behind the sofa is not treated as a passage. Large items are static, while cups and books are dynamic; mass and friction are synthetic priors, with final contact and position determined by simulation capture receipts.
+    Requirements to be met:
+      - Indoor scene, realistic identifiable assets, geometric box substitutes for furniture are prohibited
+      - Accounts for approximately 33 questions in the dev partition; GT comes only from official/programmatic/simulation sources
+      - Enclosure orientation and aisle clearance are verifiable in real captures; armchairs must be upright and facing the coffee table
+      - Public questions do not leak answers
+    Object purpose:
+      -
+        Purpose and Location: Floor, supports all furniture
+      -
+        Purpose and location: North wall, sofa against it
+      -
+        Purpose and location: South wall, full-width window
+      -
+        Purpose and location: West wall, bookcase attached
+      -
+        Purpose and location: East wall, sideboard attached
+      -
+        Purpose and location: Ceiling, enclosing indoor volume
+      -
+        Purpose and location: South window, primary lighting and scale cue
+      -
+        Purpose and location: Two-seater sofa, centered on the north wall, primary seating
+      -
+        Usage and location: Armchair, west side facing the coffee table
+      -
+        Usage and Position: Armchair, east side facing the coffee table, forming a mirrored enclosure with b1.
+      -
+        Purpose and location: Coffee table, center of the arrangement, surface holds cups and books
+      -
+        Purpose and location: Carpet, defining the conversation area, with a real thickness of 1.5 cm
+      -
+        Purpose and Location: Mug, coffee table surface
+      -
+        Purpose and location: Mug, other side of coffee table surface
+      -
+        Purpose and Location: Book, placed vertically on coffee table surface
+      -
+        Purpose and location: Bookshelf, against the west wall
+      -
+        Usage and position: Book group, placed vertically on the side table next to the lamp
+      -
+        Purpose and Location: Sideboard (file cabinet asset), east wall, lamp on top
+      -
+        Purpose and location: Table lamp, top of side cabinet, guest lighting
+      -
+        Purpose and location: Potted plant, south window corner
+      -
+        Purpose and Location: Storage box, on the floor beside the sofa
+    Spatial and usage relationships:
+      -
+        Relation: near
+        Specific instruction: 5 cm clearance from north wall, front facing south
+      -
+        Relation: facing
+        Specific description: Facing coffee table from west, 0.45 m legroom left in front of chair
+      -
+        Relation: facing
+        Specific description: Facing the coffee table from the east, enclosing with b1
+      -
+        Relation: supported_by
+        Specifics: Four corners rest on the carpet plane; the 1.5 cm carpet lift is confirmed by the settlement receipt.
+      -
+        Relation: supported_by
+        Specifics: Dynamic item on countertop, contact after settling
+      -
+        Relation: supported_by
+        Specifics: Other side of countertop, clear spacing
+      -
+        Relation: supported_by
+        Specific description: Single book standing vertically on the coffee table surface, supported by the table
+      -
+        Relation: supported_by
+        Specific description: Book group vertically placed on sideboard top, adjacent to desk lamp, supported by cabinet top
+      -
+        Relation: supported_by
+        Specific Description: Placed on cabinet top, position and orientation consistent with declared usage function
+      -
+        Relation: near
+        Specific description: Placed against the east wall; drawer opening direction avoids the aisle
+      -
+        Relation: near
+        Specific Description: Against west wall on floor, position and orientation match declared usage function
+      -
+        Relation: supported_by
+        Specific description: Tiled floor, position and orientation consistent with declared usage function
+      -
+        Relation: near
+        Specific description: Corner greenery, does not obstruct circulation
+      -
+        Relation: near
+        Specific description: Side of sofa armrest, easy access
+      -
+        Relation: mounted_to
+        Specific Description: Embedded in south wall, position and orientation consistent with declared usage function
+    Physical assumptions and verification scope:
+      Sofas/armchairs/coffee tables/cabinets are static (native USD collision bodies, mass_kg=0).
+      - Mug 0.35 kg, single book 0.4 kg, book group 2.0 kg, storage box 0.5 kg, static friction 0.45, dynamic friction 0.38 are all synthetic priors; contact and settling are based on this native collection receipt, not declared as real measurements.
+      - The carpet is a static thin plate, declared with a real thickness of 1.5 cm; no claim of fabric deformation
+      - Lighting is a rendering prior, adjusted based on the identifiability of newly captured objects; no measured illuminance or optical calibration is claimed.
+  -
+    Scene name: Reading tea corner
+    Measurement purpose: Mixed study/tea function zone, providing third group of object spacing distributions; covers ~33 questions in test partition (sealed items reserved for future freezing).
+    Layout: 5.4×4.6×2.8m room; two office desks placed side-by-side along the north wall with a 30cm gap, each equipped with a swivel chair facing its respective work target. Two bookcase groups on the east wall open towards the interior; the file cabinet on the west wall serves as storage, with only one storage box on top. The water cooler is located approximately 0.9m north of the cabinet. Two mugs and two sets of books are placed on the desks, with the desk lamp in the front-right area of the left desk. The reading chair under the south window faces the room interior, with a potted plant 1.2m (center-to-center) to its east. Circulation is arranged on the sides and center, ensuring a continuous clear width of at least 0.75m on the east side; do not treat the installation gap behind the reading chair as a passage.
+    Object configuration: 2 Office Desks, 2 Office Swivel Chairs, 2 Bookshelves, 1 Monitor, 1 File Storage Cabinet, 1 Water Dispenser, 1 Desk Lamp, 1 Potted Plant, 1 Window, 1 Armchair (window-side reading chair), 2 Mugs, 1 Storage Box, 2 Book Sets.
+    Viewpoints and Capture: view_0 panorama, view_1 diagonal high-angle, view_2 tea corner close-up, view_3 bookshelf wall close-up.
+    Variation dimensions: Object count 18 (maximum), testing identity deduplication and counting for same-model objects in dual-desk dual-chair setups; mixed placement of flat and vertical books on cabinet tops tests thickness/length dimension confusion.
+    Scene Summary: This is a small simulation room combining office, reading, and drinking functions, serving two to three people and providing conditions for counting and identity deduplication of multiple instances of the same model for evaluation. The room is 5.4×4.6 meters with a height of 2.8 meters, featuring light-colored walls and wooden flooring, with a 3-meter modular window embedded in the south wall. Two office desks are placed side-by-side on the north wall with a 30 cm gap between them; each desk is equipped with a swivel chair leaving legroom. The left desk's swivel chair faces its corresponding monitor, with the monitor screen facing the left desk's swivel chair; the right desk's swivel chair faces the right desk's work area, with orientations calculated based on the calibrated native asset front. There are only two mugs in total, each placed within reach on a desk surface. Two sets of books are also placed on the left side of each desk; the right desk already has books and a mug, so occlusion from a single viewpoint does not imply emptiness. The desk lamp is placed in the front-right area of the left desk, supported by the desk surface, staggered from the monitor and book set. Two bookcases are adjacent on the east wall, with openings facing the interior and shelves left empty to ensure support verifiability. A filing cabinet on the west wall is used for daily storage, with only one storage box on top; the cabinet top serves as a storage surface, not a food preparation surface. The water dispenser is against the wall approximately 0.9 m north of the cabinet. A reading armchair is placed under the window, slightly to the west, with its back facing the south window and front facing into the room, leaving approximately 0.3 m installation clearance behind it, with circulation arranged to the side and center of the room. The potted plant is moved to the east of the reading chair, with a center-to-center distance of 1.2 m between them; the continuous east-side passage has a net width of at least 0.75 m, verified by final collection checks. Large items are static; cups, books, and storage boxes have synthetic mass and friction. Final contact, pose, and center are subject to new simulation settling receipts. Public media markers and ground truth are from the same source.
+    Requirements to be met:
+      - Indoor scene, realistic identifiable assets, geometric box substitutes for furniture are prohibited
+      - Handles ~33 questions in the test partition; questions from the same scene are in the same partition, cross-partition leakage is prohibited
+      - GT comes only from official/procedural/simulation; identical models of two desks and two chairs must be distinguishable by persistent ID
+      - Public questions do not leak answers
+    Object purpose:
+      -
+        Purpose and Location: Floor, supports all furniture and serves as the height reference plane
+      -
+        Purpose and location: North wall, double desks attached
+      -
+        Purpose and Location: South wall, window and reading chair
+      -
+        Purpose and location: West wall, tea corner
+      -
+        Purpose and location: East wall, double bookcase
+      -
+        Purpose and location: Ceiling, enclosing indoor volume
+      -
+        Usage & Location: South window, provides lighting and scale cues
+      -
+        Purpose and location: Desk 1, west side of the north wall, equipped with a monitor
+      -
+        Purpose and location: Desk 2, east side of north wall, equipped with mug and book set, spaced 30 cm from c1.
+      -
+        Purpose and location: Swivel chair 1, facing Desk 1
+      -
+        Purpose and location: Swivel chair 2, facing Desk 2
+      -
+        Purpose and location: Monitor, top of Desk 1
+      -
+        Purpose and location: Mug, top of Desk 1
+      -
+        Usage and Location: Mug, Desk 2 surface
+      -
+        Purpose and Location: Bookshelf 1, south side of east wall
+      -
+        Usage and location: Bookcase 2, north side of east wall, adjacent to c1
+      -
+        Purpose and location: Book group, standing vertically on the left corner of Desk 1's surface
+      -
+        Usage and position: Book group, placed vertically at the left corner of Desk 2's surface
+      -
+        Usage and Location: File storage cabinet on the west wall, with only one storage box on top, used for daily storage purposes.
+      -
+        Purpose and location: Storage box, sideboard surface
+      -
+        Purpose and location: water dispenser, 0.8 m north of the side cabinet on the west wall
+      -
+        Purpose and location: Desk lamp, right-front corner of Desk 1 desktop, reading illumination
+      -
+        Purpose and Location: Window-side potted plant, located east of the reading chair, centers 1.2 meters apart, preserving continuous east-side passage.
+      -
+        Purpose and Location: Single reading chair, under the window facing into the room
+    Spatial and usage relationships:
+      -
+        Relation: near
+        Specific Description: Against north wall, desktop workspace
+      -
+        Relation: near
+        Specific description: Placed against the north wall, 30 cm from c1
+      -
+        Relation: facing
+        Specific description: Facing the desk, leaving legroom
+      -
+        Relation: facing
+        Specific description: Facing desk surface, position and orientation consistent with declared usage function
+      -
+        Relation: supported_by
+        Specific Description: The base is supported by the left desk; the screen faces the swivel chair at the left desk; orientation is calculated using calibrated native asset front faces.
+      -
+        Relation: supported_by
+        Specific details: Dynamic part, surface settling
+      -
+        Relation: supported_by
+        Specific details: Dynamic part, surface settling
+      -
+        Relation: supported_by
+        Specific description: Book group placed vertically at the left corner of Desk 1, realistically supported by the desktop
+      -
+        Relation: supported_by
+        Specific description: Book group placed vertically on the left corner of Desk 2's surface, supported by the desk, forming a same-model dual-desk distinction with the book group on Desk 1's surface
+      -
+        Relation: near
+        Specific Description: The filing cabinet serves as a daily storage cabinet on the west wall, with storage boxes on top, not used as a food preparation counter.
+      -
+        Relation: supported_by
+        Specific description: Placed on countertop, position and orientation consistent with declared usage function
+      -
+        Relation: near
+        Specific description: Water access point against wall approx. 0.9m north of file cabinet.
+      -
+        Relation: near
+        Specific description: Reading position under the window, back facing the south window, front facing into the room, leaving ~0.3m installation clearance behind, with passage on the side.
+      -
+        Relation: supported_by
+        Specific Description: The desk lamp base is placed at the front-right corner of Desk 1's surface, offset from the monitor and book group at the left corner, providing effective desk lighting.
+      -
+        Relation: supported_by
+        Specific Description: Floor near the window, defining the soft zone
+      -
+        Relation: mounted_to
+        Specific Description: Embedded in south wall, position and orientation consistent with declared usage function
+    Physical assumptions and verification scope:
+      - Desk/chair/cabinet/window static (native USD collision bodies); dual desks and chairs are same model but distinguishable by world coordinates and persistent IDs
+      - Mug 0.35 kg, single book 0.4 kg, book group 2.0 kg, storage box 0.5 kg, static friction 0.45, dynamic friction 0.38 are all synthetic priors; contact and settling are based on this native collection receipt, not declared as real measurements.
+      - The desk lamp is a static ornament in the front-right area of the left desk, with its base supported by the surface of Desk 1; tipping is not tested.
+      - Window asset transparency is adjusted via the native_opacity_multiplier prior, without claiming optically measured transmittance.
+Reuse constraints: Reuse of any historical scenes outside selected_scenes, their capture directories, and derived datasets (including policy.json deletion lists and old artifacts such as operations/fr-eval100) is prohibited. Historical artifacts may only serve as interface format references and must not enter the current GT, media, or statistics. After new scene acceptance, register in scene-library/catalog.json (recording task_id, revision, program path, and acceptance receipt).
+Video or panoramic display: Each SceneProgram is first checked via spatialforge_preview for support chains and bounding box conflicts. After fixes, proceed to spatialforge_capture. Post-capture, inspect real images and native receipts per image. Both scene_admission.json and scene_acceptance.json must pass to enter S3. Allow up to two automatic fixes; if still failing, halt at this stage and report gaps honestly.
 
-## 标注与真值来源
+## Annotation and ground truth sources
 
-真值来源: 三层权威：(1) 官方资产测量——Isaac 资产库 USD 几何界（native_assets 登记的 size 米制包围盒）；(2) SceneProgram authored 参数——墙/地/点标记物与自定义 composite 的精确尺寸与位姿；(3) Isaac 仿真采集回执——capture/evidence.json 中每实体 settled_center、world_transform 与相机标定矩阵。模型预测（SAM3/DA3/FLUX 等）不进入标注链路，本数据集不使用任何模型输出作 GT。
-字段与单位: 每实体一条标注记录：scene_id、object_id、label（公开称呼）、kind、dynamic、size_xyz_m（官方/authored 尺寸）、authored_center_m 与 settled_center_m（世界系，Z-up，米）、yaw_deg、longest_local_extent_cm、world_aabb、top_z_m、support_chain、碰撞回执摘要；每机位一条：camera_id、image 路径、resolution、focal_length_mm、aperture_mm、view 矩阵（采集回执原值）、投影内参 K；每题一条 item：item_id、template_id、task_id、protocol_id、parameters、media 哈希、answer、tolerance_config、seed、split、scene_group_id、provenance（程序与回执路径）、question_spec。
-推导方法: 中心距离=L2(settled_center_A, settled_center_B)；表面最短间距=authored AABB 三维间隙 max(0, per-axis gap 组合)（对同支撑面横向对取水平间隙），接触对与穿透对直接剔除；相机距离=‖K⁻¹ 反投影与相机-世界变换求解的 settled_center 在相机系范数｜到中心欧氏距离｜与 z 分量（分别对应 C03/C05）；最长边=官方 max(size_xyz) 换算厘米（复合件取 authored 局部包围盒）；计数=按谓词对全集实体 ID 集合求基数。所有数值先由生成脚本按冻结公式推导并与 evidence.json 交叉核对，偏差 >2cm 的对象以回执 settled_center 为准并记录差异。
-媒体与标注对齐: 公开媒体=真实采集 PNG 上叠加程序投影标注：对象绿色框取 evidence 中碰撞体 AABB 八角点投影凸包，ID 文字标签置于框上方；C01-T03 的标记点 P 以程序投影绘制十字+标签；坐标原点/像素系与 view 矩阵同源同帧。逐题核对『题目所指对象名-媒体标注-parameters 绑定』三者一致，对象称呼只用注册资产标签（如『办公桌』『书柜』），禁止凭空命名。
-校验规则: 自动校验：GT 复算一致（两次独立实现比对）、媒体文件存在且为 PNG、每题 answer 不出现在 stem/context/options 文本中、C04 相邻名次差>0.12m、C05 |Δz| 落在标注标签内、C11 边界距离与半径差>0.15m；人工抽检：每模板至少 1 题由人对照实拍图确认可回答性，结果记录在 qc/spot_check.md。
+Ground truth sources: Three-tier authority: (1) Official asset measurements—Isaac asset library USD geometric bounds (metric bounding boxes registered in native_assets); (2) SceneProgram authored parameters—precise dimensions and poses for walls/floors/point markers and custom composites; (3) Isaac simulation capture receipts—settled_center, world_transform, and camera calibration matrices for each entity in capture/evidence.json. Model predictions (SAM3/DA3/FLUX, etc.) are excluded from the annotation pipeline; this dataset does not use any model output as GT.
+Fields and units: One annotation record per entity: scene_id, object_id, label (public name), kind, dynamic, size_xyz_m (official/authored dimensions), authored_center_m and settled_center_m (world coordinate system, Z-up, meters), yaw_deg, longest_local_extent_cm, world_aabb, top_z_m, support_chain, collision receipt summary; one record per camera position: camera_id, image path, resolution, focal_length_mm, aperture_mm, view matrix (raw value from collection receipt), projection intrinsic matrix K; one item per question: item_id, template_id, task_id, protocol_id, parameters, media hash, answer, tolerance_config, seed, split, scene_group_id, provenance (program and receipt paths), question_spec.
+Derivation method: Center distance = L2(settled_center_A, settled_center_B); minimum surface gap = 3D gap of authored AABBs max(0, combined per-axis gap) (horizontal gap for lateral pairs on the same support surface); contact and penetration pairs are excluded; camera distance = norm of settled_center in camera space derived from K⁻¹ back-projection and camera-world transform | Euclidean distance to center | and z-component (corresponding to C03/C05 respectively); longest edge = official max(size_xyz) converted to centimeters (authored local bounding box for composite parts); count = cardinality of the full entity ID set based on predicates. All values are derived by the generation script using frozen formulas and cross-checked against evidence.json; objects with deviations >2cm use the receipt's settled_center as authoritative, with discrepancies recorded.
+Media and annotation alignment: Public media = real captured PNGs with programmatic projection annotations overlaid: green object boxes are convex hulls of projected AABB octants from evidence collision bodies, with ID text labels above the boxes; marker point P for C01-T03 is drawn as a cross + label via programmatic projection; coordinate origin/pixel system shares the same frame as the view matrix. Verify per-question consistency between 'question object name - media annotation - parameters binding'; use only registered asset labels for object names (e.g., 'office desk', 'bookcase'), no ad-hoc naming.
+Validation rules: Automated validation: GT recalculation consistency (comparison of two independent implementations), media files exist and are PNG, answer for each question does not appear in stem/context/options text, C04 adjacent rank difference >0.12m, C05 |Δz| falls within labeled tags, C11 boundary distance and radius difference >0.15m; Manual spot check: At least 1 question per template is verified by humans against real photos to confirm answerability, results recorded in qc/spot_check.md.
 
-## 出题规则与公开样例
+## Questioning Rules and Public Samples
 
-公开观测: 公开材料=同一场景的 2–4 张真实采集视图（含全景与相关近景），对象以颜色框+持久编号标记；题目条件声明：米制单位、距离/深度的坐标系定义、C01-T03 的标记点在图中给出、C11 的计数谓词与边界规则、C05 的相同判定容差。绝对距离类题目一律至少两张不同基线视图或一张含已知尺寸家具与地面标定的视图（满足『标定多视图/可恢复尺度』准入）。不公开相机位姿数值、不公开任何坐标表。
-可回答性: 每题的可答性来自三要素闭环：(1) 目标对象在公开媒体中有清晰框与编号；(2) 尺度由多视差或已知家具尺寸线索恢复（协议允许的计算版将相机标定作为 provided_information 记录）；(3) 判定规则全部写进题目条件。生成时对每题验证目标在两视图中的投影未被完全遮挡。
-输出格式: 数值题：{"value": number, "unit": "m|cm"}；选择题/标签题：候选 ID 或标签字符串；排序题：ID 数组；分组题不适用（未选 C04-T03）；整数题：非负整数。缺答/格式错误保留原答记 0 分并单列。
-难度设计: 距离跨度 0.3–4.5 m、尺寸 18–222 cm、C09 特意混入『近处小物 vs 远处大物』反转对、C04 排序含 0.12–0.35 m 名次间隔、C11 半径档位含锚点周围密集与稀疏两种分布。同模板 10 题按 4(train)/3(dev)/3(test) 场景分布，避免单场景模板内集中。
-捷径与歧义检查: 检查项：候选顺序随机化（正确答案位置均匀）；『更大/更近』标签两向平衡；像素面积与真实尺寸冲突对占比≥40%（C09）；中心距与表面距答案不同源（防止互相泄漏）；题干与媒体文件名不含数值答案或坐标；同场景内 C01-T01 与 C04 复用配对时答案独立推导；禁止把隐藏 GT 字段（相机位姿表、坐标）当公开条件。
-公开题目样例: 示例（不含真实答案，字段为 question_spec 结构）：stem=『观察图1、图2（同一办公室两个机位实拍，绿框与编号标识对象），估计「办公桌」(03) 与「书柜」(11) 几何中心之间的直线距离，单位米。』context=『两张图来自同一标定相机的不同机位；图中编号仅标识对象身份。』conditions=『答案为中心到中心的三维欧氏距离，单位米，保留一位小数；不要按像素距离折算。』options=[] response=『提交一个数值并带单位 m。』media_labels=『图1：办公室全景机位实拍（含对象编号框）』『图2：侧向机位实拍（含对象编号框）』；parameter_bindings 与该题源 parameters 完全一致。
+Public observations: Public materials = 2–4 real captured views of the same scene (including panoramas and relevant close-ups), objects marked with color boxes + persistent IDs; question conditions declare: metric units, coordinate system definition for distance/depth, marked points in C01-T03 given in images, counting predicates and boundary rules for C11, same judgment tolerance for C05. Absolute distance questions require at least two different baseline views or one view with known-size furniture and ground calibration (satisfying 'calibrated multi-view/recoverable scale' admission). Do not publish camera pose values or any coordinate tables.
+Answerability: The answerability of each question stems from a closed loop of three elements: (1) The target object has a clear bounding box and ID in public media; (2) Scale is recovered via multi-parallax or known furniture dimension cues (the protocol-permitted computational version records camera calibration as provided_information); (3) Judgment rules are fully written into the question conditions. During generation, verify that the target's projection in two views is not completely occluded for each question.
+Output format: numeric questions: {"value": number, "unit": "m|cm"}; Multiple-choice/label questions: candidate ID or label string; sorting questions: ID array; grouping questions not applicable (C04-T03 not selected); integer questions: non-negative integers. Missing answers/format errors retain the original answer, score 0, and are listed separately.
+Difficulty design: distance range 0.3–4.5 m, size range 18–222 cm; C09 intentionally includes 'near-small vs far-large' reversal pairs; C04 ranking includes rank intervals of 0.12–0.35 m; C11 radius tiers include both dense and sparse distributions around anchors. The 10 questions per template are distributed across 4 (train) / 3 (dev) / 3 (test) scenarios to avoid concentration within a single scenario template.
+Shortcut and ambiguity checks: Check items: Randomized candidate order (correct answer positions uniformly distributed); Two-way balance of 'larger/closer' labels; Proportion of pixel area vs. real size conflict pairs ≥40% (C09); Center distance and surface distance answers derived from different sources (preventing mutual leakage); Question stems and media filenames do not contain numerical answers or coordinates; When C01-T01 and C04 reuse pairings within the same scene, answers are independently derived; Prohibit using hidden GT fields (camera pose tables, coordinates) as public conditions.
+Public question sample: Example (no ground truth, fields follow question_spec structure): stem='Observe Figure 1 and Figure 2 (two camera views of the same office, with green boxes and IDs marking objects). Estimate the straight-line distance between the geometric centers of the "Office Desk" (03) and the "Bookshelf" (11) in meters.' context='The two images are from different positions of the same calibrated camera; IDs in the images only identify object identity.' conditions='The answer is the 3D Euclidean distance from center to center, in meters, rounded to one decimal place; do not convert from pixel distance.' options=[] response='Submit a numerical value with the unit m.' media_labels='Figure 1: Panoramic office view (with object ID boxes)', 'Figure 2: Side view (with object ID boxes)'; parameter_bindings are identical to the source parameters.
 
-## 数据集规模与分区
+## Dataset Scale and Partitions
 
-目标题量: 100
-分区策略: 按原生场景固定分区：办公室工作区 train，每模板4题，共40题；起居会客角 dev，每模板3题，共30题；阅览茶水角 test，每模板3题，共30题。10个模板各10题，共100题，seed=20261105。同场景及其派生题始终留在原分区，不重写源记录，不更改已占场景分组分区。显式启用 preserve_source_splits=true；输入 split=train 仅作为无记录程序题的默认分区。混合评测报告逐分区列出真实题数；SFT只含train题，混合数据不输出training_bundle。sealed本轮不启用。场景原硬要求中约34/33/33的历史估算保留，实际出题分布40/30/30及差异在报告中说明。
-随机种子: 20261105
-分组单位: scene_group_id=scene-v1:<scene_id>；题目配对（同对象对不同模板）共享底层几何但分区由场景决定；每模板内按场景 4/3/3 均衡取样。
-去重规则: 同一 (template_id, 对象集合) 组合全数据集唯一；中心距离与表面间距同对象对允许共存（不同测量定义）；改写题不生成（模板即协议，不做自然变体冒充新题）。
-分布平衡: 模板 10×10 严格均分（余数 0）；场景×模板 4/3/3；数值答案跨度分位对齐（距离 0.3–4.5m 均匀分桶）；选择题正确选项位置均匀；C09 反转对≥4 题。缺口如实记录：若某模板因剔除规则凑不满 10 题，报告实产与原因，不跨模板挪用配额。
+Target question count: 100
+Partition strategy: Fixed partitioning by native scene: Office Workspace train, 4 questions per template, 40 total; Living/Guest Corner dev, 3 questions per template, 30 total; Reading/Tea Corner test, 3 questions per template, 30 total. 10 templates × 10 questions each, 100 total, seed=20261105. The same scene and its derived questions always remain in the original partition; do not rewrite source records or change assigned scene group partitions. Explicitly enable preserve_source_splits=true; input split=train serves only as the default partition for program questions without records. Mixed evaluation reports list actual question counts per partition; SFT includes only train questions, and mixed data does not output training_bundle. Sealed mode is not enabled this round. The historical estimate of ~34/33/33 from original hard scene requirements is retained; the actual question distribution of 40/30/30 and discrepancies are explained in the report.
+Random seed: 20261105
+Grouping unit: scene_group_id=scene-v1:<scene_id>; question pairs (same object pair, different templates) share underlying geometry but partitioning is determined by scene; balanced sampling of 4/3/3 per scene within each template.
+Deduplication rule: The combination of (template_id, object set) is unique across the entire dataset; center distance and surface distance are allowed to coexist for the same object pair (different measurement definitions); rewritten questions are not generated (template is the protocol, no natural variants masquerading as new questions).
+Distribution balance: Templates 10×10 strictly equal (remainder 0); Scene×Template 4/3/3; Numerical answer span quantile alignment (distance 0.3–4.5m uniform bucketing); Multiple choice correct option positions uniform; C09 reversal pairs ≥4 questions. Gaps recorded honestly: if a template cannot reach 10 questions due to exclusion rules, report actual production and reason, do not reallocate quota across templates.
 
-## 评分方法与对照
+## Scoring method and comparison
 
-逐模板评分: 
-  - 
-    模板: C01-T01
-    指标: MAE + 容差内正确率
-    单位: m
-    容差: tau=max(0.02, 0.05*|gt|)；近零(|gt|<0.1m)只看绝对误差
-    聚合方式: 模板内均值；总览不跨模板平均物理量
-  - 
-    模板: C01-T02
-    指标: MAE + 容差内正确率
-    单位: m
-    容差: tau=max(0.02, 0.05*|gt|)，接触 0 值样本按绝对误差
-    聚合方式: 模板内均值
-  - 
-    模板: C01-T03
-    指标: MAE + 容差内正确率
-    单位: m
-    容差: tau=max(0.02, 0.05*|gt|)
-    聚合方式: 模板内均值
-  - 
-    模板: C03-T01
-    指标: MAE + 容差内正确率（中心欧氏距离定义）
-    单位: m
-    容差: tau=max(0.02, 0.05*|gt|)
-    聚合方式: 模板内均值；离轴角分桶另列
-  - 
-    模板: C04-T01
-    指标: 最近对象准确率
-    单位: %
-    容差: 唯一最近且与第二名差>0.15m（题面不公布）
-    聚合方式: 准确率；混淆报告错选对象的距离名次
-  - 
-    模板: C04-T02
-    指标: 完全排序正确率 + 平均 Kendall tau-b
-    单位: 比例
-    容差: 严格全序，缺项/重复项判该题 0
-    聚合方式: 两指标分别均值
-  - 
-    模板: C05-T01
-    指标: 三分类准确率（更小/更大/相同）
-    单位: %
-    容差: 标签由 |Δz|≤0.1m 判相同（题目条件公开该规则）
-    聚合方式: 准确率；『相同』类单独报告
-  - 
-    模板: C07-T02
-    指标: MAE + 容差内正确率
-    单位: cm
-    容差: tau=max(1cm, 0.05*|gt|)
-    聚合方式: 模板内均值，按尺寸分桶
-  - 
-    模板: C09-T01
-    指标: 比较准确率
-    单位: %
-    容差: 两对象最长边差≥8%（生成时保证）
-    聚合方式: 总体+『像素/真实反转』切片
-  - 
-    模板: C11-T01
-    指标: 整数精确率 + 计数误差分布
-    单位: 个
-    容差: 精确匹配
-    聚合方式: 模板内准确率，误差直方图
-缺失与无效响应: 缺失/拒答/格式错误：保留原始输出，该题记 0，错误类型单列不计入能力均值之外的诊断表。
-对照基线: 设计三条对照（本次不执行模型评测，仅随数据集交付评分器与基线定义）：随机基线（选择题按候选数、数值题按 GT±tau 均匀采样、排序按随机置换）、中心先验基线（一律答场景中心距离中位数）、深度图像素基线（以单视图像素尺寸估距，验证反捷径设计）。
-模型评测安排: 本会话只生产数据集与质检，不调用任何未授权目标模型评测接口；scoring 由交付的 verifier 在评测时执行。
+Per-template scoring:
+  -
+    Template: C01-T01
+    Metric: MAE + accuracy within tolerance
+    Unit: m
+    Tolerance: tau=max(0.02, 0.05*|gt|); for near-zero values (|gt|<0.1m), only absolute error is considered.
+    Aggregation method: Mean within template; overview does not average physical quantities across templates
+  -
+    Template: C01-T02
+    Metric: MAE + accuracy within tolerance
+    Unit: m
+    Tolerance: tau=max(0.02, 0.05*|gt|); contact samples with 0 values use absolute error.
+    Aggregation method: Mean within template
+  -
+    Template: C01-T03
+    Metric: MAE + accuracy within tolerance
+    Unit: m
+    Tolerance: tau=max(0.02, 0.05*|gt|)
+    Aggregation method: Mean within template
+  -
+    Template: C03-T01
+    Metric: MAE + accuracy within tolerance (defined by central Euclidean distance)
+    Unit: m
+    Tolerance: tau=max(0.02, 0.05*|gt|)
+    Aggregation method: mean within template; report off-axis angle buckets separately
+  -
+    Template: C04-T01
+    Metric: Nearest object accuracy.
+    Unit: %
+    Tolerance: Unique nearest neighbor with a gap >0.15m from the second closest (not disclosed in the problem statement)
+    Aggregation method: Accuracy; confusion report shows distance rank of incorrectly selected objects
+  -
+    Template: C04-T02
+    Metrics: Exact ranking accuracy + mean Kendall tau-b
+    Unit: Scale
+    Tolerance: Strict total order; missing or duplicate items result in a score of 0 for the question
+    Aggregation method: Mean of two metrics separately
+  -
+    Template: C05-T01
+    Metric: Three-class accuracy (smaller/larger/same)
+    Unit: %
+    Tolerance: Labels are considered identical if |Δz|≤0.1m (rule disclosed in problem statement)
+    Aggregation method: accuracy; report 'Same' class separately
+  -
+    Template: C07-T02
+    Metric: MAE + accuracy within tolerance
+    Unit: cm
+    Tolerance: tau=max(1cm, 0.05*|gt|)
+    Aggregation: Mean within template, bucketed by size
+  -
+    Template: C09-T01
+    Metric: Comparison accuracy
+    Unit: %
+    Tolerance: Difference in longest edge between two objects ≥8% (guaranteed during generation)
+    Aggregation method: Overall + 'pixel/real inversion' slices
+  -
+    Template: C11-T01
+    Metrics: Integer precision + count error distribution
+    Unit: count
+    Tolerance: Exact match
+    Aggregation method: Accuracy within template, error histogram
+Missing and Invalid Responses: Missing/refused/malformed outputs: retain original output, score 0 for the item, and list error types separately in a diagnostic table excluded from capability averages.
+Baseline comparison: Design three baselines (no model evaluation executed this time, only scorer and baseline definitions delivered with the dataset): random baseline (multiple-choice based on candidate count, numerical based on uniform sampling of GT±tau, ranking based on random permutation), center prior baseline (always answer the median distance to the scene center), depth image pixel baseline (estimate distance using single-view pixel size, verifying anti-shortcut design).
+Model evaluation arrangement: This session only produces datasets and quality checks, without calling any unauthorized target model evaluation interfaces; scoring is executed by the delivered verifier during evaluation.
 
-## 质量检查与验收
+## Quality Check and Acceptance
 
-- 
-  检查内容: 每个场景 captures/<scene>/scene_admission.json 存在且 enforced 通过（程序提交先于采集，政策来源绑定本计划路径）
-  通过阈值: admission 无 error；provenance.sources 指向本保存计划
-  失败处理: 按具体准入问题修正程序后重新preview与capture；重复执行故障先修执行层，保留已有文件，不因固定次数重复请示。
-- 
-  检查内容: scene_acceptance.json passed=true 且含逐图生活审查（物体身份/尺度/支撑/功能布局/通行净空/材质照明 六项，每项引用真实视图）与原生碰撞沉降回执
-  通过阈值: passed=true，无未处置high问题；每轮修订对应具体缺陷，并保留新的实际采集与验收回执。
-  失败处理: 读取实际issues定点修正程序并重新采集，核对支撑、功能朝向、生活用途与通行；结合相关机位和执行证据处理视觉误判，保留真实缺陷，不用旧通过记录代替新验收。
-- 
-  检查内容: 每题 item 的 answer 可由程序从 evidence.json/authored 几何独立复算一致；标注记录中不出现模型预测字段
-  通过阈值: 复算一致率 100%，双实现偏差≤1e-6
-  失败处理: 剔除该题并记缺口，修 oracle 后重新推导
-- 
-  检查内容: 实产题量：模板×10、场景×(34,33,33)、split 无同场景跨区
-  通过阈值: 目标 100；缺口需逐模板列出原因
-  失败处理: 如剔除致缺口：如实报告实产（不得跨模板凑数），在 S5 报告写明数量与原因
-- 
-  检查内容: 答案值/坐标/内部ID不出现于 stem、context、conditions、选项文案与媒体文件名；『相同/等距』标签不含隐藏阈值之外的提示
-  通过阈值: 自动扫描命中 0；人工抽检 10 题 0 泄露
-  失败处理: 重写题目措辞并复检，未通过不得导出
-- 
-  检查内容: 每题引用的 PNG 存在、可解码、分辨率≥800×600，且叠加标记与原采集画布对齐（投影框落在对象上）
-  通过阈值: 100% 有效；对齐抽检误差≤8px
-  失败处理: 重新渲染该媒体或剔除该题
-- 
-  检查内容: 每模板至少 1 题人工对照公开实拍确认可仅凭公开信息作答（无隐藏 GT 当条件）
-  通过阈值: 10/10 模板通过
-  失败处理: 该模板题目全部重做信息设计；模型 API 不代替人工看图
-- 
-  检查内容: scene_group_id 与 split 一一对应；派生文件无跨区副本
-  通过阈值: 违规 0
-  失败处理: 强制移组或剔除
+-
+  Check content: Each scene's captures/<scene>/scene_admission.json exists and passes enforcement (program submission precedes capture, policy source bound to this plan path)
+  Pass threshold: admission has no errors; provenance.sources points to this save plan
+  Failure handling: Correct the program based on specific admission issues, then re-preview and capture; for repeated execution failures, fix the execution layer first, retain existing files, and do not repeatedly request instructions due to fixed retry counts.
+-
+  Check content: scene_acceptance.json passed=true and includes per-image life review (object identity/scale/support/functional layout/clearance/material lighting six items, each referencing real views) and native collision settling receipt
+  Pass threshold: passed=true, no unresolved high-severity issues; each revision corresponds to specific defects, retaining new actual collection and acceptance receipts.
+  Failure handling: Read actual issues, apply targeted fixes, and recapture; verify support, functional orientation, living use, and circulation; address visual misjudgments using relevant camera positions and execution evidence, preserving real defects without substituting old pass records for new acceptance.
+-
+  Check content: The answer for each item in every question can be independently recomputed consistently by the program from evidence.json/authored geometry; model prediction fields must not appear in annotation records
+  Pass threshold: Recalculation consistency 100%, dual-implementation deviation ≤1e-6
+  Failure handling: Exclude the question and log the gap; re-derive after fixing the oracle.
+-
+  Check content: Actual question volume: template ×10, scenes ×(34,33,33), splits with no cross-region same-scene instances.
+  Pass threshold: target 100; gaps must be listed per template with reasons
+  Failure Handling: If exclusion causes a gap: report actual production truthfully (do not pad across templates), and specify quantity and reasons in the S5 report
+-
+  Check Content: Answer values/coordinates/internal IDs must not appear in stem, context, conditions, option text, or media filenames; 'same/equidistant' labels must not contain hints beyond hidden thresholds.
+  Threshold pass: 0 hits from automated scan; 0 leaks in 10 manually sampled questions.
+  Failure handling: Rewrite question wording and recheck; do not export if failed
+-
+  Check: For each question, verify that the referenced PNG exists, is decodable, has a resolution of at least 800×600, and that overlay markers align with the original capture canvas (projection boxes fall on objects).
+  Pass threshold: 100% valid; alignment spot-check error ≤8px
+  Failure handling: Re-render the media or exclude the question
+-
+  Check content: For each template, at least 1 question is manually verified against public real captures to ensure it can be answered solely using public information (no hidden GT used as a condition).
+  Threshold passed: 10/10 templates passed
+  Failure handling: Redo information design for all questions in this template; model APIs do not replace manual image inspection.
+-
+  Check content: scene_group_id corresponds one-to-one with split; derived files have no cross-region copies.
+  Pass threshold: 0 violations
+  Failure handling: Force regrouping or removal
 
-## 五阶段执行安排
+## Five-Phase Execution Plan
 
-- 
-  阶段: S1
-  执行动作: 读取场景选择与 267 模板合同，拆解 10 模板×10 题分配与三场景设计，撰写本评估文档并保存计划、绑定 scene_selection 输入，打开审阅窗口等待 5 分钟
-  输入: scene-library/selections/session-13742859....json、pipeline_catalog 模板与协议、scene-library/policy.json
-  输出: 已保存的 pipeline 计划（operations/<...>/plan.json 路径回执）+ 本 assessment
-  完成条件: 计划落盘且 stage_review S1 获认可或到期无新指令；不在此阶段声称任何采集/题量已完成
-- 
-  阶段: S2
-  执行动作: 依据三个场景完整摘要编写并登记SceneProgram，使用已校准的原生资产正面计算功能朝向；preview校验真实资产、支撑与碰撞，再提交Isaac原生capture，逐图生活审查并结合原生回执核对。未通过时针对具体缺陷定点修订并重新采集；按已有授权持续修复，不因固定次数重复请示，不重复无实质变更的采集。三场景实际验收完成后仅开一次五分钟用户窗口。
-  输入: S1 计划的 scenes.designs 与 scene_brief；已保存计划路径作 provenance 绑定
-  输出: captures/<scene>/ 实拍 view_*.png、evidence.json、scene_admission.json、scene_acceptance.json、USD 导出；场景库登记记录
-  完成条件: 3 个场景 scene_acceptance.passed=true 且证据路径落盘；未通过场景如实记缺口，题目配额向通过场景再分配（不跨模板挪用）
-- 
-  阶段: S3
-  执行动作: 从采集回执提取实体 settled_center/world_transform/相机标定与官方尺寸，生成 annotations 表（对象+相机+几何）；双实现复算 GT；渲染带编号框与点标记的公开标注媒体
-  输入: captures/<scene>/evidence.json、SceneProgram、native_assets 尺寸登记
-  输出: annotations/（objects/cameras/geometry jsonl）、annotations/recompute_log.json、public media 标注 PNG 目录
-  完成条件: 每验收场景 ≥12 个对象全量标注、复算一致率 100%、媒体对齐抽检通过
-- 
-  阶段: S4
-  执行动作: 逐题按模板协议生成 items 源 JSON（含 answer/admission/parameters）、写 evidence JSONL（question_spec 全字段+parameter_bindings 与 parameters 一致），执行 pipeline 计划 questions 步骤（templates.produce 协议绑定）与 package 步骤
-  输入: S3 标注与媒体、10 模板合同、dataset 分配表、seed=20261105
-  输出: items/ 源 JSON×100、evidence/evidence.jsonl、questions.csv、pipeline run 的 dataset 与 package 回执
-  完成条件: templates.produce 与 data.package 步骤状态 completed，逐模板计数落盘；缺口如实入报
-- 
-  阶段: S5
-  执行动作: 执行 QG-* 全部质量门（脚本+逐模板人工看代表题）、生成覆盖/泄漏/分区/媒体检查报告与最终交付报告，打开 S5 审阅窗口
-  输入: package 产物、qc 检查脚本、抽检清单
-  输出: qc/*.json|md、report.md 最终交付报告（含实产统计、缺口、验收证据路径）
-  完成条件: QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA/QG-SPLIT 全绿，QG-COVERAGE 报告实产 vs 100；交付声明仅基于已落盘证据
+-
+  Stage: S1
+  Action: Read scene selection and 267 template contracts, decompose 10 templates × 10 questions allocation and three-scene design, write this assessment document, save the plan, bind scene_selection input, and open the review window waiting for 5 minutes.
+  Input: scene-library/selections/session-13742859....json, pipeline_catalog templates and protocols, scene-library/policy.json
+  Output: Saved pipeline plan (path receipt for operations/<...>/plan.json) + this assessment
+  Completion condition: Plan persisted and stage_review S1 approved or expired with no new instructions; do not claim any capture/question volume completion at this stage
+-
+  Stage: S2
+  Action: Write and register SceneProgram based on complete summaries of the three scenes, using calibrated native assets to positively calculate functional orientations; preview validates real assets, supports, and collisions, then submit Isaac native capture, conduct life review per image combined with native receipt verification. If failed, make targeted revisions for specific defects and recapture; continue fixing under existing authorization, do not repeatedly request approval for fixed counts, do not repeat captures without substantive changes. Open a single five-minute user window only after actual acceptance of all three scenes is complete.
+  Input: S1 planned scenes.designs and scene_brief; saved plan path used for provenance binding
+  Output: captures/<scene>/ real-view view_*.png, evidence.json, scene_admission.json, scene_acceptance.json, USD exports; scene library registration records.
+  Completion condition: 3 scenes have scene_acceptance.passed=true and evidence paths are persisted; failed scenes truthfully record gaps, and question quotas are redistributed to passed scenes (no cross-template reallocation)
+-
+  Stage: S3
+  Execution action: Extract entity settled_center/world_transform/camera calibration and official dimensions from capture receipts, generate annotations table (objects+cameras+geometry); recompute GT with dual implementation; render public annotation media with numbered boxes and point markers
+  Input: captures/<scene>/evidence.json, SceneProgram, native_assets dimension registry
+  Output: annotations/ (objects/cameras/geometry jsonl), annotations/recompute_log.json, public media annotation PNG directory
+  Completion criteria: Each acceptance scene has ≥12 fully annotated objects, 100% recomputation consistency, and passed media alignment spot checks.
+-
+  Stage: S4
+  Execution actions: Generate items source JSON per question according to the template protocol (including answer/admission/parameters), write evidence JSONL (question_spec full fields + parameter_bindings consistent with parameters), and execute the pipeline's questions step (templates.produce protocol binding) and package step.
+  Input: S3 annotations and media, 10 template contracts, dataset allocation table, seed=20261105
+  Output: items/ source JSON×100, evidence/evidence.jsonl, questions.csv, dataset and package receipts from the pipeline run
+  Completion condition: templates.produce and data.package steps status completed, per-template counts persisted; gaps reported truthfully
+-
+  Stage: S5
+  Execution action: Execute all QG-* quality gates (scripts + manual review of representative questions per template), generate coverage/leakage/partition/media check reports and final delivery report, open S5 review window.
+  Input: package artifacts, QC check scripts, sampling checklist
+  Output: qc/*.json|md, report.md final delivery report (including actual production statistics, gaps, and acceptance evidence paths).
+  Completion criteria: QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA/QG-SPLIT all green, QG-COVERAGE reports actual production vs 100; delivery statement based solely on persisted evidence.
 
-## 交付物与验收入口
+## Deliverables and Acceptance Criteria
 
-交付文件: 
-  - 
-    阶段: S1
-    格式: json
-    内容: 完整评估文档、模板分配、场景 brief
-  - 
-    阶段: S2
-    格式: png+json
-    内容: 真实采集图、原生物理回执、六项逐图生活审查结论；审阅窗口直接展示实拍图
-  - 
-    阶段: S3
-    格式: jsonl+json
-    内容: 全对象几何标注、相机标定、双实现 GT 复算一致记录
-  - 
-    阶段: S4
-    格式: csv+jsonl
-    内容: 100 条题目台账（模板/场景/split/输出合同，答案列仅 authority 侧文件含，csv 公开版不含答案）、协议绑定证据、逐题源记录
-  - 
-    阶段: S5
-    格式: 目录+md+json
-    内容: 公开题包（媒体+题面+作答接口）、私有 authority（GT/容差/哈希）、质量门报告、最终交付报告
-交付验收: 验收入口=stage_review 五窗口逐一展示的落盘产物 + report.md 中的 QG 结果表：仅当 3 场景 acceptance 全过、GT 复算 100%、泄漏/媒体/分区扫描 0 违规时宣布交付，题量按实产申报（目标 100）；任何未过项列为缺口而非静默降级。
+Deliverables:
+  -
+    Stage: S1
+    Format: JSON
+    Content: Complete evaluation document, template assignment, scene brief
+  -
+    Stage: S2
+    Format: png+json
+    Content: Real captured images, native physical receipts, and six-item per-image life review conclusions; review window directly displays real photos.
+  -
+    Stage: S3
+    Format: jsonl + json
+    Content: Full-object geometric annotation, camera calibration, and consistency records for dual-implementation GT recomputation
+  -
+    Stage: S4
+    Format: csv+jsonl
+    Content: 100-item question ledger (template/scenario/split/output contract; answer column present only in authority-side files, excluded from public CSV), protocol binding evidence, per-question source records
+  -
+    Stage: S5
+    Format: directory + md + json
+    Content: Public question package (media + question text + answer interface), private authority (GT/tolerance/hash), quality gate report, final delivery report
+Delivery Acceptance: Acceptance entry point = stage_review, displaying persisted artifacts in five windows + QG result table in report.md. Delivery is declared only when acceptance passes for all 3 scenarios, GT recalculation is 100%, and leak/media/partition scans show 0 violations. Question volume is reported based on actual production (target 100). Any failed items are listed as gaps rather than silently downgraded.
 
-## 风险与待解决事项
+## Risks and Pending Issues
 
-- 
-  风险或限制: 桌面 Isaac 队列排队或 worker 退出导致采集超时/中断
-  影响: S2 延迟，题量交付后移
-  应对方式: capture 保留作业按同一 request_key 恢复；执行故障不消耗设计修订预算；等待期先完成 S3 生成器与质检脚本
-  状态: 待执行观察
-- 
-  风险或限制: 真实资产库为办公品类（无床/厨房），室内多样性受限
-  影响: 场景语义分布偏办公/起居，室内覆盖不含卫浴厨房
-  应对方式: 以三个功能角色最大化布局差异；在报告声明覆盖边界；不引入未注册外部资产路径
-  状态: 已接受，写入覆盖范围声明
-- 
-  风险或限制: 表面最短间距（C01-T02）用 AABB 解析解对非凸家具（椅脚、灯罩）存在保守偏差
-  影响: 个别题 GT 高估间隙
-  应对方式: 只用凸主体可解析对象对出该题，或改用碰撞体凸包间距；无法确定的题剔除并记缺口，不降标准
-  状态: 生成时逐对核验
-- 
-  风险或限制: 某模板因剔除（穿透/等距/遮挡）不足 10 题
-  影响: 实产<100
-  应对方式: 对象对候选池冗余设计（每模板≥18 候选对）；仍不足则如实报告实产与原因
-  状态: 配额保护设计，待执行验证
-- 
-  风险或限制: 逐图生活审查模型网络超时
-  影响: 验收环节卡顿
-  应对方式: 仅对审查阶段传输失败用 spatialforge_retry 重试同一冻结采集，≤2 次，不消耗设计修订；质量失败必须修程序重采
-  状态: 预案就绪
-- 
-  风险或限制: 计划阈值（tau、0.12m 名次间隔等）未经实测校准冻结
-  影响: 评分容差可能偏松/偏紧
-  应对方式: 交付时以 tolerance_config 显式随包发布并在报告标注为设计初值，正式评测前冻结
-  状态: 待确认
+-
+  Risks or Limitations: Desktop Isaac queue congestion or worker exit causing capture timeout/interruption
+  Impact: S2 latency, delivery of question volume delayed
+  Response strategy: Capture jobs are resumed using the same request_key; execution failures do not consume the design revision budget; during waiting periods, complete S3 generators and QC scripts first.
+  Status: Pending observation
+-
+  Risk or Limitation: The real asset library is limited to office categories (no beds/kitchens), restricting indoor diversity
+  Impact: Scene semantic distribution leans towards office/living; indoor coverage excludes bathrooms and kitchens
+  Mitigation strategy: Maximize layout differences using three functional roles; declare coverage boundaries in the report; do not introduce unregistered external asset paths
+  Status: Accepted, written into coverage scope declaration
+-
+  Risk or limitation: Surface minimum spacing (C01-T02) using AABB analytical solutions exhibits conservative bias for non-convex furniture (chair legs, lamp shades).
+  Impact: Some question GT overestimates gaps
+  Mitigation: Use only convex-body resolvable object pairs for this question, or switch to collision hull spacing; remove indeterminate questions and log gaps without lowering standards
+  Status: Pairwise verification during generation
+-
+  Risks or limitations: Some templates have fewer than 10 questions due to exclusions (penetration/equidistance/occlusion).
+  Impact: Actual production < 100
+  Mitigation: Redundant design of object-candidate pairs (≥18 candidate pairs per template); if still insufficient, report actual production and reasons truthfully
+  Status: Quota protection design, pending execution verification
+-
+  Risk or Limitation: Network timeout in per-image life review model
+  Impact: Stalling in the acceptance phase
+  Response strategy: Use spatialforge_retry only for transmission failures during the review stage to retry the same frozen capture, ≤2 times, without consuming design revisions; quality failures require fixing the program and recapturing.
+  Status: Plan ready
+-
+  Risks or limitations: Planned thresholds (tau, 0.12m rank interval, etc.) not calibrated or frozen by empirical testing
+  Impact: Scoring tolerance may be too loose/tight
+  Mitigation: Explicitly publish tolerance_config with package at delivery and mark as design initial values in report, freeze before formal evaluation
+  Status: Pending confirmation
 
-## 本轮具体修复
+## Specific fixes for this round
 
-显示器正面面向对应操作者，办公椅面向显示器或工作区，会客座椅面向茶几，北墙沙发面向房间；使用已校准的原生资产正面计算实际yaw。阅览区盆栽移至阅读椅东侧，两者中心相距1.2米，保留通道。这里只修正已查明的功能朝向、位置与摘要矛盾；新场景必须重新原生采集及验收，旧通过回执不代替新版本。每阶段实际完成后只开一次五分钟用户窗口。
+Monitor fronts face their respective operators; office chairs face monitors or work areas; lounge chairs face the coffee table; the north wall sofa faces the room. Calculate actual yaw using the calibrated front of native assets. Move the potted plant in the reading area to the east side of the reading chair, with a center-to-center distance of 1.2 m, preserving the aisle. This step only corrects identified functional orientations, positions, and summary contradictions; new scenes require re-native capture and acceptance, as old passing receipts do not substitute for new versions. Open a single five-minute user window only after each stage is actually completed.
 
 ```assessment-yaml
 {
   "schema": "spatialforge.assessment/v1",
-  "title": "室内场景空间理解评测集（办公室·起居·阅览三角色，100题）生产计划",
-  "summary": "本计划针对三个全新建造的室内仿真场景（办公室工作区、起居会客角、阅览茶水角），按 89 任务/267 模板目录中 10 个精确测量模板各生产 10 题，共 100 题，覆盖距离感知、尺寸感知、相机参照系深度比较与条件计数四类室内空间能力。所有真值仅来自官方资产测量、SceneProgram  authored 几何与 Isaac 采集回执（沉降后实体中心/位姿），公开媒体为真实采集图的标注版本，题目不泄露答案。场景选择约束：selected_scenes 为空、allow_new_scenes=true，因此本计划不引用任何历史场景与其派生产物；场景库 policy.json 中被删除的立方体/几何盒替代场景及其派生物一律禁止复用。执行分为 S1 计划、S2 场景采集与验收、S3 标注与真值、S4 按模板出题、S5 质检打包五阶段，每阶段落盘可查看的真实产物并等待用户审阅。",
+  "title": "Production Plan for Indoor Scene Spatial Understanding Evaluation Set (Office, Living, Reading roles, 100 questions)",
+  "summary": "This plan targets three newly constructed indoor simulation scenes (office workspace, living reception corner, reading tea corner), producing 10 questions for each of the 10 precise measurement templates from the 89-task/267-template catalog, totaling 100 questions. These cover four indoor spatial capabilities: distance perception, size perception, camera-reference depth comparison, and conditional counting. All ground truths derive exclusively from official asset measurements, SceneProgram authored geometry, and Isaac collection receipts (post-settling entity centers/poses). Public media consists of annotated versions of real captured images, with questions designed not to leak answers. Scene selection constraints: `selected_scenes` is empty and `allow_new_scenes=true`, so this plan references no historical scenes or their derivatives. Reuse of deleted cube/geometric box replacement scenes and their derivatives from the scene library `policy.json` is strictly prohibited. Execution is divided into five stages: S1 Planning, S2 Scene Collection and Acceptance, S3 Annotation and Ground Truth, S4 Template-based Question Generation, and S5 Quality Inspection and Packaging. Each stage produces verifiable artifacts on disk and awaits user review.",
   "objectives": [
     {
       "id": "OBJ-DIST",
-      "capability": "N01 距离感知（实体间与相机参照系）",
-      "research_question": "在被测模型只看到带尺度线索的多机位实拍时，它能否正确估计物体几何中心间距、表面最短间距、物体到标记点的距离，并在相机坐标系下正确比较光轴深度？",
-      "success_criterion": "设计目标：C01/C03/C04/C05 六个模板共 60 题全部满足信息防火墙与协议绑定；数值题按 tau=max(0.02m, 0.05*|gt|) 报告容差内正确率与 MAE；比较/排序题按准确率与 Kendall tau 报告。",
-      "exclusions": "不测真实机器人操作成功率、不测动态运动学（无 C43/C44 类时序题）、不以单张无尺度 RGB 出绝对距离题（协议禁止）。"
+      "capability": "N01 Distance Perception (Inter-entity and Camera Reference Frame)",
+      "research_question": "When the model under test only sees multi-view real photos with scale cues, can it correctly estimate the distance between object geometric centers, the minimum surface distance, the distance from objects to marker points, and correctly compare optical axis depths in the camera coordinate system?",
+      "success_criterion": "Design goal: All 60 questions across six templates for C01/C03/C04/C05 satisfy information firewall and protocol binding; numerical questions report accuracy within tolerance tau=max(0.02m, 0.05*|gt|) and MAE; comparison/ranking questions report accuracy and Kendall tau.",
+      "exclusions": "Do not measure real robot operation success rates, do not measure dynamic kinematics (no C43/C44 temporal questions), and do not generate absolute distance questions from single scale-less RGB images (prohibited by protocol)."
     },
     {
       "id": "OBJ-SIZE",
-      "capability": "N02 尺寸感知",
-      "research_question": "给定标定多视图与对象编号标记，被测模型能否正确估计物体局部包围盒最长边（厘米），并在透视差异下正确比较两物体的真实长度？",
-      "success_criterion": "设计目标：C07-T02 与 C09-T01 共 20 题；长度题按 tau=max(0.005m, 0.05*|gt|) 评分；比较题保证两对象同维度定义且非等长，含像素大小与真实长度相反的近远配对干扰。",
-      "exclusions": "不测世界轴 AABB 尺寸（与局部轴单列）、不测薄片厚度亚毫米级样本。"
+      "capability": "N02 Size-aware",
+      "research_question": "Given calibrated multi-view images and object ID markers, can the model under test correctly estimate the longest edge of the object's local bounding box (in cm) and correctly compare the true lengths of two objects under perspective differences?",
+      "success_criterion": "Design goal: 20 questions total for C07-T02 and C09-T01; length questions scored with tau=max(0.005m, 0.05*|gt|); comparison questions ensure both objects have same-dimension definitions and are non-equal length, including near-far pairing interference where pixel size contradicts real length.",
+      "exclusions": "Do not measure world-axis AABB dimensions (listed separately from local axes); do not measure sub-millimeter thickness for thin-plate samples."
     },
     {
       "id": "OBJ-COUNT",
-      "capability": "条件对象计数（C11，关联 N10/N11）",
-      "research_question": "被测模型能否在标定室内场景中按『到锚点中心距离不超过给定半径』的谓词正确去重计数？",
-      "success_criterion": "设计目标：C11-T01 共 10 题；整数精确率与绝对计数误差；边界含 ≤，锚点自身不计入；半径取远离实际距离值的档位，杜绝边界歧义。",
-      "exclusions": "不测跨视图身份对应推断（C11-T03 不选），不测遮挡比例阈值类计数。"
+      "capability": "Conditional object count (C11, associated with N10/N11)",
+      "research_question": "Can the model under test correctly deduplicate and count in a calibrated indoor scene using the predicate 'distance to anchor center ≤ given radius'?",
+      "success_criterion": "Design goal: C11-T01 consists of 10 questions; integer precision and absolute count error; boundaries include ≤, anchor itself is not counted; radius bins are chosen away from actual distance values to eliminate boundary ambiguity.",
+      "exclusions": "Do not test cross-view identity correspondence inference (C11-T03 not selected), do not test occlusion ratio threshold-based counting."
     }
   ],
   "coverage": [
@@ -683,85 +683,85 @@
       "objective_id": "OBJ-DIST",
       "template_id": "C01-T01",
       "count": 10,
-      "difficulty": "中：中心距离 0.4–3.5 m 混合，含遮挡与离轴样本",
-      "conditions": "标定多视图实拍（同一相机两张不同机位或单张含地面标尺与已知家具尺度线索），对象以绿色框+编号标记，声明米制与中心距离定义",
-      "selection_reason": "三维中心距离是 N01 主测变体，模板带程序生成器；室内家具对丰富，均分基线 10 题"
+      "difficulty": "Medium: Mixed center distances 0.4–3.5 m, including occluded and off-axis samples",
+      "conditions": "Calibrate multi-view real captures (two different camera positions from the same camera, or a single image containing ground scale and known furniture scale cues); mark objects with green boxes and IDs; declare metric units and center distance definitions.",
+      "selection_reason": "3D center distance is the primary metric variant for N01, with a template-based program generator; rich indoor furniture pairs, with a baseline of 10 evenly distributed questions."
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C01-T02",
       "count": 10,
-      "difficulty": "中高：表面间距 0.03–1.2 m，剔除穿透与非水平对",
-      "conditions": "同上；表面最近点由 authored 网格/解析 AABB 最近点程序求解，接触为 0 的情形不进题",
-      "selection_reason": "表面间距与中心距离分开报告，是距离感知核心混淆项；带程序生成器"
+      "difficulty": "Medium-High: Surface spacing 0.03–1.2 m, excluding penetrating and non-horizontal pairs.",
+      "conditions": "Same as above; surface nearest points are solved by authored mesh/analytical AABB nearest-point programs; cases with zero contact are excluded from questions.",
+      "selection_reason": "Report surface distance and center distance separately; this is a core confusion item for distance perception; includes program generator"
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C01-T03",
       "count": 10,
-      "difficulty": "中：标记点取地面十字标记或台面角点，公开媒体上绘制 P 标记",
-      "conditions": "点必须三维可定位并在公开图中标出；单位米；不把路径长度当答案",
-      "selection_reason": "考察点-对象距离泛化；模板带程序生成器，GT 由 authored 坐标直接给出"
+      "difficulty": "Medium: Mark points at ground cross markers or table corners; draw P markers on public media",
+      "conditions": "Points must be 3D-locatable and marked in the public image; units in meters; do not treat path length as the answer.",
+      "selection_reason": "Assessment point - object distance generalization; template includes program generator, GT provided directly from authored coordinates"
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C03-T01",
       "count": 10,
-      "difficulty": "中：相机光心到对象中心 1.0–4.5 m，覆盖不同离轴角",
-      "conditions": "采集回执提供每机位标定相机矩阵（对外只声明『标定相机』，不泄露数值位姿），输入具有尺度；对象唯一编号",
-      "selection_reason": "相机参照系测距是室内空间理解基本操作；无程序生成器，由程序 oracle 按仿真相机与实体中心绑定证据"
+      "difficulty": "Medium: Camera optical center to object center 1.0–4.5 m, covering various off-axis angles.",
+      "conditions": "Collection receipts provide calibrated camera matrices for each viewpoint (externally declare only 'calibrated camera' without leaking numerical poses); inputs are scaled; objects have unique IDs.",
+      "selection_reason": "Distance measurement in the camera reference frame is a fundamental operation for indoor spatial understanding; no procedural generator is used, as the program oracle binds evidence from the simulation camera and entity centers."
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C04-T01",
       "count": 10,
-      "difficulty": "易中：4–6 个候选对象，最近与第二名差 >0.15 m",
-      "conditions": "统一中心距离定义；锚点以编号标记；全部候选在同一媒体可见",
-      "selection_reason": "锚点最近对象是 N01/N11 关系判别主测变体；带程序生成器"
+      "difficulty": "Easy: 4–6 candidate objects, distance difference between nearest and second-nearest > 0.15 m",
+      "conditions": "Unify center distance definition; anchor points marked by ID; all candidates visible in the same media",
+      "selection_reason": "The nearest object to the anchor is the primary test variant for N01/N11 relationship discrimination; includes a procedural generator"
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C04-T02",
       "count": 10,
-      "difficulty": "中：4–5 个对象全排序，相邻名次差 >0.12 m，剔除等距",
-      "conditions": "严格排序，输出 ID 序列；只评整序与 Kendall tau，不只评第一名",
-      "selection_reason": "全排序比二选一更能区分排序捷径；带程序生成器"
+      "difficulty": "Medium: Full ranking of 4–5 objects, adjacent rank difference > 0.12 m, excluding equidistant cases",
+      "conditions": "Strict sorting, output ID sequence; evaluate only full sequence and Kendall tau, not just the first rank.",
+      "selection_reason": "Full ranking distinguishes ranking shortcuts better than binary choice; includes a procedural generator."
     },
     {
       "objective_id": "OBJ-DIST",
       "template_id": "C05-T01",
       "count": 10,
-      "difficulty": "易中：光轴深度差 ≥0.25 m 才出『更小/更大』，|Δz|≤0.1 m 判『相同』（该容差写入题目条件）",
-      "conditions": "两个目标均在该相机前方且中心在画面内；坐标系为相机光轴 z（米），在题目条件中声明",
-      "selection_reason": "光轴深度与欧氏距离的口径分离是协议要求的主测切片"
+      "difficulty": "Easy: Output 'smaller/larger' only if optical axis depth difference ≥0.25 m; judge as 'same' if |Δz|≤0.1 m (this tolerance is included in the problem conditions)",
+      "conditions": "Both targets are in front of the camera with centers within the frame; coordinate system is camera optical axis z (meters), declared in question conditions",
+      "selection_reason": "Separation of optical axis depth and Euclidean distance metrics is a primary test slice required by the protocol"
     },
     {
       "objective_id": "OBJ-SIZE",
       "template_id": "C07-T02",
       "count": 10,
-      "difficulty": "中：最长边 20–222 cm，含旋转摆放对象（yaw 已声明）",
-      "conditions": "局部包围盒最长边；单位厘米；对象局部轴定义随 authored 元数据在公开标定卡中给出轴向示意",
-      "selection_reason": "尺寸感知主测变体，与真实资产测量直接绑定；避免世界轴 AABB 捷径"
+      "difficulty": "Medium: Longest side 20–222 cm, including rotated objects (yaw declared)",
+      "conditions": "Longest side of the local bounding box; unit: centimeters; the object's local axis definition is provided with axial diagrams in the public calibration card along with authored metadata.",
+      "selection_reason": "Dimension-aware primary test variant, directly bound to real asset measurements; avoid world-axis AABB shortcuts"
     },
     {
       "objective_id": "OBJ-SIZE",
       "template_id": "C09-T01",
       "count": 10,
-      "difficulty": "中难：至少 4 题为像素尺寸与真实长度排序相反的近远配对",
-      "conditions": "同一维度（最长边）比较；两对象非等长（差 ≥8%）；多视图提供尺度线索",
-      "selection_reason": "透视干扰是 N02 协议的关键难度轴，室内场景易构造"
+      "difficulty": "Medium-Hard: At least 4 questions involve near-far pairings where pixel size and real length ordering are reversed.",
+      "conditions": "Compare along the same dimension (longest edge); two objects are not equal length (difference ≥8%); multi-view provides scale cues",
+      "selection_reason": "Perspective interference is a key difficulty axis in the N02 protocol, easily constructed in indoor scenes"
     },
     {
       "objective_id": "OBJ-COUNT",
       "template_id": "C11-T01",
       "count": 10,
-      "difficulty": "中：半径 0.8/1.2/1.8/2.4 m 档位，边界距离与半径差 >0.15 m",
-      "conditions": "中心距离谓词、锚点不计入、全集为该场景内全部静态实体（公开图含全景视图供核对）",
-      "selection_reason": "条件计数直接检验场景级空间整合；整数答案对 GT 依赖最清晰"
+      "difficulty": "Medium: Radius tiers 0.8/1.2/1.8/2.4 m; boundary distance and radius difference >0.15 m",
+      "conditions": "Center distance predicate, anchors excluded, universe is all static entities in the scene (public images include panoramic views for verification)",
+      "selection_reason": "Condition counting directly tests scene-level spatial integration; integer answers provide the clearest dependency on GT"
     }
   ],
   "scenes": {
-    "source_policy": "本会话场景选择 selected_scenes 为空、allow_new_scenes=true：不引用任何历史场景/task_id/revision；三个场景全部新建于本会话，采集验收通过后登记进 scene-library/catalog.json。场景库 policy.json 删除清单（立方体与几何盒替代场景及其派生产物）不可复用。默认使用 Isaac 官方可辨识家具资产，不启用任何简化几何例外（geometry_exceptions 为空即声明：本计划不含简化几何实验）。",
+    "source_policy": "n`selected_scenes` is empty and `allow_new_scenes=true` for this session: do not reference any historical scenes/task_ids/revisions; all three scenes are newly created in this session and registered in `scene-library/catalog.json` after passing collection acceptance. The deletion list in the scene library `policy.json` (cube and geometric box replacement scenes and their derived artifacts) is not reusable. Default to using identifiable furniture assets from Isaac official libraries; do not enable any simplified geometry exceptions (empty `geometry_exceptions` declares: this plan contains no simplified geometry experiments).",
     "selection_path": "/home/maqiang/GitHub/SpatialForge/scene-library/selections/session-13742859-5f94-4ca8-ab53-2ffc86ae2e12.json",
     "selected_scenes": [],
     "allow_new_scenes": true,
@@ -769,104 +769,104 @@
     "designs": [
       {
         "id": "design-office-work",
-        "name": "办公室工作区（sf_office_work_area）",
-        "purpose": "承担办公场景下的距离、尺寸、相机参照系与计数测量；一项目一场景，供 C01/C03/C04/C05/C07/C09/C11 的 train 分区题目。",
-        "layout": "6.0×5.0×2.8 m 矩形房间，实体墙面四片+地板+吊顶，南墙内嵌 3 m 模块化窗提供天光方向感；办公桌靠北墙居中，办公椅面向桌面留出腿部空间；书柜贴西墙，文件柜靠东墙，饮水机置于东南角，盆栽立于窗侧墙角，垃圾桶在桌侧可取用处。动线：从东侧通行带到桌前通道 ≥0.9 m。",
-        "objects": "office_desk、office_chair、office_monitor、office_bookcase、office_file_cabinet、office_lamp、office_plant、office_water_cooler、office_book×3、mug×2、bin，加 authored 墙体/地板/天花 composite 与 office_window；小物件（马克杯、书本、笔筒类 bin）置于桌面/柜顶支撑面上，动态质量与摩擦按合成先验声明。",
-        "cameras": "view_0 全景对角机位（覆盖 ≥12 个对象）、view_1 侧向机位（与 view_0 形成基线，供多视图尺度恢复）、view_2 桌面特写（monitor/mug/books 近景）、view_3 书柜-文件柜侧近景；均为标定相机，水平视角由 focal/aperture 记录于采集回执。 同次原生采集增加 view_4–view_7 侧向及上方视角，暴露需要测量的物体表面；每机位读取其真实 RenderProduct 完整光学与读出参数、K、米制光轴深度和实例掩码，保留原 view_0–view_3。仅在公开输入能重建目标量且达到评分容差时准入。",
-        "variation": "与其余两场景变化维度：家具品类组合（办公类）、对象数 16、锚点候选（桌、柜、机位）；对象间距与角度按 15 度以上 yaw 散布以避免轴向捷径。",
-        "artifact": "scenes/sf_office_work_area.scene_program.json → captures/sf_office_work_area/（实拍 view_*.png、evidence.json、scene_admission.json、scene_acceptance.json、USD 导出）",
-        "summary": "这是一间供单人日常办公的仿真房间，用于测量模型在办公环境中的距离、尺寸与计数能力。房间 6.0×5.0 米、高 2.8 米，木地板（wood_laminate 纹理）、四片实体墙与吊顶围合成封闭室内，南墙内嵌 3 米模块窗给出一侧天光方向，配合顶部面光使全部家具在实拍中可辨识。办公桌贴北墙居中摆放，桌面上依次放显示器（居中朝椅）与两只马克杯（左侧、前缘），显示器由桌面真实支撑；官方笔记本资产在实拍中呈 1.9cm 薄板不可辨识，已从软设计移除（非用户硬要求）；办公椅在桌前就坐区，正面朝向显示器屏幕并保留腿部空间；屏幕朝向对应办公椅，功能朝向按已校准的原生资产正面和目标位置计算。西墙立书柜（柜格留空以如实反映可验证支撑面），三件书类分别竖放在办公桌左角、桌面前缘与文件柜顶；东墙放文件柜，柜顶居中竖放书组；台灯移至办公桌右端桌面作为读写照明；东南角饮水机靠墙，取其不遮窗；窗前角落放盆栽；桌旁地面放收纳 bin。从东侧通行带到桌前形成连续通路，净宽不小于 0.9 米，柜门开启方向不与椅位冲突。所有大件静态、小件带质量与摩擦先验，沉降后中心由仿真回执提供，作为公开媒体标记与真值的双重来源。",
+        "name": "Office work area (sf_office_work_area)",
+        "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing train split questions for C01/C03/C04/C05/C07/C09/C11.",
+        "layout": "6.0×5.0×2.8 m rectangular room with four solid walls, floor, and ceiling; a 3 m modular window embedded in the south wall provides a sense of skylight direction; office desk centered against the north wall, office chair facing the desk with legroom; bookcase against the west wall, filing cabinet against the east wall, water dispenser in the southeast corner, potted plant in the corner by the window, and trash bin within reach beside the desk. Circulation: ≥0.9 m passage from the east circulation band to the desk front.",
+        "objects": "office_desk, office_chair, office_monitor, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_water_cooler, office_book×3, mug×2, bin, plus authored wall/floor/ceiling composite and office_window; small objects (mugs, books, pen holders/bins) placed on desk/cabinet top support surfaces, with dynamic mass and friction declared per synthetic priors.",
+        "cameras": "view_0 panoramic diagonal camera (covering ≥12 objects), view_1 lateral camera (forming a baseline with view_0 for multi-view scale recovery), view_2 desktop close-up (monitor/mug/books), view_3 bookshelf-file cabinet side close-up; all are calibrated cameras, with horizontal FOV recorded in the capture receipt via focal/aperture. The same native capture adds view_4–view_7 lateral and overhead views to expose object surfaces requiring measurement; each camera reads its actual RenderProduct full optical and readout parameters, K, metric optical axis depth, and instance masks, preserving the original view_0–view_3. Admission is granted only if the target quantities can be reconstructed from public inputs and meet scoring tolerances.",
+        "variation": "Variation dimensions relative to the other two scenes: furniture category combination (office type), object count 16, anchor candidates (desk, cabinet, camera position); object spacing and angles use yaw distribution of 15 degrees or more to avoid axial shortcuts.",
+        "artifact": "scenes/sf_office_work_area.scene_program.json → captures/sf_office_work_area/ (real captures view_*.png, evidence.json, scene_admission.json, scene_acceptance.json, USD export)",
+        "summary": "This is a simulated room for single-person daily office use, designed to measure model capabilities in distance, size, and counting within an office environment. The room measures 6.0×5.0 meters with a height of 2.8 meters, enclosed by wood flooring (wood_laminate texture), four solid walls, and a ceiling. A 3-meter modular window embedded in the south wall provides directional daylight, combined with top area lighting to ensure all furniture is identifiable in real captures. An office desk is centered against the north wall, with a monitor (centered, facing the chair) and two mugs (left side, front edge) placed on the surface; the monitor is realistically supported by the desk. The official laptop asset appears as a 1.9 cm thin plate in real captures and is indistinguishable, so it has been removed from the soft design (not a hard user requirement). An office chair is positioned in the seating area in front of the desk, facing the monitor screen with legroom preserved; screen orientation corresponds to the office chair, with functional orientations calculated based on the calibrated front of native assets and target positions. A bookshelf stands against the west wall (shelves left empty to accurately reflect verifiable support surfaces); three book items are placed vertically on the left corner of the desk, the front edge of the desk, and the top of the filing cabinet. A filing cabinet is placed on the east wall, with a group of books placed vertically in the center of its top. A desk lamp is moved to the right end of the desk surface for reading and writing illumination. A water dispenser is placed against the wall in the southeast corner, positioned to avoid blocking the window. A potted plant is placed in the corner by the window. A storage bin is placed on the floor beside the desk. A continuous pathway is formed from the east-side circulation band to the front of the desk, with a minimum clear width of 0.9 meters; cabinet door opening directions do not conflict with chair positions. All large items are static; small items have mass and friction priors. Post-settling centers are provided by the simulation receipt, serving as the dual source for public media markers and ground truth.",
         "hard_requirements": [
-          "室内场景，真实可辨识资产，禁止立方体/几何盒替代家具（scene-library policy.json 删除清单）",
-          "目标题量 100 条，本场景承担 train 分区约 34 题",
-          "GT 仅来自官方资产测量、SceneProgram authored 几何与 Isaac 仿真采集回执；模型预测不得充当 GT",
-          "公开题目不泄露答案；单张无尺度 RGB 不出绝对距离题"
+          "Indoor scenes with realistic, recognizable assets; replacing furniture with cubes/geometric boxes is prohibited (see deletion list in scene-library policy.json).",
+          "Target question count: 100; this scenario accounts for approximately 34 questions in the train partition",
+          "GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation capture receipts; model predictions must not serve as GT",
+          "Public problems do not leak answers; single scale-less RGB images do not generate absolute distance questions"
         ],
         "object_roles": [
           {
             "object_id": "floor_a",
-            "role": "房间地面，支撑全部家具，world Z=0 起算面"
+            "role": "Room floor, supports all furniture, world Z=0 reference plane"
           },
           {
             "object_id": "wall_n_a",
-            "role": "北墙，办公桌贴靠的边界"
+            "role": "North wall, boundary against which the office desk is placed"
           },
           {
             "object_id": "wall_s_a",
-            "role": "南墙，内嵌模块窗，界定天光方向"
+            "role": "South wall, embedded modular window, defines daylight direction"
           },
           {
             "object_id": "wall_w_a",
-            "role": "西墙，书柜贴靠"
+            "role": "West wall, bookcase against"
           },
           {
             "object_id": "wall_e_a",
-            "role": "东墙，文件柜贴靠，留出入口通道"
+            "role": "East wall, filing cabinet against it, leaving an entry passage"
           },
           {
             "object_id": "ceiling_a",
-            "role": "吊顶，封闭室内体积"
+            "role": "Ceiling, enclosed indoor volume"
           },
           {
             "object_id": "window_s_a",
-            "role": "南窗，真实窗资产，提供尺度与方向线索"
+            "role": "South window, real window asset, provides scale and orientation cues"
           },
           {
             "object_id": "desk_a",
-            "role": "办公桌主体，北墙居中，桌面高约 0.76 m，承载显示器/书组/两只马克杯"
+            "role": "Main office desk, centered on the north wall, desktop height approx. 0.76 m, supporting the monitor/book group/two mugs"
           },
           {
             "object_id": "chair_a",
-            "role": "桌前就坐区的办公椅，正面朝向显示器并留出腿部空间，功能朝向由新采集核对。"
+            "role": "Office chair in the seating area in front of the desk, facing the monitor with legroom; functional orientation verified by new collection."
           },
           {
             "object_id": "monitor_a",
-            "role": "显示器，桌面居中朝椅"
+            "role": "Monitor, centered on the desk facing the chair"
           },
           {
             "object_id": "mug_a1",
-            "role": "马克杯，桌面左侧可取用处"
+            "role": "Mug, accessible on left side of desk"
           },
           {
             "object_id": "mug_a2",
-            "role": "马克杯，桌面前缘靠通道侧"
+            "role": "Mug, near the aisle side of the table edge"
           },
           {
             "object_id": "bookcase_a",
-            "role": "书柜，贴西墙，格内放书"
+            "role": "Bookshelf, against the west wall, books inside compartments"
           },
           {
             "object_id": "books_a1",
-            "role": "书组，办公桌左角竖放"
+            "role": "Book group, vertically placed at the left corner of the desk"
           },
           {
             "object_id": "books_a2",
-            "role": "书组，文件柜顶竖放居中"
+            "role": "Book group, vertically centered on top of file cabinet"
           },
           {
             "object_id": "books_a3",
-            "role": "单本书，桌面前缘竖放，验证厚度方向"
+            "role": "Single book, vertically placed at desk front edge, verify thickness direction"
           },
           {
             "object_id": "filecab_a",
-            "role": "文件柜，靠东墙，柜顶放书组"
+            "role": "File cabinet, against east wall, book group on top"
           },
           {
             "object_id": "lamp_a",
-            "role": "台灯，办公桌右端桌面，读写照明"
+            "role": "Desk lamp, right end of desk surface, reading and writing illumination"
           },
           {
             "object_id": "cooler_a",
-            "role": "饮水机，东南角不遮窗"
+            "role": "Water dispenser, southeast corner without blocking window"
           },
           {
             "object_id": "plant_a",
-            "role": "盆栽，窗侧墙角，界定软分区"
+            "role": "Potted plant, window-side corner, defines soft zone"
           },
           {
             "object_id": "bin_a",
-            "role": "收纳 bin，桌旁地面，可取用位置"
+            "role": "Storage bin, on the floor beside the desk, within reach"
           }
         ],
         "relations": [
@@ -874,200 +874,200 @@
             "source": "desk_a",
             "type": "supported_by",
             "target": "floor_a",
-            "description": "四脚落地贴北墙，工作主面"
+            "description": "Four legs on the floor against the north wall, main working surface."
           },
           {
             "source": "chair_a",
             "type": "facing",
             "target": "desk_a",
-            "description": "在对应桌前就坐，正面朝向显示器并保留腿部净空，由新采集核对可正常使用。"
+            "description": "Sit at the corresponding desk, facing the monitor directly while maintaining leg clearance, verified as usable via new collection checks."
           },
           {
             "source": "monitor_a",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "底座落在桌面，朝向椅位"
+            "description": "Base rests on desktop, oriented towards chair position"
           },
           {
             "source": "mug_a1",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "动态小件，沉降由仿真回执确认接触"
+            "description": "Dynamic small items; settling confirmed by simulation receipt contact"
           },
           {
             "source": "mug_a2",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "同上，位置与 mug_a1 拉开便于计数与排序"
+            "description": "Same as above, position separated from mug_a1 to facilitate counting and sorting"
           },
           {
             "source": "books_a3",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "平放叠置，验证厚度方向"
+            "description": "Flat stacking, verify thickness direction."
           },
           {
             "source": "bookcase_a",
             "type": "supported_by",
             "target": "floor_a",
-            "description": "贴西墙落地，柜格真实层板"
+            "description": "Placed against the west wall, with real shelf boards in the cabinet"
           },
           {
             "source": "books_a1",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "书组竖放于办公桌左角，由桌面真实支撑"
+            "description": "Book group placed vertically at the left corner of Desk 1, supported by the desk surface"
           },
           {
             "source": "books_a2",
             "type": "supported_by",
             "target": "filecab_a",
-            "description": "书组竖放文件柜顶面中央，比例与柜体协调"
+            "description": "Book group placed vertically on the center of the filing cabinet top, proportions coordinated with the cabinet"
           },
           {
             "source": "lamp_a",
             "type": "supported_by",
             "target": "desk_a",
-            "description": "台灯底座落在办公桌右端桌面，高度与显示器齐平"
+            "description": "The desk lamp base rests on the right end of the office desk surface, with its height aligned with the monitor"
           },
           {
             "source": "filecab_a",
             "type": "near",
             "target": "wall_e_a",
-            "description": "靠东墙，开门方向避开椅位"
+            "description": "Against the east wall, door opening direction avoids chair position."
           },
           {
             "source": "cooler_a",
             "type": "near",
             "target": "wall_e_a",
-            "description": "东南角取用点，不遮挡窗"
+            "description": "Southeast corner pickup point, not blocking the window"
           },
           {
             "source": "plant_a",
             "type": "supported_by",
             "target": "floor_a",
-            "description": "窗侧墙角，界定动线"
+            "description": "Window-side corner, defines traffic flow"
           },
           {
             "source": "bin_a",
             "type": "near",
             "target": "desk_a",
-            "description": "桌旁 0.5 m 地面，取用方便"
+            "description": "0.5 m from the table on the floor, for easy access"
           },
           {
             "source": "window_s_a",
             "type": "mounted_to",
             "target": "wall_s_a",
-            "description": "内嵌于南墙开口平面"
+            "description": "Embedded in the south wall opening plane"
           }
         ],
         "physical_assumptions": [
-          "家具静态件 mass_kg=0（static），其位置即 authored 位姿，碰撞体由原生 USD 几何提供",
-          "马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。",
-          "台灯为办公桌右端桌面静态摆件，底座由桌面支撑；不测倾覆动力学。",
-          "墙体/地板/天花为显式 authored 几何，support=ground 仅相对 Z=0 定位，地面由 floor_a 实体提供"
+          "Static furniture parts mass_kg=0 (static), their position is the authored pose, collision bodies provided by native USD geometry",
+          "Mug 0.35 kg, single book 0.4 kg, book set 2.0 kg, storage box 0.5 kg; static friction 0.45 and kinetic friction 0.38 are synthetic priors; contact and settling are based on this native collection receipt, with no claim of real-world measurement.",
+          "The desk lamp is a static ornament on the right end of the office desk surface, supported by the desk; tipping dynamics are not tested.",
+          "Walls/floor/ceiling are explicit authored geometry, support=ground is positioned only relative to Z=0, ground is provided by the floor_a entity"
         ]
       },
       {
         "id": "design-lounge-meeting",
-        "name": "起居会客角（sf_lounge_meeting_corner）",
-        "purpose": "会客/休息类室内布局，测同一批模板在软体家具主导空间下的表现；承担 dev 分区约 33 题。",
-        "layout": "5.6×4.8×2.8 m 房间；长沙发贴北墙、单人扶手椅两只分列东西两侧均朝向茶几，形成围合谈话区；地毯居中界定活动区，茶几上放两只马克杯与一本合上的书；西墙书柜、东墙边柜（file_cabinet 复用为边柜），台灯在边柜上，盆栽在南窗角，bin 在沙发侧。动线：南侧入口至围合区外缘 ≥1.0 m，椅前留 ≥0.45 m 腿部空间。 盆栽移至地面中心 (1.50,-1.55) m，按整株原生尺寸避开东踢脚线、边柜、柜顶书组和座椅；南侧主要通行线保留。",
-        "objects": "office_sofa、office_armchair×2、office_coffee_table、office_bookcase、office_file_cabinet、office_lamp、office_plant、office_window、mug×2、office_book×2、bin、rug（织物纹理 composite，厚 1.5 cm）+ 墙体/地板/吊顶。",
-        "cameras": "view_0 全景（自南向北含围合区）、view_1 低机位斜向（强化近远对象透视差，供 C09 反转配对）、view_2 茶几特写、view_3 沙发-书柜侧向近景。 同次原生采集增加 view_4–view_7 侧向及上方视角，暴露需要测量的物体表面；每机位读取其真实 RenderProduct 完整光学与读出参数、K、米制光轴深度和实例掩码，保留原 view_0–view_3。仅在公开输入能重建目标量且达到评分容差时准入。",
-        "variation": "对象数 15；软体家具体量相近，制造更难的尺寸比较；锚点候选为茶几中心与沙发。",
+        "name": "Living meeting corner (sf_lounge_meeting_corner)",
+        "purpose": "Meeting/relaxation indoor layout, testing the same batch of templates in spaces dominated by soft furniture; accounts for approximately 33 questions in the dev partition.",
+        "layout": "5.6×4.8×2.8 m room; sofa against the north wall, two armchairs on the east and west sides facing the coffee table, forming a conversational cluster; rug centered to define the activity area, with two mugs and a closed book on the coffee table; bookshelf on the west wall, sideboard on the east wall (file_cabinet reused as sideboard), lamp on the sideboard, potted plant in the south window corner, bin beside the sofa. Circulation: ≥1.0 m clearance from the south entrance to the outer edge of the cluster, ≥0.45 m legroom in front of chairs. Potted plant moved to floor center (1.50,-1.55) m, sized to avoid the east baseboard, sideboard, books on top of the cabinet, and seats; main south circulation path preserved.",
+        "objects": "office_sofa, office_armchair×2, office_coffee_table, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_window, mug×2, office_book×2, bin, rug (fabric texture composite, thickness 1.5 cm) + walls/floor/ceiling.",
+        "cameras": "view_0 panoramic (south-to-north including enclosed areas), view_1 low-angle oblique (enhancing near-far object perspective difference for C09 inversion pairing), view_2 coffee table close-up, view_3 sofa-bookshelf lateral close-up. The same native capture session added view_4–view_7 lateral and overhead views to expose object surfaces requiring measurement; each camera position reads its actual RenderProduct full optical and readout parameters, K, metric optical axis depth, and instance masks, preserving original view_0–view_3. Admission only if target quantities are reconstructable from public inputs and meet scoring tolerances.",
+        "variation": "Object count 15; soft furniture with similar volumes creates harder size comparisons; anchor candidates are the coffee table center and sofa.",
         "artifact": "scenes/sf_lounge_meeting_corner.scene_program.json → captures/sf_lounge_meeting_corner/",
-        "summary": "这是一个供三四人在此交谈、喝茶、取阅书刊的起居会客仿真空间，用于测量模型在软体家具环境中的空间判断。房间 5.6×4.8 米、高 2.8 米，木地板与浅色墙面围合，南墙整幅 3 米模块窗引入天光，与顶面面光共同照亮全场。北墙前放双人布艺长沙发，四脚落地、靠墙留出 5 cm 安装余量；东西两侧各一只单人扶手椅，均正面朝向房间中央的长方形茶几，椅前与茶几之间留约 0.45 米腿部距离，构成可围坐谈话的动线。羊毛质感地毯平铺中央，茶几落在地毯上，台面摆放两只马克杯与一本竖放的书，均由台面支撑并等待沉降验证。西墙立书柜（柜格留空以保证支撑可验证）；东墙边柜上放台灯，灯高约 1.85 米在可及范围；南窗内侧偏东 (1.50,-1.55) 米处放盆栽，整株叶片避开东墙踢脚线、边柜及其书组；沙发侧边地面放收纳 bin。会客座椅正面朝向茶几，沙发正面朝南、背靠北墙；围坐区域外侧保留通行路径，净空由新采集与平面布局核对，不将沙发背后的安装余量作为通道。大件静态，杯书本动态，质量摩擦为合成先验，最终接触与位置以仿真采集回执为准。 会客顶面增设两处面光补足座椅暗部；补光必须真实进入生成程序的灯列表，逐图复核曝光与材质可辨识性。",
+        "summary": "This is a living room simulation space for three to four people to converse, drink tea, and browse books, used to measure model spatial judgment in soft furniture environments. The room measures 5.6×4.8 meters with a height of 2.8 meters, enclosed by wooden flooring and light-colored walls. A full-width 3-meter modular window on the south wall introduces daylight, illuminating the entire space along with top area lights. A two-seater fabric sofa is placed against the north wall, with four legs on the floor and 5 cm installation clearance from the wall. One single-seater armchair is placed on each of the east and west sides, both facing the rectangular coffee table in the center of the room. Approximately 0.45 meters of legroom is left between the chairs and the coffee table, forming a circulation path for seated conversation. A wool-textured carpet is laid flat in the center, with the coffee table on top. Two mugs and one upright book are placed on the table surface, supported by the table and awaiting settling verification. A bookshelf stands against the west wall (with empty shelves to ensure verifiable support). A desk lamp is placed on the sideboard against the east wall, with a height of approximately 1.85 meters within reach. A potted plant is placed inside the south window, slightly to the east at (1.50, -1.55) meters, ensuring the entire plant's leaves avoid the east wall baseboard, sideboard, and its book group. A storage bin is placed on the floor beside the sofa. The guest seating faces the coffee table; the sofa faces south with its back against the north wall. Circulation paths are retained outside the seating area, with clearances verified by new collection and floor plan checks; installation clearance behind the sofa is not considered a passage. Large items are static; mugs and books are dynamic, with mass and friction as synthetic priors. Final contact and position are determined by simulation collection receipts. Two additional area lights are added to the ceiling above the seating area to fill shadows; supplemental lighting must be genuinely included in the generation program's light list, with exposure and material identifiability reviewed per image.",
         "hard_requirements": [
-          "室内场景，真实可辨识资产，禁止几何盒替代家具",
-          "承担 dev 分区约 33 题，GT 仅来自官方/程序/仿真",
-          "围合朝向与通道净空在实拍中可验证；扶手椅必须正立并面向茶几",
-          "公开题目不泄露答案"
+          "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
+          "Handles approximately 33 questions in the dev partition; GT derived solely from official sources/programs/simulations",
+          "Enclosure orientation and aisle clearance are verifiable in real captures; armchairs must be upright and facing the coffee table.",
+          "Public questions do not leak answers"
         ],
         "object_roles": [
           {
             "object_id": "floor_b",
-            "role": "地面，支撑全部家具"
+            "role": "Ground, supporting all furniture"
           },
           {
             "object_id": "wall_n_b",
-            "role": "北墙，沙发贴靠"
+            "role": "North wall, sofa against it"
           },
           {
             "object_id": "wall_s_b",
-            "role": "南墙，整幅窗"
+            "role": "South wall, full-width window"
           },
           {
             "object_id": "wall_w_b",
-            "role": "西墙，书柜贴靠"
+            "role": "West wall, bookcase against"
           },
           {
             "object_id": "wall_e_b",
-            "role": "东墙，边柜贴靠"
+            "role": "East wall, sideboard against it"
           },
           {
             "object_id": "ceiling_b",
-            "role": "吊顶，封闭室内体积"
+            "role": "Ceiling, enclosed indoor volume"
           },
           {
             "object_id": "window_s_b",
-            "role": "南窗，主采光与尺度线索"
+            "role": "South window, primary lighting and scale cues."
           },
           {
             "object_id": "sofa_b",
-            "role": "双人沙发，北墙居中，主要坐具"
+            "role": "Two-seater sofa, centered on north wall, primary seating"
           },
           {
             "object_id": "armchair_b1",
-            "role": "扶手椅，西侧面向茶几"
+            "role": "Armchair, facing coffee table from the west"
           },
           {
             "object_id": "armchair_b2",
-            "role": "扶手椅，东侧面向茶几，与 b1 成镜像围合"
+            "role": "Armchair, east side facing the coffee table, forming a mirrored enclosure with b1"
           },
           {
             "object_id": "coffee_table_b",
-            "role": "茶几，围合中心，台面承载杯与书"
+            "role": "Coffee table, center of enclosure, surface holds cups and books"
           },
           {
             "object_id": "rug_b",
-            "role": "地毯，界定谈话活动区，1.5 cm 薄片真实厚度"
+            "role": "Carpet, defining the conversation activity area, 1.5 cm thin slab with realistic thickness"
           },
           {
             "object_id": "mug_b1",
-            "role": "马克杯，茶几台面"
+            "role": "Mug, on coffee table surface"
           },
           {
             "object_id": "mug_b2",
-            "role": "马克杯，茶几台面另一侧"
+            "role": "Mug, on the other side of the coffee table surface"
           },
           {
             "object_id": "book_b1",
-            "role": "书，茶几台面竖放"
+            "role": "Book, standing upright on coffee table surface"
           },
           {
             "object_id": "bookcase_b",
-            "role": "书柜，贴西墙"
+            "role": "Bookcase, against west wall"
           },
           {
             "object_id": "book_b2",
-            "role": "书组，边柜台面竖放于台灯旁"
+            "role": "Book group, placed vertically on the side table next to the lamp"
           },
           {
             "object_id": "sidecab_b",
-            "role": "边柜（文件柜资产），东墙，柜顶放灯"
+            "role": "Sideboard (file cabinet asset), east wall, lamp on top"
           },
           {
             "object_id": "lamp_b",
-            "role": "台灯，边柜顶，会客照明"
+            "role": "Desk lamp, on top of the side cabinet, for reception lighting"
           },
           {
             "object_id": "plant_b",
-            "role": "盆栽，南窗角"
+            "role": "Potted plant, south window corner"
           },
           {
             "object_id": "bin_b",
-            "role": "收纳 bin，沙发侧地面"
+            "role": "Storage bin, floor beside sofa"
           }
         ],
         "relations": [
@@ -1075,212 +1075,212 @@
             "source": "sofa_b",
             "type": "near",
             "target": "wall_n_b",
-            "description": "贴北墙留 5 cm 余量，正面朝南"
+            "description": "Leave 5 cm margin against north wall, front facing south"
           },
           {
             "source": "armchair_b1",
             "type": "facing",
             "target": "coffee_table_b",
-            "description": "自西面向茶几，椅前留 0.45 m 腿部空间"
+            "description": "Facing the coffee table from the west, leave 0.45 m of legroom in front of the chair."
           },
           {
             "source": "armchair_b2",
             "type": "facing",
             "target": "coffee_table_b",
-            "description": "自东面向茶几，与 b1 围合"
+            "description": "Facing the coffee table from the east, enclosing with b1"
           },
           {
             "source": "coffee_table_b",
             "type": "supported_by",
             "target": "rug_b",
-            "description": "四角落在地毯平面，地毯 1.5 cm 抬升由沉降回执确认"
+            "description": "Four corners rest on the carpet plane; the 1.5 cm carpet lift is confirmed by the settlement receipt."
           },
           {
             "source": "mug_b1",
             "type": "supported_by",
             "target": "coffee_table_b",
-            "description": "台面动态件，沉降后接触"
+            "description": "Dynamic object on the surface, contact after settling"
           },
           {
             "source": "mug_b2",
             "type": "supported_by",
             "target": "coffee_table_b",
-            "description": "台面另一侧，间距明确"
+            "description": "Other side of the surface, clear spacing"
           },
           {
             "source": "book_b1",
             "type": "supported_by",
             "target": "coffee_table_b",
-            "description": "单本书竖放茶几台面，由台面支撑"
+            "description": "A single book standing upright on the coffee table surface, supported by the table"
           },
           {
             "source": "book_b2",
             "type": "supported_by",
             "target": "sidecab_b",
-            "description": "书组竖放边柜顶面，与台灯相邻由柜顶支撑"
+            "description": "Book group vertical on side cabinet top, adjacent to lamp, supported by cabinet"
           },
           {
             "source": "lamp_b",
             "type": "supported_by",
             "target": "sidecab_b",
-            "description": "柜顶放置，位置与朝向符合声明的使用功能"
+            "description": "Placed on cabinet top; position and orientation match declared usage function"
           },
           {
             "source": "sidecab_b",
             "type": "near",
             "target": "wall_e_b",
-            "description": "贴东墙，抽屉开启方向避开通道"
+            "description": "Against east wall, drawer opening direction avoids aisle"
           },
           {
             "source": "bookcase_b",
             "type": "near",
             "target": "wall_w_b",
-            "description": "贴西墙落地，位置与朝向符合声明的使用功能"
+            "description": "Placed against the west wall on the floor; position and orientation match the declared usage function"
           },
           {
             "source": "rug_b",
             "type": "supported_by",
             "target": "floor_b",
-            "description": "平铺地面，位置与朝向符合声明的使用功能"
+            "description": "Tiled floor, position and orientation consistent with declared usage function"
           },
           {
             "source": "plant_b",
             "type": "near",
             "target": "window_s_b",
-            "description": "南窗内侧偏东落地，整株与东踢脚线、边柜和柜顶书组分离；不阻南侧主要动线。"
+            "description": "Floor-standing inside the south window, slightly east; whole plant separated from east baseboard, side cabinet, and book group on cabinet top; does not block main south traffic flow."
           },
           {
             "source": "bin_b",
             "type": "near",
             "target": "sofa_b",
-            "description": "沙发扶手侧，取用方便"
+            "description": "Sofa armrest side, convenient access"
           },
           {
             "source": "window_s_b",
             "type": "mounted_to",
             "target": "wall_s_b",
-            "description": "内嵌南墙，位置与朝向符合声明的使用功能"
+            "description": "Embedded in the south wall, position and orientation consistent with declared usage function"
           }
         ],
         "physical_assumptions": [
-          "沙发/扶手椅/茶几/柜类静态（原生 USD 碰撞体，mass_kg=0）",
-          "马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。",
-          "地毯为静态薄板，声明真实厚度 1.5 cm，不声称织物形变",
-          "光照为渲染先验，按新采集的物体可辨识性调整；不声明实测照度或光学标定。"
+          "Sofa/armchair/coffee table/cabinet static (native USD collision bodies, mass_kg=0)",
+          "Mug 0.35 kg, single book 0.4 kg, book set 2.0 kg, storage box 0.5 kg; static friction 0.45 and kinetic friction 0.38 are synthetic priors; contact and settling are based on this native collection receipt, with no claim of real-world measurement.",
+          "The carpet is a static thin plate, declaring a real thickness of 1.5 cm, without claiming fabric deformation.",
+          "Lighting is a rendering prior, adjusted based on newly collected object identifiability; do not claim measured illuminance or optical calibration."
         ]
       },
       {
         "id": "design-study-pantry",
-        "name": "阅览茶水角（sf_study_pantry_corner）",
-        "purpose": "学习+茶水混合功能区，提供第三组对象间距分布；承担 test 分区约 33 题（sealed 留待后续冻结）。",
-        "layout": "5.4×4.6×2.8米房间；两张办公桌沿北墙并排，间隔30厘米，各配转椅面向对应工作目标。东墙两组书柜开口朝室内；西墙文件柜作为收纳柜，柜顶只放一个收纳盒，饮水机在柜体北侧约0.9米处。两只马克杯和两组书分别放在两桌上，台灯放左桌右前区域。南窗下阅读椅面朝房内，盆栽在其东侧1.2米中心距离处。侧方与中央安排通行，东侧连续净宽至少0.75米；不把阅读椅背后的安装间隙作为通道。",
-        "objects": "office_desk×2、office_chair×2、office_bookcase×2、office_monitor×1、office_file_cabinet、office_water_cooler、office_lamp、office_plant、office_window、office_armchair（窗边阅读椅）、mug×2、bin×1、office_books×2。",
-        "cameras": "view_0 全景、view_1 对角高机位、view_2 茶水角近景、view_3 书柜墙面近景。 同次原生采集增加 view_4–view_7 侧向及上方视角，暴露需要测量的物体表面；每机位读取其真实 RenderProduct 完整光学与读出参数、K、米制光轴深度和实例掩码，保留原 view_0–view_3。仅在公开输入能重建目标量且达到评分容差时准入。",
-        "variation": "对象数 18（最多），双桌双椅同型号对象测试身份去重与计数；柜顶平放书与竖放书混布测厚度/长度维度混淆。",
+        "name": "Study pantry corner (sf_study_pantry_corner)",
+        "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions in the test partition (sealed for future freezing).",
+        "layout": "5.4×4.6×2.8m room; two office desks placed side-by-side along the north wall, spaced 30cm apart, each with a swivel chair facing its respective work target. Two bookcase groups on the east wall open towards the interior; a file cabinet on the west wall serves as storage, with only one storage box on top, and a water dispenser located approximately 0.9m north of the cabinet. Two mugs and two book sets are placed on the desks, with a desk lamp in the front-right area of the left desk. A reading chair under the south window faces the room interior, with a potted plant 1.2m center-to-center to its east. Circulation is arranged on the sides and center, with continuous clear width of at least 0.75m on the east side; do not treat the installation gap behind the reading chair as a passage.",
+        "objects": "office_desk×2, office_chair×2, office_bookcase×2, office_monitor×1, office_file_cabinet, office_water_cooler, office_lamp, office_plant, office_window, office_armchair (window-side reading chair), mug×2, bin×1, office_books×2.",
+        "cameras": "view_0 panorama, view_1 diagonal high angle, view_2 pantry corner close-up, view_3 bookshelf wall close-up. Add view_4–view_7 lateral and overhead angles in the same native capture to expose object surfaces requiring measurement; for each camera, read its real RenderProduct full optical and readout parameters, K, metric optical axis depth, and instance masks, retaining original view_0–view_3. Admit only if public inputs can reconstruct target quantities within scoring tolerance.",
+        "variation": "Object count 18 (max), dual desk/chair same-model objects test identity deduplication and counting; mixed flat and vertical books on cabinet top test thickness/length dimension confusion.",
         "artifact": "scenes/sf_study_pantry_corner.scene_program.json → captures/sf_study_pantry_corner/",
-        "summary": "这是一间兼具办公、阅览与饮水功能的小型仿真房间，服务两到三人，并为评测提供同型号多实例的计数与身份去重条件。房间5.4×4.6米、高2.8米，木地板与浅色墙，南墙嵌3米模块窗。北墙并排两张办公桌，中间留30厘米缝，每桌配一把转椅并留出腿部空间；左桌转椅面向对应显示器，显示器屏幕面向左桌转椅，右桌转椅面向右桌工作区，朝向按已校准的原生资产正面计算。总共只有两只马克杯，各放在一张桌面的可取用处；两组书也分别放在两桌的左侧，右桌已有书和杯，不以单个视角的遮挡认定为空。台灯放在左桌右前区域，由桌面支撑，与显示器及书组错开。东墙相邻两组书柜，开口朝室内，柜格留空以保证支撑可验证。西墙文件柜用于日常收纳，柜顶只放一个收纳盒，柜顶作为收纳平面，不作为食品操作台；饮水机在柜体北侧约0.9米处贴墙。窗下偏西放一只阅读扶手椅，背部朝南窗、正面朝房内，后方留约0.3米安装余量，通行安排在侧方及房间中央。盆栽移至阅读椅东侧，两者中心相距1.2米，东侧连续通道净宽至少0.75米，并由最终采集检查。大件静态，杯、书和收纳盒带合成质量与摩擦，最终接触、姿态和中心以新仿真沉降回执为准；公开媒体标记与真值同源。",
+        "summary": "This is a small simulated room combining office, reading, and hydration functions for two to three people, providing conditions for counting and identity deduplication of multiple instances of the same model for evaluation. The room measures 5.4×4.6 meters with a height of 2.8 meters, featuring wood flooring, light-colored walls, and a 3-meter modular window embedded in the south wall. Two office desks are placed side by side on the north wall with a 30 cm gap between them; each desk is equipped with a swivel chair and legroom. The left chair faces its corresponding monitor, with the monitor screen facing the left chair; the right chair faces the right desk workspace, with orientations calculated based on the calibrated front of native assets. There are exactly two mugs, each placed within reach on a desk surface; two groups of books are placed on the left side of each desk. The right desk already contains books and a mug, and occlusion from a single viewpoint does not imply emptiness. A desk lamp is placed in the right-front area of the left desk, supported by the desk surface and offset from the monitor and book groups. Two adjacent bookshelves are on the east wall, with openings facing the interior and empty shelves to ensure verifiable support. A filing cabinet on the west wall is used for daily storage, with only one storage box on top; the cabinet top serves as a storage surface, not a food preparation area. A water dispenser is placed against the wall approximately 0.9 meters north of the cabinet. A reading armchair is placed under the window, slightly to the west, with its back facing the south window and front facing the room interior, leaving approximately 0.3 meters of installation clearance behind it; circulation is arranged along the sides and center of the room. A potted plant is moved to the east of the reading chair, with a center-to-center distance of 1.2 meters; the continuous passage on the east side has a minimum clear width of 0.75 meters, verified by final collection checks. Large items are static; mugs, books, and storage boxes have synthetic mass and friction. Final contact, pose, and center positions are determined by the new simulation settling receipt; public media markers and ground truth share the same source.",
         "hard_requirements": [
-          "室内场景，真实可辨识资产，禁止几何盒替代家具",
-          "承担 test 分区约 33 题；同场景题目同分区，禁止跨分区泄漏",
-          "GT 仅来自官方/程序/仿真；双桌双椅同型号必须可按持久 ID 区分",
-          "公开题目不泄露答案"
+          "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
+          "Accounts for approximately 33 questions in the test split; questions from the same scenario must remain in the same split, prohibiting cross-split leakage.",
+          "GT is derived solely from official sources, programs, or simulations; identical dual-desk/dual-chair setups must be distinguishable by persistent IDs.",
+          "Public questions do not leak answers"
         ],
         "object_roles": [
           {
             "object_id": "floor_c",
-            "role": "地面，支撑全部家具并作为高度起算面"
+            "role": "Floor, supporting all furniture and serving as the height reference plane"
           },
           {
             "object_id": "wall_n_c",
-            "role": "北墙，双桌贴靠"
+            "role": "North wall, two desks against"
           },
           {
             "object_id": "wall_s_c",
-            "role": "南墙，窗与阅读椅"
+            "role": "South wall, window, and reading chair"
           },
           {
             "object_id": "wall_w_c",
-            "role": "西墙，茶水角"
+            "role": "West wall, tea corner"
           },
           {
             "object_id": "wall_e_c",
-            "role": "东墙，双书柜"
+            "role": "East wall, double bookshelves"
           },
           {
             "object_id": "ceiling_c",
-            "role": "吊顶，封闭室内体积"
+            "role": "Ceiling, enclosed indoor volume"
           },
           {
             "object_id": "window_s_c",
-            "role": "南窗，提供采光与尺度线索"
+            "role": "South window, providing lighting and scale cues"
           },
           {
             "object_id": "desk_c1",
-            "role": "办公桌1，北墙西侧，配显示器"
+            "role": "Desk 1, west side of the north wall, equipped with a monitor"
           },
           {
             "object_id": "desk_c2",
-            "role": "办公桌2，北墙东侧，配马克杯与书组，与 c1 间隔 30 cm"
+            "role": "Office Desk 2, east side of the north wall, equipped with a mug and book set, 30 cm from c1"
           },
           {
             "object_id": "chair_c1",
-            "role": "转椅1，正对 desk_c1"
+            "role": "Swivel chair 1, facing desk_c1"
           },
           {
             "object_id": "chair_c2",
-            "role": "转椅2，正对 desk_c2"
+            "role": "Swivel chair 2, facing desk_c2"
           },
           {
             "object_id": "monitor_c",
-            "role": "显示器，desk_c1 桌面"
+            "role": "Monitor, on desk_c1 surface"
           },
           {
             "object_id": "mug_c1",
-            "role": "马克杯，desk_c1 桌面"
+            "role": "Mug, on desk_c1 surface"
           },
           {
             "object_id": "mug_c2",
-            "role": "马克杯，desk_c2 桌面"
+            "role": "Mug, on desk_c2 surface"
           },
           {
             "object_id": "bookcase_c1",
-            "role": "书柜1，东墙南侧"
+            "role": "Bookshelf 1, south side of east wall"
           },
           {
             "object_id": "bookcase_c2",
-            "role": "书柜2，东墙北侧，与 c1 相邻"
+            "role": "Bookcase 2, north side of east wall, adjacent to c1"
           },
           {
             "object_id": "books_c1",
-            "role": "书组，desk_c1 桌面左角竖放"
+            "role": "Book group, placed vertically at the left corner of desk_c1"
           },
           {
             "object_id": "books_c2",
-            "role": "书组，办公桌2桌面左角竖放"
+            "role": "Book group, standing vertically at the left corner of Desk 2"
           },
           {
             "object_id": "sidecab_c",
-            "role": "西墙文件收纳柜，柜顶只放一个收纳盒，按日常收纳用途使用。"
+            "role": "Filing cabinet on the west wall, with only one storage box on top, used for daily storage purposes."
           },
           {
             "object_id": "bin_c",
-            "role": "bin，边柜台面"
+            "role": "Bin, sideboard countertop"
           },
           {
             "object_id": "cooler_c",
-            "role": "饮水机，西墙边柜北侧 0.8 m"
+            "role": "Water dispenser, 0.8 m north of west wall side cabinet"
           },
           {
             "object_id": "lamp_c",
-            "role": "台灯，办公桌1桌面右前角，阅读照明"
+            "role": "Desk lamp, front-right corner of Office Desk 1 surface, reading illumination"
           },
           {
             "object_id": "plant_c",
-            "role": "窗侧盆栽，位于阅读椅东侧，两者中心相距1.2米，保留东侧连续通道。"
+            "role": "Potted plant by the window, located east of the reading chair, with centers 1.2 meters apart, preserving a continuous east-side passage."
           },
           {
             "object_id": "armchair_c",
-            "role": "单人阅读椅，窗下面朝房内"
+            "role": "Single reading chair, under window facing into room"
           }
         ],
         "relations": [
@@ -1288,379 +1288,379 @@
             "source": "desk_c1",
             "type": "near",
             "target": "wall_n_c",
-            "description": "贴北墙，桌面工作区"
+            "description": "Against north wall, desktop workspace"
           },
           {
             "source": "desk_c2",
             "type": "near",
             "target": "wall_n_c",
-            "description": "贴北墙与 c1 间隔 30 cm"
+            "description": "30 cm gap from the north wall and c1"
           },
           {
             "source": "chair_c1",
             "type": "facing",
             "target": "desk_c1",
-            "description": "正对桌面留腿部空间"
+            "description": "Face the desk, leave legroom"
           },
           {
             "source": "chair_c2",
             "type": "facing",
             "target": "desk_c2",
-            "description": "正对桌面，位置与朝向符合声明的使用功能"
+            "description": "Facing the desk; position and orientation match the declared usage function"
           },
           {
             "source": "monitor_c",
             "type": "supported_by",
             "target": "desk_c1",
-            "description": "底座由左桌支撑，屏幕正面面向左桌转椅，采用已校准的原生资产正面计算朝向。"
+            "description": "The base is supported by the left desk, the screen front faces the swivel chair at the left desk, using the calibrated native asset front to calculate orientation."
           },
           {
             "source": "mug_c1",
             "type": "supported_by",
             "target": "desk_c1",
-            "description": "动态件，台面沉降"
+            "description": "Dynamic component, surface settling"
           },
           {
             "source": "mug_c2",
             "type": "supported_by",
             "target": "desk_c2",
-            "description": "动态件，台面沉降"
+            "description": "Dynamic component, surface settling"
           },
           {
             "source": "books_c1",
             "type": "supported_by",
             "target": "desk_c1",
-            "description": "书组竖放办公桌1左角，由桌面真实支撑"
+            "description": "Book group placed vertically at the left corner of Desk 1, supported by the desk surface"
           },
           {
             "source": "books_c2",
             "type": "supported_by",
             "target": "desk_c2",
-            "description": "书组竖放办公桌2桌面左角，由桌面真实支撑，与办公桌1桌面书组构成同型号双桌区分"
+            "description": "Book group stands vertically at the left corner of Desk 2 surface, supported by the desk, forming a same-model dual-desk distinction with the book group on Desk 1"
           },
           {
             "source": "sidecab_c",
             "type": "near",
             "target": "wall_w_c",
-            "description": "文件柜作为西墙日常收纳柜，柜顶放收纳盒，不作为食品操作台。"
+            "description": "The filing cabinet serves as daily storage against the west wall, with storage boxes on top, and is not used as a food preparation counter."
           },
           {
             "source": "bin_c",
             "type": "supported_by",
             "target": "sidecab_c",
-            "description": "台面放置，位置与朝向符合声明的使用功能"
+            "description": "Placed on the countertop, position and orientation consistent with declared usage function"
           },
           {
             "source": "cooler_c",
             "type": "near",
             "target": "sidecab_c",
-            "description": "文件收纳柜北侧约0.9米的贴墙取水点。"
+            "description": "Water point against the wall, approx. 0.9m north of the file cabinet."
           },
           {
             "source": "armchair_c",
             "type": "near",
             "target": "window_s_c",
-            "description": "窗下阅读位，背部朝南窗、正面朝房内，背后留约0.3米安装余量，通行在侧方。"
+            "description": "Reading position under the window, back facing the south window, front facing the room, leaving approx. 0.3 m installation clearance behind, with passage on the side."
           },
           {
             "source": "lamp_c",
             "type": "supported_by",
             "target": "desk_c1",
-            "description": "台灯底座落在办公桌1桌面右前角，与左角显示器、书组错开，提供有效桌面照明"
+            "description": "The desk lamp base rests on the front-right corner of Desk 1's surface, offset from the monitor and book group on the left corner, providing effective desk lighting"
           },
           {
             "source": "plant_c",
             "type": "supported_by",
             "target": "floor_c",
-            "description": "窗侧地面，界定软分区"
+            "description": "Window-side floor, defining soft zones"
           },
           {
             "source": "window_s_c",
             "type": "mounted_to",
             "target": "wall_s_c",
-            "description": "内嵌南墙，位置与朝向符合声明的使用功能"
+            "description": "Embedded in the south wall, position and orientation consistent with declared usage function"
           }
         ],
         "physical_assumptions": [
-          "桌/椅/柜/窗静态（原生 USD 碰撞体）；双桌双椅同型号但世界坐标与 ID 持久可分",
-          "马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。",
-          "台灯为左桌右前区域的静态摆件，底座由办公桌1桌面支撑；不测倾覆。",
-          "窗资产透明度用 native_opacity_multiplier 先验调节，不声称光学实测透射率"
+          "Desk/chair/cabinet/window are static (native USD collision bodies); two desks and two chairs are the same model but distinguishable by persistent world coordinates and IDs.",
+          "Mug 0.35 kg, single book 0.4 kg, book set 2.0 kg, storage box 0.5 kg; static friction 0.45 and kinetic friction 0.38 are synthetic priors; contact and settling are based on this native collection receipt, with no claim of real-world measurement.",
+          "The desk lamp is a static object in the front-right area of the left desk, supported by the surface of Desk 1; tipping is not tested.",
+          "Window asset transparency adjusted via native_opacity_multiplier prior, not claiming optically measured transmittance"
         ]
       }
     ],
-    "reuse_constraints": "禁止复用 selected_scenes 之外的任何历史场景、其采集目录与派生数据集（含 policy.json 删除清单及 operations/fr-eval100 等旧产物）；历史产物仅可作为接口格式参考，不进入本次 GT、媒体或统计。新场景验收后登记 scene-library/catalog.json（记录 task_id、revision、程序路径、验收回执）。",
-    "preview_policy": "每个 SceneProgram 先经 spatialforge_preview 检查支撑链与包围盒冲突，修复后再进入 spatialforge_capture 采集；采集后逐图检查真实图像与原生回执，scene_admission.json 与 scene_acceptance.json 双通过方可进入 S3；最多两次自动修复，仍失败则停在本阶段并如实报告缺口。"
+    "reuse_constraints": "Prohibit reuse of any historical scenes outside selected_scenes, their collection directories, and derived datasets (including policy.json deletion lists and old artifacts such as operations/fr-eval100); historical artifacts may only serve as interface format references and must not enter this GT, media, or statistics. After new scene acceptance, register in scene-library/catalog.json (recording task_id, revision, program path, acceptance receipt).",
+    "preview_policy": "Each SceneProgram first undergoes `spatialforge_preview` to check support chains and bounding box conflicts; after fixes, proceed to `spatialforge_capture` for collection; after collection, inspect real images and native receipts one by one; both `scene_admission.json` and `scene_acceptance.json` must pass to enter S3; maximum two automatic fixes, if still failing, stop at this stage and report gaps truthfully."
   },
   "annotations": {
-    "authority_source": "三层权威：(1) 官方资产测量——Isaac 资产库 USD 几何界（native_assets 登记的 size 米制包围盒）；(2) SceneProgram authored 参数——墙/地/点标记物与自定义 composite 的精确尺寸与位姿；(3) Isaac 仿真采集回执——capture/evidence.json 中每实体 settled_center、world_transform 与相机标定矩阵。模型预测（SAM3/DA3/FLUX 等）不进入标注链路，本数据集不使用任何模型输出作 GT。",
-    "fields": "每实体一条标注记录：scene_id、object_id、label（公开称呼）、kind、dynamic、size_xyz_m（官方/authored 尺寸）、authored_center_m 与 settled_center_m（世界系，Z-up，米）、yaw_deg、longest_local_extent_cm、world_aabb、top_z_m、support_chain、碰撞回执摘要；每机位一条：camera_id、image 路径、resolution、focal_length_mm、aperture_mm、view 矩阵（采集回执原值）、投影内参 K；每题一条 item：item_id、template_id、task_id、protocol_id、parameters、media 哈希、answer、tolerance_config、seed、split、scene_group_id、provenance（程序与回执路径）、question_spec。",
-    "derivation": "中心距离=L2(settled_center_A, settled_center_B)；表面最短间距=authored AABB 三维间隙 max(0, per-axis gap 组合)（对同支撑面横向对取水平间隙），接触对与穿透对直接剔除；相机距离=‖K⁻¹ 反投影与相机-世界变换求解的 settled_center 在相机系范数｜到中心欧氏距离｜与 z 分量（分别对应 C03/C05）；最长边=官方 max(size_xyz) 换算厘米（复合件取 authored 局部包围盒）；计数=按谓词对全集实体 ID 集合求基数。所有数值先由生成脚本按冻结公式推导并与 evidence.json 交叉核对，偏差 >2cm 的对象以回执 settled_center 为准并记录差异。 C01-T02 采用原生三角网格最近表面点与三维距离，接触为零并剔除穿透；按原计划剔除非横向主导的实体对，不增加最近点必须同高的额外门槛。公开最近点标记与同源真实 K/深度一致，不能用 AABB 间距代替真值。",
-    "alignment": "公开媒体=真实采集 PNG 上叠加程序投影标注：对象绿色框取 evidence 中碰撞体 AABB 八角点投影凸包，ID 文字标签置于框上方；C01-T03 的标记点 P 以程序投影绘制十字+标签；坐标原点/像素系与 view 矩阵同源同帧。逐题核对『题目所指对象名-媒体标注-parameters 绑定』三者一致，对象称呼只用注册资产标签（如『办公桌』『书柜』），禁止凭空命名。",
-    "validation": "自动校验：GT 复算一致（两次独立实现比对）、媒体文件存在且为 PNG、每题 answer 不出现在 stem/context/options 文本中、C04 相邻名次差>0.12m、C05 |Δz| 落在标注标签内、C11 边界距离与半径差>0.15m；人工抽检：每模板至少 1 题由人对照实拍图确认可回答性，结果记录在 qc/spot_check.md。"
+    "authority_source": "Three layers of authority: (1) Official asset measurements—Isaac asset library USD geometric bounds (metric bounding boxes registered in native_assets); (2) SceneProgram authored parameters—precise dimensions and poses of walls/floors/markers and custom composites; (3) Isaac simulation capture receipts—settled_center, world_transform, and camera calibration matrices for each entity in capture/evidence.json. Model predictions (SAM3/DA3/FLUX, etc.) do not enter the annotation pipeline; this dataset does not use any model output as Ground Truth.",
+    "fields": "One annotation record per entity: scene_id, object_id, label (public name), kind, dynamic, size_xyz_m (official/authored dimensions), authored_center_m and settled_center_m (world coordinate system, Z-up, meters), yaw_deg, longest_local_extent_cm, world_aabb, top_z_m, support_chain, collision receipt summary; one record per camera position: camera_id, image path, resolution, focal_length_mm, aperture_mm, view matrix (raw value from collection receipt), projection intrinsic matrix K; one item per question: item_id, template_id, task_id, protocol_id, parameters, media hash, answer, tolerance_config, seed, split, scene_group_id, provenance (program and receipt paths), question_spec.",
+    "derivation": "Center distance = L2(settled_center_A, settled_center_B); minimum surface distance = 3D gap of authored AABBs max(0, combined per-axis gap) (horizontal gap for lateral pairs on the same support surface); contact pairs and penetration pairs are directly excluded; camera distance = norm of settled_center in camera coordinates solved via K⁻¹ back-projection and camera-world transformation | Euclidean distance to center | and z-component (corresponding to C03/C05 respectively); longest edge = official max(size_xyz) converted to centimeters (authored local bounding box for composite parts); count = cardinality of the full set of entity IDs based on predicates. All numerical values are first derived by the generation script using frozen formulas and cross-checked with evidence.json; objects with deviations >2cm use the receipt's settled_center as the reference, with differences recorded. C01-T02 uses native triangular mesh nearest surface points and 3D distance, with contact set to zero and penetrations excluded; non-laterally dominant entity pairs are excluded as originally planned, without adding an extra threshold requiring nearest points to be at the same height. Public nearest point markers are consistent with the same-source real K/depth; AABB gaps cannot replace ground truth.",
+    "alignment": "Public media = Programmatic projection annotations overlaid on real captured PNGs: Object green boxes are convex hulls of projected AABB octants from evidence; ID text labels are placed above boxes. Marker point P for C01-T03 is drawn as a cross + label via programmatic projection. Coordinate origin/pixel system and view matrix are from the same source and frame. Verify consistency per question between 'question object name - media annotation - parameters binding'. Use only registered asset labels for object names (e.g., 'Office Desk', 'Bookshelf'); do not invent names.",
+    "validation": "Automated validation: GT recalculation consistent (comparison of two independent implementations), media files exist and are PNG, answer does not appear in stem/context/options text for any item, C04 adjacent rank difference >0.12m, C05 |Δz| falls within annotated labels, C11 boundary distance and radius difference >0.15m. Manual spot check: At least 1 item per template verified by humans against real captures for answerability, results recorded in qc/spot_check.md."
   },
   "questions": {
-    "public_observations": "公开材料=同一场景的 2–4 张真实采集视图（含全景与相关近景），对象以颜色框+持久编号标记；题目条件声明：米制单位、距离/深度的坐标系定义、C01-T03 的标记点在图中给出、C11 的计数谓词与边界规则、C05 的相同判定容差。绝对距离类题目一律至少两张不同基线视图或一张含已知尺寸家具与地面标定的视图（满足『标定多视图/可恢复尺度』准入）。不公开相机位姿数值、不公开任何坐标表。",
-    "answerability": "每题的可答性来自三要素闭环：(1) 目标对象在公开媒体中有清晰框与编号；(2) 尺度由多视差或已知家具尺寸线索恢复（协议允许的计算版将相机标定作为 provided_information 记录）；(3) 判定规则全部写进题目条件。生成时对每题验证目标在两视图中的投影未被完全遮挡。",
-    "output_contract": "数值题：{\"value\": number, \"unit\": \"m|cm\"}；选择题/标签题：候选 ID 或标签字符串；排序题：ID 数组；分组题不适用（未选 C04-T03）；整数题：非负整数。缺答/格式错误保留原答记 0 分并单列。",
-    "difficulty_design": "距离跨度 0.3–4.5 m、尺寸 18–222 cm、C09 特意混入『近处小物 vs 远处大物』反转对、C04 排序含 0.12–0.35 m 名次间隔、C11 半径档位含锚点周围密集与稀疏两种分布。同模板 10 题按 4(train)/3(dev)/3(test) 场景分布，避免单场景模板内集中。",
-    "anti_shortcut_checks": "检查项：候选顺序随机化（正确答案位置均匀）；『更大/更近』标签两向平衡；像素面积与真实尺寸冲突对占比≥40%（C09）；中心距与表面距答案不同源（防止互相泄漏）；题干与媒体文件名不含数值答案或坐标；同场景内 C01-T01 与 C04 复用配对时答案独立推导；禁止把隐藏 GT 字段（相机位姿表、坐标）当公开条件。",
-    "example": "示例（不含真实答案，字段为 question_spec 结构）：stem=『观察图1、图2（同一办公室两个机位实拍，绿框与编号标识对象），估计「办公桌」(03) 与「书柜」(11) 几何中心之间的直线距离，单位米。』context=『两张图来自同一标定相机的不同机位；图中编号仅标识对象身份。』conditions=『答案为中心到中心的三维欧氏距离，单位米，保留一位小数；不要按像素距离折算。』options=[] response=『提交一个数值并带单位 m。』media_labels=『图1：办公室全景机位实拍（含对象编号框）』『图2：侧向机位实拍（含对象编号框）』；parameter_bindings 与该题源 parameters 完全一致。"
+    "public_observations": "Public materials = 2–4 real captured views of the same scene (including panoramas and relevant close-ups). Objects are marked with color boxes + persistent IDs. Question conditions declare: metric units, coordinate system definitions for distance/depth, marker points for C01-T03 shown in images, counting predicates and boundary rules for C11, and identical judgment tolerances for C05. Absolute distance questions require at least two views with different baselines or one view with known-size furniture and ground calibration (satisfying 'calibrated multi-view/recoverable scale' admission). Do not publish camera pose values or any coordinate tables.",
+    "answerability": "Answerability for each question relies on a closed loop of three elements: (1) the target object has a clear bounding box and ID in public media; (2) scale is recovered via multi-parallax or known furniture dimension cues (for the protocol-permitted computational version, camera calibration is recorded as provided_information); (3) all judgment rules are written into the question conditions. During generation, verify that the target's projection in both views is not completely occluded for each question.",
+    "output_contract": "Numerical question: {\"value\": number, \"unit\": \"m|cm\"}; Multiple-choice/label questions: candidate ID or label string; sorting questions: ID array; grouping questions not applicable (C04-T03 not selected); integer questions: non-negative integers. Missing answers/format errors retain the original answer, score 0, and are listed separately.",
+    "difficulty_design": "Distance span 0.3–4.5 m, sizes 18–222 cm, C09 intentionally includes 'near small object vs. far large object' reversal pairs, C04 ranking includes 0.12–0.35 m rank intervals, C11 radius tiers include both dense and sparse distributions around anchors. Ten questions per template are distributed across 4(train)/3(dev)/3(test) scenes to avoid concentration within a single scene for a given template.",
+    "anti_shortcut_checks": "Checklist: Candidate order randomization (correct answer position uniform); 'larger/closer' label balance in both directions; proportion of pixel area vs. real size conflict pairs ≥40% (C09); center distance and surface distance answers from different sources (preventing mutual leakage); question text and media filenames do not contain numeric answers or coordinates; when C01-T01 and C04 reuse pairs within the same scene, answers are independently derived; prohibited from using hidden GT fields (camera pose tables, coordinates) as public conditions.",
+    "example": "Example (no ground truth, fields follow question_spec structure): stem='Observe Figure 1 and Figure 2 (two camera views of the same office, with green boxes and IDs marking objects). Estimate the straight-line distance between the geometric centers of the "Office Desk" (03) and the "Bookshelf" (11) in meters.' context='The two images are from different positions of the same calibrated camera; IDs in the images only identify object identity.' conditions='The answer is the 3D Euclidean distance from center to center, in meters, rounded to one decimal place; do not convert from pixel distance.' options=[] response='Submit a numerical value with the unit m.' media_labels='Figure 1: Panoramic office view (with object ID boxes)', 'Figure 2: Side view (with object ID boxes)'; parameter_bindings are identical to the source parameters."
   },
   "dataset": {
     "target_items": 100,
-    "split_policy": "按原生场景固定分区：办公室工作区 train，每模板4题，共40题；起居会客角 dev，每模板3题，共30题；阅览茶水角 test，每模板3题，共30题。10个模板各10题，共100题，seed=20261105。同场景及其派生题始终留在原分区，不重写源记录，不更改已占场景分组分区。显式启用 preserve_source_splits=true；输入 split=train 仅作为无记录程序题的默认分区。混合评测报告逐分区列出真实题数；SFT只含train题，混合数据不输出training_bundle。sealed本轮不启用。场景原硬要求中约34/33/33的历史估算保留，实际出题分布40/30/30及差异在报告中说明。",
+    "split_policy": "Fixed partitioning by native scene: Office workspace train, 4 questions per template, total 40; Living/reception corner dev, 3 questions per template, total 30; Reading/tea corner test, 3 questions per template, total 30. 10 questions per template across 10 templates, total 100, seed=20261105. Same scene and its derived questions always remain in the original partition; do not rewrite source records or change assigned scene group partitions. Explicitly enable preserve_source_splits=true; input split=train serves only as the default partition for programmatic questions without records. Mixed evaluation reports list actual question counts per partition; SFT includes only train questions, mixed data does not output training_bundle. Sealed mode is not enabled this round. Historical estimates of ~34/33/33 from original scene hard requirements are retained; actual question distribution 40/30/30 and discrepancies are explained in the report.",
     "seed": 20261105,
-    "grouping": "scene_group_id=scene-v1:<scene_id>；题目配对（同对象对不同模板）共享底层几何但分区由场景决定；每模板内按场景 4/3/3 均衡取样。",
-    "deduplication": "同一 (template_id, 对象集合) 组合全数据集唯一；中心距离与表面间距同对象对允许共存（不同测量定义）；改写题不生成（模板即协议，不做自然变体冒充新题）。",
-    "balance": "模板 10×10 严格均分（余数 0）；场景×模板 4/3/3；数值答案跨度分位对齐（距离 0.3–4.5m 均匀分桶）；选择题正确选项位置均匀；C09 反转对≥4 题。缺口如实记录：若某模板因剔除规则凑不满 10 题，报告实产与原因，不跨模板挪用配额。"
+    "grouping": "scene_group_id=scene-v1:<scene_id>; question pairs (same object pair across different templates) share underlying geometry but partitioning is determined by scene; balanced sampling of 4/3/3 per scene within each template.",
+    "deduplication": "The combination of (template_id, object set) is unique across the entire dataset; center distance and surface spacing are allowed to coexist for the same object pair (different measurement definitions); rewritten questions are not generated (template is the protocol, no natural variants masquerading as new questions).",
+    "balance": "Template 10×10 strictly evenly divided (remainder 0); scene×template distribution 4/3/3; numerical answer span quantile alignment (distance 0.3–4.5m uniformly bucketed); correct option positions for multiple-choice questions uniformly distributed; C09 reversal pairs ≥4 questions. Gaps recorded truthfully: if a template cannot reach 10 questions due to exclusion rules, report actual production and reasons, do not reallocate quotas across templates."
   },
   "scoring": {
     "metrics": [
       {
         "template_id": "C01-T01",
-        "metric": "MAE + 容差内正确率",
+        "metric": "MAE + Accuracy within tolerance",
         "unit": "m",
-        "tolerance": "tau=max(0.02, 0.05*|gt|)；近零(|gt|<0.1m)只看绝对误差",
-        "aggregation": "模板内均值；总览不跨模板平均物理量"
+        "tolerance": "tau=max(0.02, 0.05*|gt|); for near-zero values (|gt|<0.1m), consider only absolute error",
+        "aggregation": "Mean within template; overview does not average physical quantities across templates"
       },
       {
         "template_id": "C01-T02",
-        "metric": "MAE + 容差内正确率",
+        "metric": "MAE + Accuracy within tolerance",
         "unit": "m",
-        "tolerance": "tau=max(0.02, 0.05*|gt|)，接触 0 值样本按绝对误差",
-        "aggregation": "模板内均值"
+        "tolerance": "tau=max(0.02, 0.05*|gt|), contact zero-value samples use absolute error.",
+        "aggregation": "Template Mean"
       },
       {
         "template_id": "C01-T03",
-        "metric": "MAE + 容差内正确率",
+        "metric": "MAE + Accuracy within tolerance",
         "unit": "m",
         "tolerance": "tau=max(0.02, 0.05*|gt|)",
-        "aggregation": "模板内均值"
+        "aggregation": "Template Mean"
       },
       {
         "template_id": "C03-T01",
-        "metric": "MAE + 容差内正确率（中心欧氏距离定义）",
+        "metric": "MAE + accuracy within tolerance (defined by Euclidean distance of centers)",
         "unit": "m",
         "tolerance": "tau=max(0.02, 0.05*|gt|)",
-        "aggregation": "模板内均值；离轴角分桶另列"
+        "aggregation": "Mean within template; off-axis angles bucketed separately"
       },
       {
         "template_id": "C04-T01",
-        "metric": "最近对象准确率",
+        "metric": "Nearest object accuracy",
         "unit": "%",
-        "tolerance": "唯一最近且与第二名差>0.15m（题面不公布）",
-        "aggregation": "准确率；混淆报告错选对象的距离名次"
+        "tolerance": "Unique nearest neighbor with >0.15m gap to second place (not disclosed in question)",
+        "aggregation": "Accuracy; confusion report on the distance rank of incorrectly selected objects"
       },
       {
         "template_id": "C04-T02",
-        "metric": "完全排序正确率 + 平均 Kendall tau-b",
-        "unit": "比例",
-        "tolerance": "严格全序，缺项/重复项判该题 0",
-        "aggregation": "两指标分别均值"
+        "metric": "Full ranking accuracy + average Kendall tau-b",
+        "unit": "Ratio",
+        "tolerance": "Strict total order; missing or duplicate items result in a score of 0 for the question",
+        "aggregation": "Mean of two metrics separately"
       },
       {
         "template_id": "C05-T01",
-        "metric": "三分类准确率（更小/更大/相同）",
+        "metric": "Three-class accuracy (smaller/larger/same)",
         "unit": "%",
-        "tolerance": "标签由 |Δz|≤0.1m 判相同（题目条件公开该规则）",
-        "aggregation": "准确率；『相同』类单独报告"
+        "tolerance": "Labels are determined as identical if |Δz|≤0.1m (the question condition discloses this rule)",
+        "aggregation": "Accuracy; 'Identical' category reported separately"
       },
       {
         "template_id": "C07-T02",
-        "metric": "MAE + 容差内正确率",
+        "metric": "MAE + Accuracy within tolerance",
         "unit": "cm",
         "tolerance": "tau=max(1cm, 0.05*|gt|)",
-        "aggregation": "模板内均值，按尺寸分桶"
+        "aggregation": "Mean within template, bucketed by size"
       },
       {
         "template_id": "C09-T01",
-        "metric": "比较准确率",
+        "metric": "Comparison Accuracy",
         "unit": "%",
-        "tolerance": "两对象最长边差≥8%（生成时保证）",
-        "aggregation": "总体+『像素/真实反转』切片"
+        "tolerance": "Difference in longest edge of two objects ≥8% (guaranteed during generation)",
+        "aggregation": "Overall + 'Pixel/Real Inversion' slice"
       },
       {
         "template_id": "C11-T01",
-        "metric": "整数精确率 + 计数误差分布",
-        "unit": "个",
-        "tolerance": "精确匹配",
-        "aggregation": "模板内准确率，误差直方图"
+        "metric": "Integer precision + count error distribution",
+        "unit": "Item",
+        "tolerance": "Exact Match",
+        "aggregation": "Accuracy within template, error histogram"
       }
     ],
-    "missing_response": "缺失/拒答/格式错误：保留原始输出，该题记 0，错误类型单列不计入能力均值之外的诊断表。",
-    "baselines": "设计三条对照（本次不执行模型评测，仅随数据集交付评分器与基线定义）：随机基线（选择题按候选数、数值题按 GT±tau 均匀采样、排序按随机置换）、中心先验基线（一律答场景中心距离中位数）、深度图像素基线（以单视图像素尺寸估距，验证反捷径设计）。",
-    "model_evaluation": "本会话只生产数据集与质检，不调用任何未授权目标模型评测接口；scoring 由交付的 verifier 在评测时执行。"
+    "missing_response": "Missing/Refusal/Format Error: Retain the original output, score the question as 0, and list error types separately in a diagnostic table outside the capability mean.",
+    "baselines": "Design three baselines (no model evaluation in this run; only deliver the scorer and baseline definitions with the dataset): Random baseline (multiple-choice by candidate count, numerical by uniform sampling within GT±tau, ranking by random permutation), Center Prior baseline (always answer the median distance to the scene center), and Depth Image Pixel baseline (estimate distance from monocular image pixel size to validate anti-shortcut design).",
+    "model_evaluation": "This session only produces datasets and quality checks; do not call any unauthorized target model evaluation interfaces; scoring is executed by the delivered verifier during evaluation."
   },
   "quality_gates": [
     {
       "id": "QG-ADMISSION",
-      "check": "每个场景 captures/<scene>/scene_admission.json 存在且 enforced 通过（程序提交先于采集，政策来源绑定本计划路径）",
-      "threshold": "admission 无 error；provenance.sources 指向本保存计划",
-      "evidence": "captures/<scene>/scene_admission.json + 正式计划路径及版本绑定",
-      "on_failure": "按具体准入问题修正程序后重新preview与capture；重复执行故障先修执行层，保留已有文件，不因固定次数重复请示。"
+      "check": "captures/<scene>/scene_admission.json exists for each scene and passes enforcement (program submission precedes capture, policy source bound to this plan path)",
+      "threshold": "admission has no errors; provenance.sources points to this save plan",
+      "evidence": "captures/<scene>/scene_admission.json + formal plan path and version binding",
+      "on_failure": "Correct the program based on specific admission issues, then re-preview and capture. For repeated execution failures, fix the execution layer first, preserve existing files, and do not request approval repeatedly for fixed counts."
     },
     {
       "id": "QG-ACCEPTANCE",
-      "check": "scene_acceptance.json passed=true 且含逐图生活审查（物体身份/尺度/支撑/功能布局/通行净空/材质照明 六项，每项引用真实视图）与原生碰撞沉降回执",
-      "threshold": "passed=true，无未处置high问题；每轮修订对应具体缺陷，并保留新的实际采集与验收回执。",
-      "evidence": "captures/<scene>/scene_acceptance.json、review trace、view_*.png 实拍",
-      "on_failure": "读取实际issues定点修正程序并重新采集，核对支撑、功能朝向、生活用途与通行；结合相关机位和执行证据处理视觉误判，保留真实缺陷，不用旧通过记录代替新验收。"
+      "check": "scene_acceptance.json passed=true and includes per-image life review (object identity/scale/support/functional layout/circulation clearance/material lighting, six items, each referencing real views) and native collision settling receipts.",
+      "threshold": "passed=true, no unresolved high-severity issues; each revision addresses specific defects, retaining new actual collection and acceptance receipts.",
+      "evidence": "captures/<scene>/scene_acceptance.json, review trace, view_*.png real captures",
+      "on_failure": "Read actual issues, pinpoint-fix the program, and recapture; verify support, functional orientation, living usage, and passage; handle visual misjudgments in conjunction with relevant camera positions and execution evidence, preserve real defects, and do not substitute old pass records for new acceptance."
     },
     {
       "id": "QG-GT-PROVENANCE",
-      "check": "每题 item 的 answer 可由程序从 evidence.json/authored 几何独立复算一致；标注记录中不出现模型预测字段",
-      "threshold": "复算一致率 100%，双实现偏差≤1e-6",
-      "evidence": "annotations/ 复算日志 + items 源 JSON",
-      "on_failure": "剔除该题并记缺口，修 oracle 后重新推导"
+      "check": "The answer for each item can be independently recomputed and verified consistent by the program from evidence.json/authored geometry; model prediction fields must not appear in annotation records.",
+      "threshold": "Recomputation consistency rate 100%; dual-implementation deviation ≤1e-6",
+      "evidence": "annotations/ recomputation logs + items source JSON",
+      "on_failure": "Exclude this question and record gap; re-derive after oracle fix"
     },
     {
       "id": "QG-COVERAGE",
-      "check": "实产题量：模板×10、场景×(34,33,33)、split 无同场景跨区",
-      "threshold": "目标 100；缺口需逐模板列出原因",
-      "evidence": "dataset/report 精确每模板计数 + qc/coverage.csv",
-      "on_failure": "如剔除致缺口：如实报告实产（不得跨模板凑数），在 S5 报告写明数量与原因"
+      "check": "Actual question volume: Template×10, Scenarios×(34,33,33), no cross-region splits for the same scenario",
+      "threshold": "Target 100; gaps require per-template reason listing",
+      "evidence": "dataset/report exact count per template + qc/coverage.csv",
+      "on_failure": "If exclusion causes gaps: Report actual production honestly (do not pad across templates), and specify quantity and reason in the S5 report."
     },
     {
       "id": "QG-NOLEAK",
-      "check": "答案值/坐标/内部ID不出现于 stem、context、conditions、选项文案与媒体文件名；『相同/等距』标签不含隐藏阈值之外的提示",
-      "threshold": "自动扫描命中 0；人工抽检 10 题 0 泄露",
+      "check": "Answer values/coordinates/internal IDs do not appear in stem, context, conditions, option text, or media filenames; 'same/equidistant' labels contain no hints beyond hidden thresholds",
+      "threshold": "Auto-scan hits: 0; manual spot-check of 10 questions: 0 leaks",
       "evidence": "qc/leak_scan.json + qc/spot_check.md",
-      "on_failure": "重写题目措辞并复检，未通过不得导出"
+      "on_failure": "Rewrite question wording and recheck; do not export if failed"
     },
     {
       "id": "QG-MEDIA",
-      "check": "每题引用的 PNG 存在、可解码、分辨率≥800×600，且叠加标记与原采集画布对齐（投影框落在对象上）",
-      "threshold": "100% 有效；对齐抽检误差≤8px",
-      "evidence": "qc/media_check.json + 每模板代表题标注图",
-      "on_failure": "重新渲染该媒体或剔除该题"
+      "check": "PNG referenced in each question exists, is decodable, resolution ≥800×600, and overlay markers align with original capture canvas (projection boxes fall on objects)",
+      "threshold": "100% valid; alignment spot-check error ≤8px",
+      "evidence": "qc/media_check.json + annotated images for representative questions per template",
+      "on_failure": "Re-render the media or exclude the question."
     },
     {
       "id": "QG-ANSWERABILITY",
-      "check": "每模板至少 1 题人工对照公开实拍确认可仅凭公开信息作答（无隐藏 GT 当条件）",
-      "threshold": "10/10 模板通过",
-      "evidence": "qc/spot_check.md（逐模板引用真实媒体路径）",
-      "on_failure": "该模板题目全部重做信息设计；模型 API 不代替人工看图"
+      "check": "At least 1 question per template manually verified against public real photos to ensure answerable solely from public info (no hidden GT as condition)",
+      "threshold": "10/10 templates passed",
+      "evidence": "qc/spot_check.md (cite real media paths per template)",
+      "on_failure": "All questions in this template require redesigned information design; model APIs do not replace manual image review"
     },
     {
       "id": "QG-SPLIT",
-      "check": "scene_group_id 与 split 一一对应；派生文件无跨区副本",
-      "threshold": "违规 0",
+      "check": "scene_group_id corresponds one-to-one with split; derived files contain no cross-region copies",
+      "threshold": "Violations: 0",
       "evidence": "qc/split_check.json",
-      "on_failure": "强制移组或剔除"
+      "on_failure": "Force group move or removal"
     }
   ],
   "execution": [
     {
       "stage": "S1",
-      "action": "读取场景选择与 267 模板合同，拆解 10 模板×10 题分配与三场景设计，撰写本评估文档并保存计划、绑定 scene_selection 输入，打开审阅窗口等待 5 分钟",
-      "inputs": "scene-library/selections/session-13742859....json、pipeline_catalog 模板与协议、scene-library/policy.json",
-      "outputs": "已保存的 pipeline 计划（operations/<...>/plan.json 路径回执）+ 本 assessment",
-      "completion_condition": "计划落盘且 stage_review S1 获认可或到期无新指令；不在此阶段声称任何采集/题量已完成"
+      "action": "Read scene selection and the 267 template contract, decompose the 10 template × 10 question allocation and three-scene design, write this evaluation document, save the plan, bind the scene_selection input, open the review window, and wait for 5 minutes.",
+      "inputs": "scene-library/selections/session-13742859....json, pipeline_catalog templates and protocols, scene-library/policy.json",
+      "outputs": "Saved pipeline plan (operations/<...>/plan.json path receipt) + this assessment",
+      "completion_condition": "Plan persisted and stage_review S1 approved or expired without new instructions; do not claim any collection/question count completion at this stage"
     },
     {
       "stage": "S2",
-      "action": "依据三个场景完整摘要编写并登记SceneProgram，使用已校准的原生资产正面计算功能朝向；preview校验真实资产、支撑与碰撞，再提交Isaac原生capture，逐图生活审查并结合原生回执核对。未通过时针对具体缺陷定点修订并重新采集；按已有授权持续修复，不因固定次数重复请示，不重复无实质变更的采集。三场景实际验收完成后仅开一次五分钟用户窗口。",
-      "inputs": "S1 计划的 scenes.designs 与 scene_brief；已保存计划路径作 provenance 绑定",
-      "outputs": "captures/<scene>/ 实拍 view_*.png、evidence.json、scene_admission.json、scene_acceptance.json、USD 导出；场景库登记记录",
-      "completion_condition": "3 个场景 scene_acceptance.passed=true 且证据路径落盘；未通过场景如实记缺口，题目配额向通过场景再分配（不跨模板挪用）"
+      "action": "Write and register SceneProgram based on complete summaries of the three scenes, using calibrated native assets to positively compute functional orientation; validate real assets, support, and collisions in preview, then submit Isaac native capture, conduct per-image lifestyle review combined with native receipts. If failed, perform targeted revisions for specific defects and re-capture; continue repairs under existing authorization without repeated requests for fixed counts, and avoid re-capturing without substantive changes. Open a single five-minute user window only after actual acceptance of the three scenes is complete.",
+      "inputs": "S1 Plan's scenes.designs and scene_brief; saved plan path for provenance binding",
+      "outputs": "captures/<scene>/ real photos view_*.png, evidence.json, scene_admission.json, scene_acceptance.json, USD export; scene library registration record",
+      "completion_condition": "3 scenes with scene_acceptance.passed=true and evidence paths persisted; record gaps truthfully for failed scenes, redistribute item quotas to passed scenes (no cross-template reallocation)"
     },
     {
       "stage": "S3",
-      "action": "从采集回执提取实体 settled_center/world_transform/相机标定与官方尺寸，生成 annotations 表（对象+相机+几何）；双实现复算 GT；渲染带编号框与点标记的公开标注媒体",
-      "inputs": "captures/<scene>/evidence.json、SceneProgram、native_assets 尺寸登记",
-      "outputs": "annotations/（objects/cameras/geometry jsonl）、annotations/recompute_log.json、public media 标注 PNG 目录",
-      "completion_condition": "每验收场景 ≥12 个对象全量标注、复算一致率 100%、媒体对齐抽检通过"
+      "action": "Extract entity settled_center/world_transform/camera calibration and official dimensions from capture receipts; generate annotations table (objects+cameras+geometry); recompute GT with dual implementation; render public annotation media with numbered boxes and point markers",
+      "inputs": "captures/<scene>/evidence.json, SceneProgram, native_assets size registry",
+      "outputs": "annotations/ (objects/cameras/geometry jsonl), annotations/recompute_log.json, public media annotation PNG directory",
+      "completion_condition": "Each acceptance scenario requires full annotation of ≥12 objects, 100% recomputation consistency, and passing media alignment spot checks"
     },
     {
       "stage": "S4",
-      "action": "逐题按模板协议生成 items 源 JSON（含 answer/admission/parameters）、写 evidence JSONL（question_spec 全字段+parameter_bindings 与 parameters 一致），执行 pipeline 计划 questions 步骤（templates.produce 协议绑定）与 package 步骤",
-      "inputs": "S3 标注与媒体、10 模板合同、dataset 分配表、seed=20261105",
-      "outputs": "items/ 源 JSON×100、evidence/evidence.jsonl、questions.csv、pipeline run 的 dataset 与 package 回执",
-      "completion_condition": "templates.produce 与 data.package 步骤状态 completed，逐模板计数落盘；缺口如实入报"
+      "action": "Generate items source JSON per question according to template protocol (including answer/admission/parameters), write evidence JSONL (all question_spec fields + parameter_bindings consistent with parameters), execute pipeline plan questions step (templates.produce protocol binding) and package step.",
+      "inputs": "S3 Annotations and Media, 10 Template Contracts, Dataset Allocation Table, seed=20261105",
+      "outputs": "items/ source JSON×100, evidence/evidence.jsonl, questions.csv, pipeline run dataset and package receipts",
+      "completion_condition": "templates.produce and data.package step statuses completed, per-template counts persisted; gaps reported truthfully"
     },
     {
       "stage": "S5",
-      "action": "执行 QG-* 全部质量门（脚本+逐模板人工看代表题）、生成覆盖/泄漏/分区/媒体检查报告与最终交付报告，打开 S5 审阅窗口",
-      "inputs": "package 产物、qc 检查脚本、抽检清单",
-      "outputs": "qc/*.json|md、report.md 最终交付报告（含实产统计、缺口、验收证据路径）",
-      "completion_condition": "QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA/QG-SPLIT 全绿，QG-COVERAGE 报告实产 vs 100；交付声明仅基于已落盘证据"
+      "action": "Execute all QG-* quality gates (scripts + manual review of representative items per template), generate coverage/leakage/partition/media check reports and final delivery report, open S5 review window",
+      "inputs": "Package artifacts, QC check scripts, spot-check list",
+      "outputs": "qc/*.json|md, report.md Final delivery report (including actual production statistics, gaps, and acceptance evidence paths)",
+      "completion_condition": "QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA/QG-SPLIT all green; QG-COVERAGE reports actual production vs 100; delivery statement based solely on persisted evidence"
     }
   ],
   "delivery": {
     "artifacts": [
       {
         "stage": "S1",
-        "path": "bench-office100/plan/sections/（本 assessment 分节 JSON）+ pipeline_plan 返回计划路径",
+        "path": "bench-office100/plan/sections/ (this assessment section JSON) + pipeline_plan returned plan path",
         "format": "json",
-        "contents": "完整评估文档、模板分配、场景 brief"
+        "contents": "Complete evaluation document, template assignment, scene brief"
       },
       {
         "stage": "S2",
         "path": "bench-office100/captures/<scene>/view_*.png + scene_acceptance.json",
         "format": "png+json",
-        "contents": "真实采集图、原生物理回执、六项逐图生活审查结论；审阅窗口直接展示实拍图"
+        "contents": "Real captured images, native physics receipts, six-item per-image living review conclusions; review window directly displays real-shot images"
       },
       {
         "stage": "S3",
         "path": "bench-office100/annotations/objects.jsonl + cameras.jsonl + recompute_log.json",
         "format": "jsonl+json",
-        "contents": "全对象几何标注、相机标定、双实现 GT 复算一致记录"
+        "contents": "Full-object geometric annotation, camera calibration, and consistent records from dual-implementation GT recalculation"
       },
       {
         "stage": "S4",
         "path": "bench-office100/questions.csv + evidence/evidence.jsonl + items/sources/*.json",
         "format": "csv+jsonl",
-        "contents": "100 条题目台账（模板/场景/split/输出合同，答案列仅 authority 侧文件含，csv 公开版不含答案）、协议绑定证据、逐题源记录"
+        "contents": "100-item question ledger (template/scene/split/output contract; answer column exists only in authority-side files, not in the public CSV), protocol binding evidence, and per-question source records."
       },
       {
         "stage": "S5",
-        "path": "bench-office100/package/（public+authority）+ bench-office100/report.md + qc/",
-        "format": "目录+md+json",
-        "contents": "公开题包（媒体+题面+作答接口）、私有 authority（GT/容差/哈希）、质量门报告、最终交付报告"
+        "path": "bench-office100/package/(public+authority)+ bench-office100/report.md + qc/",
+        "format": "Directory + md + json",
+        "contents": "Public question pack (media + prompts + answer interface), private authority (GT/tolerance/hash), quality gate report, final delivery report"
       }
     ],
-    "acceptance": "验收入口=stage_review 五窗口逐一展示的落盘产物 + report.md 中的 QG 结果表：仅当 3 场景 acceptance 全过、GT 复算 100%、泄漏/媒体/分区扫描 0 违规时宣布交付，题量按实产申报（目标 100）；任何未过项列为缺口而非静默降级。"
+    "acceptance": "Acceptance entry point = stage_review: Display artifacts from the five windows one by one + QG results table in report.md. Declare delivery only if acceptance passes for all 3 scenarios, GT recalculation is 100%, and leak/media/partition scans show 0 violations. Report actual item count (target 100). List any failed items as gaps rather than silently degrading."
   },
   "risks": [
     {
-      "issue": "桌面 Isaac 队列排队或 worker 退出导致采集超时/中断",
-      "impact": "S2 延迟，题量交付后移",
-      "mitigation": "capture 保留作业按同一 request_key 恢复；执行故障不消耗设计修订预算；等待期先完成 S3 生成器与质检脚本",
-      "status": "待执行观察"
+      "issue": "Isaac desktop queue congestion or worker exit causing collection timeout/interruption",
+      "impact": "S2 delay, question delivery postponed",
+      "mitigation": "Capture retention jobs resume with the same request_key; execution failures do not consume the design revision budget; complete S3 generator and QC scripts during the waiting period",
+      "status": "Pending Observation"
     },
     {
-      "issue": "真实资产库为办公品类（无床/厨房），室内多样性受限",
-      "impact": "场景语义分布偏办公/起居，室内覆盖不含卫浴厨房",
-      "mitigation": "以三个功能角色最大化布局差异；在报告声明覆盖边界；不引入未注册外部资产路径",
-      "status": "已接受，写入覆盖范围声明"
+      "issue": "Real asset library is office category (no bed/kitchen), indoor diversity limited",
+      "impact": "Scene semantic distribution leans towards office/living; indoor coverage excludes bathrooms and kitchens",
+      "mitigation": "Maximize layout differences using three functional roles; declare coverage boundaries in the report; do not introduce unregistered external asset paths.",
+      "status": "Accepted, written into coverage scope declaration"
     },
     {
-      "issue": "表面最短间距（C01-T02）用 AABB 解析解对非凸家具（椅脚、灯罩）存在保守偏差",
-      "impact": "个别题 GT 高估间隙",
-      "mitigation": "只用凸主体可解析对象对出该题，或改用碰撞体凸包间距；无法确定的题剔除并记缺口，不降标准",
-      "status": "生成时逐对核验"
+      "issue": "Surface minimum spacing (C01-T02) using AABB analytical solutions has conservative bias for non-convex furniture (chair legs, lamp shades).",
+      "impact": "Individual question GT overestimates gaps",
+      "mitigation": "Resolve object pairs for this question using only convex hulls, or switch to collision-body convex hull spacing; exclude indeterminate questions and log gaps without lowering standards.",
+      "status": "Pairwise verification during generation"
     },
     {
-      "issue": "某模板因剔除（穿透/等距/遮挡）不足 10 题",
-      "impact": "实产<100",
-      "mitigation": "对象对候选池冗余设计（每模板≥18 候选对）；仍不足则如实报告实产与原因",
-      "status": "配额保护设计，待执行验证"
+      "issue": "A template has fewer than 10 questions after filtering (penetration/equidistance/occlusion)",
+      "impact": "Actual production <100",
+      "mitigation": "Redundant design for object pair candidate pool (≥18 candidate pairs per template); if still insufficient, honestly report actual production and reasons",
+      "status": "Quota protection design, pending validation"
     },
     {
-      "issue": "逐图生活审查模型网络超时",
-      "impact": "验收环节卡顿",
-      "mitigation": "仅对审查阶段传输失败用 spatialforge_retry 重试同一冻结采集，≤2 次，不消耗设计修订；质量失败必须修程序重采",
-      "status": "预案就绪"
+      "issue": "Per-image life review model network timeout",
+      "impact": "Acceptance process stall",
+      "mitigation": "Use spatialforge_retry only for transmission failures during the review phase to retry the same frozen capture, ≤2 times, without consuming design revisions; quality failures require program fixes and recapture",
+      "status": "Plan ready"
     },
     {
-      "issue": "计划阈值（tau、0.12m 名次间隔等）未经实测校准冻结",
-      "impact": "评分容差可能偏松/偏紧",
-      "mitigation": "交付时以 tolerance_config 显式随包发布并在报告标注为设计初值，正式评测前冻结",
-      "status": "待确认"
+      "issue": "Planned thresholds (tau, 0.12m rank interval, etc.) have not been frozen via empirical calibration.",
+      "impact": "Scoring tolerance may be loose/tight",
+      "mitigation": "Upon delivery, explicitly publish tolerance_config with the package and mark it as an initial design value in the report; freeze before formal evaluation.",
+      "status": "pending confirmation"
     }
   ]
 }
 ```
 
-本次场景修订：修复会客补光代码未生效及盆栽空间重叠，补充同源标定视角。保留三场景、十模板各十题、评分合同与已结束的 S1 用户窗口；不能把准备文件当成已验收产物。
+This scene revision: Fixed ineffective guest area fill-light code and potted plant spatial overlap, added homologous calibration views. Retained three scenes, ten questions per template across ten templates, scoring contract, and the concluded S1 user window; preparation files must not be treated as accepted deliverables.

@@ -10,7 +10,7 @@ LEGACY_CONTINUATION = 'timed'
 DEFAULT_CONTINUATION = 'automatic'
 
 
-# 根据评审状态、轮次和等待期限决定是否需要初检、修复、重试或继续检查。
+# Determine the need for initial checks, fixes, retries, or continued inspection based on review status, rounds, and deadlines.
 def check_reason(row, now, *, retry=False):
     if row['policy_version'] != POLICY_VERSION or row['state'] in ('paused', 'needs_input', 'superseded'):
         return None
@@ -25,15 +25,12 @@ def check_reason(row, now, *, retry=False):
         return 'initial'
     if progress.get('pending_check'):
         return 'repair'
-    if (progress.get('continuation_mode', LEGACY_CONTINUATION) == LEGACY_CONTINUATION
-            and row['state'] == 'waiting_user'):
-        return 'release_legacy'
     if retry and row['state'] == 'check_failed':
         return 'repair'
     return None
 
 
-# 应用真实检查回执并推进评审轮次；新一轮等待从本次检查时间开始计时。
+# Apply genuine check receipts and advance review rounds; timing for new round waits starts from the current check time.
 def checked(row, reason, receipt, now):
     """A check never backdates a new wait, even after a long process outage."""
     progress = deepcopy(row['progress'])
@@ -45,39 +42,22 @@ def checked(row, reason, receipt, now):
         progress['failure'] = receipt
         return 'check_failed', deadline, progress
     progress.pop('failure', None)
-    mode = progress.get('continuation_mode', LEGACY_CONTINUATION)
-    if mode in CONTINUATION_MODES or reason == 'release_legacy':
-        if reason == 'release_legacy':
-            progress['continuation_mode'] = mode = DEFAULT_CONTINUATION
-        if not rounds:
-            rounds.append({'number': 1, 'check': receipt})
-        else:
-            rounds[-1]['last_recheck'] = receipt
+    mode = progress.get('continuation_mode', 'manual')
+    if not rounds:
+        rounds.append({'number': 1, 'check': receipt})
+    else:
+        rounds[-1]['last_recheck'] = receipt
     if reason == 'continue':
         progress['continue_requested'] = False
         progress['user_continued'] = True
+    if progress.get('user_continued'):
         return 'continued', deadline, progress
-    if mode in CONTINUATION_MODES and progress.get('user_continued'):
-        return 'continued', deadline, progress
-    if mode == 'manual':
-        return 'waiting_user', deadline, progress
     if mode == 'automatic':
         return 'elapsed', now, progress
-    if reason == 'advance':
-        rounds[-1]['wait_completed_at'] = now
-    if not rounds or (reason == 'advance' and len(rounds) < ROUNDS):
-        deadline = now + WAIT_SECONDS
-        rounds.append({'number': len(rounds) + 1, 'check': receipt,
-                       'wait_started_at': now, 'deadline': deadline})
-    elif reason == 'repair':
-        # A validated repair refreshes evidence, not the user's waiting time.
-        rounds[-1]['last_recheck'] = receipt
-    complete = sum('wait_completed_at' in item for item in rounds)
-    state = 'continued' if progress.get('user_continued') else 'elapsed' if complete == ROUNDS else 'waiting_user'
-    return state, deadline, progress
+    return 'waiting_user', deadline, progress
 
 
-# 计算对外展示的检查轮次、等待次数、失败信息和剩余时间。
+# Calculate inspection rounds, wait counts, failure information, and remaining time for external display.
 def public_progress(row, now):
     progress = row['progress']
     rounds = progress.get('rounds', [])

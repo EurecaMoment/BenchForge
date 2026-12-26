@@ -280,6 +280,8 @@ class Pool:
                 if worker is None or not self.supports(
                         worker, texture_size=texture_size, profile=profile, route_host=route_host):
                     return None
+                if mutation and (worker.demand >= worker.capacity or self.draining(worker)):
+                    return None
                 return self.reserve(worker, mutation)
             if not queue:
                 return self.reserve(
@@ -519,6 +521,65 @@ class Handler(BaseHTTPRequestHandler):
             pass
         return True
 
+    def historical_da(self, worker, path, *, missing_ok=False):
+        if self.command != 'GET':
+            return False
+        # DA3 persists uploaded media and completed jobs under its own node directory.
+        registry = self.server.pool.registry
+        if registry is None:
+            return False
+        try:
+            donor = next(entry.donor for entry in read_standbys(registry)
+                         if entry.host == self.server.pool.host_names[worker.host]
+                         and entry.gpu == worker.gpu and entry.donor is not None
+                         and entry.donor.family == 'da' and entry.donor.port == worker.port)
+            settings = json.loads(donor.spec.read_text())
+            root = Path(settings['env']['DA3_DATA_DIR']).resolve(strict=True)
+        except (OSError, ValueError, KeyError, StopIteration):
+            return False
+        match = re.fullmatch(r'/v1/files/(file-[a-f0-9]{24})(/content)?', path)
+        if match:
+            identity, content = match.groups()
+            metadata = root / 'files' / (identity + '.json')
+            artifact = root / 'files' / (identity + '.data')
+            if not metadata.is_file() or not artifact.is_file():
+                if missing_ok:
+                    return False
+                self.error(404, 'Unknown DA3 file')
+                return True
+            if not content:
+                self.reply(200, json.loads(metadata.read_text()))
+                return True
+        else:
+            match = re.fullmatch(r'/v1/results/([a-f0-9]{24}\.(?:npz|zip|json|ply))', path)
+            if match:
+                artifact = root / 'results' / match[1]
+            else:
+                match = re.fullmatch(r'/v1/jobs/(job-[a-f0-9]{24})', path)
+                if not match:
+                    return False
+                record = root / 'jobs' / match[1] / 'status.json'
+                if record.is_file():
+                    value = json.loads(record.read_text())
+                    self.reply(200, value)
+                    return True
+                if missing_ok:
+                    return False
+                self.error(404, 'Unknown DA3 job')
+                return True
+        if not artifact.is_file() or artifact.is_symlink():
+            if missing_ok:
+                return False
+            self.error(404, 'Unknown or expired DA3 artifact')
+            return True
+        with artifact.open('rb') as stream:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(os.fstat(stream.fileno()).st_size))
+            self.end_headers()
+            self.connection.sendfile(stream)
+        return True
+
     def handle_request(self):
         family = self.server.family
         pool = self.server.pool
@@ -560,6 +621,12 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 pass
         owners = pool.owners(family, resources)
+        if family == 'da' and not owners and self.command == 'GET':
+            # Older DA3 data may predate the affinity database. Probe only
+            # the exact persisted identifier in a registered drained node.
+            for candidate in pool.workers[family]:
+                if pool.draining(candidate) and self.historical_da(candidate, path, missing_ok=True):
+                    return
         if len(owners) > 1:
             return self.error(409, 'Referenced resources belong to different workers')
         owner = next(iter(owners), None)
@@ -584,6 +651,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = HTTPConnection('127.0.0.1', worker.port, timeout=1800)
         started = accepted = False
         try:
+            if family == 'da' and owner is not None and pool.draining(worker):
+                if self.historical_da(worker, path):
+                    return
+                return self.error(503, 'The owning DA3 worker is temporarily assigned to Isaac')
             if family == 'trellis' and owner is not None:
                 if pool.draining(worker):
                     if self.historical_trellis(worker, path):

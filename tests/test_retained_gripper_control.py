@@ -110,7 +110,8 @@ def test_gripper_grasp_requires_contact(tmp_path):
     assert rejected["gripper"]["grasp_contact"] is None
 
 
-def test_retained_capture_opens_committed_usd_across_renderer_cache(tmp_path):
+@pytest.mark.parametrize("operation", ["asset.import", "scene.edit", "physics.step", "physics.act"])
+def test_retained_capture_opens_committed_usd_across_renderer_cache(tmp_path, operation):
     from tianshu.scene_executor import TransactionalSessions, publish
 
     session = "a" * 32
@@ -129,7 +130,7 @@ def test_retained_capture_opens_committed_usd_across_renderer_cache(tmp_path):
         job.mkdir(parents=True)
         pose.MakeMatrixXform().Set(Gf.Matrix4d(1).SetTranslate(Gf.Vec3d(0, 0, height)))
         result = {"session_id": session, "native_action_job_id": job.name}
-        sessions.commit_operation("physics.act", home, stage, {}, False, job, result)
+        sessions.commit_operation(operation, home, stage, {}, False, job, result)
         # Recover after publication without replacing the committed file.
         publish(job)
         metadata = json.loads((home / "session.json").read_text())
@@ -145,3 +146,34 @@ def test_retained_capture_opens_committed_usd_across_renderer_cache(tmp_path):
     sessions.commit_operation("physics.act", home, stage, metadata.copy(), False, replay, result)
     assert json.loads((home / "session.json").read_text()) == metadata
     assert json.loads((replay / "fleet-result.json").read_text())["result"] == result
+
+
+def test_retained_action_samples_imu_and_contact_at_committed_tick(tmp_path):
+    from tianshu.worker import RetainedSessions
+
+    authored = make_gripper_stage()
+    carrier = '/World/Gripper'
+    camera = carrier + '/DecisionCamera'
+    UsdGeom.Camera.Define(authored, camera).AddTranslateOp().Set((0., 0., .03))
+    source = tmp_path / 'native-sensor.usdc'
+    assert authored.GetRootLayer().Export(str(source))
+    stage = Usd.Stage.Open(str(source))
+    sessions = RetainedSessions(tmp_path / 'sessions')
+    metadata = {'physics_tick': 0, 'observation': None}
+    initialize, advance = tmp_path / 'initialize', tmp_path / 'advance'
+    initialize.mkdir()
+    advance.mkdir()
+    mount = {'camera_path': camera, 'imu_body': carrier}
+    initial = sessions.physics_act(stage, metadata, {
+        **gripper_request(0, {'action': 'initialize'}, 0), **mount,
+    }, initialize)
+    assert initial['physics_tick'] == 0 and 'imu' not in initial
+    result = sessions.physics_act(stage, metadata, {
+        **gripper_request(1, {'action': 'wait'}, 12), **mount,
+    }, advance)
+    assert result['physics_tick'] == metadata['physics_tick'] == 12
+    assert result['state_version'] == metadata['retained_interaction']['state_version'] == 2
+    assert result['imu_model'] == 'ideal_body_frame_specific_force'
+    assert result['imu']['specific_force_body_m_s2'] == pytest.approx([0., 0., 9.81], abs=1e-4)
+    assert result['imu']['angular_velocity_body_rad_s'] == pytest.approx([0., 0., 0.], abs=1e-5)
+    assert any(row['other_prim_path'] == '/World/Object' for row in result['contacts'][carrier])

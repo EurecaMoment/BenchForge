@@ -13,7 +13,7 @@ from pipelines.scene_production.planning import SCENE_ASSET_ROUTE_GUIDANCE
 
 
 class AssetDiscoveryTests(unittest.TestCase):
-    # 确保场景规划把 TRELLIS 作为合适独立物件的软默认路线，并保留其他表示方式。
+    # Ensure scene planning treats TRELLIS as the soft default for suitable standalone objects while retaining other representations.
     def test_scene_planner_describes_instances_before_asset_search(self):
         describe = SCENE_ASSET_ROUTE_GUIDANCE.index('first describe')
         search = SCENE_ASSET_ROUTE_GUIDANCE.index('Search the registered asset library')
@@ -25,7 +25,7 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.assertIn('parametric geometry and PBR surfaces', SCENE_ASSET_ROUTE_GUIDANCE)
         self.assertIn('articulated or simulator-specific assets', SCENE_ASSET_ROUTE_GUIDANCE)
 
-    # 确认目录描述与实现一致，TRELLIS 资产会自动登记并直接返回 SceneProgram 可用身份。
+    # Confirm directory descriptions match implementation; TRELLIS assets are automatically registered and return identities usable by SceneProgram directly.
     def test_trellis_catalog_reports_registered_mesh_output(self):
         store = SimpleNamespace(root=Path('.'))
         result = catalog_response(store, {'section': 'generation_tools', 'item_id': 'trellis'})
@@ -34,7 +34,7 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.assertIn('asset_id', item['outputs'])
         self.assertNotIn('mesh_import', item['outputs'])
 
-    # 验证目录仅把部署已绑定的原生资源标为可用，避免将内置名称当成安装证明。
+    # Verify that directories mark only natively bound resources as available, avoiding treating built-in names as installation proof.
     def test_catalog_does_not_claim_unbound_assets_are_installed(self):
         request = {'section': 'native_assets', 'item_id': 'mug'}
         store = SimpleNamespace(root=Path('.'))
@@ -68,7 +68,7 @@ class AssetDiscoveryTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'invalid ' + field):
                 catalog_response(store, {'section': 'native_assets', field: value}, settings={})
 
-    # 验证静态网格导入在快照和转换前拒绝可能丢失关节语义的 USD 输入。
+    # Verify that static mesh imports reject USD inputs that may lose joint semantics before snapshotting and conversion.
     def test_usd_rejected_before_input_snapshot_or_conversion(self):
         tools = Mock()
         with self.assertRaisesRegex(ValueError, 'does not preserve articulation'):
@@ -78,7 +78,7 @@ class AssetDiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'native_asset'):
                 GenerationTools.import_asset(tools, 'drone.usd', {}, '.', Mock())
 
-    # 验证静态网格支持格式大小写兼容，并明确拒绝原生容器和未知扩展名。
+    # Verify case compatibility for static mesh supported formats, explicitly rejecting native containers and unknown extensions.
     def test_static_formats_have_explicit_support(self):
         for suffix in ('GLB', 'gltf', 'obj', 'ply', 'stl'):
             validate_mesh_input('asset.' + suffix)

@@ -4,9 +4,10 @@ from pathlib import Path
 from capabilities.benchmark_design.contracts import PIPELINE_SCHEMAS
 from capabilities.scene_library.scene_library import main
 from capabilities.scene_library.scene_library import read_json
+from pipelines.benchmark.progress.diagnostics import progress_diagnostic
 
 
-# 依据当前活动评估计划重新计算场景完成状态，失效或待应用计划不沿用旧完成标志。
+# Recalculate scene completion status based on the current active evaluation plan; do not reuse old completion flags for invalid or pending plans.
 def current_production_status(previous, items, folder):
     """Recompute scene completion against the active assessment plan."""
     status = previous.get('production_status')
@@ -46,12 +47,13 @@ def current_production_status(previous, items, folder):
         return {'scene_family': status.get('scene_family'), 'session': status['session'], 'plan': str(path),
                 'accepted': len(completed), 'target': target, 'complete': len(completed) >= target,
                 'remaining_design_ids': sorted(selected - completed)}
-    except Exception:
+    except Exception as error:
+        progress_diagnostic(error, stage='scene_completion', session=status['session'])
         # Progress is optional; an unverifiable ledger must not leave a stale pass.
         return None
 
 
-# 把重新核对的生产状态写入场景目录，无法确认时移除过期状态。
+# Write re-verified production states to the scenario directory, removing expired states when confirmation is impossible.
 def project_scene_completion(catalog, folder):
     status = current_production_status(catalog, catalog['items'], folder)
     if status is None:

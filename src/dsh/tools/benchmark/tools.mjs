@@ -1,76 +1,31 @@
-import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
-import {currentAccessScope} from '../../access/context.mjs';
-import {databaseEnvironment} from '../../host/database_environment.mjs';
-import {loadServiceConfig, signAccessScope} from '../scene/service_client.mjs';
-import {Config, inject as pythonServices, invoke, registerPythonTools} from '../../host/python_tools.mjs';
+import {createTemplateReviewRuntime, attachScopedQualityReviewQueue} from './review_runtime.mjs';
+import {Config, inject as pythonServices, registerPythonTools} from '../../host/python_tools.mjs';
 import {defineTool} from '@deepseek-ai/dsh-tools';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {definitions, schemas} from './contracts.mjs';
-import {createTemplateReview} from './template_review.mjs';
-import {openEpisode, sealEpisode} from './template_episode_packet.mjs';
 import {createPreparationHandler} from './preparation.mjs';
 import {createDeliveryFileReview} from './delivery/delivery_files.mjs';
 
 export {Config};
-export const inject = [...pythonServices, 'benchforgeSessions'];
+export const inject = [...pythonServices, 'benchforgeSessions', 'benchforgeAccess', 'agents'];
 export const name = 'benchmark-workflows-tools';
 
-/** 注册评测生产 Python 工具、原生准备委派入口和轮次结束时的交付文件复核。 */
+/** Register evaluation production Python tools, native preparation delegation entries, and delivery file reviews at the end of turns. */
 export async function apply(ctx, config) {
-  await registerPythonTools(ctx, config, {definitions, schemas, module: 'server.cli'});
+  const lifetime = await registerPythonTools(ctx, config, {definitions, schemas, module: 'server.cli'});
+  if (lifetime.aborted) return;
   const output = {schema: {type: 'object', additionalProperties: true},
-    /** 将准备操作的结构化结果转换为文本工具输出。 */
+    /** Convert structured results of preparation operations into text tool output. */
     render: (_args, value) => [{type: 'text', text: JSON.stringify(value)}]};
-  const verifyTemplate = async (action, workspace, request, signal) => {
-    const scope = currentAccessScope();
-    if (!scope || !config.serviceConfig) throw new Error('Candidate admission needs the trusted BenchForge service');
-    const launch = launchEnvironmentOf(ctx);
-    const environment = {...config.environment, ...await databaseEnvironment(config.serviceConfig, launch, config.environment)};
-    const access = await loadServiceConfig(config.serviceConfig, {
-      getEnvironmentValue: key => environment[key] ?? launch.get(key)?.value,
-    });
-    const call = (operation, input, callScope = scope) => invoke(ctx.subprocess, config.python || 'python3', callScope.root_path || workspace, null, operation, input, signal, {
-      ...config, module: 'pipelines.benchmark.execution.template_review',
-      environment: {...environment, BENCHFORGE_SERVICE_CONFIG: config.serviceConfig,
-        BENCHFORGE_ISAAC_CPU_PYTHON: config.environment?.BENCHFORGE_ISAAC_CPU_PYTHON
-          ?? launch.get('BENCHFORGE_ISAAC_CPU_PYTHON')?.value ?? '',
-        BENCHFORGE_ACCESS_TICKET: signAccessScope(operation === 'admit' ? {
-          ...callScope, template_review: {
-            candidate_key: input.candidate_key, reviewers: input.reviewers,
-          },
-        } : callScope, access.operatorToken),
-        BENCHFORGE_ACCESS_KEY: access.operatorToken},
-    });
-    if (action === 'packets') {
-      const preview = await call('preview', {...request, packets: true});
-      return Object.fromEntries(Object.entries(preview.items).map(([id, packet]) => [id, {
-        case_binding: packet.case_binding,
-        ...(packet.template ? {episode: sealEpisode(packet, access.operatorToken, scope)} : {}),
-      }]));
-    }
-    if (action === 'quality_item') {
-      const {_episode_packet: episode, ...publicPacket} = await call(action, request);
-      return {...publicPacket,
-        ...(episode ? {_episode_token: sealEpisode(episode, access.operatorToken, scope)} : {})};
-    }
-    if (action === 'play') {
-      const packet = openEpisode(request.token, access.operatorToken, scope);
-      const reviewScope = packet.retained_interaction ? packet.review_scope : null;
-      if (reviewScope && (reviewScope.host_id !== scope.host_id || reviewScope.owner_id !== scope.owner_id
-          || !packet.execution_id?.startsWith('quality-review-'))) {
-        throw new Error('Native review delegation does not match this Host and owner');
-      }
-      return call('play', {packet, actions: request.actions, execution_id: request.execution_id,
-        step_index: request.step_index, expected_state_version: request.expected_state_version,
-        answers: request.answers}, reviewScope || scope);
-    }
-    return call(action, request);
-  };
+  const {review, verifyTemplate} = createTemplateReviewRuntime(ctx, config,
+    workspace => ctx.benchforgeSessions.preparation(workspace));
+  const startReviewQueue = ctx.get('benchforgeQualityReviewQueue') ||
+    attachScopedQualityReviewQueue(ctx, config, review);
   ctx.tools.register(defineTool({
     name: 'benchforge_template_review',
     description: 'Get BenchForge template authoring instructions or start and collect an isolated review of a candidate revision.',
     parameters: {
-      action: {type: 'string', required: true, enum: ['guide', 'design', 'preview', 'start', 'status', 'admit', 'quality_start', 'quality_submit']},
+      action: {type: 'string', required: true, enum: ['guide', 'design', 'preview', 'start', 'status', 'admit', 'quality_start', 'quality_submit', 'quality_auto']},
       dataset: {type: 'string', description: 'Item quality only. S4 dataset directory from the completed templates.produce result.'},
       item_id: {type: 'string', description: 'Item quality only. S4 item ID.'},
       omit: {type: 'integer', description: 'Item quality only. Zero-based public evidence entry to withhold (attachment or declared context fact). Omit this field for full blind review.'},
@@ -96,11 +51,17 @@ export async function apply(ctx, config) {
         ['success', 'failure', 'wrong_order'].map(key => [key, {type: 'array', required: true,
           items: {type: 'object', additionalProperties: true}}])),
         description: 'Closed-loop review. Three replayable action lists for the control case.'},
+      retained_episode_controls: {type: 'object', additionalProperties: false, properties: Object.fromEntries(
+        ['success', 'failure', 'wrong_order', 'changed', 'invariant'].map(key => [key, {type: 'string', required: true}])),
+        description: 'Retained closed-loop review. Native execution receipt IDs bound to their matching case.'},
       private_contract: {type: 'string', description: 'Contract review only. Workspace file containing task protocol, private truth and executed replay evidence.'},
     },
     output,
-    execute: createTemplateReview(workspace => ctx.benchforgeSessions.preparation(workspace),
-      verifyTemplate),
+    execute: async (args, execution) => {
+      const result = await review(args, execution);
+      if (args.action === 'quality_start' || args.action === 'quality_auto') startReviewQueue(execution.agent);
+      return result;
+    },
   }));
   ctx.tools.register(defineTool({
     name: 'benchforge_template_play',
@@ -108,6 +69,8 @@ export async function apply(ctx, config) {
     parameters: {
       token: {type: 'string', required: true, description: 'Opaque episode token from the frozen review item.'},
       actions: {type: 'array', required: true, items: {type: 'object', additionalProperties: true}},
+      prefixes: {type: 'array', items: {type: 'array', items: {type: 'object', additionalProperties: true}},
+        description: 'Optional 1–32 independent public symbolic action prefixes. Use actions=[]; unavailable for a retained physical session.'},
       execution_id: {type: 'string', description: 'Use the native execution ID returned by this review token.'},
       step_index: {type: 'integer', description: 'Native action index, or decision_index for a high-level skill.'},
       expected_state_version: {type: 'integer', description: 'state_version from the preceding native observation.'},
@@ -134,19 +97,20 @@ export async function apply(ctx, config) {
     },
   }));
   ctx.on('agent/turn-stopping',createDeliveryFileReview({createMessage:createUserMessage}));
-  ctx.tools.register(defineTool({name:'benchforge_prepare',description:'Start independent scene designs, annotation scripts or question shards in native child sessions. For S2, establish the original pipeline runner first and inspect its managed scene batch before requesting extra preparation. Give each independent scene one task. The Host scales parallel children from the number of tasks up to its shared preparation limit, while other batches use the remaining capacity. Startup binds the parent plan, preserves the model route, selects a supported reasoning effort and returns a startup receipt. After a child reports back, use action=status with the same batch_key to receive its draft files in the parent workspace. Scene assignments retain their original formal owner through capture and acceptance. Status includes authorized scene_progress for tracking native jobs. Other preparation returns drafts for parent merging. Use pause/resume for explicit continuation control.',parameters:{
-    action:{type:'string',enum:['start','status','append_inputs','pause','resume'],description:'Start or inspect a batch, append inputs, or pause/resume automatic continuation of an assigned scene owner.'},
+  ctx.tools.register(defineTool({name:'benchforge_prepare',description:'Start independent scene designs, annotation scripts or question shards in native child sessions. For S2, establish the original pipeline runner first and inspect its managed scene batch before requesting extra preparation. Give each independent scene one task. The Host scales parallel children up to the conversation limit of eight, shared by batches in this conversation. Other conversations have their own capacity. Startup binds the parent plan, preserves the model route, selects a supported reasoning effort and returns a startup receipt. After a child reports back, use action=status with the same batch_key to receive its draft files in the parent workspace. Scene assignments retain their original formal owner through capture and acceptance. Status includes authorized scene_progress for tracking native jobs. Other preparation returns drafts for parent merging. Use action=deficits with the saved plan_path and run after S3 preflight to dispatch one independent worker per deficient template. The Host reuses its persisted preparation queue and exact accepted evidence references. Optional input_files grants existing authoring scripts or dependencies. Use pause/resume for explicit continuation control.',parameters:{
+    action:{type:'string',enum:['start','deficits','status','append_inputs','pause','resume'],description:'Start or inspect a batch, append inputs, or pause/resume automatic continuation of an assigned scene owner.'},
     child_id:{type:'string',description:'Existing assigned child for append_inputs, pause or resume.'},
-    input_files:{type:'array',items:{type:'string'},description:'Parent-owned files to snapshot for append_inputs.'},
+    input_files:{type:'array',items:{type:'string'},description:'Parent-owned files or dependency directories to snapshot for append_inputs or deficit workers.'},
+    run:{type:'string',description:'For deficits, the existing S3 runner directory. Defaults to the saved plan managed runner.'},
     workspace:{type:'string',description:'Required for start. Absolute managed workspace of the current parent.'},
     plan_path:{type:'string',description:'Required for start. Saved plan associated with the current parent conversation.'},
-    batch_key:{type:'string',required:true,description:'Stable identity for this exact preparation batch; reuse on retry or status.'},
-    tasks:{type:'array',description:'Required for start. Create each distinct parent handoff directory first.',items:{type:'object',additionalProperties:false,properties:{
+    batch_key:{type:'string',description:'Stable batch identity for start/status. Deficits derives one from the existing runner report when omitted; reuse the returned key on retry or status.'},
+    tasks:{type:'array',description:'Required for start. Provide a distinct parent handoff directory for each task.',items:{type:'object',additionalProperties:false,properties:{
       key:{type:'string',required:true},label:{type:'string',required:true},
       scene_design_id:{type:'string',description:'Frozen S1 design ID for a scene assignment. Matching task keys also bind automatically. Reuses the existing owner for the same plan family and design.'},
       question_step:{type:'string',description:'For a production question shard, bind this child to the saved templates.produce step ID and its frozen generator/scorer dependencies.'},
       prompt:{type:'string',required:true,description:'Self-contained goal, frozen inputs, requirements and deliverables.'},
-      outputDirectory:{type:'string',required:true,description:'Existing parent handoff directory. The child writes in its own workspace; the Host copies its declared deliverables here.'},
+      outputDirectory:{type:'string',required:true,description:'Dedicated parent draft directory under tasks/ or synthesis/. The Host creates it when missing and copies the child’s declared deliverables here.'},
       inputFiles:{type:'array',items:{type:'string'},description:'Explicit parent workspace files or directories the Host snapshots as read-only inputs for this child.'},
       provider:{type:'string',description:'Optional exact provider requested for this child. Supply with model.'},
       model:{type:'string',description:'Optional exact model requested for this child. Supply with provider.'},

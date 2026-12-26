@@ -1,9 +1,10 @@
 """Compile auditable task programs, not seed or wording variants, into the core."""
 import json
 from pathlib import Path
+from capabilities.task_catalog.registry import synthetic_registry_from_legacy
 
 CORE=Path(__file__).resolve().parent / 'resources'
-NAMES=['距离感知','尺寸感知','形状感知','自运动感知','外部运动感知','重力方向感知','物体朝向感知','拓扑关系感知','跨视角对应','目标检测','空间定位','空间描述','语义关系理解','运动语义理解','视角转换','可供性理解','认知地图','空间记忆检索','动力学推理','几何问题推理','空间关系推理','操作序列规划','路径规划','操作执行','导航执行','主动知识获取','自主目标生成']
+NAMES=['Distance Perception','Size Perception','Shape Perception','Ego-Motion Perception','External motion perception','Gravity direction perception','Object orientation perception','Topological relationship perception','Cross-View Correspondence','Object Detection','Spatial Localization','Spatial Description','Semantic relationship understanding','Motion semantics understanding','Viewpoint Transformation','Affordance Understanding','Cognitive Map','Spatial memory retrieval','Dynamics Reasoning','Geometric problem reasoning','Spatial relationship reasoning','Operation sequence planning','Path Planning','Operation Execution','Navigation Execution','Active knowledge acquisition','Autonomous goal generation']
 # Each operator changes the queried fact or required behavior. Profiles change the
 # spatial construction, motion law, graph structure or interaction failure mode.
 OPS={
@@ -46,12 +47,12 @@ FAMILY={**{f'N{i:02}':'geometry' for i in range(1,28)},
         **{f'N{i:02}':'graph' for i in [17,23,25]},
         **{f'N{i:02}':'execution' for i in [22,24,26,27]}}
 
-# 依据能力、操作和场景配置构建空间能力图及模板注册文件。
+# Build spatial capability graphs and template registration files based on capability, operation, and scenario configurations.
 def main():
     nodes=[];rows=[]
     for i,name in enumerate(NAMES,1):
         nid=f'N{i:02}';level='L1' if i<=11 else 'L2' if i<=18 else 'L3' if i<=23 else 'L4'
-        nodes.append({'id':nid,'name':name,'level':level,'source':{'document':'空间能力知识图谱_周报汇报.pptx','pages':[3,4]},
+        nodes.append({'id':nid,'name':name,'level':level,'source':{'document':'Spatial-Capability-Graph-Weekly-Briefing.pptx','pages':[3,4]},
                       'family':FAMILY[nid],'measurement_scope':'controlled synthetic scenes and explicit input conditions',
                       'training_status':'unmeasured','candidate_dependencies_are_not_locks':True})
         assert len(OPS[nid].split())==12
@@ -108,7 +109,11 @@ def main():
            'scheduling':'Branch-specific mastery; no mandatory L1-to-L4 order.'}
     CORE.mkdir(parents=True,exist_ok=True)
     (CORE/'capability_graph.json').write_text(json.dumps(graph,ensure_ascii=False,indent=2),encoding='utf8')
-    (CORE/'spatial_templates.json').write_text('[\n'+',\n'.join(json.dumps(row,ensure_ascii=False,separators=(',',':')) for row in rows)+'\n]\n',encoding='utf8')
+    registry = CORE / 'benchmark_templates.json'
+    document = json.loads(registry.read_text(encoding='utf8'))
+    migration = document['synthetic']
+    document['synthetic'] = synthetic_registry_from_legacy(rows, migration['aliases'], migration['evidence_variants'])
+    registry.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
     print(json.dumps({'nodes':len(nodes),'templates':len(rows),'per_capability':120}))
 
 if __name__=='__main__':main()

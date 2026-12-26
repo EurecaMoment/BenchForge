@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from capabilities.dataset_authoring.question_group_receipts import (
-    _identity, _planned_bindings, missing_question_group_members, planned_question_groups,
+    _check_contrast, _identity, _planned_bindings, missing_question_group_members, planned_question_groups,
     verify_question_group_manifest,
 )
 from pipelines.benchmark.execution.delivery_contract import verify_question_groups
@@ -16,6 +16,48 @@ from storage.question_groups import template_version_id
 
 
 class QuestionGroupPlanTests(TestCase):
+    def test_retained_group_reports_missing_cross_state_execution(self):
+        template = {'id': 'C81-X-grasp', 'composition_anchor': {'task_id': 'C81'},
+                    'output_kind': 'interactive_actions'}
+        gold = {'retained_interaction': {'schema': 'benchforge.retained-interaction/v2'},
+                'quality_input': {'record': {'parameters': {}, 'provenance': {'derivation': {}}}}}
+        with self.assertRaisesRegex(ValueError, 'verified executions of each action sequence in both scene states'):
+            _check_contrast(template, 'grasp', ({}, gold), ({}, gold), 'invariant')
+
+    def test_standard_new_plan_compiles_template_shards_without_optional_quotas(self):
+        from pipelines.benchmark.design.planner import plan
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            selections = [{'template_ids': ['C01-T01', 'C43-T01'], 'count': 2,
+                           'reason': 'Use independent source bindings for both templates.'}]
+            args = {'objective': 'Two spatial evidence templates', 'selections': selections,
+                    'assessment': {'dataset': {'target_items': 2}, 'scenes': {}, 'annotations': {}}}
+            with patch('pipelines.benchmark.design.planner.validate_assessment',
+                       side_effect=lambda value, *unused: value):
+                result = plan(args, root / 'operations' / 'plan')
+            saved = json.loads(Path(result['plan']).read_text(encoding='utf-8'))
+            collections = [step for step in saved['steps'] if step['uses'] == 'collection.validate']
+            self.assertEqual([step['arguments']['evidence_template'] for step in collections],
+                             ['C01-T01', 'C43-T01'])
+            producers = [step for step in saved['steps'] if step['uses'] == 'templates.produce']
+            self.assertEqual([step['arguments']['evidence'] for step in producers],
+                             ['$collection_1.evidence', '$collection_2.evidence'])
+
+    def test_legacy_scene_index_defers_projection_without_rejecting_verified_sources(self):
+        from capabilities.dataset_authoring.question_group_receipts import register_collection_evidence
+
+        scene = {'task_id': 'legacy-scene', 'revision': 0, 'capture_token': 'accepted-token',
+                 'source_directory': '/original/source'}
+        record = {'provenance': {'task_id': scene['task_id'], 'revision': 0}, 'media': []}
+        graph = SimpleNamespace(scene_version=lambda _: None,
+                                certify_observations=lambda *_: self.fail('Missing historical index was treated as current'))
+        with patch('capabilities.dataset_authoring.question_group_receipts.current_access',
+                   return_value=SimpleNamespace(root_path='/original/workspace')), \
+                patch('capabilities.dataset_authoring.question_group_receipts.ProductionGraph', return_value=graph):
+            result = register_collection_evidence([(record, scene)], '/original', {'_run_key': 'run'})
+        self.assertEqual(result, {'request_ids': [], 'deferred_scene_versions': ['scene:legacy-scene:r0']})
+
     def test_independent_group_steps_keep_comparison_members_and_allocate_each_item_once(self):
         from pipelines.benchmark.design.production_steps import complete_production_steps, validate_production_steps
         from pipelines.benchmark.design.production_allocation import step_allocations

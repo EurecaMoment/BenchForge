@@ -16,9 +16,9 @@ from database.access import AccessScope
 
 
 class TaskWorkspaceTests(unittest.TestCase):
-    # 验证隔离命令分别挂载会话只读输入与任务可写输出命名空间。
+    # Verify that isolated commands separately mount session read-only inputs and task writable output namespaces.
     def test_command_preserves_conversation_input_and_task_output_namespaces(self):
-        from server.task_runtime import python_command
+        from capabilities.scene_authoring.task_resources import python_command
 
         with TemporaryDirectory() as temporary, patch('shutil.which', return_value='/usr/bin/bwrap'):
             root = Path(temporary).resolve()
@@ -31,11 +31,13 @@ class TaskWorkspaceTests(unittest.TestCase):
             self.assertEqual(command[command.index('--bind-fd') + 1:command.index('--bind-fd') + 3],
                              ['10', str(task)])
             self.assertEqual(command[command.index('--chdir') + 1], str(task))
+            self.assertEqual(command[command.index('BENCHFORGE_WORKSPACE_ROOT') + 1], str(root))
+            self.assertEqual(command[command.index('BENCHFORGE_TASK_OUTPUT_DIR') + 1], str(task))
             with self.assertRaises(PermissionError):
                 python_command(root.parent / 'other', root.parent / 'other/code.py',
                                workspace_fd=10, script_fd=11, conversation_root=root, conversation_fd=12)
 
-    # 验证从用户安装位置启动执行器时不泄漏服务环境变量。
+    # Verify that launching the executor from user installation locations does not leak service environment variables.
     @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
     def test_user_installed_runner_does_not_leak_service_environment(self):
         with TemporaryDirectory() as temporary:
@@ -70,7 +72,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             self.assertEqual(args[0][args[0].index('--ro-bind-fd') + 2], str(root))
             self.assertIn('/run/benchforge-task.py', args[0])
 
-    # 验证标准输出、错误和回执的链接不能改写外部目标。
+    # Verify that links in standard output, errors, and receipts cannot rewrite external targets.
     @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
     def test_output_and_receipt_symlinks_never_touch_external_targets(self):
         with TemporaryDirectory() as temporary:
@@ -81,7 +83,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             victim.write_text('service-secret')
             access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
 
-            # 在模拟执行时为各输出创建外部链接，复现任务产物替换竞争。
+            # Create external links for each output during simulated execution to reproduce task artifact replacement races.
             def execute(command, **kwargs):
                 task = workspace / 'tasks/sample/work'
                 script = next(task.glob('code_*.py'))
@@ -99,7 +101,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             task = Path(result['workspace_path'])
             self.assertFalse((task / (result['call_id'] + '.receipt.json')).is_symlink())
 
-    # 验证运行中替换任务目录不会重定向挂载或产物发布。
+    # Verify that replacing the task directory during runtime does not redirect mounts or artifact publication.
     @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
     def test_directory_replacement_does_not_redirect_output_or_mount(self):
         with TemporaryDirectory() as temporary:
@@ -110,7 +112,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             outside.mkdir()
             access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
 
-            # 将任务目录改名并用外部链接替代，模拟执行期间的目录替换。
+            # Rename the task directory and replace it with an external link to simulate directory replacement during execution.
             def execute(command, **kwargs):
                 task = workspace / 'tasks/sample/work'
                 original = task.with_name('original')
@@ -129,7 +131,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             self.assertEqual(result['stdout'], 'pinned output')
             self.assertTrue((workspace / 'tasks/sample/original' / (result['call_id'] + '.receipt.json')).is_file())
 
-    # 验证真实隔离运行仍能导入 NumPy，同时拒绝读取服务私有文件。
+    # Verify real isolated runs can still import NumPy while rejecting reads of service-private files.
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
     def test_real_runtime_keeps_numpy_and_denies_service_files(self):
         try:
@@ -152,7 +154,7 @@ class TaskWorkspaceTests(unittest.TestCase):
             self.assertEqual(result['stdout'].strip(), '6')
             self.assertTrue(any(row['file'] == 'array.npy' for row in result['artifacts']))
 
-    # 验证真实运行可读取本会话输入，返回路径可供后续自有工具复用。
+    # Verify that real runs can read current session inputs and return paths reusable by subsequent owned tools.
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
     def test_real_runtime_reads_conversation_inputs_and_returns_reusable_paths(self):
         from capabilities.asset_generation.generation import GenerationTools
@@ -195,13 +197,13 @@ class TaskWorkspaceTests(unittest.TestCase):
                 if file.is_file():
                     file.chmod(0o600)
 
-    # 验证任务代码执行必须具备宿主已验证身份。
+    # Verify that task code execution requires host-verified identity.
     def test_task_code_requires_host_identity(self):
         with patch('server.task_workspace.shutil.which', return_value='/usr/bin/bwrap'):
             with self.assertRaises(PermissionError):
                 run_task_code('/tmp', 'sample', 'print(1)')
 
-    # 验证缺少隔离执行器时，在写入脚本或启动任务前失败。
+    # Verify that failure occurs before writing scripts or starting tasks if the isolated executor is missing.
     def test_missing_runner_fails_before_writing_or_starting_task(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -220,7 +222,7 @@ class BackgroundTaskWorkspaceTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             reply = task_code_status(job_id)
-            if reply['state'] != 'running':
+            if reply['state'] not in ('queued', 'running'):
                 return reply
             time.sleep(.01)
         self.fail('Background task did not reach a terminal state')
@@ -254,8 +256,8 @@ class BackgroundTaskWorkspaceTests(unittest.TestCase):
                     started = submit_task_code(root, None, timeout_seconds=900, script_path='draft.py')
                     self.assertEqual(started['state'], 'running')
                     self.assertEqual(started['timeout_seconds'], 900)
-                    with self.assertRaisesRegex(ValueError, 'capacity'):
-                        submit_task_code(root, None, 'print(9)')
+                    queued = submit_task_code(root, None, 'print(9)')
+                    self.assertEqual(queued['state'], 'queued')
                     for identity in (foreign, stale):
                         with access_context(identity), self.assertRaisesRegex(ValueError, 'unavailable'):
                             task_code_status(started['job_id'])
@@ -266,6 +268,13 @@ class BackgroundTaskWorkspaceTests(unittest.TestCase):
             self.assertEqual(reply['state'], 'succeeded')
             self.assertEqual(reply['result']['stdout'], '42\n')
             self.assertEqual(reply['result']['workspace_id'], 'scene-preview')
+            with patch.dict('server.task_workspace._background_jobs', clear=True):
+                with access_context(access):
+                    recovered = task_code_status(started['job_id'], artifact_root=root)
+                self.assertEqual(recovered['result'], reply['result'])
+                with access_context(foreign), self.assertRaisesRegex(ValueError, 'unavailable'):
+                    task_code_status(started['job_id'], artifact_root=root)
+
 
     @unittest.skipUnless(os.name == 'posix', 'Task-code execution requires Linux descriptors')
     def test_background_timeout_is_terminal_and_keeps_output_receipt(self):

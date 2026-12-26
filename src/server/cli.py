@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import sys
 import subprocess
 from pathlib import Path
@@ -7,15 +8,22 @@ from storage.artifacts import read
 from server.operations_runtime import Runtime
 from server.operations import OPERATIONS
 from server.operation_config import load_operation_config
+from server.pipeline_receipt import MODEL_RECEIPT_BYTES, limited_pipeline_receipt, pipeline_model_receipt
 
 
-def _operation_receipt(value):
-    raw = json.dumps(value, ensure_ascii=False)
+def _operation_receipt(value, *, model_receipt=False):
+    if model_receipt and value.get('artifact_dir'):
+        rendered = pipeline_model_receipt(value)
+        raw = json.dumps(rendered, ensure_ascii=False, separators=(',', ':'))
+        if len(raw.encode('utf-8')) > MODEL_RECEIPT_BYTES:
+            raw = json.dumps(limited_pipeline_receipt(rendered), ensure_ascii=False, separators=(',', ':'))
+    else:
+        raw = json.dumps(value, ensure_ascii=False)
     if len(raw.encode('utf-8')) <= 1024 * 1024 or not value.get('artifact_dir'):
         return raw
     keys = ('operation_id', 'artifact_dir', 'state', 'run', 'run_id', 'plan', 'production_contract',
             'stage_review', 'stage', 'next', 'total_steps', 'error', 'waiting_shards',
-            'repair_progress', 'executor_active', 'execution_state')
+            'repair_progress', 'executor_active', 'execution_state', 'decision', 'contract_rev', 'state_rev')
     receipt = {key: value[key] for key in keys if key in value}
     receipt['steps'] = {key: {'state': row.get('state')} for key, row in value.get('steps', {}).items()}
     receipt['result_path'] = str(Path(value['artifact_dir']) / 'result.json')
@@ -23,13 +31,14 @@ def _operation_receipt(value):
     return json.dumps(receipt, ensure_ascii=False)
 
 
-# 解析生产评测工具命令与 JSON 输入，在工作区运行操作并输出结构化结果。
+# Parse production evaluation tool commands and JSON inputs, execute operations in the workspace, and output structured results.
 def main():
     parser = argparse.ArgumentParser(description="BenchForge production and evaluation tools")
     parser.add_argument("tool", choices=["catalog", "status", "observe_retained_views", "plan", "model_infer", "habitat", "libero", "carla", "evidence", "build", "evaluate", *OPERATIONS])
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--config", default="config/benchforge.local.json"
                         if Path("config/benchforge.local.json").is_file() else None)
+    parser.add_argument("--model-receipt", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--input", help="JSON request file; '-' reads stdin")
     args = parser.parse_args()
     request = json.load(sys.stdin) if args.input == "-" else read(args.input) if args.input else {}
@@ -37,7 +46,18 @@ def main():
     try:
         from service_access.access_scope import cli_access
         with cli_access(runtime.engine, runtime.root):
-            print(_operation_receipt(runtime.call(args.tool, request)))
+            value = runtime.call(args.tool, request)
+            print(_operation_receipt(value, model_receipt=args.model_receipt and
+                                     args.tool in {'pipeline_run', 'pipeline_status'}))
+    except (AttributeError, TypeError) as error:
+        if args.tool not in {'pipeline_plan', 'pipeline_run', 'stage_review'}:
+            raise
+        logging.getLogger(__name__).exception('Internal production error in %s', args.tool)
+        payload = {'error': f'Execution exception in {args.tool} service ({type(error).__name__}). Preserve the original plan and artifacts; continue along the original run after the service is fixed.',
+                   'code': 'PRODUCTION_SERVICE_ERROR', 'repair_owner': 'benchforge_service',
+                   'retryable': False, 'workspace': str(runtime.root)}
+        print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+        raise SystemExit(1) from error
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         payload = {'error': str(error), 'workspace': str(runtime.root)}
         if isinstance(error, KeyError):

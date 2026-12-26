@@ -86,8 +86,9 @@ class ProductionEvidenceRegressionTests(TestCase):
                 expected_version=first["version"], owner="old-worker")
         rejected = self.graph.record_capture(request_id, "completed", job_id="unfenced-old")
         self.assertEqual(rejected, current)
-        accepted = self.graph.record_capture(request_id, "completed", job_id="new-job",
-            result={"passed": True}, expected_version=current["version"], owner="new-worker")
+        with patch("storage.question_groups.time.time", return_value=1003.0):
+            accepted = self.graph.record_capture(request_id, "completed", job_id="new-job",
+                result={"passed": True}, expected_version=current["version"], owner="new-worker")
         self.assertEqual((accepted["state"], accepted["job_id"]), ("completed", "new-job"))
 
     def test_pl02_native_batch_identity_fences_late_provider_completion(self):

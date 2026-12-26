@@ -1,4 +1,4 @@
-"""公共 JSON 写入在失败、并发读取及独立报告分发时保持一致。"""
+"""Ensure public JSON writes remain consistent during failures, concurrent reads, and independent report distribution."""
 import json
 from pathlib import Path
 import shutil
@@ -14,15 +14,15 @@ from storage import artifacts, files, json_io
 
 class JsonPublicationTests(unittest.TestCase):
     def test_public_writers_publish_the_same_strict_document(self):
-        """历史写入入口共用严格格式，拒绝非有限值且保留原文件。"""
+        """History write entry points share strict formatting, rejecting non-finite values and preserving the original file."""
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for index, writer in enumerate((files.write_json, artifacts.write_json, json_io.write_json)):
                 path = root / f'{index}.json'
-                writer(path, {'title': '中文', 'value': 1.25})
+                writer(path, {'title': 'Chinese', 'value': 1.25})
                 original = path.read_bytes()
                 self.assertTrue(original.endswith(b'\n'))
-                self.assertEqual(json.loads(original), {'title': '中文', 'value': 1.25})
+                self.assertEqual(json.loads(original), {'title': 'Chinese', 'value': 1.25})
                 for invalid in (float('nan'), float('inf'), -float('inf')):
                     with self.assertRaises(ValueError):
                         writer(path, {'nested': [invalid]})
@@ -31,7 +31,7 @@ class JsonPublicationTests(unittest.TestCase):
             self.assertEqual(len(list(root.iterdir())), 3)
 
     def test_failed_jsonl_record_does_not_publish_partial_output(self):
-        """批量第二行不合法时仍保留整份旧产物，而不是留下半份 JSONL。"""
+        """Retain the entire old artifact if the second line of a batch is invalid, rather than leaving a partial JSONL."""
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'records.jsonl'
             artifacts.write_jsonl(path, [{'saved': True}])
@@ -42,7 +42,7 @@ class JsonPublicationTests(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_replace_failure_keeps_old_file_and_cleans_temporary_file(self):
-        """文件发布失败不破坏旧内容；成功覆盖保留原文件权限。"""
+        """File publication failure does not corrupt old content; successful overwrites preserve original file permissions."""
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'output.json'
             json_io.write_json(path, {'saved': True})
@@ -57,7 +57,7 @@ class JsonPublicationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
 
     def test_exported_helpers_work_without_benchforge_or_database_dependencies(self):
-        """报告副本仅用标准库即可写入评分文件，不依赖仓库或数据库包。"""
+        """Report copies can write scoring files using only the standard library, without depending on repository or database packages."""
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = Path(__file__).resolve().parents[1] / 'src'

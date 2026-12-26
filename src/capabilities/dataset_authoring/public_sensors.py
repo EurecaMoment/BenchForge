@@ -5,7 +5,7 @@ import re
 import subprocess
 
 SCHEMA = 'public-sensor-observations/v2'
-MOUNT_CONTRACT = 'benchforge.embodied-sensor-mount/v1'
+from capabilities.task_catalog.execution_support import MOUNT_CONTRACT
 CARRIER_MOTIONS = frozenset({'dynamic', 'kinematic_controlled', 'fixed'})
 TIME = {'clock': 'episode_sim', 'origin': 'episode_start', 'unit': 's'}
 SOURCES = {'imu': 'ideal_physx_derived', 'contact': 'physx_contact_report',

@@ -10,9 +10,11 @@ def support_path(objects, source, target):
     while path[-1] in objects:
         obj = objects[path[-1]]
         metadata = obj.get('metadata')
-        if isinstance(metadata, dict) and metadata.get('spatial_attachment'):
-            break
+        mount = metadata.get('spatial_attachment') if isinstance(metadata, dict) else None
         parent = obj.get('support')
+        if mount and not (mount.get('target') == parent and mount.get('axis') == 2
+                          and mount.get('object_face') == 'min' and mount.get('target_face') == 'max'):
+            break
         if not parent or parent in seen:
             break
         path.append(parent)

@@ -1,6 +1,4 @@
 """Dispatch workspace operations and record their artifacts."""
-from capabilities.dataset_authoring.evidence_dataset import build
-from capabilities.evaluation.benchmark.evidence_scores import evaluate
 from capabilities.data_acquisition.evidence import import_evidence
 from capabilities.data_acquisition.run_collector import collect
 from capabilities.task_catalog.benchmark import catalog, overview
@@ -10,7 +8,7 @@ from storage.workspace_jobs import WorkspaceJobs
 
 
 class Runtime(WorkspaceJobs):
-    # 直接处理概览与模板目录查询，其余请求交给工作区操作运行时。
+    # Directly handle overview and template catalog queries, delegating other requests to the workspace operation runtime.
     def call(self, tool, args):
         if tool == "catalog":
             section = args.get('section', 'overview')
@@ -34,22 +32,19 @@ class Runtime(WorkspaceJobs):
             return observe_retained_batch(store, self.root, args['operation_id'], self.config)
         return super()._call(tool, args)
 
-    # 根据工具类型分派采集、建集、评测及模型调用，并把结果保存在本次操作目录。
+    # Dispatch collection, set building, evaluation, and model calls based on tool type, saving results in the current operation directory.
     def execute(self, tool, args, directory):
         from server.operations import OPERATIONS
+        tool = {'build': 'import_dataset', 'evaluate': 'evaluate_imported'}.get(tool, tool)
         if tool in OPERATIONS:
             return OPERATIONS[tool](args, directory, self.config)
         if tool == "plan":
             write(directory / "brief.json", args)
-            return {"brief": str(directory / "brief.json"), "next": "Choose sources, collect or import evidence, then build. No stage locks."}
+            return {"brief": str(directory / "brief.json"), "next": "Choose sources and import evidence with import_dataset. Formal production uses pipeline_plan and pipeline_run."}
         if tool == "model_infer":
             return annotation(args, self.config)
         if tool in ("habitat", "libero", "carla"):
             return collect(tool, args, directory, self.config, self.root)
         if tool == "evidence":
             return import_evidence(args, directory)
-        if tool == "build":
-            return build(args, directory)
-        if tool == "evaluate":
-            return evaluate(args, directory)
         raise ValueError(f"Unknown capability: {tool}")

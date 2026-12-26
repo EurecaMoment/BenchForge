@@ -32,3 +32,18 @@ test('history truncation resets ownership and legacy full-log adapters remain co
     assert.equal(history(session).turn,2);
   }
 });
+
+test('capture history ignores historical replacements and retains the matching live invocation',()=>{
+  for(const surfaceOp of ['replace',{op:'replace',startSeq:1,endSeq:2}]) {
+    const message=run_id=>({toolCallId:'capture',content:[{type:'text',text:JSON.stringify({run_id,state:'RUNNING'})}]});
+    const events=[
+      {seq:0,type:'tool/call',data:{callId:'capture',name:'benchforge_capture',arguments:'{}'}},
+      {seq:1,type:'tool/result',surfaceOp,data:{message:message('sf_stale')}},
+      {seq:2,type:'tool/result',data:{message:message('sf_live')}},
+    ];
+    const session={header:{cwd:'/workspace'},seq:3,snapshotEvents:(from=0,to=3)=>events.slice(from,to)};
+    const state=createCaptureHistory()(session);
+    assert.equal(state.captures.length,1);
+    assert.equal(state.captures[0].run_id,'sf_live');
+  }
+});

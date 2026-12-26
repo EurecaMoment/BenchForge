@@ -9,18 +9,19 @@ const collectionRecovery = (view, review) => Boolean(view.plan && view.run &&
   !['paused','needs_input','waiting_user','superseded'].includes(review?.state) &&
   (review?.stage==='S3' && review.state==='check_failed' ||
    ['S3','S4'].includes(view.stage) && ['needs_evidence','needs_repair','failed'].includes(view.state)));
-const repairAction = '继续原计划和原运行。S3 审核为 check_failed 时调用 benchforge_stage_review(action=retry)，执行器会修复并复验。仍有缺项时按回执修订草稿账本，传 artifact=修订后的 JSONL 路径再 retry。正常采集回执为 needs_evidence 时读取 issues 和 shortfall，修正对应记录或补采缺失观测，再用 benchforge_pipeline_run 预检和正式提交，沿审核继续下一阶段。';
+const repairAction = 'Continue the original plan and execution. If the S3 review returns check_failed, call benchforge_stage_review(action=retry); the executor will fix and re-verify. If deficiencies remain, revise the draft ledger according to the receipt, pass artifact=the revised JSONL path, and retry. If the normal collection receipt is needs_evidence, read issues and shortfall, correct the corresponding records or collect missing observations, then use benchforge_pipeline_run for pre-checks and formal submission, proceeding to the next stage via review.';
 const productionNotices=new Set(['benchforge/production-resume','benchforge/production-check-failed',
   'benchforge/production-continue']);
 
 /** Conversation policy; all facts come from the projection and domain receipts. */
-/** 创建生产任务生命周期控制器，按会话协调复核、停止恢复、通知去重和宿主卸载。 */
+/** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
   schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
+  const retryTimers = new Map();
   const lifetime=new AbortController();
   let disposed=false;
-  /** 将同一会话的状态变更串行排队；等待与执行均响应取消，完成后删除队列占用。 */
+  /** Serialize state changes for the same session; both waiting and execution respond to cancellation, and queue occupancy is removed upon completion. */
   const serialized=(id,operation,signal=lifetime.signal)=>{
     const previous=queues.get(id)||Promise.resolve();
     const next=waitWithSignal(previous,signal).catch(_priorFailure=>{signal?.throwIfAborted();}).then(()=>{signal?.throwIfAborted();return operation();});
@@ -28,18 +29,18 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const settled=next.finally(()=>{if(queues.get(id)===next)queues.delete(id);});
     return waitWithSignal(settled,signal);
   };
-  /** 取得会话级检查信号，并与整个生命周期的取消信号合并。 */
+  /** Obtain session-level check signals and merge them with the lifecycle-wide cancellation signal. */
   function checkSignal(id) {
     if(!checks.has(id))checks.set(id,{controller:new AbortController()});
     return AbortSignal.any([lifetime.signal,checks.get(id).controller.signal]);
   }
-  /** 将当前轮次的取消信号绑定到后台检查，避免停止后的旧任务继续投递消息。 */
+  /** Bind the current turn's cancellation signal to background checks to prevent stale tasks from delivering messages after stopping. */
   function bindTurn(agent,signal) {
     if(!signal || checks.get(agent.id)?.signal===signal)return;
     const prior=checks.get(agent.id);
     prior?.detach?.();
     const controller=prior&&!prior.controller.signal.aborted?prior.controller:new AbortController();
-    /** 停止该会话的检查和定时器，并持久化暂停状态供显式恢复使用。 */
+    /** Stop checks and timers for the session, and persist the paused state for explicit resumption. */
     const abort=()=>{
       controller.abort(signal.reason);
       if(timers.has(agent.id))unschedule(timers.get(agent.id));
@@ -50,15 +51,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       }).catch(error=>{if(!disposed)onError(error);});
     };
     signal.addEventListener('abort',abort,{once:true});
-    checks.set(agent.id,{controller,signal,/** 解除旧轮次的取消监听，避免重复处理后续停止事件。 */ detach:()=>signal.removeEventListener('abort',abort)});
+    checks.set(agent.id,{controller,signal,/** Unsubscribe from cancellation listeners of old rounds to avoid duplicate handling of subsequent stop events. */ detach:()=>signal.removeEventListener('abort',abort)});
     if(signal.aborted)abort();
   }
-  /** 读取该 Agent 会话当前的生产投影视图。 */
+  /** Read current production projection view for this Agent session. */
   const viewOf=agent=>projection.stateOf(agent.session).view;
   const exhaustedCapture=(agent,view)=>view.stage==='S2' && (view.capture_budget || captureBudget(agent));
-  /** 构造带稳定通知键和业务事实的原生提示消息。 */
+  /** Construct native prompt messages with stable notification keys and business facts. */
   const notice=(kind,key,text,facts={})=>createMessage({source:{kind,noticeKey:key,form:'notice',summary:text,...facts},content:[{type:'text',text}]});
-  /** 检查下一轮或下一步收件箱是否已包含同一通知，避免重复投递。 */
+  /** Check if the next round or step inbox already contains the same notification to avoid duplicate delivery. */
   const inbox = agent => [...(agent.inbox?.nextTurn || []), ...(agent.inbox?.nextStep || [])];
   function pendingNotice(agent,key) {
     return inbox(agent).some(message=>message.source?.noticeKey===key);
@@ -70,7 +71,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     return view.review?.review_id===record.review.review_id && ['elapsed','continued'].includes(view.review.state) ||
       state.notices.includes(record.key) || pendingNotice(agent,record.key);
   }
-  /** 为审核放行和新的失败诊断生成通知，供后台刷新和当前轮次共用。 */
+  /** Generate notifications for review approvals and new failure diagnostics, shared by background refreshes and the current turn. */
   function reviewAction(agent,state,record,review) {
     const {view}=state;
     const facts=reviewNotice(review,view.review);
@@ -81,24 +82,24 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       key+=':check-failed:'+JSON.stringify([facts.review.revision,diagnostic?.code,diagnostic?.error]);
       if(state.notices.includes(key)||pendingNotice(agent,key))return null;
       const action=collectionRecovery(view,review)?repairAction:
-        '保留当前审核和已完成等待，修复产物后调用 benchforge_stage_review(action=retry)。';
+        'Retain current reviews and completed items; after fixing artifacts, call benchforge_stage_review(action=retry).';
       return notice('benchforge/production-check-failed',key,
-        '阶段自检未通过。'+(diagnostic?.error||'请读取 benchforge_stage_review 当前检查结果')+'。'+action,facts);
+        'Stage self-check failed. '+(diagnostic?.error||'Please read the current check results for benchforge_stage_review')+'. '+action,facts);
     }
     if(!['elapsed','continued'].includes(review.state) || handledRelease(agent,state,record))return null;
     if(state.notices.includes(key)&&view.state==='interrupted'&&state.interruption==='disposed')
       key+=':disposal:'+state.interruptionSeq;
     if(state.notices.includes(key)||pendingNotice(agent,key))return null;
     return notice('benchforge/production-resume',key,
-      '生产阶段通知（系统状态）：'+review.stage+' '+stageName(review.stage)+' 的审核已放行。'+
+      'Production update: '+review.stage+' '+stageName(review.stage)+' review has been approved. '+
       (review.state==='elapsed'
-        ? review.continuation_mode==='automatic' ? '阶段产物检查已通过。' : '三轮自检和等待已完成。'
-        : '用户已要求继续，产物检查已通过。')+
-      '处理已有用户指令，使用 benchforge_pipeline_run 继续同一个任务。'+
-      '阶段含义：'+stageSummary()+'，S3 包含标注。workspace='+record.workspace+'；plan='+record.plan+
-      '；run='+(record.run || '尚未创建')+'。沿用已完成阶段。',facts);
+        ? review.continuation_mode==='automatic' ? 'Stage artifact check passed.' : 'Three rounds of self-checks and waiting completed.'
+        : 'User requested continuation; artifact checks passed.')+
+      ' Follow existing user instructions and use benchforge_pipeline_run to continue the same task. '+
+      'Stages: '+stageSummary()+'. S3 includes annotations. workspace='+record.workspace+'; plan='+record.plan+
+      '; run='+(record.run || 'Not yet created')+'. Reuse completed stages.',facts);
   }
-  /** 按复核截止时间安排后台刷新；暂停、取消或卸载后不再设定定时器。 */
+  /** Schedule background refreshes by review deadline; do not set timers after pause, cancellation, or unloading. */
   function disarm(id) {
     if(timers.has(id))unschedule(timers.get(id));
     timers.delete(id);
@@ -113,7 +114,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     },Math.max(minDelay,record.review.deadline*1000-now()));
     timer?.unref?.();timers.set(id,timer);
   }
-  /** 在同会话队列内读取当前复核并更新持久化状态，只处理活动的父生产会话。 */
+  /** Read the current review within the same session queue and update persistent state, processing only active parent production sessions. */
   async function observe(agent,signal=lifetime.signal) {
     if(disposed)return;
     signal=AbortSignal.any([lifetime.signal,signal]);
@@ -129,7 +130,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         } catch(error) {
           signal.throwIfAborted();
           if(error.code!=='BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE' && error.name!=='TimeoutError')throw error;
-          // 观察失败不覆盖审核记录，工具准入仍独立核对后端。
+          // Observation failures do not overwrite audit records; tool admission still independently verifies the backend.
           const sameReview = prior?.review?.review_id === view.review.review_id;
           const review = sameReview ? prior.review : view.review;
           if (review.state === 'waiting_user' && !(sameReview && prior.suspended)) {
@@ -151,9 +152,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           review?.state==='waiting_user' ? 'review' : undefined};
       // Tool-result projections can predate a backend round or user control.
       // Never replace the authoritative deadline with that older snapshot.
-      const blocked=['paused','needs_input','superseded'].includes(current?.state) ||
+      const blocked=Boolean(view.serviceBlock) || ['paused','needs_input','superseded'].includes(current?.state) ||
         ['needs_plan_revision','failed','completed'].includes(view.state);
-      if((blocked && !collectionRecovery(view,current) && review?.state!=='check_failed') ||
+      if(view.serviceBlock || (blocked && !collectionRecovery(view,current) && review?.state!=='check_failed') ||
           exhaustedCapture(agent,view)) record.suspended=true;
       if(record.suspended) record.suspensionReason = exhaustedCapture(agent,view) ? 'capture_exhausted' :
         current?.state || view.state;
@@ -161,7 +162,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         record.suspended=true;
         record.suspensionReason=prior.suspensionReason || 'user_cancelled';
       }
-      /** 忽略投影修订号来比较复核内容是否真正改变。 */
+      /** Ignore projection revision numbers when comparing if review content truly changed. */
       const stable=value=>JSON.stringify(value && {...value,revision:0});
       if(stable(prior)===stable(record))return {...record,reviewReceipt:current};
       await table.put(agent.id,record);
@@ -172,7 +173,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return {...record,reviewReceipt:current};
     },signal);
   }
-  /** 推进已登记复核并处理释放、暂停及输入要求，再按新状态决定是否通知或继续检查。 */
+  /** Advance registered reviews, handling releases, pauses, and input requirements, then decide on notifications or continued checks based on new state. */
   async function refresh(id,{force=false}={}) {
     const signal=checkSignal(id);
     return serialized(id,async()=>{
@@ -246,7 +247,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return true;
     },signal);
   }
-  /** 在 Agent 进入下一步时核对审核，只附加可以执行的事件通知。 */
+  /** Verify reviews when the Agent proceeds to the next step, attaching only executable event notifications. */
   async function preStep({agent,signal},next) {
     if(disposed)return next();
     bindTurn(agent,signal);
@@ -276,20 +277,50 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const review=observed?.reviewReceipt;
     if(!review || review.state===view.review?.state || view.state==='completed' ||
         !view.active || view.workflowTurn!==view.turn || agent.status!=='running' || exhaustedCapture(agent,view))return result;
-    // 准入消息尚未写入事件日志，优先沿用本步已经收到的审核或采集回执。
+    // If the admission message has not been written to the event log, prioritize reusing the review or collection receipt already received in this step.
     if(messages.some(message=>message.source?.review || message.source?.capture))return result;
     if(!reviewChanges(view,reviewNotice(review,view.review)).review)return result;
     const message=reviewAction(agent,state,observed,review);
     if(message && ['elapsed','continued'].includes(review.state))disarm(agent.id);
     return message?{...result,messages:[...messages,message]}:result;
   }
-  /** 结束轮次前核对实际生产与复核状态，对可恢复的未完成工作安排有界续接。 */
+  function scheduleRetry(agent, view, {restored=false} = {}) {
+    const due = Date.parse(view.decision?.due_at);
+    const eligible = view.active && view.state === 'waiting' && view.decision?.next_action === 'wait' &&
+      Number.isFinite(due) && !view.review && !view.serviceBlock && !table.get(agent.id)?.suspended;
+    const key = [agent.id, view.run, view.decision?.state_rev, due].join('/');
+    const previous = retryTimers.get(agent.id);
+    if (previous && eligible && previous.key === key) return true;
+    if (previous) {
+      unschedule(previous.timer);
+      retryTimers.delete(agent.id);
+    }
+    if (!eligible || due <= now() && !restored) return false;
+    const timer = schedule(() => {
+      if (retryTimers.get(agent.id)?.key !== key) return;
+      retryTimers.delete(agent.id);
+      const current = viewOf(agent);
+      if (disposed || current.run !== view.run || current.decision?.state_rev !== view.decision.state_rev ||
+          !current.active || current.state !== 'waiting' || current.review || current.serviceBlock ||
+          table.get(agent.id)?.suspended || checks.get(agent.id)?.controller.signal.aborted ||
+          hasPendingWait(agent) || waitingForCapture(agent) || waitingForScenes(agent,current) ||
+          waitingForPreparation(agent,current) || pendingNotice(agent, key)) return;
+      const message = notice('benchforge/production-continue', key,
+        'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.');
+      if (agent.status === 'running') agent.steer(message);
+      else agent.followup(message);
+    }, Math.max(0, due - now()));
+    timer?.unref?.();
+    retryTimers.set(agent.id, {key, timer});
+    return true;
+  }
+  /** Verify actual production and review states before ending the turn, scheduling bounded continuations for recoverable incomplete work. */
   async function stopping({agent,turn,signal}) {
     if(disposed)return;
     signal?.throwIfAborted();
     let state=projection.stateOf(agent.session);
     let view=state.view;
-    if(!view.active||view.workflowTurn!==view.turn)return;
+    if(!view.active||view.workflowTurn!==view.turn||view.serviceBlock)return;
     if (view.pendingCaptures?.some(row=>checkpointedCaptureId(row.run)) && !hasPendingWait(agent))
       await reconcileRetained(agent);
     const ownedWait=hasPendingWait(agent)||waitingForCapture(agent);
@@ -300,12 +331,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     signal?.throwIfAborted();
     state=projection.stateOf(agent.session);
     view=state.view;
+    if(view.serviceBlock)return;
     if(view.state==='completed' && state.requestSeq && state.requestSeq>state.completedSeq) {
       const key=`${agent.id}:${state.requestAction || 'new'}-production:${state.requestSeq}`;
       if(!pendingNotice(agent,key) && reminders.get(agent.id)?.newRequest!==key) {
         reminders.set(agent.id,{...reminders.get(agent.id),newRequest:key});
-        const action=state.requestAction==='append' ? '用户已追加生产要求。按追加要求修订当前计划，保留已有产物和正式证据，重新审核变更后的契约。' :
-          '用户已新建生产任务。按新请求保存新的计划，沿新计划执行。';
+        const action=state.requestAction==='append' ? 'The user has appended production requirements. Revise the current plan according to the appended requirements, preserving existing artifacts and formal evidence, and re-review the modified contract.' :
+          'User has created a new production task. Save a new plan per the new request and execute along the new plan.';
         agent.steer(notice('benchforge/production-continue',key,action,{newRequest:true}));
       }
       return;
@@ -322,7 +354,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const last=reminders.get(agent.id);
       if(last?.unavailable!==key && !state.notices.includes(key)) {
         reminders.set(agent.id,{...last,unavailable:key});
-        agent.steer(notice('benchforge/production-continue',key,'阶段审核读取暂时失败，宿主会继续核对原审核。保留已有进展，等待回执并推进可独立执行的工作。'));
+        agent.steer(notice('benchforge/production-continue',key,'Phase review reads temporarily failed; the host will continue verifying the original review. Preserve existing progress, wait for receipts, and advance independently executable work.'));
       }
       return;
     }
@@ -339,8 +371,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     view={...view,...changes};
     const review=view.review;
+    if (!review && scheduleRetry(agent, view)) return;
     const waiting=['waiting_user','paused','needs_input','check_failed','superseded'].includes(review?.state);
-    const blocked=['needs_input','needs_evidence','needs_plan_revision','blocked','failed','paused'].includes(view.state);
+    const blocked=['needs_input','needs_evidence','needs_plan_revision','blocked','failed','paused','budget_exhausted'].includes(view.state);
     const visible=state.lastResponse?.visible ?? view.lastTextSeq>=0;
     const repairing=collectionRecovery(view,review);
     const preparingScenes=view.stage==='S2' && view.plan && view.run &&
@@ -362,46 +395,26 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(attempts>=budget) {
       if(reportOnly || view.state==='completed' || visible && (repairing || preparingScenes))return;
       throw new ProductionIncompleteError(view.pendingCaptures?.length
-        ? '后台跟踪未接管剩余运行：'+view.pendingCaptures.map(row=>row.run).join('、')+'。请按原编号恢复跟踪。'
-        : `同一生产进度已自动续接 ${attempts} 次，暂无新的生产回执。已保留任务和产物，请查看实际缺项后继续。`);
+        ? 'Background tracking has not started for these runs: '+view.pendingCaptures.map(row=>row.run).join(', ')+'. Resume tracking with the original run IDs.'
+        : `The task has automatically resumed at the same point ${attempts} times, but no new production receipts have been received. Tasks and artifacts are retained; please check for actual missing items before continuing.`);
     }
     reminders.set(agent.id,{...last,stop:key,response:state.lastResponse?.seq,attempts:attempts+1});
+    const evidence = view.decision && !reportOnly && view.state !== 'completed'
+      ? 'Certified ' + view.decision.certified + ', authored ' + view.decision.authored +
+        ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
+        'Reuse verified work and address the remaining requirements in the receipt. ' : '';
     const action=preparingScenes?
-      '沿原 S2 作业协调场景队列。宿主给每个场景派一个正式子会话，子会话完成制作、提交和正式验收。父会话只协调槽位、保留具体阻塞并用原 runner 汇总正式回执。单个场景受阻时继续其他场景。':
-      repairing?repairAction:waiting?'当前审核仍需等待或处理用户指令，向用户说明当前状态。':blocked?'如实说明当前阻塞、已保存产物和所需输入。':
-      !view.plan?'使用已读合同保存计划草稿并调用 benchforge_pipeline_plan。':
-        view.state==='completed'?'运行已完成。调用 present 交付产物并给出链接，然后结束本轮。':'沿已保存计划继续执行下一项未完成工作，沿用已完成阶段。';
+      'Coordinate the scenario queue along the original S2 job. The host assigns one formal child session per scenario; child sessions complete production, submission, and formal acceptance. The parent session only coordinates slots, retains specific blockers, and aggregates formal receipts using the original runner. Continue other scenarios if a single scenario is blocked.':
+      repairing?repairAction:waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
+      !view.plan?'Save the plan draft using the read contract and call benchforge_pipeline_plan.':
+        view.state==='completed'?'Execution completed. Call present to deliver artifacts and provide links, then end this round.':'Continue executing the next incomplete task along the saved plan, reusing completed stages.';
     agent.steer(notice('benchforge/production-continue',`${key}:recovery:${attempts+1}`,
-      `本轮收尾检查：当前生产状态=${view.state}。${action}`+
-      (waiting||blocked&&!preparingScenes||view.state==='completed'?'':`本步直接发出真实工具调用，拿到结果后再汇报。沿用计划 ${view.plan || '（待保存）'}。`+
-        (review && ['elapsed','continued'].includes(review.state)?`${review.stage} 审核已经放行，沿用原回执。 `:'')+
-        '执行上一条进展中尚未执行的动作。若缺少参数，先用读取工具取得参数。非阻断警告按任务验收标准处理。'),
+      `Final check for this round: current production state=${view.state}. ${evidence}${action}`+
+      (waiting||blocked&&!preparingScenes||view.state==='completed'?'':`Issue the real tool call directly in this step; report after receiving the result. Follow the plan ${view.plan || '(to be saved)'}.`+
+        (review && ['elapsed','continued'].includes(review.state)?`${review.stage} review passed. Reuse the original receipt. `:'')+
+        'Execute actions from the previous progress that have not yet been performed. If parameters are missing, use the read tool to obtain them. Handle non-blocking warnings according to task acceptance criteria.'),
       {...reviewNotice(review,view.review),...(view.state==='completed'?{completedDelivery:true}:{})}));
   }
-  /** Continue an output-limited production turn at the next clean request boundary. */
-  function recoverOutputLimit(agent) {
-    if(disposed || agent.status!=='idle' || agent.session.header?.origin==='subagent')return;
-    const state=projection.stateOf(agent.session),{view}=state;
-    const review=table.get(agent.id);
-    if(!view.active || view.running || view.workflowTurn!==view.turn || view.stopReason!=='max-tokens' ||
-      review?.suspended || [review?.review?.state,view.review?.state].some(status=>
-        ['waiting_user','paused','needs_input','superseded','check_failed'].includes(status)) ||
-      ['completed','needs_input','blocked','failed','paused','interrupted','waiting_capture'].includes(view.state) ||
-      exhaustedCapture(agent,view) || hasPendingWait(agent) || waitingForCapture(agent) ||
-      waitingForScenes(agent,view) || waitingForPreparation(agent,view) ||
-      view.pendingCaptures?.length || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length)return;
-
-    const progress=JSON.stringify([state.roundStartSeq,view.stage,view.plan,view.run,view.completed,view.repairProgress,view.trajectoryProgress,state.progressSeq || 0]);
-    const prefix='output-limit:'+progress+':';
-    const key=prefix+state.interruptionSeq;
-    const last=reminders.get(agent.id);
-    if(last?.outputLimit===key || state.notices.includes(key) ||
-       state.notices.filter(value=>value.startsWith(prefix)).length>=maxStopRecoveries)return;
-    reminders.set(agent.id,{...last,outputLimit:key});
-    agent.followup(notice('benchforge/production-continue',key,
-      '上一轮已达到模型输出上限，本轮生产仍未完成。沿原任务继续未完成的实际操作，不能把对话轮次结束报告成生产完成。先读取已有草稿和最近的工具回执，按校验结果修补并提交。已有正式计划时按原计划和作业 ID 续办。长内容分段写入并保存；每完成一项就提交真实回执，再执行下一项。只有正式生产回执证明目标配额全部完成并交付后，才能报告生产完成。'));
-  }
-
   function recoverDisposedRun(agent) {
     const pending=()=>{
       const {view,interruption,interruptionSeq,requestSeq,completedSeq}=projection.stateOf(agent.session);
@@ -425,10 +438,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         if(!delivery)await reconcileCaptures(agent,lifetime.signal);
         if(pending()?.key!==key)return;
         agent.followup(notice('benchforge/production-continue',key,delivery ?
-          '原生产运行已完成，宿主重载打断了交付。读取原运行 '+view.run+
-          ' 的正式产物，调用 present 补交并给出产物链接。' :
-          '宿主重载打断了生产轮次。先读取原运行 '+view.run+
-          ' 的正式状态和作业回执，使用原计划及原作业编号续办尚未完成的阶段。',
+          'Native run completed, but host reload interrupted delivery. Read original run'+view.run+
+          ' For formal artifacts of [context], call present to supplement delivery and provide artifact links.' :
+          'Host reload interrupted the production round. First read the original run'+view.run+
+          'Official status and job receipts; use original plan and job IDs to continue unfinished stages.',
         delivery ? {completedDelivery:true} : {}));
       } catch(error) {
         if(!disposed)onError(error);
@@ -438,23 +451,24 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     },0);
     timer?.unref?.();recoveryTimers.set(agent.id,timer);
   }
-  /** 在 Agent 恢复后重新安排未暂停复核的检查，不在会话组合阶段直接驱动工作。 */
+  /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */
   async function resume(agent) {
     if(disposed)return;
+    if (scheduleRetry(agent, viewOf(agent), {restored:true})) return;
     recoverDisposedRun(agent);
     const record=table.get(agent.id);
     // agent/created is composition time. Queue after creation, never drive it here.
     if(record?.review&&!record.suspended && (!['elapsed','continued'].includes(record.review.state) ||
       !handledRelease(agent,projection.stateOf(agent.session),record)))arm(agent.id,record);
   }
-  /** 宿主启动后立即协调持久化的复核窗口，使过期记录获得一次及时检查。 */
+  /** Coordinate persisted review windows immediately after host startup to ensure expired records receive a timely check. */
   function start() {
     if(disposed)return;
     // Reconcile persisted/legacy windows immediately after host startup.
     for(const [id,record] of table.entries())arm(id,{...record,
       review:record.review && {...record.review,deadline:Math.min(record.review.deadline,now()/1000)}});
   }
-  /** 显式解除会话复核的暂停状态，并立即刷新对应后台状态。 */
+  /** Explicitly resume session review suspension and immediately refresh the corresponding background state. */
   async function changed(id) {
     const ready=await serialized(id,async()=>{
       const record=table.get(id);
@@ -464,11 +478,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     });
     return ready ? refresh(id,{force:true}) : false;
   }
-  return {observe,preStep,stopping,recoverOutputLimit,resume,start,refresh:changed,
-    /** 取消全部生命周期任务、移除监听和定时器，并等待已排队操作结束。 */
+  return {observe,preStep,stopping,resume,start,refresh:changed,
+    /** Cancel all lifecycle tasks, remove listeners and timers, and wait for queued operations to complete. */
     async dispose(){disposed=true;lifetime.abort(new DOMException('Production lifecycle unloaded','AbortError'));
       for(const check of checks.values()){check.detach?.();check.controller.abort(lifetime.signal.reason);}checks.clear();
       for(const timer of [...timers.values(),...recoveryTimers.values()])unschedule(timer);
+      for(const {timer} of retryTimers.values())unschedule(timer);
+      retryTimers.clear();
       timers.clear();recoveryTimers.clear();await Promise.allSettled([...queues.values()]);},
   };
 }

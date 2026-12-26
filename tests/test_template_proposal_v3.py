@@ -1,0 +1,240 @@
+"""Verify optional-parent composition through the existing catalog and planner."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from capabilities.task_catalog.benchmark import builtin_templates, catalog
+from capabilities.task_catalog.composed_templates import V3_SCHEMA
+from capabilities.task_catalog.execution_support import fixed_program, supports
+from capabilities.task_catalog.template_admission import (
+    CANDIDATE_DIR, _sign, approval_contract, candidate_id, design_for, planned_template_scope, resolve_anchor,
+)
+from capabilities.task_catalog.template_program import ROLE_PROGRAM_SCHEMA
+from database.access import AccessScope
+from pipelines.benchmark.design.planner import plan
+from service_access.access_scope import TrustedAccess, access_context
+
+
+def parameter(name, kind):
+    return {'name': name, 'type': kind, 'domain_or_binding': 'public ' + name}
+
+
+def step(name, operation, *arguments):
+    return {'id': name, 'op': operation, 'args': list(arguments)}
+
+
+def proposal(anchor):
+    return {
+        'schema': V3_SCHEMA, **anchor,
+        'title': 'A calibrated two-view relation',
+        'prompt_template': 'Are views {start} and {end} less than {limit} metres apart?',
+        'measurement_gap': 'Measure the separation of the observation poses.',
+        'evidence_requirements': 'Two public views with accepted camera metadata.',
+        'difficulty_controls': 'Vary the distance around the limit.',
+        'rejection_rules': 'Reject missing calibration.',
+        'parameters': [parameter('start', 'integer'), parameter('end', 'integer'), parameter('limit', 'number')],
+        'evidence_roles': {
+            'first': {'kind': 'view', 'parameter': 'start'}, 'second': {'kind': 'view', 'parameter': 'end'},
+        },
+        'program': {'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+            step('baseline', 'view_camera_baseline_m', {'role': 'first'}, {'role': 'second'}),
+            step('answer', 'lt', {'step': 'baseline'}, {'parameter': 'limit'}),
+        ], 'result': {'value': 'answer'}},
+        'output_kind': 'boolean', 'output_schema': {'value': 'boolean'},
+        'reasoning_contract': {
+            'schema': 'benchforge.reasoning-contract/v1',
+            'critical_steps': ['baseline'], 'required_reasoning': ['multiview'],
+            'shortcuts': [{
+                'id': 'zero_baseline', 'omits': ['baseline'], 'description': 'Assume a zero baseline.',
+                'program': {'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+                    step('answer', 'lt', {'value': 0}, {'parameter': 'limit'}),
+                ], 'result': {'value': 'answer'}},
+            }],
+        },
+    }
+
+
+class OptionalParentComposition(TestCase):
+    def test_task_anchor_can_compile_without_a_parent(self):
+        bases = builtin_templates()
+        design = proposal({'task_id': 'C01'})
+        template = design_for(design, bases)
+        self.assertEqual(candidate_id(template, 'views'), 'C01-X-views')
+        self.assertNotIn('base_template_id', template)
+        self.assertEqual(template['observation_requirements'], {'channels': ['rgb']})
+        self.assertEqual(template['reasoning_profile']['critical_steps'], ['baseline'])
+        self.assertEqual(design_for({**design, 'base_template_id': 'C01-T01'}, bases)['base_template_id'], 'C01-T01')
+        with self.assertRaisesRegex(ValueError, 'linked to the selected anchor'):
+            design_for({**design, 'base_template_id': 'C02-T01'}, bases)
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            design_for({**design, 'capability_id': 'N01'}, bases)
+
+    def test_bound_view_role_requires_public_parameter(self):
+        design = proposal({'task_id': 'C01'})
+        design['prompt_template'] = 'Are views {start} and the other view less than {limit} metres apart?'
+        with self.assertRaisesRegex(ValueError, 'visible in the public question: end'):
+            design_for(design, builtin_templates())
+
+    def test_closed_loop_adapter_can_be_selected_without_a_parent(self):
+        design = proposal({'task_id': 'C70'})
+        with self.assertRaisesRegex(ValueError, 'Interactive task proposals require controller_id'):
+            design_for(design, builtin_templates())
+        design.update(
+            controller_id='C70-T01',
+            prompt_template='On the board {environment}, connect the pipes within {budget} moves using {actions}.',
+            parameters=[parameter('environment', 'object'), parameter('budget', 'integer'), parameter('actions', 'string')],
+            evidence_roles={'trace': {'kind': 'episode'}},
+            program={'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+                step('ordered', 'executed_action_before', {'role': 'trace'}, {'value': 'rotate'}, {'value': 'commit'}),
+                step('done', 'episode_done', {'role': 'trace'}),
+                step('success', 'and', {'step': 'ordered'}, {'step': 'done'}),
+            ], 'result': {'success': 'success'}},
+            reasoning_contract={
+                'schema': 'benchforge.reasoning-contract/v1',
+                'critical_steps': ['ordered'], 'required_reasoning': ['temporal_state'],
+                'shortcuts': [{'id': 'omit_order', 'omits': ['ordered'], 'description': 'Check completion only.',
+                               'program': {'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+                                   step('done', 'episode_done', {'role': 'trace'}),
+                               ], 'result': {'success': 'done'}}}],
+            },
+        )
+        design.pop('output_kind')
+        design.pop('output_schema')
+        template = design_for(design, builtin_templates())
+        self.assertEqual(template['controller_id'], 'C70-T01')
+        self.assertTrue(template['protocol']['interaction_required'])
+        self.assertNotIn('base_template_id', template)
+
+    def test_retained_controller_guidance_matches_planned_evidence(self):
+        from capabilities.dataset_authoring.production import generator_contract_changed, generator_dependencies
+        from capabilities.task_catalog.observation_contracts import MULTI_ROOM_CONTROLLER_VERSION
+
+        design = proposal({'task_id': 'C81'})
+        design.update(controller_id='C81-T01', evidence_roles={'trace': {'kind': 'episode'}},
+                      prompt_template='Execute the task in {environment} and move {object} to {destination} '
+                                      'within {budget} actions using {action_spec}.',
+                      parameters=[parameter(name, 'integer' if name == 'budget' else 'string')
+                                  for name in ('environment', 'object', 'destination', 'budget', 'action_spec')])
+        design.pop('output_kind')
+        design.pop('output_schema')
+        design['program'] = {'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+            step('ordered', 'executed_action_before', {'role': 'trace'}, {'value': 'move'}, {'value': 'open'}),
+            step('done', 'episode_done', {'role': 'trace'}),
+            step('success', 'and', {'step': 'ordered'}, {'step': 'done'}),
+        ], 'result': {'success': 'success'}}
+        design['reasoning_contract'] = {
+            'schema': 'benchforge.reasoning-contract/v1', 'critical_steps': ['ordered'],
+            'required_reasoning': ['temporal_state'],
+            'shortcuts': [{'id': 'omit_order', 'omits': ['ordered'], 'description': 'Check completion only.',
+                           'program': {'schema': ROLE_PROGRAM_SCHEMA, 'steps': [
+                               step('done', 'episode_done', {'role': 'trace'}),
+                           ], 'result': {'success': 'done'}}}],
+        }
+        bases = builtin_templates()
+        declaration = {'design': design, 'candidate_key': 'retained'}
+        with planned_template_scope([declaration], bases) as pending:
+            tid = 'C81-X-retained'
+            optional = supports(tid)
+            planned = supports(tid, observation_requirements={
+                'long_horizon_controller': MULTI_ROOM_CONTROLLER_VERSION,
+            })
+            self.assertIn('shortcut_actions', optional['native_derivation'])
+            self.assertIn('shortcut_executions', optional['native_derivation'])
+            self.assertNotIn('shortcut_actions', planned['native_derivation'])
+            self.assertIn('shortcut_executions', planned['native_derivation'])
+            retained = planned['retained_interaction']
+            self.assertEqual(retained['controller_versions'], [MULTI_ROOM_CONTROLLER_VERSION])
+            self.assertEqual(retained['long_horizon_schema'], 'benchforge.long-horizon/v2')
+            self.assertTrue(retained['long_horizon_required'])
+            self.assertEqual(retained['required_controls'], ['success', 'budget_failure'])
+            historic = generator_dependencies(pending[tid], optional)
+            historic['input_contract'] = {key: value for key, value in historic['input_contract'].items()
+                                          if key != 'shortcut_executions'}
+            self.assertFalse(generator_contract_changed(historic, pending[tid], planned))
+        self.assertNotIn('retained_interaction', supports('C70-T01'))
+
+    def test_capability_anchor_survives_signed_resolution_and_catalog(self):
+        design = proposal({'capability_id': 'N01'})
+        bases = builtin_templates()
+        template = design_for(design, bases)
+        template_id = candidate_id(template, 'direct')
+        self.assertEqual(template_id, 'N01-X-direct')
+        self.assertIsNone(fixed_program(template_id))
+        with TemporaryDirectory() as workspace:
+            scope = AccessScope('host', 'session', 'workspace', 'owner', 1, 1)
+            access = TrustedAccess(scope, workspace, 'fixture-signing-key')
+            contract = approval_contract(resolve_anchor(design, bases))
+            payload = json.dumps({'id': template_id, 'design': design, 'base_contract': contract}).encode()
+            directory = Path(workspace) / CANDIDATE_DIR
+            directory.mkdir(parents=True)
+            (directory / (template_id + '.json')).write_text(json.dumps({
+                'payload': payload.decode(), 'signature': _sign(access, payload),
+            }))
+            with access_context(access):
+                self.assertEqual(fixed_program(template_id), template_id + '/program-v1')
+                capability, = catalog({'section': 'capabilities', 'item_id': 'N01'})['items']
+                self.assertIn('N01', capability['linked_tasks'])
+                task, = catalog({'section': 'tasks', 'item_id': 'N01'})['items']
+                self.assertEqual(task['executable_template_ids'], [template_id])
+                row, = catalog({'section': 'templates', 'template_ids': [template_id]})['items']
+                self.assertEqual(row['evidence_roles'], design['evidence_roles'])
+
+    def test_planner_freezes_roles_and_merges_required_channels(self):
+        design = proposal({'task_id': 'C01'})
+        name = 'C01-X-two-views'
+        with TemporaryDirectory() as workspace:
+            args = {
+                'objective': f'Measure {name}',
+                'target_items': 1,
+                'inputs': {
+                    'template_candidates': [{'design': design, 'candidate_key': 'two-views'}],
+                    'observation_requirements': {name: {'channels': []}},
+                },
+            }
+            result = plan(args, workspace)
+            self.assertEqual(result['selections'][0]['template_ids'], [name])
+            data = json.loads(Path(result['plan']).read_text())
+            contract, = data['template_contracts']
+            self.assertEqual(contract['evidence_roles'], design['evidence_roles'])
+            self.assertEqual(contract['observation_requirements']['channels'], ['rgb'])
+            self.assertEqual(contract['replay_contract']['composition_anchor'], {'task_id': 'C01'})
+            self.assertEqual(contract['replay_contract']['oracle'], name + '/program-v1')
+
+
+    def test_rgbd_role_freezes_rgb_and_point_cloud(self):
+        design = proposal({'task_id': 'C01'})
+        design['evidence_roles']['first']['kind'] = 'rgbd'
+        del design['evidence_roles']['second']
+        design['parameters'] = [parameter('start', 'integer'), parameter('pixel', 'object'),
+                                parameter('limit', 'number')]
+        design['prompt_template'] = 'Is the depth at pixel {pixel} in view {start} below {limit} metres?'
+        design['program']['steps'][0] = step('baseline', 'view_pixel_depth_m',
+                                             {'role': 'first'}, {'parameter': 'pixel'})
+        design['reasoning_contract']['required_reasoning'] = ['depth_measurement']
+        with TemporaryDirectory() as workspace:
+            result = plan({'objective': 'Measure depth', 'template_ids': ['C01-X-depth'],
+                           'inputs': {'template_candidates': [{'design': design, 'candidate_key': 'depth'}]}}, workspace)
+            contract, = json.loads(Path(result['plan']).read_text())['template_contracts']
+        self.assertEqual(contract['observation_requirements']['channels'], ['rgb', 'rgbd_point_cloud'])
+        self.assertEqual(contract['observation_requirements']['sensor_mount'], 'rigid_camera_carrier')
+
+
+    def test_plan_cannot_add_live_sensors_without_episode_roles(self):
+        design = proposal({'task_id': 'C01'})
+        template_id = 'C01-X-two-views'
+        args = {'objective': 'Measure depth', 'template_ids': [template_id], 'inputs': {
+            'template_candidates': [{'design': design, 'candidate_key': 'two-views'}],
+            'observation_requirements': {template_id: {'retained_sensor_channels': ['imu']}},
+        }}
+        with TemporaryDirectory() as workspace:
+            with self.assertRaisesRegex(ValueError, 'frozen observation requirements: retained_sensor_channels'):
+                plan(args, workspace)
+
+    def test_broad_task_selection_does_not_allocate_unapproved_proposals(self):
+        design = proposal({'task_id': 'C01'})
+        with TemporaryDirectory() as workspace:
+            result = plan({'objective': 'Measure C01', 'task_ids': ['C01'],
+                           'inputs': {'template_candidates': [{'design': design, 'candidate_key': 'draft'}]}}, workspace)
+        self.assertNotIn('C01-X-draft', result['selections'][0]['template_ids'])
+        self.assertIn('C01-T01', result['selections'][0]['template_ids'])

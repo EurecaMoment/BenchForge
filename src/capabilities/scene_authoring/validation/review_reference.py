@@ -5,16 +5,16 @@ from capabilities.scene_authoring.contracts.scene_design import _review_referenc
 from capabilities.scene_authoring.contracts.scene_design import _review_reference_unit as _unit
 
 FACING_GUIDANCE = (
-    '\n仅对 visual_relations 中 type=facing 的单向关系，在相应 relation_checks 条目增加 '
-    'front_cue（从该条 view 看见的源物体功能正面或可推定正面的结构）以及 '
-    'front_to_target（toward、away、unclear 三选一）。结合已有机位判断：例如靠背到座垫前沿是就坐者面向，'
-    '说明目标相对这个朝向在哪里；需要时可在 observation 引用另一个实拍机位。'
-    '仅中心连线、yaw、物体名称或预期用途均不足以证明。背向填 away，无法辨认或证据冲突填 unclear，'
-    '两者均 passed=false；任务相关的朝向必须有正面证据。仅按简报要求检查源到目标，不自行要求目标回望或严格同轴。'
+    '\nFor unidirectional relations with type=facing in visual_relations only, add to the corresponding relation_checks entries '
+    'front_cue (the functional front or inferable front structure of the source object visible from this view) and '
+    'front_to_target (choose exactly one of toward, away, unclear). Combined with existing camera positions: for example, from backrest to seat front edge is the sitter’s facing direction,'
+    'Explain the target’s location relative to this orientation; if needed, reference another real-camera position in the observation.'
+    'Center lines, yaw, object names, or intended use alone are insufficient evidence. Use ’away’ for back-facing, and ’unclear’ for indistinguishable or conflicting evidence.'
+    'Both have passed=false; task-relevant orientation requires positive evidence. Check only source-to-target as required by the brief; do not independently require target back-view or strict coaxiality.'
 )
 
 
-# 对显式朝向关系核对源对象的可见线索，忽略没有逐对象分割记录的机位元数据。
+# Check visible cues of source objects for explicit orientation relationships, ignoring camera metadata without per-object segmentation records.
 def facing_observation_issue(relation, row, capture_frames):
     pair = f"{relation['source']} -> {relation['target']}"
     direction = row.get('front_to_target')
@@ -35,12 +35,12 @@ def facing_observation_issue(relation, row, capture_frames):
     return f'{pair}: cite a captured scene camera view for the functional front'
 
 
-GUIDANCE = '''空间审查先固定参照，再看全部实际图片：世界方向、相机画面方向、使用者朝向和桌面前沿是不同定义。桌面“前沿/前区”通常指靠使用者的一侧；“在使用者前方”指其面朝方向，必须按保存的 front 定义区分。不得把画面上方当北/后、下方当前，或相机换位后改写同一关系。下面的局部坐标投影来自本次原生最终中心，只证明方向和位置关系，不能单独证明物体身份、可操作性、接触或生活合格；这些仍须逐图核实。方向定义缺失或坐标与视觉解释冲突时先明确引用哪个参照和哪张实际图，建议澄清摘要或改善观察，不能从低可信画面感觉直接给出移位修复。
-支撑按整个采集集合判断：一张图遮挡不等于全体图无法确认。主图或任何单张无需同时呈现全部场景要求，除非原始需求明确指定该机位必须包含该对象。窗户和采光来源在其对应实际机位查证；相机朝向另一侧而窗户处于画外，不能据此断言窗缺失或要求移动窗户。采光效果仍按实际图中的光照判断，光源身份须由对应视图支持。对同一物体检查其他已附机位；原生支撑回执通过且另一实际图清楚显示底座落在台面时，单视角的不可见只作观察限制，不得同时报告支撑缺失。所有机位均无法确认必要接触、或实图明确悬空/穿插时仍须失败，真实图与原生回执冲突须保留冲突并调查。不能以 declared support 或 stable=true 独自宣称图片合格。issues、life_review、brief_alignment 对同一事实须一致，并给出具体图片名和观察；已在某图确认的接触不能又在全局称完全未验证。
-修复建议先说明具体缺陷、支持它的全部实际图、参照及原生事实。可信度低或证据冲突时建议澄清参照/补观察，不建议移动已获支持的物体；能看清但真实不合生活用途的缺陷照常保留。确需调整位置时说明预期改善及需保护的支撑余量、碰撞、通行、操作空间和原始硬要求；执行前仍由原生预检验证，之后重新实拍验收。不得为迎合一条视觉意见反向制造悬空、过悬、穿插或姿态错误。'''
+GUIDANCE = '''Spatial review first fixes the reference, then examines all actual images: world direction, camera image direction, user orientation, and desk front edge are distinct definitions. The desk ’front/front area’ typically refers to the side near the user; ’in front of the user’ refers to their facing direction and must be distinguished according to the saved front definition. Do not treat the top of the image as North/back or the bottom as front, nor rewrite the same relation after changing the camera position. The local coordinate projections below come from this native final center, proving only direction and positional relations; they cannot alone prove object identity, operability, contact, or livability compliance, which must still be verified per image. If direction definitions are missing or coordinates conflict with visual interpretation, first clarify which reference and which actual image are cited, suggesting clarification summaries or improved observation; do not directly provide displacement fixes based on low-confidence visual impressions.
+Support is judged across the entire capture set: occlusion in one image does not mean confirmation is impossible across all images. The main image or any single image need not simultaneously present all scene requirements unless the original requirement explicitly specifies that this camera position must include the object. Windows and light sources are verified in their corresponding actual camera positions; if the camera faces the opposite side and the window is out of frame, this cannot be used to assert window absence or require moving the window. Lighting effects are still judged by illumination in the actual images, and light source identity must be supported by the corresponding view. Check other attached camera positions for the same object; if the native support receipt passes and another actual image clearly shows the base resting on the tabletop, invisibility in a single view is treated only as an observation limitation and must not simultaneously report missing support. Failure is still required if necessary contact cannot be confirmed in any camera position, or if actual images clearly show floating/interpenetration. Conflicts between real images and native receipts must be preserved and investigated. Do not claim image compliance based solely on declared support or stable=true. issues, life_review, and brief_alignment must be consistent regarding the same fact, providing specific image names and observations; contact confirmed in one image cannot be globally claimed as completely unverified.
+Repair suggestions must first specify the concrete defect, all actual images supporting it, references, and native facts. If confidence is low or evidence conflicts, suggest clarifying references/adding observations rather than moving supported objects; defects that are clearly visible but genuinely non-livable are retained as usual. If positional adjustment is truly necessary, specify the expected improvement and the support margins, collisions, circulation, operational space, and original hard requirements to be protected; native pre-validation is still required before execution, followed by re-capture acceptance. Do not reverse-engineer floating, overhang, interpenetration, or posture errors to accommodate a single visual opinion.'''
 
 
-# 根据最终原生中心解析声明坐标系，生成审查空间上下文而不回退到编写姿态。
+# Resolve the declared coordinate system from the final native center to generate review spatial context without falling back to authoring pose.
 def review_spatial_context(brief, evidence, native_checks=()):
     """Resolve declared frames from final native centers; no authored-pose fallback."""
     context = {'schema': 'benchforge.review-spatial-context/v1',
@@ -59,7 +59,7 @@ def review_spatial_context(brief, evidence, native_checks=()):
         context['reference_scope'] = 'text-only reference; do not infer numerical axes from camera framing'
         return context
     up = _unit(_vector(reference['world_up'], 'world_up'), 'world_up')
-    # 读取具有米制单位依据的最终采集中心，缺失时明确报告不可用。
+    # Read the final capture center with metric unit basis, explicitly reporting unavailability if missing.
     def center(oid):
         entity = entities.get(oid, {})
         for key in ('current_center', 'final_center', 'settled_center'):

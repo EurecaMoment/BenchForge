@@ -70,7 +70,7 @@ def freeze_project(root, folder, destination, publication, geometry):
 
 def capture_replacements(root, program, compiled, review):
     """Resolve registered mesh assets for faithful Three.js settled replay."""
-    from capabilities.asset_generation.asset_access import registered_asset_path
+    from capabilities.asset_generation.asset_access import registered_asset_path, registered_asset_record
     from service_access.access_scope import current_access
 
     mesh_assets = compiled.get("mesh_assets", {})
@@ -94,8 +94,7 @@ def capture_replacements(root, program, compiled, review):
             raise ValueError(f"Three.js and Isaac reference different assets: {object_id}")
         access = current_access()
         mesh_path = registered_asset_path(root, asset_id, "asset.glb", access=access)
-        record_path = registered_asset_path(root, asset_id, "asset.json")
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record = registered_asset_record(root, asset_id, access=access)
         if (object_id not in approved_ids and "mesh_import" not in record.get("source", [])
                 and review.get("first_build_registered_assets", {}).get(object_id) != asset_id):
             raise ValueError(f"Missing Three.js refinement approval: {object_id}")
@@ -121,7 +120,7 @@ def capture_replacements(root, program, compiled, review):
 @contextmanager
 def render_settled_batch(project, descriptor, entities, frames, work, stop=None, replacements=None, *, geometry_witness=False):
     """Render one homogeneous camera batch in a single frozen project and Chromium process."""
-    from service_access.task_runtime import python_command
+    from capabilities.scene_authoring.task_resources import python_command
     from service_access.request_context import check_cancelled
     from service_access.processes import terminate_process_tree
 

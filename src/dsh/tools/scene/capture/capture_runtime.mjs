@@ -39,16 +39,16 @@ const captures = defineDomain({name:'benchforge_capture_continuation',version:1,
   continuation:z.object({progress:z.string(),attempts:z.number().int().nonnegative(),notice:z.string()}).optional(),
 }))}});
 
-/** 装配持久化采集续接、服务读取和会话恢复钩子，并在宿主卸载时回收后台任务。 */
+/** Assemble hooks for persistent collection continuation, service reading, and session recovery, and reclaim background tasks upon host unloading. */
 export async function apply(ctx, config) {
   const environment = launchEnvironmentOf(ctx);
   const loaded = await loadServiceConfig(config.productionConfig, {
-    /** 从启动环境快照解析采集服务需要的配置值。 */
+    /** Parse configuration values required by the collection service from the startup environment snapshot. */
     getEnvironmentValue: name => environment.getFrom(name, ['process', 'project-env', 'user-env']),
   });
   const {configPath} = loaded;
   const configuredRoots = config.workspacePaths?.length ? config.workspacePaths : [path.dirname(configPath)];
-  /** 合并配置根目录和已注册工作区，过滤空路径并去重。 */
+  /** Merge configuration root directories and registered workspaces, filtering out empty paths and removing duplicates. */
   const roots = (cwd, sessionId) => ctx.benchforgeAccess.rootsFor([sessionId], configuredRoots).map(workspace => workspace.path)
     .filter(root => {
       const relative = path.relative(root, cwd);
@@ -125,7 +125,7 @@ export async function apply(ctx, config) {
   }
   const continuation = createCaptureContinuation({table:domain.table('runs'),artifacts:loaded.config.artifacts,
     repairImages:(tasks,agent,signal)=>repairImageContent(tasks,agent,signal,{access:ctx.benchforgeAccess,service}),
-    /** 在当前可信访问作用域内读取采集服务接口。 */
+    /** Read the collection service interface within the current trusted access scope. */
     read:(route,args,signal,owner)=>scoped(owner,signal,()=>service(route,args,AbortSignal.any([signal,AbortSignal.timeout(route==='/wait'?75000:15000)]))),
     signal:controller.signal,readReview,readOwner,deliverMessage,
     retryService:(taskId,owner,signal)=>scoped(owner,signal,()=>service('/retry',{task_id:taskId},
@@ -134,19 +134,19 @@ export async function apply(ctx, config) {
       {operation_id:capture.operation},30000),
     advanceTrajectory:(capture,owner,signal)=>invokeOwned(owner,signal,'isaac_sim',
       {action:'collect_trajectories',request_id:capture.request},75000),
-    createMessage:createUserMessage,/** 把后台采集续接异常写入宿主日志。 */ onError:error=>ctx.logger(name).error(error),
-    /** 通过官方会话控制器取得或恢复指定原生 Agent。 */
+    createMessage:createUserMessage,/** Log background capture continuation exceptions to the host log. */ onError:error=>ctx.logger(name).error(error),
+    /** Acquire or restore the specified native Agent via the official session controller. */
     resolveAgent});
   ctx.provide('benchforgeCapture', {associations,continuation,revision:config.revision});
   ctx.effect(()=>async()=>{
     controller.abort();for (const timer of timers) clearTimeout(timer);
     await continuation.dispose();await domain.close();
   },'benchforge capture continuation');
-  ctx.on('ready',/** 宿主就绪后恢复持久化的后台采集观察。 */ ()=>continuation.restore());
-  /** 延迟协调已恢复会话的采集状态，避免在组合阶段直接驱动会话。 */
+  ctx.on('ready',/** Restore persisted background capture observations after the host is ready. */ ()=>continuation.restore());
+  /** Defer coordination of collection states for recovered sessions, avoiding direct session driving during the composition phase. */
   function recover(agent) {
     // Composition cannot drive an agent. Recover after its creation boundary.
-    const timer = setTimeout(/** 在延迟恢复点绑定原生 Agent 并协调其最新采集，记录异常且卸载后停止工作。 */ async()=>{
+    const timer = setTimeout(/** Bind the native Agent at the delayed recovery point, coordinate its latest capture, log exceptions, and stop work after unloading. */ async()=>{
       timers.delete(timer);
       if (controller.signal.aborted) return;
       try {
@@ -158,10 +158,10 @@ export async function apply(ctx, config) {
     },0);
     timer.unref?.();timers.add(timer);
   }
-  ctx.on('agent/created',/** 在 Agent 完成创建后安排延迟恢复，避免组合阶段直接驱动会话。 */ ({agent})=>recover(agent));
+  ctx.on('agent/created',/** Schedule delayed recovery after Agent creation to avoid driving the session directly during the composition phase. */ ({agent})=>recover(agent));
   for (const agent of ctx.agents.list()) recover(agent);
-  ctx.on('agent/turn-stopping',/** 结束轮次前登记仍需宿主持有的采集等待，保留未完成任务。 */ payload=>continuation.stopping(payload));
-  ctx.on('agent/pre-step', /** 官方准入允许后同步父生产会话的采集关联与续接状态，再进入下一步。 */ async ({agent,signal}, next) => {
+  ctx.on('agent/turn-stopping',/** Register capture waits that still require host retention before ending the turn, preserving incomplete tasks. */ payload=>continuation.stopping(payload));
+  ctx.on('agent/pre-step', /** After official admission is allowed, synchronize the parent production session’s capture association and continuation state, then proceed to the next step. */ async ({agent,signal}, next) => {
     const decision = await next();
     if (decision.kind !== 'enter') return decision;
     const cwd = agent.session.header?.cwd;

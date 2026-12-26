@@ -1,3 +1,4 @@
+import {automaticPreset} from '../production/permissions.mjs';
 import Schema from '@deepseek-ai/schemastery';
 import {createExecutionTuning} from '../workbench/sessions/execution_control.mjs';
 import {createSynthesisSessions} from '../workbench/sessions/synthesis.mjs';
@@ -11,7 +12,7 @@ import {createStageReviewReader,reviewReadConfig} from '../production/reviews.mj
 import {createStageReviewClient} from './stage_reviews.mjs';
 import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
 import {databaseEnvironment} from './database_environment.mjs';
-import {createServiceClient, loadServiceConfig} from '../tools/scene/service_client.mjs';
+import {createServiceClient, loadServiceConfig, signAccessScope} from '../tools/scene/service_client.mjs';
 import {runWithAccessScope} from '../access/context.mjs';
 import {outputLimitProjection, createOutputLimitRecovery} from './output_limit_recovery.mjs';
 import {ApiError} from './session_scope.mjs';
@@ -42,8 +43,8 @@ const notices = defineDomain({name:'benchforge_production',version:1,tables:{ses
 
 const stageTools = new Set(['benchforge_pipeline_plan', 'benchforge_pipeline_run', 'benchforge_stage_review',
   'benchforge_scene', 'benchforge_isaac_sim']);
-const automaticPreset = preset => ['danger-full-access','auto','auto-review'].includes(preset);
 export function permitsProductionRecovery(saved,view) {
+  if (view?.serviceBlock) return false;
   if (['paused','waiting_user','needs_input','superseded'].includes(saved?.review?.state)) return false;
   if (['paused','interrupted','completed','needs_input','needs_plan_revision'].includes(view?.state)) return false;
   if (!saved?.suspended) return true;
@@ -51,7 +52,16 @@ export function permitsProductionRecovery(saved,view) {
     (view?.state || saved.workflowState)==='needs_evidence');
 }
 
-/** 装配生产生命周期、阶段复核和会话控制接口，使停止、恢复及后台通知随宿主作用域统一管理。 */
+/** Assemble production lifecycle, phase review, and session control interfaces so that stop, resume, and background notifications are managed uniformly with host scope. */
+export function qualityRunTarget(view, review) {
+  // A streaming run may report S2/S3/S4 as its earliest unfinished stage
+  // while completed shards already have formal S5 review work.
+  if (!view.active || !['S2', 'S3', 'S4', 'S5'].includes(view.stage) || !view.plan || !view.run || view.serviceBlock ||
+      ['completed', 'paused', 'waiting_user', 'interrupted', 'needs_plan_revision'].includes(view.state) ||
+      review?.stage === 'S5' && ['waiting_user', 'paused', 'superseded'].includes(review.state)) return null;
+  return {plan: view.plan, run: view.run};
+}
+
 export async function apply(ctx, config) {
   const environment = {...config.environment, ...await databaseEnvironment(
     config.productionConfig, launchEnvironmentOf(ctx), config.environment)};
@@ -99,7 +109,7 @@ export async function apply(ctx, config) {
       if(notificationWrites.get(id)===write)notificationWrites.delete(id);
     });
   });
-  const reviews=createStageReviewClient(ctx.subprocess,{...config,environment,/** 把阶段复核子进程回收异常交给宿主日志记录。 */ onCleanupError:error=>logger.error(error)});
+  const reviews=createStageReviewClient(ctx.subprocess,{...config,environment,/** Delegate subprocess reclamation exceptions from stage review to host logging. */ onCleanupError:error=>logger.error(error)});
   const reviewReader = createStageReviewReader({...config,
     getEnvironmentValue: name => launchEnvironmentOf(ctx).get(name)?.value,
   });
@@ -114,8 +124,8 @@ export async function apply(ctx, config) {
       const agent=ctx.agents.get(id);
       if(productionSession(agent?.session,agent))await syncResidentStageMode(agent.session,signal);
       return reviews.advance(workspace,id,reviewId,now,signal);
-    },createMessage:createUserMessage,/** 记录后台生产生命周期中的异常，保留宿主故障线索。 */ onError:error=>logger.error(error),maxStopRecoveries:config.maxStopRecoveries,maxStopsWithoutProgress:config.maxStopsWithoutProgress,
-    /** 在恢复生产前协调该会话仍在进行的采集续接任务。 */
+    },createMessage:createUserMessage,/** Log exceptions during background production lifecycle, preserving host failure clues. */ onError:error=>logger.error(error),maxStopRecoveries:config.maxStopRecoveries,maxStopsWithoutProgress:config.maxStopsWithoutProgress,
+    /** Coordinate ongoing collection continuation tasks for the session before resuming production. */
     reconcileCaptures:(agent,signal)=>ctx.get('benchforgeCapture')?.continuation.reconcile(agent,{signal}),
     reconcileRetained:agent=>ctx.get('benchforgeCapture')?.continuation.reconcileRetained?.(agent),
     hasPendingWait:agent=>ctx.get('benchforgeCapture')?.continuation.hasPendingWait?.(agent),
@@ -124,12 +134,28 @@ export async function apply(ctx, config) {
     captureBudget:agent=>ctx.get('benchforgeCapture')?.continuation.currentBudget(agent),
     waitingForScenes:(agent,view)=>view.stage==='S2' && view.state==='needs_evidence' &&
       sceneWaiting.has(agent.id) && sceneWaiting.get(agent.id)===JSON.stringify([view.plan,view.run]),
-    /** 经官方会话控制器恢复指定 Agent，并把解析失败向调用方传播。 */
+    /** Restore the specified Agent via the official session controller, propagating parsing failures to the caller. */
     restoreAgent:async id=>{
       const result=await ctx.sessionController.resolveAgent(id);
       if(result.error)throw result.error;
       return result.agent;
     }});
+  let serviceConfiguration;
+  function serviceConfig() {
+    serviceConfiguration ??= loadServiceConfig(config.productionConfig, {
+      getEnvironmentValue: key => launchEnvironmentOf(ctx).get(key)?.value,
+    }).catch(error => { serviceConfiguration = undefined; throw error; });
+    return serviceConfiguration;
+  }
+  async function continuationEnvironment(identity) {
+    if (!config.productionConfig) return {};
+    const {operatorToken} = await serviceConfig();
+    return {
+      BENCHFORGE_ACCESS_TICKET: signAccessScope(identity, operatorToken),
+      BENCHFORGE_ACCESS_KEY: operatorToken,
+    };
+  }
+
   const stageModeCache = new WeakMap();
   const stageModeWrites = new Map();
   function productionSession(session, agent) {
@@ -145,8 +171,8 @@ export async function apply(ctx, config) {
     if (identity.session_id !== header.id || identity.root_path !== header.cwd || header.origin === 'subagent')
       throw new ApiError('The stage release setting belongs to the current production conversation', 403);
     const previous = stageModeWrites.get(header.id) || Promise.resolve();
-    const write = previous.catch(() => {}).then(() => reviews.setContinuation(identity.root_path, header.id,
-      {mode, automatic:automaticPreset(preset)}, signal));
+    const write = previous.catch(() => {}).then(async () => reviews.setContinuation(identity.root_path, header.id,
+      {mode, automatic:automaticPreset(preset)}, signal, await continuationEnvironment(identity)));
     stageModeWrites.set(header.id, write);
     try {return await write;}
     finally {if(stageModeWrites.get(header.id)===write)stageModeWrites.delete(header.id);}
@@ -169,14 +195,14 @@ export async function apply(ctx, config) {
     const observation = session ? null : await ctx.get('sessionQuery').observeSession(id,{signal});
     try {
       const header = session?.header || observation.header;
-      if (header.id !== id || header.cwd !== workspace || header.origin === 'subagent')
+      if (header.id !== id || !header.cwd || (workspace && header.cwd !== workspace) || header.origin === 'subagent')
         throw new ApiError('Stage release workspace and conversation do not match',403);
       const identity = await ctx.get('benchforgeAccess').scopeForHeader(header);
-      if (identity.session_id !== id || identity.root_path !== workspace)
+      if (identity.session_id !== id || identity.root_path !== header.cwd)
         throw new ApiError('Stage release requires an active conversation binding',403);
       const preset = session ? nativePreset(session) : observation.projections?.values.permissions?.currentValue;
       if (mode === undefined) {
-        const settings = await reviews.continuation(workspace,id,signal);
+        const settings = await reviews.continuation(identity.root_path, id, signal, await continuationEnvironment(identity));
         return {mode:settings.mode, effective_mode:automaticPreset(preset) ? 'automatic' : settings.mode};
       }
       if (!preset)throw new ApiError('The conversation permission preset is unavailable',503);
@@ -189,9 +215,7 @@ export async function apply(ctx, config) {
   let sceneClient;
   async function acceptedSceneProgress(parent, planPath, signal) {
     if (!config.productionConfig) return [];
-    sceneClient ??= loadServiceConfig(config.productionConfig, {
-      getEnvironmentValue: key => launchEnvironmentOf(ctx).get(key)?.value,
-    }).then(createServiceClient).catch(error => { sceneClient = undefined; throw error; });
+    sceneClient ??= serviceConfig().then(createServiceClient).catch(error => { sceneClient = undefined; throw error; });
     const scope = await ctx.get('benchforgeAccess').scopeForHeader(parent.session.header);
     const service = await sceneClient;
     const progress = await runWithAccessScope(scope, () => service('/production/scene-progress',
@@ -212,10 +236,14 @@ export async function apply(ctx, config) {
       const agent = ctx.agents.get(id);
       let nativeProgress = agent && outputProjection.stateOf(agent.session);
       if (!agent && ctx.get('sessionQuery')?.observeSession) {
-        const saved = await ctx.get('sessionQuery').observeSession(id,{signal,projectionMode:'none'});
         try {
-          nativeProgress = saved.events.reduce(outputLimitProjection.apply,outputLimitProjection.init());
-        } finally {saved[Symbol.dispose]();}
+          const saved = await ctx.get('sessionQuery').observeSession(id,{signal,projectionMode:'none'});
+          try {
+            nativeProgress = saved.events.reduce(outputLimitProjection.apply,outputLimitProjection.init());
+          } finally {saved[Symbol.dispose]();}
+        } catch (error) {
+          if (signal?.aborted || !['SESSION_QUERY_SESSION_NOT_FOUND','session/not-found'].includes(error.code)) throw error;
+        }
       }
       const task = latest?.observation?.tasks?.[0];
       const budget = task?.capture_budget;
@@ -226,7 +254,7 @@ export async function apply(ctx, config) {
           row.run_id,row.generation,row.observation?.state,row.observation?.tasks?.[0]?.revision,
           row.observation?.tasks?.[0]?.progress])]),
         failureKey:JSON.stringify([failureCode || '',latest?.blocker?.code || '']),
-        exhausted,blocked,reason:latest?.blocker?.reason || latest?.delivery_error || (exhausted?'正式采集预算已用完：'+latest.run_id:''),
+        exhausted,blocked,reason:latest?.blocker?.reason || latest?.delivery_error || (exhausted?'Formal collection budget exhausted:'+latest.run_id:''),
         native:latest ? {run_id:latest.run_id,state:latest.observation?.state || latest.state,
           task_id:task?.task_id || task?.id,revision:task?.revision,progress:task?.progress} : null};
     },
@@ -242,11 +270,11 @@ export async function apply(ctx, config) {
       // A native child must resume under the same subagent tree and session ID.
       const input = access.get(task.childId).grants.findLast(grant=>grant.source===planPath);
       await ctx.get('subagents').sendMessage(parent, task.childId, [{type: 'text', text: [
-        '继续宿主已经授权给你的原场景。沿保存的工程、原生作业和回执补齐剩余环节。',
-        '用自己的工具完成发布、预检、正式采集、修订及 benchforge_scene_acceptance，保存正式场景库回执。',
-        '若已有采集，先检查原作业状态与回执。阶段计划沿用宿主授权的版本。',
-        input && '该授权版本的计划快照：'+input.path+'。',
-        '尚无布局回执时直接调用 benchforge_layout，省略计划路径和场景 ID；代码执行使用 workspace_id=scene-preview。',
+        'Continue the original scenario authorized by the host. Complete remaining steps using saved projects, native jobs, and receipts.',
+        'Use own tools to complete publishing, pre-checks, formal collection, revision, and benchforge_scene_acceptance; save the formal scene library receipt.',
+        'If collection already exists, first check the original job status and receipt. The phase plan follows the host-authorized version.',
+        input && 'Plan snapshot of this authorized version: '+input.path+'.',
+        'Call benchforge_layout directly when no layout receipt exists, omitting the plan path and scene ID; code execution uses workspace_id=scene-preview.',
       ].filter(Boolean).join(' ')}], {signal});
       return true;
     },
@@ -275,6 +303,9 @@ export async function apply(ctx, config) {
   const canDispatch = (agent, state) => state.active && state.stage === 'S2' && state.plan &&
     !['paused', 'interrupted', 'completed', 'needs_input', 'needs_plan_revision', 'waiting_user'].includes(state.state) &&
     permitsProductionRecovery(table.get(agent.id),state);
+  const canDispatchCollection = (agent, state) => state.active && ['S3','S4'].includes(state.stage) &&
+    state.state === 'needs_evidence' && state.plan && state.run &&
+    permitsProductionRecovery(table.get(agent.id), state);
   function refill(parent, delay = 0, childId) {
     if (!parent || parent.session?.header?.origin === 'subagent' ||
         preparationLifetime.signal.aborted) return;
@@ -294,8 +325,9 @@ export async function apply(ctx, config) {
       settledByParent.delete(parent.id);
       let queued = false;
       const scenes = canDispatch(parent, state) ? state : undefined;
+      const collection = canDispatchCollection(parent, state) ? state : undefined;
       const runKey = scenes && JSON.stringify([scenes.plan, scenes.run]);
-      const check = preparation(parent.session.header.cwd).refill(parent.id, preparationLifetime.signal, children, scenes)
+      const check = preparation(parent.session.header.cwd).refill(parent.id, preparationLifetime.signal, children, scenes, collection)
         .then(({pending, preparationPending, handoffs, automatic}) => {
           if (preparationLifetime.signal.aborted) return;
           queued = pending;
@@ -306,17 +338,22 @@ export async function apply(ctx, config) {
               ['S2','S3','S4'].includes(current.view.stage) &&
               ['running','needs_evidence'].includes(current.view.state) &&
               ['running','idle'].includes(parent.status)) {
-            const relevant = handoffs.filter(row=>!row.planPath ||
-              sameWorkspacePath(state.workspace,row.planPath,state.plan));
+            const relevant = handoffs.filter(row=>(!row.planPath ||
+              sameWorkspacePath(state.workspace,row.planPath,state.plan)) && (!row.collection ||
+              sameWorkspacePath(state.workspace,row.collection.run,state.run)));
             const keyOf=row=>'preparation-handoff:'+JSON.stringify([row.batchKey,row.childId,row.revision]);
             const fresh=relevant.filter(row=>!hasNotification(parent,keyOf(row)));
             const keys=fresh.map(keyOf).sort();
             const noticeKey='preparation-handoffs:'+JSON.stringify(keys);
             if (keys.length) {
-              const paths=[...new Set(fresh.map(row=>row.directory+(row.partial?'（部分草稿）':'')))].join('、');
+              const paths=[...new Set(fresh.map(row=>(row.collection?.template_id ? row.collection.template_id+' ' : '')+
+                row.directory+(row.partial?' (partial draft)':'')))].join(', ');
+              const next = fresh.some(row=>row.collection)
+                ? '. Read the manifest for each shard, and submit JSONL using bindings.evidence_by_step for missing S3 steps; validate each ready shard individually, reusing passed receipts.'
+                : '. Verify existing handover checklists; incrementally merge along the original plan and original operations.';
               const message = createUserMessage({
                 source:{kind:'benchforge/production-continue',noticeKey,noticeKeys:keys,preparationReady:true},
-                content:[{type:'text',text:'分片草稿已交回：'+paths+'。核对已有交接清单，沿原计划和原作业增量合并。'}],
+                content:[{type:'text',text:'Drafts returned: '+paths+next}],
               });
               if (parent.status==='running') parent.steer(message);
               else parent.followup(message);
@@ -328,7 +365,7 @@ export async function apply(ctx, config) {
           const previous = checkedSceneRuns.get(parent.id);
           if (automatic && previous?.batchKey !== automatic.batchKey && parent.status === 'running') {
             parent.steer(createUserMessage({source: {kind: 'benchforge/s2-dispatch', batchKey: automatic.batchKey},
-              content: [{type: 'text', text: `BenchForge 已按原 S1 计划为 ${automatic.tasks} 个场景排队，一场景一子智能体。已派工场景由对应子智能体独立构造、正式采集、验收并入库。宿主自动补位，原运行汇总正式回执。保留当前在途作业。`}]}));
+              content: [{type: 'text', text: `BenchForge has queued ${automatic.tasks} scenes according to the original S1 plan, with one sub-agent per scene. Dispatched scenes are independently constructed, formally collected, accepted, and registered by their respective sub-agents. The host automatically fills gaps, and the original run summary provides the formal receipt. Current in-flight jobs are retained.`}]}));
           }
           if (automatic && ['running', 'idle'].includes(parent.status)) {
             const receiptKey=row=>'s2-receipt:'+JSON.stringify([automatic.batchKey,row.task_id,row.revision,row.scene_version_id]);
@@ -339,15 +376,16 @@ export async function apply(ctx, config) {
             const complete=automatic.complete && !hasNotification(parent,completeKey);
             if (fresh.length || blocked.length || complete) {
               const keys=[...fresh.map(receiptKey),...blocked.map(blockedKey),...(complete?[completeKey]:[])];
-              const references = fresh.map(row => row.task_id + ' / revision ' + row.revision).join('、');
+              const references = fresh.map(row => row.task_id + ' / revision ' + row.revision).join(', ');
               const message = createUserMessage({source: {kind: 'benchforge/s2-receipts', batchKey: automatic.batchKey,
-                noticeKey:'s2-notices:'+JSON.stringify(keys),noticeKeys:keys},
+                noticeKey:'s2-notices:'+JSON.stringify(keys),noticeKeys:keys,
+                sceneProgress:{plan:state.plan,run:state.run,accepted:automatic.accepted,total:automatic.tasks}},
                 content: [{type: 'text', text: [
-                  references && '原批次新增正式场景回执：' + references + '。',
-                  blocked.length && '以下场景续接受阻：'+blocked.map(row=>row.design_id+'（'+row.reason+'）').join('、')+'。先汇总可用回执，保留这些缺项。',
+                  references && 'Official scene receipt for new batch additions: ' + references + '.',
+                  blocked.length && 'The following scenes are blocked: '+blocked.map(row=>row.design_id+' ('+row.reason+')').join(', ')+'. First aggregate available receipts, retaining these missing items.',
                   automatic.complete
-                    ? '本批新建场景正式回执已齐，沿原计划和原 runner 汇总并继续。'
-                    : '增量汇总原 S2 回执，复用已有证据。其他场景由宿主继续调度，保留原配额。',
+                    ? 'Official receipts for newly created scenarios in this batch are complete; aggregate along the original plan and runner and continue.'
+                    : 'Call benchforge_pipeline_run with the original plan and run to aggregate existing receipts; incomplete scenarios are scheduled by the host.',
                 ].filter(Boolean).join(' ')}]});
               if (parent.status === 'running') parent.steer(message);
               else parent.followup(message);
@@ -373,7 +411,7 @@ export async function apply(ctx, config) {
     }, delay);
     refillTimers.set(parent.id, timer);
   }
-  ctx.effect(/** 登记宿主清理：并行结束生产与复核服务，汇总异常后仍确保关闭存储域。 */ () => async () => {
+  ctx.effect(/** Register host cleanup: concurrently terminate production and review services, aggregate exceptions, and ensure storage domain closure. */ () => async () => {
     preparationLifetime.abort();
     for (const timer of refillTimers.values()) clearTimeout(timer);
     refillTimers.clear();
@@ -416,6 +454,13 @@ export async function apply(ctx, config) {
     }
     return decision;
   },{prepend:true});
+  ctx.on('session/event',(session,event)=>{
+    if (!['tool/result','tool/ptc-dispatch'].includes(event.type)) return;
+    const agent = ctx.agents.get(session.header.id);
+    if (!agent || agent.session.header.origin==='subagent') return;
+    const view = projection.stateOf(session).view;
+    if (canDispatchCollection(agent,view) && view.lastTool==='benchforge_pipeline_run') refill(agent);
+  });
   ctx.on('agent/turn-stopping',payload=>production.stopping(payload));
   ctx.on('agent/status',({agent,status})=>{
     if (['idle', 'inactive', 'completed', 'terminated'].includes(status)) {
@@ -438,18 +483,25 @@ export async function apply(ctx, config) {
     refill(agent);
     if (agent.status === 'idle') recoverTurn(agent);
   }
+  const qualityTarget = session => {
+    if (!session?.header || session.header.origin === 'subagent') return null;
+    const view = projection.stateOf(session).view;
+    const review = table.get(session.header.id)?.review;
+    return qualityRunTarget(view, review);
+  };
   ctx.provide('benchforgeSessions', {
     revision: config.revision,
     execution,
     production,
     stageRelease,
     localReview: id => table.get(id)?.review,
-    /** 仅向当前父会话的计划工具提供尚未消费的真实用户生产指令。 */
+    qualityTarget,
+    /** Provide only unconsumed real user production instructions to the current parent session's planning tool. */
     productionRequestSeq: session => session && session.header?.origin !== 'subagent'
       ? projection.stateOf(session).requestSeq ?? -1 : -1,
     productionRequestAction: session => session && session.header?.origin !== 'subagent'
       ? projection.stateOf(session).requestAction || '' : '',
-    /** 按指定工作区和批量大小创建准备阶段的子会话控制接口。 */
+    /** Create a preparation-phase sub-session control interface based on the specified workspace and batch size. */
     preparation,
   });
 }

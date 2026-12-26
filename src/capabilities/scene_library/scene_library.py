@@ -23,13 +23,13 @@ SELECTION_SCHEMA = 'benchforge.scene-selection/v1'
 
 
 class LibraryError(ValueError):
-    # 构建场景库错误并保存供调用端转换的状态码。
+    # Construct scene library errors and save status codes for caller-side conversion.
     def __init__(self, message, status=400):
         super().__init__(message)
         self.status = status
 
 
-# 要求已登记绝对工作区，创建其场景库并拒绝链接目录。
+# Require a registered absolute workspace, create its scene library, and reject linked directories.
 def library_folder(workspace):
     workspace = Path(workspace)
     if not workspace.is_absolute() or not workspace.is_dir():
@@ -41,7 +41,7 @@ def library_folder(workspace):
     return folder
 
 
-# 验证会话标识并定位该会话的场景选择文件，拒绝链接目录。
+# Validate session identifiers and locate the scene selection file for the session, rejecting linked directories.
 def selection_file(folder, session):
     if not re.fullmatch(r'session-[a-zA-Z0-9-]+', session):
         raise LibraryError('A conversation is required', 403)
@@ -52,21 +52,21 @@ def selection_file(folder, session):
     return directory / (session + '.json')
 
 
-# 读取场景库JSON或返回默认值，拒绝符号链接文件。
+# Read scene library JSON or return defaults, rejecting symlinked files.
 def read_json(path, fallback):
     if path.is_symlink():
         raise LibraryError('Invalid library file', 403)
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else fallback
 
 
-# 场景库保留目标链接检查，序列化和原子发布使用统一存储实现。
+# The scene library retains target link checks; serialization and atomic publishing use a unified storage implementation.
 def write_json(path, value):
     if path.is_symlink():
         raise LibraryError('Invalid library file', 403)
     publish_json(path, value)
 
 
-# 使用有超时和过期恢复的文件锁保护界面选择写入。
+# Use a file lock with timeout and expiration recovery to protect interface selection writes.
 @contextmanager
 def locked(folder):
     path = folder / '.write.lock'
@@ -92,7 +92,7 @@ def locked(folder):
         path.unlink(missing_ok=True)
 
 
-# 分页读取共享场景任务元数据，供后续核验冻结证据。
+# Paginated read of shared scene task metadata for subsequent verification of frozen evidence.
 def completed_tasks(config):
     """Read shared scene metadata in pages before checking the saved evidence."""
     rows = []
@@ -110,7 +110,7 @@ def completed_tasks(config):
         value = {'after': cursor}
 
 
-# 共享终结器的操作系统目录锁，保护场景目录最终提交。
+# Share OS directory locks for finalizers to protect final scene directory commits.
 @contextmanager
 def catalog_locked(folder):
     """Share the finalizer's OS lock; .write.lock only protects UI selections."""
@@ -138,7 +138,7 @@ def catalog_locked(folder):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-# 验证任务、修订及规范来源目录一致，返回可信原生身份。
+# Verify consistency of task, revision, and specification source directories, returning trusted native identities.
 def native_identity(row, source_root):
     task = row.get('task_id')
     revision = row.get('revision')
@@ -159,7 +159,7 @@ def native_identity(row, source_root):
         return None
 
 
-# 保留终结器写入的登记元数据，重新计算资格与准入结果。
+# Preserve registry metadata written by finalizers, recalculating eligibility and admission results.
 def registration_metadata(previous, fresh, folder, source_root):
     """Retain finalizer metadata, never its cached eligibility or admission."""
     identity = native_identity(fresh, source_root)
@@ -203,7 +203,7 @@ def registration_metadata(previous, fresh, folder, source_root):
         return {}
 
 
-# 扫描已完成任务并复核排除策略、验收和修复关系，构建当前场景条目。
+# Scan completed tasks, review exclusion policies, acceptance, and repair relationships, and construct current scene entries.
 def scanned_items(config, folder, previous, tasks=None):
     source_root = Path(config['artifacts']).resolve()
     policy = load_policy(folder.parent)
@@ -266,7 +266,7 @@ def scanned_items(config, folder, previous, tasks=None):
                       'source_directory': str(source), 'available': (source / 'capture').is_dir(),
                       'scene_style': (admission or {}).get('scene_style', 'realistic_assets'),
                       'geometry_purpose': ((admission or {}).get('geometry_exception') or {}).get('purpose'),
-                      'production_eligible':accepted if policy.get('enforce_realism') else True})
+                      'production_eligible': accepted})
         if task['id'] in repaired_from:
             items[-1]['repaired_from'] = repaired_from[task['id']]
         if admission is not None:
@@ -274,7 +274,40 @@ def scanned_items(config, folder, previous, tasks=None):
     return items
 
 
-# 重扫场景并在提交锁内合并最新登记，避免覆盖并发终结器更新。
+def distinct_scene_rows(items, duplicates, *, candidates=None):
+    """Choose one available representative per registered group for this view."""
+    def reference(row):
+        return row['id'], row['revision']
+
+    by_reference = {reference(row): row for row in items}
+    representatives = {}
+
+    def group(row):
+        ref = reference(row)
+        alias = duplicates.get(ref[0])
+        if isinstance(alias, dict) and alias.get('revision') == ref[1]:
+            keep_id, keep_revision = alias.get('keep'), alias.get('keep_revision')
+            if isinstance(keep_id, str) and type(keep_revision) is int:
+                keep = keep_id, keep_revision
+                target = by_reference.get(keep)
+                if target is None or target.get('split') == row.get('split'):
+                    ref = keep
+        return ref, row.get('split')
+
+    def rank(row, root):
+        return (row.get('available') is True and row.get('production_eligible') is True,
+                row.get('available') is True, reference(row) == root,
+                row.get('created_at') or 0, row['revision'], row['id'])
+
+    for row in items if candidates is None else candidates:
+        key = group(row)
+        old = representatives.get(key)
+        if old is None or rank(row, key[0]) > rank(old, key[0]):
+            representatives[key] = row
+    chosen = {reference(row) for row in representatives.values()}
+    return [row for row in items if reference(row) in chosen]
+
+
 def sync_catalog(config, folder, *, project_catalog=None):
     path = folder / 'catalog.json'
     previous = read_json(path, {'schema': SCHEMA, 'items': []})
@@ -327,7 +360,7 @@ def sync_catalog(config, folder, *, project_catalog=None):
         return catalog
 
 
-# 列出限定数量的公开采集帧及有效缓存视频，返回场景媒体可用性。
+# List a limited number of public capture frames and valid cached videos, returning scene media availability.
 def public_media(config, row):
     source = Path(row['source_directory'])
     capture = source / 'capture'
@@ -351,7 +384,7 @@ def public_media(config, row):
             'frame_count': len(frames), 'program_path': program}
 
 
-# 校验所选场景修订仍有效且具备生产资格与媒体，返回精确来源引用。
+# Verify that the selected scenario revision remains valid and possesses production eligibility and media, returning precise source references.
 def selected_sources(config, catalog, selected):
     by_id = {row['id']: row for row in catalog['items']}
     result = []
@@ -360,7 +393,7 @@ def selected_sources(config, catalog, selected):
         if not row or row['revision'] != reference['revision']:
             raise LibraryError('A selected scene changed or is unavailable; select its current version again', 409)
         if row.get('production_eligible') is False:
-            raise LibraryError('场景尚未通过物理与生活合理性验收，请重新采集验收后使用。',409)
+            raise LibraryError('The scenario has not passed physical and common-sense plausibility validation; re-collect and validate before use.',409)
         media = public_media(config, row)
         if not media['available']:
             raise LibraryError('A selected scene has no available captured media', 409)
@@ -369,30 +402,35 @@ def selected_sources(config, catalog, selected):
     return result
 
 
-# 读取或初始化会话选择，并剔除被排除或失去生产资格的场景。
-def load_selection(config, folder, session, catalog):
+# Read or initialize session selections, excluding scenarios that are excluded or have lost production eligibility.
+def load_selection(config, folder, session, catalog, *, persist=True):
     path = selection_file(folder, session)
     saved = read_json(path, None)
     if saved is not None and (saved.get('schema') != SELECTION_SCHEMA or saved.get('session_id') != session):
         raise LibraryError('Invalid saved scene selection', 409)
     if saved is None:
-        selected = [{'id': row['id'], 'revision': row['revision']} for row in catalog['items']
-                    if row['origin_session'] == session and row['available'] and row.get('production_eligible') is not False]
+        candidates = [row for row in catalog['items'] if row['origin_session'] == session
+                      and row['available'] and row.get('production_eligible') is not False]
+        duplicates = read_json(folder / 'duplicate-scenes.json', {})
+        selected = [{'id': row['id'], 'revision': row['revision']}
+                    for row in distinct_scene_rows(catalog['items'], duplicates, candidates=candidates)]
         saved = {'schema': SELECTION_SCHEMA, 'session_id': session, 'version': 1, 'selected': selected,
                  'allow_new_scenes': not bool(selected), 'updated_at': time.time()}
-        write_json(path, saved)
+        if persist:
+            write_json(path, saved)
     else:
         removed = set(load_policy(folder.parent).get('excluded_tasks', []))
         eligible={row['id'] for row in catalog['items'] if row.get('production_eligible') is not False}
         selected = [row for row in saved['selected'] if row['id'] not in removed and row['id'] in eligible]
         if selected != saved['selected']:
             saved = {**saved, 'selected': selected, 'version': saved['version'] + 1, 'updated_at': time.time(),
-                     'notice': '已移除不符合场景要求的历史选择，请重新选择。'}
-            write_json(path, saved)
+                     'notice': 'Historical selections incompatible with the scenario have been removed; please reselect.'}
+            if persist:
+                write_json(path, saved)
     return {**saved, 'selection_path': str(path), 'catalog_path': str(folder / 'catalog.json')}
 
 
-# 用版本号检查并发冲突，验证所选场景后保存新的会话选择。
+# Check for concurrency conflicts using version numbers, validate the selected scene, and save the new session selection.
 def save_selection(config, folder, session, catalog, value):
     current = load_selection(config, folder, session, catalog)
     if type(value.get('version')) is not int or value['version'] != current['version']:
@@ -404,6 +442,19 @@ def save_selection(config, folder, session, catalog, value):
            for row in selected) or len({row['id'] for row in selected}) != len(selected):
         raise LibraryError('Invalid scene references')
     selected_sources(config, catalog, selected)
+    previous = {(row['id'], row['revision']) for row in current['selected']}
+    root = Path(config['artifacts']).resolve()
+    for row in selected:
+        if (row['id'], row['revision']) in previous:
+            continue
+        try:
+            observed = service_read(config, '/inspect', {'run_id': row['id'].split('.')[0]})
+            task = next(task for task in observed['tasks'] if task['id'] == row['id'])
+            if task['unit']['revision'] != row['revision']:
+                raise ValueError('Scene revision changed')
+            verified_scene(root, task)
+        except (StopIteration, OSError, KeyError, TypeError, ValueError) as error:
+            raise LibraryError('The formal acceptance receipt for this scene has expired; please refresh the scene library.', 409) from error
     saved = {'schema': SELECTION_SCHEMA, 'session_id': session, 'version': current['version'] + 1,
              'selected': [{key: row[key] for key in ('id', 'revision')} for row in selected],
              'allow_new_scenes': value['allow_new_scenes'], 'updated_at': time.time()}
@@ -411,7 +462,7 @@ def save_selection(config, folder, session, catalog, value):
     return load_selection(config, folder, session, catalog)
 
 
-# 处理场景库列表、选择、文件及产物操作，统一执行会话和版本访问检查。
+# Handle scene library listing, selection, file, and artifact operations, unifying execution session and version access checks.
 def operate(config, workspace, session, action='list', value=None, page=1, size=12, query='', origin='all',
             task_id=None, revision=None, file=None, *, project_catalog=None):
     folder = library_folder(workspace)
@@ -428,26 +479,37 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
             raise LibraryError('This scene version changed; refresh the library', 409)
         return stage_artifacts(config, session, row['run_id'], row['task_id'], row['revision'], file,
                                run_ids=[row['run_id']])
-    with locked(folder):
-        catalog = sync_catalog(config, folder, project_catalog=project_catalog)
-        selection = load_selection(config, folder, session, catalog)
-        if action == 'save':
+    if action == 'save':
+        with locked(folder):
+            catalog = read_json(folder / 'catalog.json', {'schema': SCHEMA, 'items': []})
             return save_selection(config, folder, session, catalog, value)
-        if action == 'selection':
+    catalog = sync_catalog(config, folder, project_catalog=project_catalog)
+    if action == 'selection':
+        with locked(folder):
+            selection = load_selection(config, folder, session, catalog)
             return {**selection, 'sources': selected_sources(config, catalog, selection['selected'])}
-        selected_ids={(row['id'],row['revision']) for row in selection['selected']}
-        rows = [row for row in catalog['items'] if
-                (origin == 'all' or origin=='selected' and (row['id'],row['revision']) in selected_ids or
-                 origin in ('current','history') and (row['origin_session'] == session) == (origin == 'current')) and
-                (not query or query.casefold() in (row['name'] + ' ' + row['id'] + ' ' + row['description']).casefold())]
-        pages = max(1, (len(rows) + size - 1) // size)
-        page = max(1, min(page, pages))
-        return {'schema': SCHEMA, 'items': [public_media(config, row) for row in rows[(page - 1) * size:page * size]],
-                'total': len(rows), 'all': len(catalog['items']), 'page': page, 'pages': pages,
-                'selection': selection, 'catalog_path': str(folder / 'catalog.json')}
+    selection = load_selection(config, folder, session, catalog, persist=False)
+    items = catalog['items']
+    duplicates = read_json(folder / 'duplicate-scenes.json', {})
+    selected_ids = {(row['id'], row['revision']) for row in selection['selected']}
+    eligible = [row for row in items if row['production_eligible'] and row['available']]
+    all_rows = distinct_scene_rows(items, duplicates, candidates=eligible)
+    candidates = [row for row in eligible if
+                  (origin == 'all' or
+                   origin == 'selected' and (row['id'], row['revision']) in selected_ids or
+                   origin in ('current', 'history') and
+                   (row['origin_session'] == session) == (origin == 'current')) and
+                  (not query or query.casefold() in
+                   (row['name'] + ' ' + row['id'] + ' ' + row['description']).casefold())]
+    rows = distinct_scene_rows(items, duplicates, candidates=candidates)
+    pages = max(1, (len(rows) + size - 1) // size)
+    page = max(1, min(page, pages))
+    return {'schema': SCHEMA, 'items': [public_media(config, row) for row in rows[(page - 1) * size:page * size]],
+            'total': len(rows), 'all': len(all_rows), 'page': page, 'pages': pages,
+            'selection': selection, 'catalog_path': str(folder / 'catalog.json')}
 
 
-# 解析场景库命令行请求，载入配置并输出结构化操作结果。
+# Parse scene library CLI requests, load configurations, and output structured operation results.
 def main(*, project_catalog=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
@@ -468,9 +530,11 @@ def main(*, project_catalog=None):
                          json.loads(args.value), max(1, args.page), max(1, min(24, args.size)), args.query,
                          args.origin, args.task, args.revision, args.file, project_catalog=project_catalog)
     except LibraryError as error:
-        result = {'error': str(error), 'status_code': error.status}
+        from capabilities.scene_library.command_errors import failure
+        result = failure(error, status=error.status)
     except Exception as error:
-        result = {'error': 'Scene library unavailable (' + type(error).__name__ + ')', 'status_code': 503}
+        from capabilities.scene_library.command_errors import failure
+        result = failure(error)
     print(json.dumps(result, ensure_ascii=False))
 
 

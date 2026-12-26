@@ -4,17 +4,16 @@ import difflib
 import re
 from pathlib import Path
 from storage.plan_versions import activate, current
-from capabilities.benchmark_design.assessment import assessment_with_current_schema
 from capabilities.benchmark_design.assessment import validate_assessment
 
 
-# 通过规范化 JSON 比较结构值，忽略字典键顺序差异。
+# Compare structural values via normalized JSON, ignoring differences in dictionary key order.
 def _same(left,right):
     return json.dumps(left,ensure_ascii=False,sort_keys=True,separators=(',',':')) == json.dumps(
         right,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 
 
-# 逐叶比较评估方案并记录前后值，拒绝会造成字段路径歧义的含点键名。
+# Compare evaluation schemes leaf-by-leaf, recording before and after values, and rejecting dotted key names that cause field path ambiguity.
 def _leaf_changes(before,after,path=''):
     if isinstance(before,dict) and isinstance(after,dict):
         output=[]
@@ -44,7 +43,7 @@ def _leaf_changes(before,after,path=''):
     return []
 
 
-# 递归提取答案、权威、凭据等私有字段，供计划编辑一致性检查。
+# Recursively extract private fields such as answers, authorities, and credentials for plan edit consistency checks.
 def _private_projection(value,path=''):
     if isinstance(value,dict):
         output={}
@@ -63,12 +62,12 @@ def _private_projection(value,path=''):
     return {}
 
 
-# 去除结构化评估代码块，取得 Markdown 中的说明正文。
+# Remove structured evaluation code blocks to obtain the descriptive body text from Markdown.
 def _narrative(markdown):
     return re.sub(r'^```assessment-yaml\s*\r?\n.*?^```\s*$', '', markdown or '', flags=re.M|re.S).strip()
 
 
-# 清理说明正文的常见 Markdown 标记并归一空白，供语义映射比较。
+# Clean common Markdown markers from description bodies and normalize whitespace for semantic mapping comparison.
 def _plain_text(markdown):
     value=_narrative(markdown)
     value=re.sub(r'^\s*#{1,6}\s*', '', value, flags=re.M)
@@ -77,7 +76,7 @@ def _plain_text(markdown):
     return ' '.join(value.split())
 
 
-# 检查编辑后的说明变化是否都被显式解析记录覆盖。
+# Check if all changes in edited descriptions are covered by explicitly parsed records.
 def _narrative_unmapped(old,new,resolutions):
     if _plain_text(old)==_plain_text(new):
         return False
@@ -101,13 +100,12 @@ def _narrative_unmapped(old,new,resolutions):
     return unmatched
 
 
-# 核对 Markdown 归一化结果的每个结构化变更均有用户文字依据，防止额外改写。
+# Verify that every structured change in the Markdown normalization result has a basis in user text, preventing extraneous rewrites.
 def _check_normalization(saved,previous,args):
     assessment=args.get('assessment')
     if not isinstance(assessment,dict):
         raise ValueError('Markdown normalization requires a complete resolved assessment')
-    changes=_leaf_changes(assessment_with_current_schema(saved['assessment']),
-                          assessment_with_current_schema(assessment))
+    changes=_leaf_changes(saved['assessment'], assessment)
     rows=args.get('markdown_resolution')
     if not isinstance(rows,list) or len(rows)!=len(changes):
         raise ValueError('markdown_resolution must cover every changed assessment field exactly once')
@@ -170,7 +168,7 @@ def _check_normalization(saved,previous,args):
     return rows,only_parameters,unmapped_narrative
 
 
-# 确认执行更新已经应用当前待处理用户编辑，并完整保留其 Markdown 及约束。
+# Confirm that execution updates have applied current pending user edits, fully preserving their Markdown and constraints.
 def verify_application(active,args):
     if not active or not active['pending']:return
     if args.get('applies_edit')!=active['plan']:
@@ -185,8 +183,7 @@ def verify_application(active,args):
     if normalization:
         rows,only_parameters,unmapped_narrative=_check_normalization(saved,previous,args)
     else:
-        if (assessment_with_current_schema(args.get('assessment')) !=
-                assessment_with_current_schema(saved['assessment']) or args.get('selections') != saved['selections']):
+        if (args.get('assessment') != saved['assessment'] or args.get('selections') != saved['selections']):
             raise ValueError('Execution changes must retain the saved user-edited assessment and template allocation.')
         inputs={**args.get('inputs',{}),**{k:args[k] for k in ('seed','split') if k in args}}
         for key in ('seed','split','target_items','scene_selection','target_scene_count'):

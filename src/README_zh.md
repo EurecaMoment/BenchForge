@@ -62,7 +62,7 @@ S4 分片分配与 S5 实际交付分别由评测的 `production_allocation.py` 
 查询入口在 `server/workspace_operations.py`;DSH 主机 通过服务接口读取领域数据,不直接访问数据库表――
 配置读取保持无副作用，只有可执行服务入口调用 `apply_runtime_environment`。
 
-按 [DSH 开发规范](../docs/DSH-%E9%A2%84%E8%AE%BE%E8%83%BD%E5%8A%9B%E4%B8%8E%E7%BC%96%E5%86%99%E8%A7%84%E8%8C%83.md)，预设继续通过
+按 [DSH 开发规范](../docs/DSH-Preset-Guidelines.md)，预设继续通过
 `defineTool` 和  `ctx.tools.register` 贡献工具;主持人 拥有进程和会话生命周期,
 `remote/src/` 声明阶段审阅、进度和场景产物契约，UI 通过生成的客户端读取。
 业务验收不放入前端,后台资源随宿主的`ctx.effect` 释放.

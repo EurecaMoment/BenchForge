@@ -10,7 +10,7 @@ from uuid import uuid4
 
 @contextmanager
 def atomic_text(path):
-    """完整写入并落盘后原子发布；会话内文件沿用描述符级受限写入。"""
+    """Perform atomic publication after complete write and flush; session files use descriptor-level restricted writes."""
     destination = Path(path)
     if __package__:
         from service_access.access_scope import current_access
@@ -44,14 +44,14 @@ def atomic_text(path):
 
 
 def write_json(path, value):
-    """以统一 UTF-8 和换行格式写入 JSON，拒绝 NaN、Infinity 并保留失败前文件。"""
+    """Write JSON using unified UTF-8 and line endings; reject NaN and Infinity; preserve the pre-failure file."""
     with atomic_text(path) as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
         stream.write('\n')
 
 
 def write_jsonl(path, values):
-    """原子发布严格 JSONL；任一记录不合法时不覆盖已有产物。"""
+    """Atomically publish strict JSONL; do not overwrite existing artifacts if any record is invalid."""
     with atomic_text(path) as stream:
         for value in values:
             stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')

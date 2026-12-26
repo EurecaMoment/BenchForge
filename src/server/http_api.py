@@ -6,6 +6,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import html
+import os
 import json
 import logging
 from pathlib import Path
@@ -23,11 +24,23 @@ from pipelines.scene_production.preflight import read_capture_submission, inspec
 from capabilities.asset_generation.layout import require_prior_reference
 from server import scene_requests as _scene_requests
 from server.scene_requests import context_from_request as _request_context
+from server.access_requests import authorize_request, validate_request_fields, request_limit
 from storage.scene_jobs.workbench_queries import WORKBENCH_QUERIES
 from storage.scene_jobs.workbench_queries import read_connection
 
 
 scene_intent = _scene_requests.scene_intent
+
+
+def _request_document(route, raw):
+    try:
+        value = json.loads(raw or b'{}')
+    except UnicodeDecodeError as exc:
+        raise ValueError('Request body must be valid UTF-8 JSON') from exc
+    if not isinstance(value, dict):
+        raise ValueError('Request body must be a JSON object')
+    validate_request_fields(route, value)
+    return value
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -38,7 +51,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
     daemon_threads = False
 
 
-# 将领域异常映射为 HTTP 状态，区分缺失资源、拒绝访问、请求错误和内部故障。
+# Map domain exceptions to HTTP statuses, distinguishing missing resources, access denial, request errors, and internal failures.
 def request_error_status(method, exc):
     from pipelines.scene_production.service_failures import ServiceRecoveryPending
     if isinstance(exc, ServiceRecoveryPending):
@@ -54,21 +67,21 @@ def request_error_status(method, exc):
     from pipelines.scene_production.stage_control import DATABASE_ERRORS, recoverable_database_error
     if isinstance(exc, DATABASE_ERRORS) and recoverable_database_error(exc):
         return 503
-    if isinstance(exc, FileNotFoundError) or (isinstance(exc, KeyError) and method == 'GET'):
+    if isinstance(exc, FileNotFoundError):
         return 404
     if isinstance(exc, PermissionError):
         return 403
-    if isinstance(exc, (KeyError, TypeError, ValueError)):
+    if isinstance(exc, ValueError):
         return 400
     return 500
 
 
-# 把运行编号完整编码为安全的图库路由路径。
+# Fully encode the run number into a safe gallery routing path.
 def gallery_path(run_id):
     return '/gallery/' + quote(str(run_id), safe='')
 
 
-# 生成有长度上限的错误摘要，同时保留完整的场景领域诊断报告。
+# Generate error summaries with length limits while preserving full scenario domain diagnostic reports.
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
     from pipelines.scene_production.service_failures import ServiceRecoveryPending
@@ -80,6 +93,9 @@ def request_error_payload(exc, status):
     from capabilities.scene_authoring.validation.diagnostics import ScenePreflightError
     from capabilities.scene_authoring.validation.contract_diagnostics import ProgramValidationError
     from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
+    from capabilities.scene_library.registered_episode_receipts import EpisodeHandoffDenied
+    if isinstance(exc, EpisodeHandoffDenied):
+        return {'error': type(exc).__name__, 'code': exc.code, 'detail': str(exc)}
     payload = {'error': type(exc).__name__,
                'detail': str(exc)[:1000] if status < 500 else 'Internal server error'}
     from storage.scene_jobs.storage_capacity import ArtifactStoragePressure
@@ -93,7 +109,7 @@ def request_error_payload(exc, status):
     return payload
 
 
-# 将场景启动请求转给统一处理器，并注入当前设置对应的提交读取与参考检查。
+# Forward scene launch requests to a unified handler, injecting submission reads and reference checks corresponding to current settings.
 def start_scene_request(store,value,max_scenes=1000,*,settings=None):
     return _scene_requests.start_scene_request(
         store,
@@ -104,7 +120,7 @@ def start_scene_request(store,value,max_scenes=1000,*,settings=None):
     )
 
 
-# 规范资源生成参数并按请求键提交持久运行，返回接受回执。
+# Normalize resource generation parameters and submit persistent runs by request key, returning an acceptance receipt.
 def start_generation_request(store,tool,value):
     from capabilities.asset_generation.generation_stage import validate_generation_request
     parameters=validate_generation_request(GenerationTools(store.root),tool,{k:v for k,v in value.items() if k not in {'request_key','context'}})
@@ -119,7 +135,7 @@ def start_generation_request(store,tool,value):
     return {'run_id':rid,'task_id':rid+'.scene0','state':'accepted','tool':tool}
 
 
-# 通过统一场景处理器读取并提交采集请求，使用当前服务的原生设置。
+# Read and submit collection requests via a unified scene handler, using the current service's native settings.
 def start_capture_request(store,value,*,settings=None):
     return _scene_requests.start_capture_request(
         store,
@@ -128,7 +144,7 @@ def start_capture_request(store,value,*,settings=None):
     )
 
 
-# 将场景修订请求交给统一处理器，并绑定提交读取与先前参考校验。
+# Delegate scenario revision requests to the unified handler, binding commit reads and prior reference validation.
 def refine_scene_request(store,value,*,settings=None):
     return _scene_requests.refine_scene_request(
         store,
@@ -138,7 +154,7 @@ def refine_scene_request(store,value,*,settings=None):
     )
 
 
-# 将场景扩展请求交给统一处理器，复用当前设置和先前参考校验。
+# Delegate scenario expansion requests to a unified handler, reusing current settings and prior reference validations.
 def extend_scene_request(store,value,*,settings=None):
     return _scene_requests.extend_scene_request(
         store,
@@ -148,7 +164,7 @@ def extend_scene_request(store,value,*,settings=None):
     )
 
 
-# 加载服务配置、任务存储与调度器，注册经过身份校验的 HTTP 接口并管理服务生命周期。
+# Load service configuration, task storage, and scheduler; register authenticated HTTP interfaces and manage service lifecycle.
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
     mode = parser.add_mutually_exclusive_group()
@@ -171,6 +187,8 @@ def main():
     config=load_service_config(args.config)
     from storage.scene_jobs.storage_capacity import artifact_reserve
     from service_access.configuration import isaac_config
+    from capabilities.scene_library.acceptance import accepted_scenes, scene_acceptance_read_grants
+    acceptance_read_grants = scene_acceptance_read_grants(config.get('scene_acceptance_read_grants', []))
     capture_settings = isaac_config(config)
     apply_runtime_environment(config)
     store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'),
@@ -178,7 +196,6 @@ def main():
                          capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config))
     from capabilities.isaac_sim.retained_views import RetainedViewService
     retained_views = None if review_only else RetainedViewService(store, config)
-    from storage.scene_jobs.migrate_capture import migrate_capture
     stop=threading.Event()
     admission = None
     fixed_capacity = None
@@ -188,7 +205,7 @@ def main():
         admission, fixed_capacity = controller, maximum
 
     class Handler(BaseHTTPRequestHandler):
-        # 映射异常并记录内部故障的请求身份，返回可诊断且受限的错误响应。
+        # Map exceptions and log request identities for internal failures, returning diagnosable yet restricted error responses.
         def fail(self, exc):
             status = request_error_status(self.command, exc)
             if status == 500:
@@ -201,16 +218,8 @@ def main():
                 )
             self.reply(request_error_payload(exc, status), status)
 
-        # 序列化 JSON 响应，并将成功创建的运行绑定到当前已验证会话。
         def reply(self,value,status=200):
-            from server.access_requests import creates_run
-            if status < 300 and creates_run(urlparse(self.path).path) and isinstance(value, dict) and value.get('run_id'):
-                from service_access.access_scope import current_access
-                access = current_access()
-                if access is not None:
-                    from storage.access_identity import bind_run_scope
-                    bind_run_scope(store.repo.engine, access.scope, value['run_id'])
-            data = json.dumps(value, ensure_ascii=False, default=str).encode()
+            data = json.dumps(value, ensure_ascii=False, default=str, allow_nan=False).encode()
             try:
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json')
@@ -220,10 +229,10 @@ def main():
             except (BrokenPipeError, ConnectionResetError):
                 # The HTTP caller canceled its wait before the backend finished.
                 pass
-        # 发送带正确类型和长度的二进制响应。
+        # Send binary response with correct type and length.
         def binary(self,data,mime='application/zip'):
             self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
-        # 校验操作者凭据后处理图像、图库和下载等读取路由。
+        # Validate operator credentials before handling read routes for images, galleries, and downloads.
         def do_GET(self):
             if args.retained_only or review_only:
                 self.reply({'error':'unknown operation'},404);return
@@ -237,17 +246,27 @@ def main():
                     from shutil import which
                     from capabilities.dataset_authoring.retained_interaction import SCHEMA as joint_contract
                     from capabilities.dataset_authoring.retained_control import SCHEMA as control_contract
-                    from capabilities.dataset_authoring.long_horizon import SCHEMA as task_contract
+                    from capabilities.dataset_authoring.long_horizon import SCHEMAS, STRUCTURED_SCHEMA
                     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
-                    self.reply({'status': 'ready', 'revision': 'production-benchmark-native-evidence-v3',
+                    from capabilities.task_catalog.composed_templates import V3_SCHEMA
+                    self.reply({'status': 'ready', 'revision': 'legacy-consolidation-20261222',
+                                'pid': os.getpid(),
+                                'configuration_generation': config.get('configuration_generation'),
                                 'capabilities': {'scene_receipt_summary': True,
+                                                 'task_code_idempotency': True,
+                                                 'task_code_artifact_pagination': True,
+                                                 'transactional_run_scope': True,
                                                  'capture_array_zstd': which('zstd') is not None,
                                                  'ordered_public_observations': True,
+                                                 'composed_template_proposal': V3_SCHEMA,
+                                                 's3_preflight_dispatch': True,
+                                                 'accepted_scene_center_projection': True,
                                                  'sensor_observation_adapters': ['sensor_table', 'sensor_files'],
                                                  'embodied_sensor_mount_contract': MOUNT_CONTRACT,
                                                  'retained_interaction_contract': joint_contract,
                                                  'retained_interaction_contracts': [joint_contract, control_contract],
-                                                 'long_horizon_task_contract': task_contract}})
+                                                 'long_horizon_task_contract': STRUCTURED_SCHEMA,
+                                                 'long_horizon_task_contracts': sorted(SCHEMAS)}})
                     return
                 if path == '/scheduler/capture-capacity':
                     state = admission.status if admission is not None else {
@@ -270,21 +289,24 @@ def main():
                             preview = current_preview_file(folder)
                             if preview:
                                 src = '/image/' + quote(preview.relative_to(Path(config['artifacts'])).as_posix())
-                                images = '<figure><img src="' + src + '"><figcaption>交互预览 · 仅供查看</figcaption></figure>'
+                                images = '<figure><img src="' + src + '"><figcaption>Interactive Preview · View Only</figcaption></figure>'
                         result=task.get('result') or task.get('failure') or {'phase':task['unit']['phase']}
                         sections.append('<section><h2>'+html.escape(task['unit']['intent'].get('name',task['id']))+'</h2><p>'+html.escape(task['state'])+' · revision '+str(task['unit']['revision'])+'</p><div class="views">'+images+'</div><pre>'+html.escape(json.dumps(result,ensure_ascii=False,indent=2))+'</pre></section>')
-                    body='<html><meta charset="utf-8"><meta http-equiv="refresh" content="30"><title>BenchForge</title><style>body{background:#111827;color:#e5e7eb;font:16px system-ui;margin:32px}h1{color:#67e8f9}.views{display:flex;gap:12px;flex-wrap:wrap}.views img{width:400px;border-radius:8px}section{padding:20px;background:#1f2937;margin:16px 0;border-radius:12px}pre{white-space:pre-wrap;font-size:13px}</style><h1>BenchForge · 真实生产产物</h1><p>'+html.escape(rid)+' · '+snap['state']+'</p>'+''.join(sections)+'</html>'
+                    body='<html><meta charset="utf-8"><meta http-equiv="refresh" content="30"><title>BenchForge</title><style>body{background:#111827;color:#e5e7eb;font:16px system-ui;margin:32px}h1{color:#67e8f9}.views{display:flex;gap:12px;flex-wrap:wrap}.views img{width:400px;border-radius:8px}section{padding:20px;background:#1f2937;margin:16px 0;border-radius:12px}pre{white-space:pre-wrap;font-size:13px}</style><h1>BenchForge · Real Production Artifacts</h1><p>'+html.escape(rid)+' · '+snap['state']+'</p>'+''.join(sections)+'</html>'
                     data=body.encode();mime='text/html; charset=utf-8'
                 else:self.reply({'name':'BenchForge','message':'Use /gallery/<run_id>'},404);return
                 self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
             except Exception as exc:self.fail(exc)
-        # 验证操作者凭据及可选宿主票据，在请求访问上下文内分派业务操作。
+        # Validate operator credentials and optional host tickets, dispatching business operations within the request access context.
         def do_POST(self):
             if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+config['operator_token']):self.reply({'error':'unauthorized'},401);return
             if args.retained_only and self.path not in ('/catalog', '/capture/retained-view'):
                 self.reply({'error':'unknown operation'},404);return
             if review_only and self.path != '/stage-review/read':
-                self.reply({'error':'unknown operation'},404);return
+                if self.path != '/production/acceptance' or not acceptance_read_grants:
+                    self.reply({'error':'unknown operation'},404);return
+                if not self.headers.get('X-BenchForge-Scope'):
+                    self.reply({'error':'A verified conversation identity is required'},403);return
             from service_access.access_scope import access_context, resolve_ticket
             try:
                 ticket = self.headers.get('X-BenchForge-Scope')
@@ -294,7 +316,7 @@ def main():
             except Exception as exc:
                 self.fail(exc)
 
-        # 按路由与请求大小限制解析 JSON，调用生产、工作台及资源操作并返回结果。
+        # Parse JSON according to routing and request size limits, invoke production, workbench, and resource operations, and return results.
         def dispatch_post(self):
             if self.path == '/dataset':
                 self.reply({
@@ -303,16 +325,14 @@ def main():
                 return
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                limit=2*1024*1024
-                if self.path in WORKBENCH_QUERIES or self.path == '/stage-review/read':
-                    limit = 4096
-                if self.path == '/session-search/replace':
-                    limit = 32*1024*1024
+                limit = request_limit(self.path)
+                if limit is None:
+                    self.reply({'error':'unknown operation'},404)
+                    return
                 if length<0 or length>limit:raise ValueError('request size exceeds endpoint limit')
                 raw=self.rfile.read(length)
                 if len(raw)!=length:raise ValueError('incomplete request body')
-                value=json.loads(raw or b'{}')
-                from server.access_requests import authorize_request
+                value = _request_document(self.path, raw)
                 value = authorize_request(store, self.path, value)
                 self.request_run_id = value.get('run_id') if isinstance(value, dict) else None
                 self.request_task_id = value.get('task_id') if isinstance(value, dict) else None
@@ -372,7 +392,7 @@ def main():
                     submission=read_program_submission(store.root,value['scene_program_path'],
                                                        policy={},include_preflight=True)
                     validate_native_references(submission['program'],capture_settings)
-                    # 复用同一次静态检查的完整几何预览，保留既有对象路径和响应格式。
+                    # Reuse the complete geometry preview from the same static check, preserving existing object paths and response formats.
                     self.reply(submission['preflight']['geometry_preview'])
                 elif self.path == '/scene-preflight':
                     prior, execution_mode = None, value.get('execution_mode')
@@ -407,7 +427,13 @@ def main():
                     result.pop('cursor');self.reply(result)
                 elif self.path=='/task-code':
                     from server.task_workspace import task_code_request
-                    self.reply(task_code_request(store.root, value, capture_settings.get('environment_sources')))
+                    if value.get('action') == 'project':
+                        from server.annotation_projection import project_scene_annotations
+
+                        self.reply(project_scene_annotations(store, value, read_grants=acceptance_read_grants))
+                    else:
+                        self.reply(task_code_request(store.root, value, capture_settings.get('environment_sources'),
+                                                     service_queue=True))
                 elif self.path=='/evidence':
                     from capabilities.capture.operator_evidence import evidence
                     self.reply(evidence(store, value['task_id'], value.get('revision'), value.get('file'),
@@ -419,8 +445,7 @@ def main():
                 elif self.path=='/production/scene-progress':
                     self.reply(_scene_requests.scene_plan_progress(store, value))
                 elif self.path=='/production/acceptance':
-                    from capabilities.scene_library.acceptance import accepted_scenes
-                    self.reply(accepted_scenes(store, value.get('scene_sources')))
+                    self.reply(accepted_scenes(store, value.get('scene_sources'), read_grants=acceptance_read_grants))
                 elif self.path=='/retry':
                     self.reply(store.retry(value['task_id'], value.get('feedback'), value.get('capture_mode','auto'),
                                            context=_request_context(value)))
@@ -454,11 +479,13 @@ def main():
         server.server_name, server.server_port = address
     try:
         if not (args.retained_only or review_only):
-            migration = migrate_capture(store)
-            logging.getLogger(__name__).info('Capture protocol migration: %s', migration)
             thread = threading.Thread(target=coordinate, args=(store, stop), kwargs={'config': config, 'report_capacity': report_capacity}, daemon=True)
             thread.start()
-        print(f'BenchForge HTTP ready on {address[0]}:{port}', flush=True)
+            from server.task_workspace import run_task_code_queue
+
+            threading.Thread(target=run_task_code_queue, name='task-code-queue', daemon=True,
+                             args=(store.root, capture_settings.get('environment_sources'), store.repo.engine, stop)).start()
+        print(f'BenchForge HTTP ready on {address[0]}:{port} pid={os.getpid()}', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass

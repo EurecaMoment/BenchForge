@@ -6,18 +6,18 @@
     {
       "id": "TG_000064_GreatMarsh_P0000_000947_TG_C01_multi_choice_seg_category_multi_03",
       "capability_id": "TG_C01",
-      "capability": "语义类别可见性",
+      "capability": "Semantic-category visibility",
       "capability_en": "Semantic-category visibility",
       "question_type": "multi_choice",
       "question_type_en": "Visible-category selection",
       "difficulty": "medium",
-      "question_original": "哪些选项对应图中有可见像素的类别？",
+      "question_original": "Which options correspond to semantic regions visible in the image? Select all that apply.",
       "question_en": "Which options correspond to semantic regions visible in the image? Select all that apply.",
       "choices_original": [
-        "A. chair 区域",
-        "B. 地面区域",
-        "C. bedframe 区域",
-        "D. tree 区域"
+        "A. Chair region",
+        "B. Ground region",
+        "C. Bed-frame region",
+        "D. Tree region"
       ],
       "choices_en": [
         "A. Chair region",
@@ -26,7 +26,7 @@
         "D. Tree region"
       ],
       "answer_raw": "[\"B\",\"D\"]",
-      "answer_display_original": "B. 地面区域；D. tree 区域",
+      "answer_display_original": "B. Ground region; D. Tree region",
       "answer_display_en": "B. Ground region; D. Tree region",
       "images": [
         {
@@ -47,18 +47,18 @@
     {
       "id": "TG_000045_ConstructionSite_P0000_000033_TG_C02_single_choice_seg_area_largest_04",
       "capability_id": "TG_C02",
-      "capability": "语义区域面积比较",
+      "capability": "Visible semantic-region area",
       "capability_en": "Visible semantic-region area",
       "question_type": "single_choice",
       "question_type_en": "Largest visible region",
       "difficulty": "medium",
-      "question_original": "比较这些候选区域，哪一项的可见面积最大？",
+      "question_original": "Among these candidate regions, which has the largest visible area?",
       "question_en": "Among these candidate regions, which has the largest visible area?",
       "choices_original": [
-        "A. wirespool 区域",
-        "B. tarp 区域",
-        "C. 地面区域",
-        "D. concretecolumn 区域"
+        "A. Wire spool region",
+        "B. Tarp region",
+        "C. Ground region",
+        "D. Concrete-column region"
       ],
       "choices_en": [
         "A. Wire spool region",
@@ -67,7 +67,7 @@
         "D. Concrete-column region"
       ],
       "answer_raw": "C",
-      "answer_display_original": "C. 地面区域",
+      "answer_display_original": "C. Ground region",
       "answer_display_en": "C. Ground region",
       "images": [
         {
@@ -88,18 +88,18 @@
     {
       "id": "TG_000004_ForestEnv_P0000_001183_TG_C03_grounding_choice_grid_category_location_01",
       "capability_id": "TG_C03",
-      "capability": "图像区域语义定位",
+      "capability": "Grid-based semantic localization",
       "capability_en": "Grid-based semantic localization",
       "question_type": "grounding_choice",
       "question_type_en": "Semantic grounding in a grid",
       "difficulty": "medium",
-      "question_original": "如果只在 A-I 区域中选择一个，groundembankment 区域 最集中在哪一区域？",
+      "question_original": "If choosing one cell from A–I, in which cell is the ground-embankment region most concentrated?",
       "question_en": "If choosing one cell from A–I, in which cell is the ground-embankment region most concentrated?",
       "choices_original": [
-        "A. 标注区域 D",
-        "B. 标注区域 F",
-        "C. 标注区域 E",
-        "D. 标注区域 A"
+        "A. Grid cell D",
+        "B. Grid cell F",
+        "C. Grid cell E",
+        "D. Grid cell A"
       ],
       "choices_en": [
         "A. Grid cell D",
@@ -108,7 +108,7 @@
         "D. Grid cell A"
       ],
       "answer_raw": "B",
-      "answer_display_original": "B. 标注区域 F",
+      "answer_display_original": "B. Grid cell F",
       "answer_display_en": "B. Grid cell F",
       "images": [
         {
@@ -136,18 +136,18 @@
     {
       "id": "TG_000007_JapaneseAlley_P0000_000792_TG_C06_multi_view_choice_multiview_category_area_08",
       "capability_id": "TG_C06",
-      "capability": "多视角语义一致性",
+      "capability": "Semantic comparison across synchronized views",
       "capability_en": "Semantic comparison across synchronized views",
       "question_type": "multi_view_choice",
       "question_type_en": "Multi-view area comparison",
       "difficulty": "hard",
-      "question_original": "请从标注视图中选择 sign 区域 占比最高的一项。",
+      "question_original": "Which labeled view shows the largest visible sign region?",
       "question_en": "Which labeled view shows the largest visible sign region?",
       "choices_original": [
-        "A. 标注视图 V",
-        "B. 标注视图 W",
-        "C. 标注视图 X",
-        "D. 标注视图 Y"
+        "A. View V",
+        "B. View W",
+        "C. View X",
+        "D. View Y"
       ],
       "choices_en": [
         "A. View V",
@@ -156,7 +156,7 @@
         "D. View Y"
       ],
       "answer_raw": "C",
-      "answer_display_original": "C. 标注视图 X",
+      "answer_display_original": "C. View X",
       "answer_display_en": "C. View X",
       "images": [
         {
@@ -205,17 +205,17 @@
     {
       "id": "TG_000012_Downtown_P0000_000285_TG_C07_temporal_choice_trajectory_stage_interval_05",
       "capability_id": "TG_C07",
-      "capability": "轨迹顺序与路径结构",
+      "capability": "Trajectory order and route structure",
       "capability_en": "Trajectory order and route structure",
       "question_type": "temporal_choice",
       "question_type_en": "Trajectory-stage classification",
       "difficulty": "simple",
-      "question_original": "观察 S-G 轨迹，A 属于哪个阶段区间？",
+      "question_original": "Along the S-to-G trajectory, which stage interval contains point A?",
       "question_en": "Along the S-to-G trajectory, which stage interval contains point A?",
       "choices_original": [
-        "A. 中段",
-        "B. 前段",
-        "C. 后段"
+        "A. Middle stage",
+        "B. Early stage",
+        "C. Late stage"
       ],
       "choices_en": [
         "A. Middle stage",
@@ -223,7 +223,7 @@
         "C. Late stage"
       ],
       "answer_raw": "B",
-      "answer_display_original": "B. 前段",
+      "answer_display_original": "B. Early stage",
       "answer_display_en": "B. Early stage",
       "images": [
         {
@@ -244,17 +244,17 @@
     {
       "id": "TG_000106_OldIndustrialCity_P0000_000201_TG_C08_single_choice_motion_turn_choice_09",
       "capability_id": "TG_C08",
-      "capability": "运动趋势与朝向变化",
+      "capability": "Motion trend and heading change",
       "capability_en": "Motion trend and heading change",
       "question_type": "single_choice",
       "question_type_en": "Trajectory turn direction",
       "difficulty": "medium",
-      "question_original": "观察轨迹方向变化，这段路径主要是在向哪边转？",
+      "question_original": "Observe the change in trajectory direction. Which way does this path mainly turn?",
       "question_en": "Observe the change in trajectory direction. Which way does this path mainly turn?",
       "choices_original": [
-        "A. 基本直行",
-        "B. 主要向右转",
-        "C. 主要向左转"
+        "A. Mostly straight",
+        "B. Mainly turns right",
+        "C. Mainly left"
       ],
       "choices_en": [
         "A. Mostly straight",
@@ -262,7 +262,7 @@
         "C. Mainly left"
       ],
       "answer_raw": "B",
-      "answer_display_original": "B. 主要向右转",
+      "answer_display_original": "B. Mainly turns right",
       "answer_display_en": "B. Mainly turns right",
       "images": [
         {

@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import contextlib
+import gzip
 import itertools
 import json
 import logging
@@ -61,10 +62,12 @@ class Node:
     status: pb.HealthResponse | None = None
     recently_admitted: int = 0
     inflight_mutations: int = 0
+    session_state: str | None = None
 
     @property
     def sessions(self):
-        return REPO / 'state' / 'tianshu' / self.host / f'gpu-{self.gpu}' / 'scenes' / 'sessions'
+        directory = self.session_state or f'gpu-{self.gpu}'
+        return REPO / 'state' / 'tianshu' / self.host / directory / 'scenes' / 'sessions'
 
     @property
     def queued(self):
@@ -92,7 +95,7 @@ class Node:
 
     @property
     def identity(self):
-        return self.host, self.port, self.gpu, self.scene_port
+        return self.host, self.port, self.gpu, self.scene_port, self.session_state
 
 
 def scene_health(port):
@@ -135,16 +138,17 @@ class Router(rpc.SimulationServiceServicer):
             if self.nodes:
                 raise
             LOG.warning("Starting with the configured Isaac routes: %s", error)
-        definitions = {entry["name"]: (entry["host"], entry["port"], entry["gpu"], entry.get("scene_port"))
+        definitions = {entry["name"]: (entry["host"], entry["port"], entry["gpu"], entry.get("scene_port"), entry.get("session_state"))
                        for entry in entries}
         if any(definitions.get(node.name) != node.identity for node in self.nodes):
             raise ValueError("An existing Isaac gateway must retain its logical identity and endpoint")
         existing = {node.name for node in self.nodes}
-        for name, (host, port, gpu, scene_port) in definitions.items():
+        for name, (host, port, gpu, scene_port, session_state) in definitions.items():
             if name in existing:
                 continue
             channel = grpc.aio.insecure_channel(f"127.0.0.1:{port}")
-            self.nodes.append(Node(name, host, port, channel, rpc.SimulationServiceStub(channel), gpu, scene_port))
+            self.nodes.append(Node(name, host, port, channel, rpc.SimulationServiceStub(channel), gpu, scene_port,
+                                   session_state=session_state))
 
     def device(self, node):
         scene = node.scene_status or {}
@@ -173,6 +177,10 @@ class Router(rpc.SimulationServiceServicer):
         nodes = self.available_placements()
         if capability == 'hybrid':
             return [node for node in nodes if node.hybrid_ready]
+        if capability == 'retained_imu':
+            return [node for node in self.placements('retained_multi_room')
+                    if (node.scene_status or {}).get('retained_imu') is True
+                    and (node.scene_status or {}).get('gateway_retained_imu') is True]
         if capability in {'retained_interaction', 'retained_control', 'retained_multi_room', 'retained_gripper_joint', 'sensor_history'}:
             key = 'retained_joint_control' if capability == 'retained_interaction' else capability
             return [node for node in nodes
@@ -382,8 +390,9 @@ class Router(rpc.SimulationServiceServicer):
     async def Health(self, request, context):
         observed = sum(len(history[0].cards) + len(history[0].unavailable)
                        for history in self.snapshots.values() if history)
+        retained_imu = {node.name for node in self.placements('retained_imu')}
         runtime = {
-            'revision': 'isaac-fleet-native-evidence-v2',
+            'revision': 'isaac-fleet-native-evidence-v3',
             'workers': [{
                 'host': node.host, 'port': node.port,
                 'gateway_revision': (node.scene_status or {}).get('gateway_revision'),
@@ -397,12 +406,17 @@ class Router(rpc.SimulationServiceServicer):
                 'retained_control': (node.scene_status or {}).get('retained_control'),
                 'retained_multi_room': (node.scene_status or {}).get('retained_multi_room'),
                 'retained_gripper_joint': (node.scene_status or {}).get('retained_gripper_joint'),
+                'retained_imu': node.name in retained_imu,
             } for node in self.nodes],
         }
+        payload = json.dumps(runtime, separators=(',', ':')).encode()
+        field = "x-benchforge-fleet-runtime-bin"
+        if len(payload) > 6000:
+            field = "x-benchforge-fleet-runtime-gzip-bin"
+            payload = gzip.compress(payload, mtime=0)
         await context.send_initial_metadata((("x-benchforge-fleet-routing", "physical-corex"),
                                              ("x-benchforge-fleet-devices", str(observed)),
-                                             ("x-benchforge-fleet-runtime-bin",
-                                              json.dumps(runtime, separators=(',', ':')).encode())))
+                                             (field, payload)))
         nodes = self.ready
         if not nodes:
             return pb.HealthResponse(status='failed', error='No ready Tianshu simulator worker')
@@ -419,7 +433,7 @@ class Router(rpc.SimulationServiceServicer):
             result.capabilities.remove('hybrid_render_ready')
         if self.hybrid_placements():
             result.capabilities.append('hybrid_render_ready')
-        for capability in ('retained_interaction', 'retained_control', 'retained_multi_room', 'retained_gripper_joint', 'sensor_history'):
+        for capability in ('retained_interaction', 'retained_control', 'retained_multi_room', 'retained_gripper_joint', 'sensor_history', 'retained_imu'):
             if capability in result.capabilities:
                 result.capabilities.remove(capability)
             if self.placements(capability):
@@ -437,7 +451,7 @@ class Router(rpc.SimulationServiceServicer):
         return nodes[0]
 
     async def discovery(self, method, request, context):
-        kinds = ('retained_gripper_joint', 'retained_multi_room', 'retained_control',
+        kinds = ('retained_imu', 'retained_gripper_joint', 'retained_multi_room', 'retained_control',
                  'retained_interaction', 'sensor_history', 'hybrid')
         selected = []
         for kind in kinds:
@@ -539,7 +553,7 @@ class Router(rpc.SimulationServiceServicer):
                                  and request.native_task.HasField('extension')
                                  and request.native_task.extension.operation == 'asset.import'
                                  and 'session_id' not in arguments)
-                if placement not in {'hybrid', 'retained_interaction', 'retained_control', 'retained_multi_room', 'retained_gripper_joint', 'sensor_history'} or not creates_scene:
+                if placement not in {'hybrid', 'retained_interaction', 'retained_control', 'retained_multi_room', 'retained_gripper_joint', 'sensor_history', 'retained_imu'} or not creates_scene:
                     await context.abort(grpc.StatusCode.INVALID_ARGUMENT, 'Capability placement requires a new scene import')
             if 'render_mode' in arguments and arguments['render_mode'] == 'hybrid':
                 # Already accepted work continues through its saved route and queue.

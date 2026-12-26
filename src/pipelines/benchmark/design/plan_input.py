@@ -13,11 +13,11 @@ CONTROL_FIELDS = {'validate_only'}
 PLAN_DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 REVISION_INPUTS = ('execution_mode', 'quantity_contract', 'scene_selection',
-                   'preserve_source_splits', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
+                   'preserve_source_splits', 'purpose', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
                    'observation_requirements')
 
 
-# 同任务修订继承省略的生产约束与等价模板分配；显式输入仍须经过完整契约校验。
+# Revisions of the same task inherit omitted production constraints and equivalent template assignments; explicit inputs must still undergo full contract validation.
 def inherit_revision_inputs(args, previous):
     if previous is None or args.get('new_task', False):
         return args, []
@@ -46,7 +46,7 @@ def inherit_revision_inputs(args, previous):
     return value, inherited
 
 
-# 读取工作区中的有界 JSON 请求文件，要求文件存在且正文为对象。
+# Read bounded JSON request files from the workspace; require file existence and object body.
 def _document(source, workspace, field):
     if not isinstance(source, str) or not source.strip():
         raise ValueError(f'{field} must name an existing JSON file')
@@ -70,7 +70,7 @@ def _document(source, workspace, field):
     return value, str(path)
 
 
-# 合并请求文件与内联输入，拒绝字段来源冲突并保留宿主可信上下文。
+# Merge request files with inline inputs, rejecting field source conflicts and preserving trusted host context.
 def resolve_request(args, workspace):
     """File fields never override inline fields or the host's trusted context."""
     request = deepcopy(args)
@@ -86,7 +86,7 @@ def resolve_request(args, workspace):
         for key in CONTROL_FIELDS:
             if key in value and type(value[key]) is not bool:
                 raise ValueError(key + ' must be a boolean')
-        # 调用级校验开关优先于文件默认值，原计划内容仍只能来自一个来源。
+        # Call-level validation switches take precedence over file defaults; original plan content must still originate from a single source.
         request = {**value, **request}
     if 'assessment_path' in request:
         if 'assessment' in request:

@@ -6,7 +6,7 @@ from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
 from capabilities.scene_authoring.contracts.mounting import CONTRACT as MOUNTING_CONTRACT
 
-# 返回场景编写合同的机器可读能力摘要，不进行运行时能力探测。
+# Return a machine-readable capability summary of the scene authoring contract without runtime capability probing.
 def scene_contract_capabilities():
     """Machine-readable summary for DSH and planners; no runtime probing."""
     return {

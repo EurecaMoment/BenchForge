@@ -9,29 +9,43 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def cases(path):
     for case in parse(path).getroot().iter('testcase'):
-        if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')):
-            continue
-        if case.get('file'):
-            file = Path(case.get('file')).as_posix()
-            yield file, case.get('name', '')
+        title = case.get('name', '')
+        classname = case.get('classname', '')
+        file = case.get('file')
+        if file:
+            file = Path(file).as_posix()
+            module = Path(file).with_suffix('').as_posix().replace('/', '.')
+            prefix = next((candidate + '.' for candidate in
+                           (module, classname.split('.')[0] + '.' + Path(file).stem)
+                           if classname.startswith(candidate + '.')), '')
+            scope = classname.removeprefix(prefix).split('.') if prefix else []
         else:
-            module = case.get('classname', '').split('.')
-            module = module[:-1] if len(module) > 1 and not (ROOT.joinpath(*module).with_suffix('.py')).is_file() else module
-            yield '/'.join(module) + '.py', case.get('name', '')
+            parts = classname.split('.')
+            for end in range(len(parts), 0, -1):
+                file = '/'.join(parts[:end]) + '.py'
+                if (ROOT / file).is_file():
+                    break
+            else:
+                continue
+            scope = parts[end:]
+        passed = all(case.find(tag) is None for tag in ('failure', 'error', 'skipped'))
+        yield file, '::'.join([*scope, title]), passed
 
 
 def verify(manifest, receipts, python_only=False):
-    passed = [case for receipt in receipts for case in cases(receipt)]
+    observed = [case for receipt in receipts for case in cases(receipt)]
     missing = []
     for defect, required in manifest.items():
         for test in required:
-            file, *parts = test.split('::')
+            file, _, name = test.partition('::')
             if python_only and not file.endswith('.py'):
                 continue
-            name = parts[-1] if parts else None
-            if not any((actual == file or actual.endswith('/' + file))
-                       and (name is None or title == name or title.startswith(name + '['))
-                       for actual, title in passed):
+            outcomes = [
+                passed for actual, title, passed in observed
+                if (actual == file or actual.endswith('/' + file))
+                and (not name or title == name or (file.endswith('.py') and title.startswith(name + '[')))
+            ]
+            if not outcomes or not all(outcomes):
                 missing.append(f'{defect}: {test}')
     return missing
 

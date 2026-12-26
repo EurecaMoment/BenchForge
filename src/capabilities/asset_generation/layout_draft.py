@@ -13,7 +13,7 @@ def _prior(item, key, default, maximum):
 
 def is_floor(row):
     return row['representation'] == 'native' and row['label'].strip().casefold() in {
-        'floor', 'ground', 'ground plane', 'ground surface', 'floor surface', 'floor slab', '地板', '地面'}
+        'floor', 'ground', 'ground plane', 'ground surface', 'floor surface', 'floor slab', 'Flooring', 'Ground'}
 
 
 def draft_program(rows, camera, title, *, image_size=None):

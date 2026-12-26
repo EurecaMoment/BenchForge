@@ -1,4 +1,5 @@
 import Schema from '@deepseek-ai/schemastery';
+import {installMessageCapacityRecovery} from './message_capacity.mjs';
 
 // The backend binds this scratch workspace to the authenticated child and
 // mounts the conversation read-only. Its outputs are preparation artifacts.
@@ -31,32 +32,36 @@ export function assignedSceneTool(call, access) {
 }
 
 export const name = 'benchforge-subagent-policy';
-export const inject = ['systemPrompt', 'tools'];
+export const inject = ['systemPrompt', 'tools', 'subagents'];
 export const Config = Schema.object({
   persona: Schema.string().required(),
   parentTools: Schema.array(Schema.string()).required(),
 });
 
-/** 为子 Agent 注入角色提示，并拦截只有父 Agent 才能执行的生产操作。 */
+/** Inject role prompts for sub-Agents and intercept production operations that only the parent Agent can execute. */
 export function apply(ctx, {persona, parentTools}) {
-  /** 根据原生会话来源识别子 Agent。 */
+  installMessageCapacityRecovery(ctx);
+  /** Identify sub-agents based on the native session source. */
   const isSubagent = agent => agent?.session?.header?.origin === 'subagent';
   const parentOnly = new Set(parentTools);
   for (const tool of parentTools) parentOnly.add(tool.replace(/^benchforge_/, ''));
   ctx.systemPrompt.section({
     name,
     order: 500,
-    /** 仅在当前作用域属于子 Agent 时提供对应角色提示。 */
+    /** Provide corresponding role prompts only when the current scope belongs to a sub-Agent. */
     text: ({scope}) => {
       const assignment = assignedScene(scope, ctx.get('benchforgeAccess'));
       return assignment
-        ? '你独立负责一个正式 S2 场景。读取快照，构造、发布、预检、原生采集、检查正式回执，必要时修订至可入库。'
-          + 'SceneProgram 的 scene_plan 引用使用原计划标识与设计 ID。当前场景授权：' + JSON.stringify(assignment)
+        ? 'You independently own a formal S2 scene. Read the snapshot, construct, publish, pre-check, perform native collection, check formal receipts, and revise as necessary until ready for repository ingestion.'
+          + 'SceneProgram The scene_plan references in use original plan identifiers and design IDs. Current scenario authorization:' + JSON.stringify(assignment)
         : isSubagent(scope) ? persona : '';
     },
   });
   ctx.tools.guard(call => {
     if (!isSubagent(call.agent) || !parentOnly.has(call.name) || childPreview(call)) return;
+    // Task code is scoped and sandboxed by the backend for every authenticated
+    // conversation. Annotation and question workers need the same local tools.
+    if (['benchforge_task_code', 'task_code'].includes(call.name)) return;
     if (assignedSceneTool(call, ctx.get('benchforgeAccess'))) return;
     return 'The parent agent owns this production operation.';
   });

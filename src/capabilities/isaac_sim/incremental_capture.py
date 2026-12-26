@@ -409,7 +409,9 @@ def reusable_geometry(source, checkpoint, program, mesh_inputs, entities, pairs)
         if child not in comparable or parent not in comparable:
             continue
         witness = before[child].get('support_measurement') or {}
-        if witness.get('support') == parent and witness.get('file') in valid_files:
+        from capabilities.isaac_sim.native_geometry import SUPPORT_SAMPLING_REVISION
+        if (witness.get('support') == parent and witness.get('file') in valid_files
+                and witness.get('sampling_revision') == SUPPORT_SAMPLING_REVISION):
             support[child] = witness
     pairs = set(pairs)
     intersections = {}

@@ -27,7 +27,7 @@ def require_recovered_export(directory, job_directory):
         raise ValueError('Retained capture recovery needs a verified replacement export of the original scene')
 
 
-# 按恢复模式准备采集修订，保留旧尝试历史并处理退役协议迁移。
+# Prepare collection revisions according to recovery mode, preserving old attempt history and handling retirement protocol migrations.
 def published_export_directory(attempt):
     """Select the successful export that was used to publish this capture."""
     export = safe_path(attempt, 'jobs/export')

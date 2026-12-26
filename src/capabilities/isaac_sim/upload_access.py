@@ -25,7 +25,7 @@ _OPAQUE = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
            '.exr', '.hdr', '.npy', '.npz', '.bin', '.ply', '.stl'}
 
 
-# 只接受上传资产内的普通相对依赖路径，按需允许内嵌数据URI并拒绝转义与展开语法。
+# Accept only standard relative dependency paths within uploaded assets; allow embedded data URIs on demand while rejecting escape and expansion syntax.
 def _relative(value, *, embedded=False):
     if embedded and isinstance(value, str) and value.startswith('data:'):
         return
@@ -37,7 +37,7 @@ def _relative(value, *, embedded=False):
     return value
 
 
-# 递归检查JSON中的uri字段，确保其是合法包内引用或允许的内嵌数据。
+# Recursively check JSON 'uri' fields to ensure they are valid package references or allowed embedded data.
 def _json_references(value):
     if isinstance(value, dict):
         for key, child in value.items():
@@ -50,7 +50,7 @@ def _json_references(value):
             _json_references(child)
 
 
-# 校验GLB头、块长度及类型，只解析JSON引用而不加载其外部依赖。
+# Validate GLB headers, chunk lengths, and types, parsing only JSON references without loading external dependencies.
 def _glb(path):
     with path.open('rb') as stream:
         header = stream.read(12)
@@ -80,7 +80,7 @@ def _glb(path):
             raise ValueError('GLB has no JSON document')
 
 
-# 解析惰性的URDF或MJCF，拒绝文档类型与实体，并检查机器人资源路径。
+# Parse inert URDF or MJCF, reject document types and entities, and check robot resource paths.
 def _xml(path, suffix):
     raw = path.read_bytes()
     if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
@@ -94,7 +94,7 @@ def _xml(path, suffix):
                 _relative(value)
 
 
-# 检查OBJ和MTL的材质与纹理引用，拒绝命令指令和不便携的依赖写法。
+# Check material and texture references in OBJ and MTL files, rejecting command directives and non-portable dependency syntax.
 def _wavefront(path, suffix):
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         parts = shlex.split(line, comments=True)
@@ -118,7 +118,7 @@ def _wavefront(path, suffix):
                 _relative(name)
 
 
-# 仅解析单个USD图层并遍历资产引用，不组合场景或追踪尚未授权的依赖。
+# Parse only a single USD layer and traverse asset references, without composing scenes or tracking unauthorized dependencies.
 def _usd(path, name, warnings):
     try:
         from pxr import Sdf
@@ -130,7 +130,7 @@ def _usd(path, name, warnings):
     if layer is None:
         raise ValueError('Uploaded USD layer cannot be parsed')
 
-    # 递归验证USD资产路径、引用、载荷及列表操作中的外部文件地址。
+    # Recursively verify USD asset paths, references, payloads, and external file addresses in list operations.
     def value(item):
         if isinstance(item, Sdf.AssetPath):
             if item.path:
@@ -149,7 +149,7 @@ def _usd(path, name, warnings):
                 for child in getattr(item, name):
                     value(child)
 
-    # 检查图层规格中的元数据与子层引用，区分场景目标路径和外部资产路径。
+    # Inspect metadata and sub-layer references in layer specifications, distinguishing scene target paths from external asset paths.
     def inspect(spec_path):
         spec = layer.GetObjectAtPath(spec_path)
         if spec is None:
@@ -159,6 +159,17 @@ def _usd(path, name, warnings):
             if spec_path.IsTargetPath():
                 return
             raise ValueError('Uploaded USD layer contains an unreadable specification')
+        if (isinstance(spec, Sdf.PrimSpec) and len(warnings) < _MAX_UPLOAD_WARNINGS
+                and any(name in spec.properties for name in ('physics:body0', 'physics:body1'))
+                and spec.specifier == Sdf.SpecifierDef
+                and spec.typeName not in {'PhysicsJoint', 'PhysicsFixedJoint', 'PhysicsPrismaticJoint',
+                                          'PhysicsRevoluteJoint', 'PhysicsSphericalJoint', 'PhysicsDistanceJoint'}):
+            warnings.append({
+                'code': 'usd_joint_schema_missing', 'layer': name, 'path': str(spec_path),
+                'message': 'Joint body relationships require a concrete UsdPhysics joint type. '
+                           'Author the joint with UsdPhysics.FixedJoint, PrismaticJoint or the '
+                           'appropriate joint schema before preserved-articulation import.',
+            })
         for key in spec.ListInfoKeys():
             if key == 'subLayerOffsets':
                 continue  # Numeric offsets have no Python conversion on some USD builds.
@@ -183,7 +194,7 @@ def _usd(path, name, warnings):
     layer.Traverse('/', inspect)
 
 
-# 在受限临时目录逐项验证USDZ成员，拒绝超量、重复、加密、链接及嵌套压缩包。
+# Validate USDZ members individually in a restricted temporary directory, rejecting excessive, duplicate, encrypted, linked, and nested archives.
 def _usdz(path, warnings, certified_package=None):
     with ZipFile(path) as archive, TemporaryDirectory(prefix='benchforge-usdz-') as directory:
         members = archive.infolist()
@@ -224,7 +235,7 @@ def _usdz(path, warnings, certified_package=None):
             _validate(member, info.filename, warnings)
 
 
-# 按文件格式选择惰性依赖解析器，未支持且非不透明数据格式时拒绝上传。
+# Select lazy dependency resolvers based on file format, rejecting uploads for unsupported formats that are not opaque data.
 def _validate(path, name, warnings, certified_package=None):
     suffix = PurePosixPath(name).suffix.lower()
     if suffix in {'.usd', '.usda', '.usdc'}:
@@ -243,7 +254,7 @@ def _validate(path, name, warnings, certified_package=None):
         raise ValueError('This asset format has no safe dependency parser; convert it to a supported format')
 
 
-# 校验服务器实际接收的文件名和冻结字节，限制文件大小并验证其格式依赖。
+# Validate filenames and frozen bytes actually received by the server, enforce file size limits, and verify format dependencies.
 def validate_compiled_usd(path, relative_path):
     """Check inert dependencies of an internally compiled layer from shared staging."""
     name = _relative(relative_path)
@@ -263,7 +274,7 @@ def validate_upload(path, relative_path=None, *, certified_package=None):
     return warnings
 
 
-# 将授权工作区文件复制到私有临时区并验证快照，再仅向上传调用者提供该路径。
+# Copy authorized workspace files to a private temporary area and verify the snapshot, then provide the path only to the uploading caller.
 @contextmanager
 def snapshot_upload(path, relative_path=None, *, warnings=None, certified_package=None):
     """Yield a private validated snapshot; never expose its path to task code."""

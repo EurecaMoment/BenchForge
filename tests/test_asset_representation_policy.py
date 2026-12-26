@@ -1,4 +1,4 @@
-"""普通可见资产默认用 FastTrellis，原生表示仅限明确例外。"""
+"""Default to FastTrellis for normal visible assets; native representations are limited to explicit exceptions."""
 import unittest
 
 from pipelines.scene_production.review import reference_mesh_usage
@@ -23,7 +23,7 @@ class AssetRepresentationPolicyTests(unittest.TestCase):
                 self.assertEqual(layout_representation(item)[0], 'trellis')
 
     def test_native_is_limited_to_fixed_structure_or_explicit_articulation(self):
-        for label in ('floor', 'concrete wall panel', 'door frame', '楼梯'):
+        for label in ('floor', 'concrete wall panel', 'door frame', 'Stairs'):
             with self.subTest(label=label):
                 self.assertEqual(layout_representation({'label': label})[0], 'native')
 
@@ -159,7 +159,7 @@ class AssetRepresentationPolicyTests(unittest.TestCase):
         brief = {
             'object_roles': [{'object_id': obj['id']} for obj in objects],
             'relations': [
-                {'source': 'basin', 'description': '盘内浅水可见'},
+                {'source': 'basin', 'description': 'Shallow water visible on disk'},
                 {'source': 'open_basin', 'description': 'Shallow water visible inside the basin'},
             ],
         }

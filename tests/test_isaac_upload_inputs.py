@@ -1,4 +1,4 @@
-"""从工具参数解析到上传校验的回归：本地来源与资产内部文件名不可混用。"""
+"""Regression from tool parameter parsing to upload validation: local sources and internal asset filenames must not be mixed."""
 
 import importlib.util
 import os
@@ -17,7 +17,7 @@ from service_access.input_policy import resolve_arguments
 
 class IsaacUploadInputTests(unittest.TestCase):
     def setUp(self):
-        """准备隔离的会话目录和有效 STL 输入，不连接实际仿真服务。"""
+        """Prepare isolated session directories and valid STL inputs without connecting to actual simulation services."""
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name).resolve()
@@ -33,14 +33,14 @@ class IsaacUploadInputTests(unittest.TestCase):
                         'source_path': 'tasks/drone_villa/work/drone/rotor.stl'}
 
     def test_resolved_upload_name_reaches_asset_validation_unchanged(self):
-        """复现原始参数组合，确认补全来源路径后仍可通过资产文件名校验。"""
+        """Reproduce original parameter combinations, confirming that asset filename validation still passes after completing source paths."""
         with access_context(self.access):
             request = resolve_arguments(self.request, self.workspace)
             validate_upload(request['source_path'], request['relative_path'])
         self.assertEqual(request['relative_path'], 'meshes/rotor.stl')
 
     def test_asset_path_traversal_remains_rejected_by_domain_validation(self):
-        """免于本地路径转换不代表放行越界、绝对路径或编码后的资源名。"""
+        """Exemption from local path conversion does not permit out-of-bounds, absolute paths, or encoded resource names."""
         for name in ('../rotor.stl', '/tmp/rotor.stl', 'C:rotor.stl',
                      'meshes/../../rotor.stl', '..%2Frotor.stl', 'meshes\\rotor.stl'):
             with self.subTest(name=name), access_context(self.access):
@@ -78,13 +78,13 @@ class IsaacUploadInputTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'Private upload snapshots require Linux descriptors')
     def test_scoped_upload_transmits_snapshot_and_preserves_asset_identity(self):
-        """跑通真实参数解析、私有快照和上传分派，只替换网络及所有权存储。"""
+        """Execute real parameter parsing, private snapshots, and upload dispatch, replacing only network and ownership storage."""
         client = Mock(endpoint='simulator:50051')
         resources = Mock(access=self.access)
         snapshots = []
 
         def upload(path, *, asset_id, relative_path):
-            """记录发送边界的快照与元数据，确保未传入原文件或绝对目标路径。"""
+            """Record snapshots and metadata of send boundaries, ensuring no original files or absolute target paths are passed."""
             snapshots.append(path)
             self.assertFalse(path.is_relative_to(self.workspace))
             self.assertEqual(path.read_bytes(), self.source.read_bytes())
@@ -106,7 +106,7 @@ class IsaacUploadInputTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'Private upload snapshots require Linux descriptors')
     def test_invalid_asset_member_is_rejected_before_network_upload(self):
-        """跨资产的目标文件名必须在网络发送之前被拒绝。"""
+        """Target file names across assets must be rejected before network transmission."""
         client = Mock(endpoint='simulator:50051')
         with access_context(self.access), \
                 patch('capabilities.isaac_sim.tool_api.A100Client', return_value=client), \

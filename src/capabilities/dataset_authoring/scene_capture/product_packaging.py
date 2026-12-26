@@ -10,7 +10,7 @@ from service_access.request_context import check_cancelled
 SCENE_COMPRESSION_LEVEL = 1
 
 
-# 解析采集目录内非空证据文件，拒绝绝对路径和目录越界。
+# Parse non-empty evidence files within the collection directory, rejecting absolute paths and directory escapes.
 def capture_file(capture, relative):
     path = capture / relative
     if (
@@ -24,7 +24,7 @@ def capture_file(capture, relative):
     return path
 
 
-# 打包已录制场景与动作文件，并记录复现所需依赖。
+# Package recorded scenes and action files, and record dependencies required for reproduction.
 def package_capture(directory, release, evidence, *, stop=None):
     """Package recorded scene/action files and expose installed dependencies."""
     capture = directory / 'capture'

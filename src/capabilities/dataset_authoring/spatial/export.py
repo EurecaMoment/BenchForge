@@ -4,13 +4,20 @@ from pathlib import Path
 from storage.artifacts import read_jsonl as read_rows
 from capabilities.dataset_authoring.spatial.generation import PARTITIONS
 from storage.json_io import write_json
+from capabilities.dataset_authoring.dataset_bank import resolve_bank, validate_spatial_partitions
+from storage.files import safe_path
 
 
-# 将各固定分区的题目、图片及私有评分记录导出为Parquet文件。
+# Export questions, images, and private scoring records for each fixed partition as Parquet files.
 def export(args,directory,config=None):
+    bank, source = resolve_bank(args['dataset'], source='synthetic')
+    if bank is not None and bank['source'] != 'synthetic':
+        raise ValueError('Formal question banks use the S5 delivery bundles')
+    validate_spatial_partitions(source, PARTITIONS)
+
     import pyarrow as pa
     import pyarrow.parquet as pq
-    source=Path(args['dataset']);root=Path(directory)/'parquet';root.mkdir(parents=True)
+    root=Path(directory)/'parquet';root.mkdir(parents=True)
     counts={}
     for part in PARTITIONS:
         rows=read_rows(source/part/'questions.jsonl')
@@ -19,7 +26,7 @@ def export(args,directory,config=None):
             public.append({'id':q['id'],'template_id':q['template_id'],'capabilities':q['capabilities'],
                 'scene_group':q['scene_group'],'condition':q['condition'],'difficulty':q['difficulty'],
                 'question':q['question'],'inputs_json':json.dumps(q['inputs'],ensure_ascii=False),
-                'images':[(source/p).read_bytes() for p in q['images']],'record_json':json.dumps(q,ensure_ascii=False)})
+                'images':[safe_path(source, p, must_exist=True).read_bytes() for p in q['images']],'record_json':json.dumps(q,ensure_ascii=False)})
         schema=pa.schema([('id',pa.string()),('template_id',pa.string()),('capabilities',pa.list_(pa.string())),
             ('scene_group',pa.string()),('condition',pa.string()),('difficulty',pa.int32()),('question',pa.string()),
             ('inputs_json',pa.string()),('images',pa.list_(pa.binary())),('record_json',pa.string())])

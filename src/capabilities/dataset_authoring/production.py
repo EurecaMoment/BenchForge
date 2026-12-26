@@ -2,12 +2,13 @@
 from storage.dataset_partitions import claim_partition, claim_partitions
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.task_catalog.allocation import counts_for
-from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, TRAJECTORY_PROGRAM_INPUTS, fixed_program
+from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
 import json
 import os
 import shutil
 import zipfile
 from collections import Counter, defaultdict
+from filecmp import cmp
 from pathlib import Path
 from uuid import uuid4
 from service_access.tool_names import NAMES
@@ -16,6 +17,7 @@ from storage.artifacts import write
 from storage.artifacts import rows
 from storage.artifacts import jsonl
 from storage.artifacts import select
+from storage.file_versions import file_version, matches_version
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.benchmark import document
 from capabilities.dataset_authoring.adapters import BUILTINS
@@ -24,7 +26,7 @@ from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.dataset_authoring.question_writing import contract
 from capabilities.dataset_authoring.question_writing import question_text
 from capabilities.dataset_authoring.question_writing import validate_difficulty, validate_spec, requires_wording_review, validate_public_metadata
-from capabilities.dataset_authoring.collection_recovery import prepare_parameters, record_identity
+from capabilities.dataset_authoring.collection_recovery import candidate_identity, prepare_parameters, record_identity
 from capabilities.dataset_authoring.replay_cache import cached_file, with_replay_cache
 from capabilities.dataset_authoring.public_sensors import (
     SCHEMA as PUBLIC_SENSOR_SCHEMA_V2, is_sensor_page, validate_sensor_manifest, validate_sensor_pages,
@@ -35,8 +37,9 @@ from capabilities.dataset_authoring.answer_contracts import validate_contract_de
 from capabilities.scene_library.source_policy import load_policy
 from capabilities.scene_library.source_policy import check_source
 from capabilities.scene_library.source_policy import check_evidence
+from capabilities.dataset_authoring.legacy_answers import canonical_answer
 from capabilities.dataset_authoring.quality import validate_choice
-from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.source_binding import observation_sources, open_workspace_source, validate_source_binding
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
@@ -78,7 +81,7 @@ def sensor_page_references(value):
     return [(name, len(columns)) for name in pages]
 
 
-# 提取已发布RGB-D标定读取器实际消费的公开资产引用。
+# Extract public asset references actually consumed by the published RGB-D calibration reader.
 def public_asset_references(value):
     """References consumed by the existing published RGB-D calibration reader."""
     references = []
@@ -100,9 +103,10 @@ def public_asset_references(value):
     return references
 
 
-# 只验证显式声明的公开资产白名单，检查内容并阻止私有真值泄露。
+# Verify only the explicitly declared public asset whitelist, inspect contents, and prevent leakage of private ground truth.
 def validate_public_assets(files, private_source=None, cache=None):
     """Validate the explicit whitelist only; never discover additional files."""
+    files = tuple(Path(entry) for entry in files)
     approved = set(files)
     private_source = Path(private_source).resolve() if private_source else None
     versions = {}
@@ -123,7 +127,7 @@ def validate_public_assets(files, private_source=None, cache=None):
             continue
         if stat.st_size > 2 * 1024 * 1024:
             raise ValueError('Public asset JSON exceeds the supported size')
-        # 递归检查公开JSON，发现私有答案或对象真值字段即拒绝。
+        # Recursively inspect public JSON, rejecting it if private answers or object ground truth fields are found.
         def no_private_fields(node):
             if isinstance(node, dict):
                 if PRIVATE_ASSET_FIELDS & {str(key).casefold() for key in node}:
@@ -191,25 +195,98 @@ def validate_public_assets(files, private_source=None, cache=None):
     return versions
 
 
+def sensor_files(manifest_path, approved, read_bytes):
+    from capabilities.dataset_authoring.observation_inputs import public_file
+
+    manifest = json.loads(read_bytes(manifest_path, limit=2 * 1024 * 1024))
+    if not isinstance(manifest, dict) or manifest.get('schema') not in (PUBLIC_SENSOR_SCHEMA, PUBLIC_SENSOR_SCHEMA_V2):
+        raise ValueError('Sensor observation requires a public sensor manifest')
+    pages = [public_file(manifest_path.parent, name) for name, _ in sensor_page_references(manifest)]
+    if not set(pages) <= approved:
+        raise ValueError('Sensor page is absent from declared public assets')
+    validate_public_assets([manifest_path, *pages])
+    return manifest, pages
+
+
+def _read_json(path, read_bytes):
+    limit = 2 * 1024 * 1024
+    if path.stat().st_size > limit:
+        raise ValueError('Public observation JSON exceeds the supported size')
+    return json.loads(read_bytes(path, limit=limit))
+
+
+def public_json_bundle(path, approved, read_bytes):
+    from capabilities.dataset_authoring.observation_inputs import public_file
+
+    value = _read_json(path, read_bytes)
+    if not isinstance(value, dict) or value.get('schema') in {
+            PUBLIC_SENSOR_SCHEMA, PUBLIC_SENSOR_SCHEMA_V2}:
+        raise ValueError('Public JSON observations require a JSON object; sensor manifests use a sensor representation')
+    files = []
+    seen = {path.resolve()}
+
+    def visit(document, parent):
+        for name in public_asset_references(document):
+            file = public_file(parent, name)
+            if file not in approved:
+                raise ValueError('Calibration attachment is absent from the declared public assets')
+            if file in seen:
+                continue
+            seen.add(file)
+            files.append(file)
+            if file.suffix.lower() == '.json':
+                child = _read_json(file, read_bytes)
+                visit(child, file.parent)
+
+    visit(value, path.parent)
+    validate_public_assets([path, *files])
+    return value, files
+
+
+def observation_bundles(row, resolve, read_bytes):
+    from capabilities.dataset_authoring.observation_inputs import references, row_files
+
+    assets = row_files(row, 'assets')
+    approved = None
+    for ref in references(row):
+        path = resolve(row_files(row, ref['source'])[ref['index']])
+        representation = ref['representation']
+        if representation == 'image':
+            yield ref, path, None, []
+            continue
+        if approved is None:
+            approved = {resolve(name) for name in assets}
+        loader = public_json_bundle if representation == 'public_json' else sensor_files
+        data, linked = loader(path, approved, read_bytes)
+        from capabilities.dataset_authoring.assessment_input_contracts import (
+            contract_for_row, input_role, validate_reference_payload,
+        )
+
+        if contract_for_row(row):
+            reference = {**ref, 'role': input_role(row, ref)}
+            validate_reference_payload(reference, data)
+            ref = reference
+        yield ref, path, data, linked
+
+
 def validate_observation_sensor_assets(spec, media_count, assets, certified, *, requirements=None,
                                        sensor_episode=None, source=None):
     from capabilities.dataset_authoring.observation_inputs import observation_channels, SENSOR_CHANNELS, validate
+    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
 
     requirements = requirements or {}
     required = observation_channels(requirements.get('channels', ()))
     sensors = required & SENSOR_CHANNELS
+    embodied = requirements.get('sensor_mount_contract') == MOUNT_CONTRACT
     if not isinstance(spec, dict) or 'observation_inputs' not in spec:
-        if sensors:
+        if sensors or embodied:
             raise ValueError('Declare question_spec.observation_inputs for planned sensors: '
-                             + ', '.join(sorted(sensors)))
+                             + ', '.join(sorted(sensors or required)))
         return
     provided, received = set(), {}
-    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
-
-    embodied = requirements.get('sensor_mount_contract') == MOUNT_CONTRACT
     requires_mount = embodied or requirements.get('sensor_mount') == 'rigid_camera_carrier'
     native_mount = (sensor_episode or {}).get('sensor_mount')
-    if embodied and sensors:
+    if embodied:
         if not native_mount:
             raise ValueError('The registered sensor episode needs a verified embodied camera mount')
         validate_sensor_mount(native_mount, require_movable=True)
@@ -218,6 +295,15 @@ def validate_observation_sensor_assets(spec, media_count, assets, certified, *, 
     for observation in spec['observation_inputs']:
         if observation['representation'] == 'image':
             provided.add('rgb')
+            continue
+        if observation['representation'] == 'public_json':
+            if embodied and 'calibration' in required:
+                card_file = Path(assets[observation['index']]).resolve()
+                if card_file.is_file() and card_file.stat().st_size <= 2 * 1024 * 1024:
+                    card = cached_file(card_file, 'declared_sensor_manifests', lambda: read(card_file))
+                    if isinstance(card, dict) and 'K' in card and (
+                            'T_world_camera_usd' in card or 'T_reference_camera_optical' in card):
+                        provided.add('calibration')
             continue
         manifest_file = Path(assets[observation['index']]).resolve()
         if not manifest_file.is_file() or manifest_file.stat().st_size > 2 * 1024 * 1024:
@@ -248,19 +334,25 @@ def validate_observation_sensor_assets(spec, media_count, assets, certified, *, 
                            for page, _ in sensor_page_references(manifest))):
                 raise ValueError('Native sensor inputs must be certified by the registered episode for this item')
     missing = required.intersection(SENSOR_CHANNELS | {'rgb', 'calibration'}) - provided
-    if missing and sensors:
+    if missing and (sensors or embodied):
         raise ValueError('Required public observations are missing: ' + ', '.join(sorted(missing)))
-    if sensors and 'rgb' in required and sensor_episode:
+    if (sensors or embodied) and 'rgb' in required and sensor_episode:
         from service_access.production_receipts import retained_references
 
         refs = retained_references(source)
         frames = {(frame['job_id'], frame['view_id']): frame
                   for frame in sensor_episode.get('frames', ())}
+        native_rgb = [ref for ref in spec['observation_inputs']
+                      if ref['representation'] == 'image' and ref['source'] == 'media']
+        if embodied and not native_rgb:
+            raise ValueError('A mounted RGB sensor needs certified native RGB media')
         for ref in spec['observation_inputs']:
             if ref['representation'] != 'image':
                 continue
             if ref['source'] != 'media':
-                raise ValueError('Public sensor RGB must select certified native media')
+                if sensors:
+                    raise ValueError('Public sensor RGB must select certified native media')
+                continue  # Raw depth/validity attachments remain public sensor evidence.
             native = refs[ref['index']] if refs else None
             if not native or native['batch_id'] != sensor_episode['id']:
                 raise ValueError('Public RGB for a sensor item must bind to its native sensor episode')
@@ -279,7 +371,7 @@ def validate_observation_sensor_assets(spec, media_count, assets, certified, *, 
                 raise ValueError('Public RGB has no synchronized reading for every required sensor')
 
 
-# 验证并复制样本声明的公开资产，保持相对依赖并检查版本一致性。
+# Validate and copy sample-declared public assets, maintaining relative dependencies and checking version consistency.
 def copy_public_assets(sample, root, roots, copied, checked=None):
     declared = [Path(file).resolve() for file in sample.get('assets', [])]
     files = list(dict.fromkeys(declared))
@@ -308,7 +400,7 @@ def copy_public_assets(sample, root, roots, copied, checked=None):
     return references
 
 
-# 收集题目引用的包内资产，只接受assets目录下的相对路径并重新验证。
+# Collect package assets referenced by questions, accepting only relative paths under the assets directory and re-validating them.
 def packaged_public_assets(questions, root):
     assets = set()
     checked = {}
@@ -326,7 +418,7 @@ def packaged_public_assets(questions, root):
     return sorted(assets)
 
 
-# 只接收可解码的公开观察媒体，拒绝任意源文件或私有来源。
+# Accept only decodable public observation media; reject arbitrary source files or private sources.
 def validate_public_media(files, private_source=None):
     """Accept only decodable observations, never arbitrary source files."""
     private_source = Path(private_source).resolve() if private_source else None
@@ -368,7 +460,7 @@ def validate_public_media(files, private_source=None):
     return validated
 
 
-# 解析包内media目录中的题目引用并验证全部公开媒体。
+# Parse question references in the package's media directory and validate all public media.
 def packaged_public_media(questions, root):
     media_root = (root / 'media').resolve()
     files = set()
@@ -383,7 +475,7 @@ def packaged_public_media(questions, root):
     return validate_public_media(sorted(files))
 
 
-# 检查每条记录的固定数据分区，并统计各有效分区数量。
+# Check the fixed data partition for each record and count valid partitions.
 def partition_counts(items):
     counts = Counter()
     for item in items:
@@ -395,7 +487,7 @@ def partition_counts(items):
 
 
 
-# 拒绝显式标记为演练或不具备生产资格的证据。
+# Reject evidence explicitly marked as drill or lacking production qualification.
 def _require_production_evidence(value):
     # Old records may omit these flags. An explicit preparation/smoke marker
     # must be checked before binding discards record metadata or selects GT.
@@ -403,7 +495,7 @@ def _require_production_evidence(value):
         raise ValueError('Non-production evidence cannot enter a production pipeline; provide accepted production evidence')
 
 
-# 从已声明来源提取答案与准入事实，验证其生产资格和模板绑定。
+# Extract answers and admission facts from declared sources, verifying their provenance and template bindings.
 DERIVED_ANSWER_SELECTOR = '/_benchforge_derived_answer'
 _UNSPECIFIED_ANSWER = object()
 
@@ -473,16 +565,13 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
         raise ValueError('Evidence assets must be an explicit list of public file paths')
     assets = [base / name for name in row.get('assets', [])]
     certified_sensors = None
-    sensor_episode = None
+    native_episode_id = source.get('native_episode_id')
+    sensor_episode = next((episode for episode in (receipt or {}).get('native_episodes', ())
+                           if native_episode_id and episode['id'] == native_episode_id), None)
     if assets and receipt and current_access() is not None:
         certified = set(receipt.get('artifacts', ()))
-        certified_sensors = set()
-        native_episode_id = source.get('native_episode_id')
-        if native_episode_id:
-            for episode in receipt.get('native_episodes', ()):
-                if episode['id'] == native_episode_id:
-                    sensor_episode = episode
-                    certified_sensors.update(file for sensor in episode.get('public_sensors', ()) for file in sensor['assets'])
+        certified_sensors = {file for sensor in (sensor_episode or {}).get('public_sensors', ())
+                             for file in sensor['assets']}
         certified.update(certified_sensors)
         for index, file in enumerate(assets):
             if str(file) in certified:
@@ -513,6 +602,7 @@ def collection_replay_contract(template):
             'id', 'protocol_id', 'protocol', 'parameters', 'output_kind', 'output_schema',
             'operator_program', 'reasoning_contract', 'candidate_tolerance',
         )},
+        **{key: template[key] for key in ('composition_anchor', 'controller_id', 'evidence_roles') if key in template},
     }
 
 
@@ -537,26 +627,70 @@ def generator_dependencies(template, execution):
 def generator_contract_changed(frozen, template, execution):
     # Older plans froze build metadata. Their independent replay contract and
     # item-quality audit still enforce answer, scorer and source correctness.
-    return (frozen.get('schema') != 'benchforge.generator-dependencies/v1'
-            and frozen != generator_dependencies(template, execution))
+    if frozen.get('schema') == 'benchforge.generator-dependencies/v1':
+        return False
+    current = generator_dependencies(template, execution)
+    if 'operator_program' in template:
+        # Shortcut field descriptions are authoring guidance. The actual programs
+        # and reasoning checks are frozen independently in the oracle contract.
+        def without_shortcut_guidance(contract):
+            inputs = contract.get('input_contract')
+            return ({**contract, 'input_contract': {key: value for key, value in inputs.items()
+                                                     if key not in {'shortcut_actions', 'shortcut_executions'}}}
+                    if isinstance(inputs, dict) else contract)
+
+        return without_shortcut_guidance(frozen) != without_shortcut_guidance(current)
+    return frozen != current
 
 
-# 按模板数量分配并验证生产证据，构建分区数据、公开题目和私有答案。
+# Allocate and verify production evidence according to template counts, constructing partitioned data, public questions, and private answers.
 def validated_collection(args, evidence_path):
     receipt = args.get('_validated_collection') or {}
     if (receipt.get('validation_contract') != COLLECTION_VALIDATION
             or receipt.get('state') != 'completed' or Path(receipt.get('evidence', '')).resolve() != evidence_path):
         return None
     versions = {**receipt['source_versions'], str(evidence_path): receipt['evidence_version']}
+    cache = {}
     for path, expected in versions.items():
-        stat = Path(path).stat()
-        if [stat.st_size, stat.st_mtime_ns] != expected:
+        if not matches_version(path, expected, cache=cache):
             raise ValueError('Validated collection changed during S4: ' + path)
     return receipt
 
 
+def repaired_question_spec(spec, repair, *, projection_version=None):
+    """Apply presentation changes without changing the frozen question source."""
+    fields = {'stem', 'context', 'conditions', 'response', 'options', 'media_labels',
+              'image_display', 'observation_inputs', 'navigation_public_projection'}
+    if not isinstance(repair, dict) or not repair or set(repair) - fields:
+        raise ValueError('Item repair accepts only question presentation fields')
+    if not isinstance(spec, dict):
+        raise ValueError('Item repair requires a question specification on the frozen source row')
+    if 'options' in repair and (not isinstance(repair['options'], list)
+            or any(not isinstance(option, str) for option in repair['options'])
+            or Counter(repair['options']) != Counter(spec.get('options', ()))):
+        raise ValueError('Item repair may only reorder existing choices with their original identifiers')
+    if 'observation_inputs' in repair:
+        entries = repair['observation_inputs']
+        original = spec.get('observation_inputs') or []
+        if (not isinstance(entries, list) or any(not isinstance(entry, dict)
+                or not any({k: v for k, v in entry.items() if k != 'label'}
+                           == {k: v for k, v in ref.items() if k != 'label'}
+                           for ref in original if isinstance(ref, dict))
+                for entry in entries)):
+            raise ValueError('Select existing observation inputs and preserve their calibration metadata')
+    revised = {**spec, **{key: value for key, value in repair.items()
+                         if key != 'navigation_public_projection'}}
+    if 'navigation_public_projection' in repair:
+        if repair['navigation_public_projection'] is not True:
+            raise ValueError('Select the registered public navigation projection')
+        from capabilities.dataset_authoring.navigation_public import PROJECTION, project_spec
+        revised = project_spec(revised, version=PROJECTION if projection_version is None else projection_version)
+    return revised
+
+
 @with_replay_cache
 def produce(args, directory, config=None):
+    purpose = args.get('purpose')
     preserve = args.get('preserve_source_splits', False)
     if type(preserve) is not bool:
         raise ValueError('preserve_source_splits must be an explicit boolean')
@@ -580,6 +714,9 @@ def produce(args, directory, config=None):
         if changed:
             raise ValueError('S4 generator dependencies changed for templates: ' + ', '.join(changed)
                              + '. Apply a plan revision before generating these shards.')
+    frozen_observations = args.get('_template_observation_requirements', {})
+    for tid in counts.keys() & frozen_observations.keys():
+        templates[tid] = {**templates[tid], 'observation_requirements': frozen_observations[tid]}
     answer_contracts = {
         template_id: validate_contract_declaration(templates[template_id])
         for template_id in counts
@@ -589,6 +726,10 @@ def produce(args, directory, config=None):
     evidence_path = Path(args['evidence']).resolve() if args.get('evidence') else None
     collection = validated_collection(args, evidence_path)
     planned_groups = args.get('_planned_question_groups')
+    repairs = args.get('_item_repairs') or {}
+    if repairs and collection is None:
+        raise ValueError('S4 item repair needs a completed frozen question collection')
+    addressed_repairs = set()
     if planned_groups and collection is None:
         raise ValueError('Planned question groups require the completed S3 collection receipt')
     records = rows(evidence_path) if evidence_path else []
@@ -601,8 +742,8 @@ def produce(args, directory, config=None):
         raise ValueError('Planned question groups require formal production evidence')
     receipts = SceneReceipts(service_config)
     canonical = {}
-    variant_origins = [row['provenance'] for row in records
-                       if templates.get(row['template_id'], {}).get('base_template_id')]
+    reviewed = {tid for tid, template in templates.items() if 'candidate_design' in template}
+    variant_origins = [row['provenance'] for row in records if row['template_id'] in reviewed]
     if variant_origins:
         receipts.require(variant_origins)
     if policy.get('enforce_realism') and records:
@@ -615,7 +756,7 @@ def produce(args, directory, config=None):
                      scene_group=record.get('scene_group_id'), source_path=source.get('path'))
         accepted = check_evidence(args['_workspace'], record, evidence_path, service_config,
                                   receipts=receipts, policy=policy)
-        if templates.get(record['template_id'], {}).get('base_template_id') and not accepted:
+        if record['template_id'] in reviewed and not accepted:
             accepted = receipts.for_record(record)
         if accepted:
             check_source(policy, task_id=accepted['task_id'], run_id=accepted.get('run_id'),
@@ -630,8 +771,15 @@ def produce(args, directory, config=None):
     split = args.get('split', 'train')
     if split not in PARTITIONS:
         raise ValueError('split must be train, dev, test or sealed')
+    from capabilities.dataset_authoring.dataset_bank import validate_publication_purpose
+
+    validate_publication_purpose(purpose, [split] if not preserve else ())
+
     item_start = args.get('_item_id_start', 0)
     template_start = item_start
+    from capabilities.dataset_authoring.answer_scoring import source_angle_tolerance
+    tolerances = args.get('_scoring_tolerances', {})
+
     for tid, count in counts.items():
         template = templates[tid]
         planned_start = template_start
@@ -679,9 +827,14 @@ def produce(args, directory, config=None):
                         raise ValueError('Each evidence split must be train, dev, test or sealed')
                     if not preserve and item_split != split:
                         raise ValueError('Evidence split is immutable; select records from the requested partition')
-                    frozen_observations = args.get('_template_observation_requirements', {})
-                    if tid in frozen_observations:
-                        template = {**template, 'observation_requirements': frozen_observations[tid]}
+                    try:
+                        task_identity, public_identity = candidate_identity(template, row, evidence_path.parent)
+                        if task_identity in task_identities or public_identity in public_identities:
+                            raise ValueError('Duplicate question/evidence binding within the dataset')
+                    except ValueError as error:
+                        rejected.append({'template_id': tid, 'source_item_id': row.get('item_id'),
+                                         'reason': 'question_evidence_rejected', 'detail': str(error)})
+                        continue
                     sample = bind_record(template, row, evidence_path.parent, receipt)
                     interactive = template['protocol']['interaction_required']
                     if 'retained_interaction' in row:
@@ -692,14 +845,13 @@ def produce(args, directory, config=None):
                             key: receipt.get(key) for key in ('task_id', 'revision')
                         }:
                             raise ValueError('Retained interaction must bind its exact accepted scene and interaction protocol')
-                    trajectory = template.get('base_template_id', tid) in TRAJECTORY_PROGRAM_INPUTS
                     require_locomotion = args.get('_require_robot_locomotion', False)
-                    from capabilities.task_catalog.execution_support import event_requirement
-
-                    required_event = event_requirement(
-                        template, args.get('_template_observation_requirements', {}).get(tid))
-                    require_registered = (trajectory or require_locomotion or required_event
-                                          or args.get('_require_native_episode', False))
+                    episode_options = item_episode_options(
+                        template, retained=retained_interaction is not None,
+                        require_registered=args.get('_require_native_episode', False),
+                        robot_locomotion=require_locomotion,
+                    )
+                    require_registered = bool(episode_options and episode_options['require_registered'])
                     if collection is None:
                         if receipt:
                             observation_sources(row, evidence_path.parent, receipt)
@@ -709,11 +861,8 @@ def produce(args, directory, config=None):
                             validate_control_evidence(row, template, receipt, sample['oracle'], config)
                         else:
                             validate_source_binding(template, row, evidence_path.parent, receipt or {}, sample['oracle'])
-                        if not retained_interaction or trajectory or require_locomotion or required_event:
-                            validate_native_episode(row, receipt or {}, required=interactive or require_registered,
-                                                    interaction=interactive, require_registered=require_registered,
-                                                    robot_locomotion=require_locomotion,
-                                                    required_event=required_event)
+                        if episode_options is not None:
+                            validate_native_episode(row, receipt or {}, **episode_options)
                     elif retained_interaction and not row.get('_collection_admission', {}).get('retained_interaction_executed'):
                         raise ValueError('Retained interaction requires controls validated during S3')
                 except (ValueError, OSError) as error:
@@ -736,12 +885,43 @@ def produce(args, directory, config=None):
                 if missing:
                     raise ValueError(f'{tid} parameters missing: {sorted(missing)}')
                 spec = sample.get('question_spec') if using_source else builtin_spec(template, sample)
+                if item_id in repairs:
+                    addressed_repairs.add(item_id)
+                    if repairs[item_id].get('navigation_public_projection'):
+                        raise ValueError('Public navigation projection requires a completed native S4 item')
+                    spec = repaired_question_spec(spec, repairs[item_id])
                 presentation = validate_spec(spec, sample['parameters'], len(sample['media']), sample.get('assets', ()))
+                from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
+
+                presentation = bind_presentation(presentation, tid)
+                if template.get('base_template_id', template['id']) in ('C28-T03', 'C63-T03'):
+                    from capabilities.dataset_authoring.question_writing import (
+                        require_no_visibility_answer_hint, require_independent_visibility_reference,
+                    )
+                    require_no_visibility_answer_hint(presentation)
+                    require_independent_visibility_reference(sample.get('media', ()), sample.get('assets', ()))
                 if template.get('reasoning_contract'):
                     from capabilities.task_catalog.composed_templates import require_prompt_matches
 
                     require_prompt_matches(template, presentation, sample['parameters'])
+                if using_source:
+                    from capabilities.dataset_authoring.observation_inputs import (
+                        require_claimed_rgbd, require_claimed_named_attachments, require_consistent_public_calibration,
+                    )
+
+                    observations = {'question_presentation': presentation, 'media': sample['media'],
+                                    'assets': sample.get('assets', [])}
+                    bundles = list(observation_bundles(observations, lambda path: Path(path).resolve(),
+                                                  lambda path, **_: path.read_bytes()))
+                    require_claimed_rgbd(presentation, bundles, sample.get('provided_information', ()))
+                    require_claimed_named_attachments(presentation, bundles, sample.get('provided_information', ()))
+                    require_consistent_public_calibration(bundles)
+                    if template.get('base_template_id', template['id']) == 'C66-T01' and 'class_dictionary' in sample['parameters']:
+                        from capabilities.dataset_authoring.observation_inputs import require_public_detection_vocabulary
+                        require_public_detection_vocabulary(sample['parameters'], bundles)
                 difficulty = validate_difficulty(spec, tid, seed, template=template)
+                # Keep the certified source intact and publish the registered English label.
+                sample['oracle'] = canonical_answer(template.get('base_template_id', tid), sample['oracle'])
                 validate_answer(template, sample['oracle'])
                 validate_choice(template, sample['oracle'], presentation)
                 question = question_text(presentation)
@@ -751,7 +931,7 @@ def produce(args, directory, config=None):
                         raise ValueError('Duplicate question/evidence binding within the dataset')
             except (ValueError, OSError) as error:
                 rejected.append({
-                    'template_id': tid, 'source_item_id': row.get('item_id') if using_source else None,
+                    'template_id': tid, 'item_id': item_id, 'source_item_id': row.get('item_id') if using_source else None,
                     'reason': 'question_evidence_rejected', 'detail': str(error),
                 })
                 continue
@@ -775,7 +955,7 @@ def produce(args, directory, config=None):
                             template, row, evidence_path.parent, receipt, sample['oracle'],
                             oracle_version=sample['oracle_version'],
                             source_provenance=sample['source_provenance'],
-                            tolerance=template.get('candidate_tolerance'),
+                            tolerance=template.get('candidate_tolerance'), config=config,
                         )
                 except ValueError as error:
                     rejected.append({
@@ -788,6 +968,7 @@ def produce(args, directory, config=None):
                 difficulty_slots.add(slot)
             # Batch immutable partition claims once and reject conflicting
             # assignments before publishing the dataset ledger.
+            validate_publication_purpose(purpose, [item_split])
             keys = {group, receipt_layout(receipt)} if receipt and receipt.get('layout_id') else {group}
             if any(key in partition_claims and partition_claims[key] != item_split for key in keys):
                 raise ValueError('One scene lineage cannot span multiple partitions')
@@ -803,7 +984,8 @@ def produce(args, directory, config=None):
                 target = media_copies.get(version)
                 if target is None:
                     target = media_dir/f'observation_{index}{source_media.suffix}'
-                    if source_media != target.resolve():
+                    if source_media != target.resolve() and not (
+                            repairs and target.is_file() and cmp(source_media, target, shallow=False)):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(source_media, target)
                     media_copies[version] = target
@@ -819,13 +1001,15 @@ def produce(args, directory, config=None):
             private_source = saved_source[1] if saved_source else None
             if private_source is None:
                 private_source = root/'authority'/'sources'/f'{item_id}.json'
-                write(private_source, sample['source'])
+                if not private_source.is_file() or read(private_source) != sample['source']:
+                    write(private_source, sample['source'])
                 if raw_path:
                     source_copies[raw_path] = (raw_version, private_source)
             assets = copy_public_assets(sample, root, asset_roots, asset_copies, asset_checks)
             interaction = None
-            base_id = template.get('base_template_id', tid)
-            if retained_interaction or (using_source and base_id in INTERACTIVE_PROGRAM_IDS):
+            from capabilities.task_catalog.interactive_programs import controller_id
+
+            if retained_interaction or (using_source and controller_id(template) in INTERACTIVE_PROGRAM_IDS):
                 from capabilities.dataset_authoring.retained_interaction import published_interaction
 
                 interaction = published_interaction(template, retained_interaction, sample['parameters'],
@@ -842,6 +1026,11 @@ def produce(args, directory, config=None):
                            'reference_frame': sample['reference_frame'],
                            'history_access_mode': sample.get('history_access_mode'),
                            **({'interaction': interaction} if interaction is not None else {})})
+            source_tolerance = source_angle_tolerance(row, template) if using_source else None
+            planned_tolerance = tolerances.get(tid)
+            if source_tolerance and planned_tolerance and any(
+                    source_tolerance[key] != planned_tolerance[key] for key in ('absolute', 'relative')):
+                raise ValueError(f'{tid}: the source angle tolerance conflicts with the frozen requirement')
             authority.append({'item_id': item_id, 'template_id': tid, 'answer': sample['oracle'],
                               'protocol_id': template['protocol_id'], 'output_kind': template['output_kind'],
                               'output_schema': template['output_schema'],
@@ -866,11 +1055,16 @@ def produce(args, directory, config=None):
                                   'oracle_executed': True, 'public_files_verified': True,
                               },
                               'validation_scope': 'verified_source_replay' if using_source else 'controlled_program_world',
-                              'tolerance': template.get('candidate_tolerance') or args.get('tolerance', {'absolute': .02, 'relative': .05, 'status': 'frozen_for_this_generated_dataset; not official-source thresholds'})})
+                              'tolerance': source_tolerance or planned_tolerance
+                              or template.get('candidate_tolerance') or args.get('tolerance')
+                              or {'absolute': .02, 'relative': .05, 'status': 'frozen_for_this_generated_dataset; not official-source thresholds'}})
             usage[tid] += 1
             if using_source:
                 task_identities.add(task_identity)
                 public_identities.add(public_identity)
+    if set(repairs) - addressed_repairs:
+        raise ValueError('Item repair does not match an available frozen source slot: '
+                         + ', '.join(sorted(set(repairs) - addressed_repairs)))
     if collection is not None:
         validated_collection(args, evidence_path)
     if len(partition_claims) == 1:
@@ -883,8 +1077,17 @@ def produce(args, directory, config=None):
     truth = {r['item_id']: r['answer'] for r in authority}
     jsonl(root/'sft.jsonl', training_rows(public, truth))
     write(root/'protocols.json', {'common': document()['common_protocol'], 'templates': [templates[t] for t in counts]})
+    from capabilities.dataset_authoring.quantity import evaluate_allocation
+
+    options = dict(args.get('_quantity') or {})
+    if not options and 'quantity_contract' in args:
+        options['mode'] = args['quantity_contract']
+    if '_template_totals' in args:
+        options.pop('bounds', None)
+    quantity = evaluate_allocation(usage, counts, **options)
+    complete = quantity['delivery_satisfied'] and bool(public)
     question_groups = None
-    if policy['execution_mode'] == 'production' and len(public) == sum(counts.values()):
+    if policy['execution_mode'] == 'production' and complete:
         from capabilities.dataset_authoring.question_group_receipts import bind_question_groups
 
         question_groups = bind_question_groups(root, public, authority, templates, receipts, args)
@@ -897,6 +1100,8 @@ def produce(args, directory, config=None):
     partitions = partition_counts(public)
     dataset_split = 'mixed' if len(partitions) > 1 else next(iter(partitions), split)
     report = {'requested': sum(counts.values()), 'accepted': len(public), 'shortfall': sum(counts.values())-len(public),
+              'quantity_rules': options, 'quantity_status': quantity['quantity_status'],
+              **({'purpose': purpose} if purpose is not None else {}),
               **({'generator_dependencies': shard_dependencies} if shard_dependencies else {}),
               'item_id_start': args.get('_item_id_start', 0),
               'per_template': dict(usage), 'requested_per_template': dict(counts), 'split': dataset_split,
@@ -906,25 +1111,41 @@ def produce(args, directory, config=None):
               'sft_split': 'train', 'sft_items': partitions.get('train', 0),
               **({'question_groups': question_groups} if question_groups else {}),
               'public_asset_count': len(asset_copies),
-              'training_bundle_eligible': dataset_split == 'train' and len(public) == sum(counts.values()) and bool(public),
+              'training_bundle_eligible': dataset_split == 'train' and complete,
               'scene_groups': len({r['scene_group_id'] for r in public}), 'rejections': rejected,
               'source': document()['meta']['version'], 'benchmark_approved': False,
               'capability_scope': 'document task operations and measurement variants; links are not validated mastery',
               'source_scenes': [{'task_id': row['task_id'], 'revision': row['revision']}
                                 for row in receipts.receipts.values()],
               'execution_mode': policy['execution_mode'],
-              'state': 'completed' if len(public) == sum(counts.values()) else 'needs_evidence'}
-    if report['shortfall']:
+              'state': 'completed' if complete else 'needs_evidence'}
+    if report['shortfall'] and not complete:
         specification = root/'production_spec.json'
-        write(specification, {'templates': [templates[tid] | {'missing_items': counts[tid]-usage[tid]} for tid in counts if counts[tid] > usage[tid]],
-                             'common_protocol': document()['common_protocol'], 'question_authoring': contract(),
-                             'evidence_record': {'template_id': 'exact imported template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed', 'split': 'explicit immutable source partition: train/dev/test/sealed' if preserve else split},
-                             'admission_receipt': 'BenchForge records replay, media and presentation checks from S3; S5 audits delivery',
-                             'interactive_addition': 'episode_executed=true with recorded real action/observation/terminal trace; history tasks freeze history_access_mode',
-                             'next': 'Use the registered answer program for each selected template and bind its public parameters and accepted observations in evidence JSONL.'})
+        _write_production_spec(specification, templates, counts, usage, preserve=preserve, split=split,
+                               observation_requirements=args.get('_template_observation_requirements'))
         report['production_spec'] = str(specification.resolve())
     write(root/'quality_report.json', report)
     return {'dataset': str(root.resolve()), 'report': str((root/'quality_report.json').resolve()), **report}
+
+
+def _write_production_spec(specification, templates, counts, usage, *, preserve, split, observation_requirements=None):
+    """Describe only missing template slots using their frozen authoring contracts."""
+    frozen = observation_requirements or {}
+    missing = []
+    for tid, count in counts.items():
+        if count <= usage[tid]:
+            continue
+        template = templates[tid]
+        requirements = frozen.get(tid, template.get('observation_requirements'))
+        missing.append({**template, 'missing_items': count - usage[tid],
+                        **({'observation_requirements': requirements} if requirements is not None else {}),
+                        'question_authoring': contract(requirements)})
+    write(specification, {'templates': missing,
+                         'common_protocol': document()['common_protocol'], 'question_authoring': contract(),
+                         'evidence_record': {'template_id': 'exact imported template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed', 'split': 'explicit immutable source partition: train/dev/test/sealed' if preserve else split},
+                         'admission_receipt': 'BenchForge records replay, media and presentation checks from S3; S5 audits delivery',
+                         'interactive_addition': 'episode_executed=true with recorded real action/observation/terminal trace; history tasks freeze history_access_mode',
+                         'next': 'Use the registered answer program for each selected template and bind its public parameters and accepted observations in evidence JSONL.'})
 
 
 def training_rows(questions, truth):
@@ -944,19 +1165,27 @@ def archive_bundle(target, files, root, *, extra=()):
                 compression = (zipfile.ZIP_STORED if file.suffix.lower() in
                                {'.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mkv', '.zip', '.zst', '.glb'}
                                else zipfile.ZIP_DEFLATED)
-                archive.write(file, file.relative_to(root), compress_type=compression)
+                archive_member(archive, file, file.relative_to(root).as_posix(), compression)
             for file, name in extra:
-                archive.write(file, name)
+                archive_member(archive, file, name, zipfile.ZIP_DEFLATED)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
 
 
+def archive_member(archive, path, name, compression):
+    from storage.operation_outputs import is_projected_text, projected_text
+
+    if is_projected_text(path, path.stat().st_size):
+        archive.writestr(name, projected_text(path.read_bytes()), compress_type=compression)
+    else:
+        archive.write(path, name, compress_type=compression)
+
+
 def archive_input_versions(files):
     records = []
     for file in files:
-        stat = file.stat()
-        records.append([str(file), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+        records.append([str(file), file_version(file)])
     return records
 
 
@@ -968,14 +1197,150 @@ def archive_entries(target, expected):
         return False
 
 
-# 检查数量缺口、场景验收与答案合同，打包可发布数据及受控评测材料。
+# Check quantity gaps, scenario acceptance, and answer contracts, packaging publishable data and controlled evaluation materials.
+def verify_repair_contents(root, source, questions, repaired_items, repairs=None):
+    original = rows(source / 'questions.jsonl')
+    if [row['item_id'] for row in original] != [row['item_id'] for row in questions]:
+        raise ValueError('Repaired S5 dataset must retain the original order and item allocation')
+    from capabilities.dataset_authoring.navigation_public import (
+        PROJECTION, SUPPORTED_PROJECTIONS, projected_item_fields,
+    )
+
+    original_authority = rows(source / 'authority.jsonl')
+    revised_authority = rows(root / 'authority.jsonl')
+    projections = {row['item_id']: row['navigation_public_projection']
+                   for row in revised_authority if row.get('navigation_public_projection') in SUPPORTED_PROJECTIONS}
+    if repairs is None:
+        # Final receipt verification runs after the authorized S5 repair. Check
+        # the exact deterministic projection of every flagged repaired item.
+        repairs = {row['item_id']: {'navigation_public_projection': True}
+                   for row in revised_authority
+                   if row['item_id'] in repaired_items and row['item_id'] in projections}
+    by_id = {row['item_id']: row for row in original_authority}
+    modified = []
+    for old, new in zip(original, questions, strict=True):
+        key = new['item_id']
+        if old != new:
+            modified.append(key)
+        expected = old
+        if repairs.get(key, {}).get('navigation_public_projection') is True:
+            expected = {**old, **projected_item_fields(old, by_id[key], version=projections.get(key, PROJECTION))}
+        if ({k: v for k, v in expected.items() if k not in ('question', 'question_presentation')}
+                != {k: v for k, v in new.items() if k not in ('question', 'question_presentation')}):
+            raise ValueError('Item repair changed the frozen public source or item contract')
+    if sorted(modified) != repaired_items:
+        raise ValueError('Repaired S5 dataset changed items outside the repair receipt')
+    preserved = set(modified)
+    for old, new in zip(original_authority, revised_authority, strict=True):
+        if new['item_id'] in preserved:
+            old.pop('wording_review_required', None)
+            new.pop('wording_review_required', None)
+        if repairs.get(new['item_id'], {}).get('navigation_public_projection') is True:
+            if new.pop('navigation_public_projection', None) not in SUPPORTED_PROJECTIONS:
+                raise ValueError('The registered public navigation projection is missing')
+        if old != new:
+            raise ValueError('Repaired S5 dataset changed the original authority or official scorer')
+    immutable = [
+        *packaged_public_assets(questions, root), *packaged_public_media(questions, root),
+        *(root / row['source'] for row in original_authority), root / 'protocols.json',
+    ]
+    for path in immutable:
+        reference = source / path.relative_to(root)
+        if not cmp(path, reference, shallow=False):
+            raise ValueError('Repaired S5 dataset changed immutable source or media bytes: ' + path.name)
+
+
+def prepare_item_repair(root, directory, args, repairs):
+    """Materialize revised ledgers for S5 while retaining the reviewed S4 dataset."""
+    report = read(root / 'quality_report.json')
+    if (report.get('execution_mode') != 'production' or
+            report['shortfall'] and report.get('quantity_status') != 'partial_by_agreement'):
+        raise ValueError('S5 item repair requires a complete production S4 dataset')
+    templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
+    questions, authority = rows(root / 'questions.jsonl'), rows(root / 'authority.jsonl')
+    by_id = {row['item_id']: row for row in authority}
+    if set(repairs) - set(by_id):
+        raise ValueError('Item repair refers to an unknown S4 item')
+    from capabilities.dataset_authoring.observation_inputs import public_file, require_claimed_rgbd
+    from capabilities.dataset_authoring.question_group_receipts import bind_question_groups
+    from capabilities.task_catalog.composed_templates import require_prompt_matches
+
+    changed = set()
+    identities, rendered = set(), set()
+    for row in questions:
+        key, template = row['item_id'], templates[row['template_id']]
+        gold = by_id[key]
+        quality = gold['quality_input']
+        if key in repairs:
+            presentation = row['question_presentation']
+            inputs = {**presentation, 'parameter_bindings': gold['parameters']}
+            revised = validate_spec(repaired_question_spec(inputs, repairs[key]), gold['parameters'],
+                                    len(row['media']), row['assets'])
+            from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
+
+            revised = bind_presentation(revised, template['id'])
+            if template.get('reasoning_contract'):
+                require_prompt_matches(template, revised, gold['parameters'])
+            validate_choice(template, gold['answer'], revised)
+            if repairs[key].get('navigation_public_projection') is True:
+                from capabilities.dataset_authoring.navigation_public import PROJECTION, projected_item_fields
+                row.update(projected_item_fields(row, gold))
+                gold['navigation_public_projection'] = PROJECTION
+                changed.add(key)
+            if revised != presentation:
+                changed.add(key)
+                row.update(question_presentation=revised, question=question_text(revised))
+                bundles = observation_bundles(row, lambda path: public_file(root, path),
+                                               lambda path, **_: path.read_bytes())
+                require_claimed_rgbd(revised, bundles, row.get('provided_information', ()))
+                gold['wording_review_required'] = requires_wording_review(template, revised, gold['parameters'])
+        task, public = record_identity(template, quality['record'], quality['base'], row['question_presentation'])
+        if task in identities or public in rendered:
+            raise ValueError('Duplicate question/evidence binding within the repaired dataset')
+        identities.add(task)
+        rendered.add(public)
+    if not changed:
+        return root, changed
+    candidate = Path(directory) / 'repaired-dataset'
+    if not candidate.exists():
+        temporary = Path(directory) / ('.repair-dataset-' + uuid4().hex)
+        try:
+            shutil.copytree(root, temporary)
+            temporary.rename(candidate)
+        finally:
+            if temporary.exists():
+                shutil.rmtree(temporary)
+    for name, ledger in (('questions.jsonl', questions), ('authority.jsonl', authority)):
+        if rows(candidate / name) != ledger:
+            write_indexed(candidate / name, ledger)
+    sft = training_rows(questions, {key: row['answer'] for key, row in by_id.items()})
+    if rows(candidate / 'sft.jsonl') != sft:
+        jsonl(candidate / 'sft.jsonl', sft)
+    if (root / 'question_groups.json').is_file() or args.get('_planned_question_groups'):
+        receipts = SceneReceipts(args.get('_service_config'))
+        receipts.require([row['quality_input']['record']['provenance'] for row in authority])
+        bound = bind_question_groups(candidate, questions, authority, templates, receipts, args)
+        if not bound:
+            raise ValueError('Item repair requires rebinding its verified question groups')
+        report['question_groups'] = bound
+    write(candidate / 'quality_report.json', report)
+    return candidate, changed
+
+
 @with_replay_cache
 def package(args, directory, config=None, *, audit=None):
-    root = Path(args['dataset']).resolve()
+    source_root = Path(args['dataset']).resolve()
+    root, repaired = source_root, set()
+    if args.get('_item_repairs'):
+        root, repaired = prepare_item_repair(source_root, directory, args, args['_item_repairs'])
+        args = {**args, '_unchanged_item_audit_root': source_root, '_repaired_items': repaired}
+    repair_receipt = ({'repaired_items': sorted(repaired), 'source_dataset': str(source_root)} if repaired else {})
     report = read(root/'quality_report.json')
-    if report['shortfall']:
+    if report['shortfall'] and not report.get('quantity_rules'):
         raise ValueError('Dataset has a template shortfall; supply missing evidence before publishing')
     questions = rows(root/'questions.jsonl')
+    if repaired:
+        verify_repair_contents(root, source_root, questions, repair_receipt['repaired_items'], args['_item_repairs'])
     receipts = None
     if report.get('execution_mode') == 'production' or args.get('_workspace') and load_policy(args['_workspace'], args.get('_service_config')).get('execution_mode') == 'production':
         if not report.get('source_scenes'):
@@ -995,7 +1360,11 @@ def package(args, directory, config=None, *, audit=None):
         if set(frozen) != set(counts) or any(
                 generator_contract_changed(frozen[tid], templates[tid], supports(tid)) for tid in counts):
             raise ValueError('A generator or scorer version changed since S4; revalidate the affected shard')
-    if counts != report['requested_per_template'] or len(questions) != report['requested']:
+    from capabilities.dataset_authoring.quantity import evaluate_allocation
+
+    quantity = evaluate_allocation(counts, report['requested_per_template'], **report.get('quantity_rules', {}))
+    if (not quantity['delivery_satisfied'] or quantity['target_items'] != report['requested']
+            or len(questions) != report.get('accepted', len(questions))):
         raise ValueError('Dataset does not satisfy its per-template allocation')
     identities = {(row['task_id'], row['revision']) for row in report.get('source_scenes', [])}
     for question in questions:
@@ -1029,13 +1398,19 @@ def package(args, directory, config=None, *, audit=None):
         if failures:
             return {'state': 'needs_input', 'dataset': str(root), 'item_quality': str(quality_result),
                     **({'question_group_quality': group_quality} if group_quality else {}),
-                    'failed_items': failures,
+                    'failed_items': failures, **repair_receipt,
+                    **({'item_review_datasets': {
+                        issue['item_id']: str(root if issue['item_id'] in repaired else source_root)
+                        for issue in read(quality_result)['issues']
+                    }} if repaired else {}),
                     'issues_by_check': read(quality_result).get('issues_by_check', {}),
                     'next': ('Read item_quality.json. Repair program_check and source_receipt issues at the '
                              'affected stage, then rerun the shared rule for the affected template. For missing control pairs, supply changed '
                              'and invariant native records for template_controls. Dispatch quality_start and '
                              'quality_submit only for the independent_review packets. Use the sealed evidence '
                              'for review_finding, blind_answer_disagreement and evidence_necessity_review. '
+                             'For presentation changes, submit bindings.item_repairs by S4 step ID and failed item ID. '
+                             'Use item_review_datasets for reviewing repaired shards. '
                              'Retain accepted observations and resume this run.')}
         planned = [group for group in args.get('_planned_question_groups', [])
                    if group['template_id'] in counts]
@@ -1045,6 +1420,22 @@ def package(args, directory, config=None, *, audit=None):
                                            templates, receipts, planned)
 
     partitions = partition_counts(questions)
+    from capabilities.dataset_authoring.dataset_bank import publish_bank, validate_publication_purpose
+    from service_access.access_scope import current_access
+
+    purpose = args.get('purpose', report.get('purpose'))
+    if report.get('purpose') is not None and purpose != report['purpose']:
+        raise ValueError('Delivery purpose must match the frozen production purpose')
+    validate_publication_purpose(purpose, partitions)
+    if quality_result and current_access() is not None:
+        access = current_access()
+        from storage.dataset_partitions import read_partitions
+
+        groups = {key: question['split'] for question in questions
+                  for key in (question['scene_group_id'], question.get('layout_id')) if key}
+        actual = read_partitions(access.root_path, groups)
+        if any(actual.get(key) != split for key, split in groups.items()):
+            raise ValueError('Delivery contains a source with conflicting or unverified partition history')
     dataset_split = 'mixed' if len(partitions) > 1 else next(iter(partitions), report['split'])
     if len(partitions) > 1 and report.get('preserve_source_splits') is not True:
         raise ValueError('Mixed evidence requires explicit preserve_source_splits in production')
@@ -1080,7 +1471,6 @@ def package(args, directory, config=None, *, audit=None):
     if quality_result:
         report = {**report, 'item_quality_state': 'passed', 'quality_accepted': len(questions)}
     directory = Path(directory)
-    release = directory / ('delivery-' + uuid4().hex)
     archive_inputs = {'public_bundle': public_files, 'authority_bundle': private_files}
     if training_allowed:
         archive_inputs['training_bundle'] = [root / 'sft.jsonl', *public_files[1:]]
@@ -1093,11 +1483,29 @@ def package(args, directory, config=None, *, audit=None):
     if scratch.is_symlink():
         raise PermissionError('Delivery staging requires a private directory')
     with exclusive_run(scratch):
+        release_slot = scratch / 'release.json'
+        if release_slot.is_file():
+            name = read(release_slot)['name']
+            if not isinstance(name, str) or Path(name).name != name or not name.startswith('delivery-'):
+                raise ValueError('Invalid delivery staging identity')
+        else:
+            name = 'delivery-' + uuid4().hex
+            write(release_slot, {'name': name})
+        release = directory / name
+        if (release / '.delivery-staging-invalid').is_file():
+            name = 'delivery-' + uuid4().hex
+            write(release_slot, {'name': name})
+            release = directory / name
         stage = scratch / 'batch'
+        # A crash after the final rename can leave the identity journal behind.
+        # The destination is already complete in that case.
+        already_published = release.is_dir()
+        if already_published:
+            stage = release
         stage.mkdir(mode=0o700, exist_ok=True)
         if stage.is_symlink():
             raise PermissionError('Delivery staging batch requires a private directory')
-        staging_report = stage / 'quality_report.json'
+        staging_report = scratch / 'quality_report.json'
         if not staging_report.is_file() or read(staging_report) != report:
             write(staging_report, report)
         authority_extra = [(staging_report, 'quality_report.json')]
@@ -1108,39 +1516,93 @@ def package(args, directory, config=None, *, audit=None):
         if not training_allowed:
             for name in ('training_bundle.zip', 'training_bundle.checkpoint.json'):
                 (stage / name).unlink(missing_ok=True)
+                (scratch / name).unlink(missing_ok=True)
         bundle_names = {}
         checkpoints = []
+        frozen_sources = {}
         for kind, files in archive_inputs.items():
             target = stage / (kind + '.zip')
             extra = authority_extra if kind == 'authority_bundle' else []
             inputs = [*files, *(file for file, _ in extra)]
             versions = archive_input_versions(inputs)
+            for source, version in versions:
+                if frozen_sources.setdefault(source, version) != version:
+                    raise ValueError('Delivery archive input changed between bundles')
             expected = [file.relative_to(root).as_posix() for file in files] + [name for _, name in extra]
-            checkpoint = stage / (kind + '.checkpoint.json')
+            checkpoint = scratch / (kind + '.checkpoint.json')
             checkpoints.append(checkpoint)
-            if not (checkpoint.is_file() and read(checkpoint) == versions and archive_entries(target, expected)):
+            try:
+                saved = read(checkpoint)
+                reusable = saved == {'inputs': versions, 'archive': file_version(target)}
+            except (OSError, ValueError):
+                reusable = False
+            if already_published:
+                if not archive_entries(target, expected):
+                    raise ValueError('Published delivery is incomplete: ' + kind)
+            elif not reusable or not archive_entries(target, expected):
                 archive_bundle(target, files, root, extra=extra)
                 if archive_input_versions(inputs) != versions or not archive_entries(target, expected):
                     raise ValueError('Delivery archive inputs changed or archive is incomplete: ' + kind)
-                write(checkpoint, versions)
+                write(checkpoint, {'inputs': versions, 'archive': file_version(target)})
             bundle_names[kind] = target.name
         manifest = {'schema': 'benchforge.delivery/v1', 'accepted': len(questions),
                     'per_partition': partitions, 'bundles': bundle_names}
-        write(stage / 'delivery-receipt.json', manifest)
+        def verify_sources():
+            if any(not matches_version(source, version) for source, version in frozen_sources.items()):
+                raise ValueError('Delivery archive inputs changed before publication')
+
+        verify_sources()
+        bank = None
+        if quality_result:
+            templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
+            bank = publish_bank(release, root, questions, source='formal', templates=templates, audited=True,
+                                batch_run=args.get('_batch_run'),
+                                projection=stage / 'question-bank.json', expected_sources=frozen_sources)
+        verify_sources()
+        if not already_published:
+            for report_path in (quality_result, group_quality):
+                if report_path:
+                    shutil.copyfile(report_path, stage / Path(report_path).name)
+            write(stage / 'delivery-receipt.json', manifest)
+            stage.rename(release)
+        if group_quality:
+            settle_question_groups(root, quality_result, directory, delivery=release / 'delivery-receipt.json')
+        if quality_result and read(root / 'quality_report.json') != report:
+            write(root / 'quality_report.json', report)
+        release_slot.unlink()
         for checkpoint in checkpoints:
-            checkpoint.unlink()
-        staging_report.unlink()
-        stage.rename(release)
-    if group_quality:
-        settle_question_groups(root, quality_result, directory, delivery=release / 'delivery-receipt.json')
-    if quality_result:
-        write(root / 'quality_report.json', report)
+            checkpoint.unlink(missing_ok=True)
+        staging_report.unlink(missing_ok=True)
+    from storage.operation_outputs import logical_path
+
     bundles = {kind: str((release / name).resolve()) for kind, name in bundle_names.items()}
-    return {**bundles, 'dataset': str(root), 'accepted': report['accepted'],
+    quality_sources = {key: str((release / Path(value).name).resolve())
+                       for key, value in (('item_quality', quality_result), ('question_group_quality', group_quality))
+                       if value}
+    for key, value in tuple(quality_sources.items()):
+        if not Path(value).is_file():
+            # One in-flight release may have been renamed by the old publisher.
+            scratch_report = directory / Path(value).name
+            shutil.copyfile(scratch_report, value)
+
+    def delivery_versions(files):
+        return {str(logical_path(path)): file_version(path) for path in sorted({Path(file) for file in files})}
+
+    closure = {
+        'sources': delivery_versions([
+            *(file for files in archive_inputs.values() for file in files), root / 'quality_report.json',
+        ]),
+        'release': delivery_versions([*bundles.values(), release / 'delivery-receipt.json',
+                                      *quality_sources.values(), *([bank] if bank else [])]),
+    }
+    closure_path = release / 'delivery-closure.json'
+    write(closure_path, closure)
+    return {**bundles, **repair_receipt, 'delivery_closure': {
+                'path': str(closure_path.resolve()), 'version': file_version(closure_path)},
+            **quality_sources, 'dataset': str(root), 'accepted': report['accepted'],
             'split': dataset_split, 'per_partition': partitions,
             'public_asset_count': len(assets),
             'delivery_receipt': str((release / 'delivery-receipt.json').resolve()),
+            **({'question_bank': str(bank)} if bank else {}),
             'sft_split': 'train', 'sft_items': len(sft), 'training_bundle_eligible': training_allowed,
-            'quality_report': str(root/'quality_report.json'),
-            **({'item_quality': str(quality_result)} if quality_result else {}),
-            **({'question_group_quality': group_quality} if group_quality else {})}
+            'quality_report': str(root/'quality_report.json')}

@@ -18,6 +18,7 @@ from capabilities.scene_authoring.validation.policy import physical_scene_object
 from capabilities.scene_authoring.contracts.mounting import attachment
 from capabilities.scene_authoring.validation.preflight import inspect_program
 from capabilities.scene_authoring.validation.acceptance_receipt import require_accepted, verify_capture_versions
+from capabilities.scene_authoring.validation.evidence_versions import required_frame_files
 from capabilities.scene_authoring.validation.diagnostics import ScenePreflightError, format_issue
 from capabilities.scene_authoring.validation.review_reference import facing_observation_issue
 from capabilities.scene_authoring.validation.support_relations import (
@@ -78,12 +79,12 @@ VISUAL_CHECKS = {'object_identity', 'realistic_scale', 'support_and_attachment',
                  'functional_layout', 'access_and_clearance', 'scene_completeness'}
 
 
-# 按显式执行模式或既有配置读取场景验收策略。
+# Read scene acceptance policies based on explicit execution mode or existing configuration.
 def _policy_for_mode(root, execution_mode):
     return policy_for(root) if execution_mode is None else policy_for(root, execution_mode)
 
 
-# 要求审查引用真实采集视图且具有有效观察内容，不以文字长度替代证据。
+# Require reviews to reference real captured views with valid observation content, not substituting text length for evidence.
 def captured_observation(row, frames):
     """A real view and useful text are required; verbosity is not evidence."""
     return (isinstance(row,dict) and isinstance(row.get('view'),str) and row['view'] in frames and
@@ -93,6 +94,67 @@ def captured_observation(row, frames):
 def visual_issue(row, fallback):
     issue = row.get('issue') if isinstance(row, dict) else None
     return issue.strip() if isinstance(issue, str) and issue.strip() else fallback
+
+
+def normalize_review_checks(review):
+    """Accept equivalent check placement while retaining conflicting verdicts."""
+    review = dict(review)
+    alignment = review.get('brief_alignment')
+    if not isinstance(alignment, dict):
+        return review, []
+    alignment = dict(alignment)
+    issues = []
+    for key in ('requirement_checks', 'relation_checks'):
+        if key not in review:
+            continue
+        if key not in alignment:
+            alignment[key] = review[key]
+            continue
+        left, right = alignment[key], review[key]
+        if left == right:
+            continue
+        def indexed(rows):
+            if not isinstance(rows, list) or any(
+                    not isinstance(row, dict) or type(row.get('index')) is not int for row in rows):
+                return None
+            mapped = {row['index']: row for row in rows}
+            return mapped if len(mapped) == len(rows) else None
+
+        nested, top = indexed(left), indexed(right)
+        if nested is None or top is None or nested != top:
+            issues.append('Visual review has conflicting ' + key + ' placements')
+    review['brief_alignment'] = alignment
+    return review, issues
+
+
+def normalize_review_views(review, frames):
+    """Resolve equivalent captured-view names without guessing picture order."""
+    names = {name for name in frames if isinstance(name, str)}
+    aliases = {}
+    for name in names:
+        stem = Path(name).stem
+        candidates = {name.casefold(), stem.casefold()}
+        numbered = re.fullmatch(r'view_([0-9]+)', stem)
+        if numbered:
+            candidates.update({numbered[1], numbered[1] + '.png'})
+        for alias in candidates:
+            aliases.setdefault(alias, set()).add(name)
+
+    def visit(value):
+        if isinstance(value, list):
+            return [visit(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        result = {key: visit(item) for key, item in value.items()}
+        view = result.get('view')
+        if isinstance(view, str) and view not in names:
+            alias = view.strip().casefold()
+            matches = aliases.get(alias, set())
+            if len(matches) == 1:
+                result['view'] = next(iter(matches))
+        return result
+
+    return visit(review)
 
 
 def task_fitness_issues(fitness, frames, *, has_brief):
@@ -116,7 +178,7 @@ def task_fitness_issues(fitness, frames, *, has_brief):
 
 
 
-# 按启用的生产策略预检场景，阻断不满足准入条件的程序。
+# Pre-check scenes against enabled production policies, blocking programs failing admission criteria.
 def admit_program(root, program, *, allow_generated=False, execution_mode=None,
                   reference_estimate=None, previous_program=None, prior_scene_directory=None,
                   enforce_reference_assets=False, review_brief=None, reviewed_mesh_bindings=None):
@@ -138,7 +200,57 @@ def admit_program(root, program, *, allow_generated=False, execution_mode=None,
     return report
 
 
-# 综合真实采集、物理、几何和逐视图审查，生成生产场景验收结论。
+
+
+def _capture_versions(capture, evidence, issues):
+    """Collect accepted native dependencies and verify exported geometry."""
+    files = [Path(capture).parent/'program.json',Path(capture)/'report.json',Path(capture)/'evidence.json']
+    for entity in evidence.get('entities', {}).values():
+        geometry = entity.get('geometry_evidence') or {}
+        if geometry.get('source') != 'native_flattened_usd':
+            continue
+        name = geometry.get('file')
+        if not isinstance(name, str) or Path(name).name != name:
+            issues.append('Native geometry receipt needs a capture-local export')
+            continue
+        file = Path(capture) / name
+        if not file.is_file() or file.is_symlink():
+            issues.append('Native geometry export is missing')
+            continue
+        with file.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != geometry.get('sha256'):
+                issues.append('Native geometry export changed after measurement')
+        files.append(file)
+    try:
+        for file in required_frame_files(capture, evidence.get('frames', [])):
+            if not file.is_file() or file.is_symlink():
+                issues.append('Required native frame evidence is missing: ' + file.name)
+            else:
+                files.append(file)
+    except ValueError as error:
+        issues.append(str(error))
+    for frame in evidence.get('frames', []):
+        if not isinstance(frame, dict) or not isinstance(frame.get('frame_id'), str):
+            continue
+        name = frame['frame_id']
+        if not re.fullmatch(r'(?:view_[0-9]+|process_view_[0-9]+_step_[0-9]+)', name):
+            continue
+        files.append(Path(capture) / (name + '.json'))
+        files.extend(capture_array_path(Path(capture) / (name + suffix))
+                     for suffix in ('_depth.npy', '_semantic.npy', '_instance.npy',
+                                    '_normal_world.npy', '_range.npy', '_valid.npy'))
+    for action in evidence.get('interaction', {}).get('action_results', []):
+        if not isinstance(action, dict):
+            continue
+        recording = action.get('recording') or {}
+        for name in (action.get('trajectory_file'), action.get('before_image'), action.get('after_image'),
+                     recording.get('timeline_file'), recording.get('video')):
+            if isinstance(name, str) and Path(name).name == name:
+                files.append(Path(capture) / name)
+    return {file.relative_to(Path(capture).parent).as_posix():[file.stat().st_size,file.stat().st_mtime_ns] for file in dict.fromkeys(files) if file.is_file()}
+
+
+# Synthesize real captures, physics, geometry, and per-view reviews to generate production scene acceptance conclusions.
 def capture_acceptance(root, program, report, evidence, review, capture, execution_mode=None, *, source_receipt=None, prior_physical=None, review_amendment=None):
     """Require actual native capture, physics, geometry and per-view life review."""
     policy = _policy_for_mode(root, execution_mode)
@@ -149,7 +261,15 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             'evaluation_status': 'not_evaluated',
             'execution_mode': execution_mode or 'exploration',
         }
-    issues = []
+    view_names = {row['frame_id'] + '.png' for row in evidence.get('frames', [])
+                  if isinstance(row, dict) and isinstance(row.get('frame_id'), str)}
+    view_names.update(action[key] for action in evidence.get('interaction', {}).get('action_results', [])
+                      if isinstance(action, dict) for key in ('before_image', 'after_image')
+                      if isinstance(action.get(key), str))
+    review = normalize_review_views(review, view_names)
+    review, schema_issues = normalize_review_checks(review)
+    issues = list(schema_issues)
+    schema_verdict_failed = False
     physical_advisories = []
     physical_diagnostics = []
     admission={}
@@ -265,6 +385,26 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
     support_hops = {child for relation in brief_relations if relation['type'] == 'supported_by'
                     for child in support_path(by_id, relation['source'], relation['target'])[:-1]}
     mount_sources = {row['source'] for row in brief_relations if row['type'] == 'mounted_to'}
+    from capabilities.scene_authoring.geometry.usd_measurements import (
+        SUPPORT_SAMPLING_REVISION, measure_mount_surfaces, measure_support_surfaces,
+    )
+    refresh_support = {identity for identity in support_hops if identity in entities
+                       and (entities[identity].get('support_measurement') or {}).get('sampling_revision')
+                       != SUPPORT_SAMPLING_REVISION}
+    mount_surfaces = {}
+    support_surfaces = {}
+    if mount_sources or refresh_support:
+        geometry = next((capture / name for name in ('scene.usdc', 'native_geometry.usdc')
+                         if (capture / name).is_file()), None)
+        if geometry is not None:
+            prior = prior_physical or {}
+            mount_surfaces = (prior['native_mount_measurements'] if 'native_mount_measurements' in prior
+                              else measure_mount_surfaces(geometry, entities, program))
+            support_surfaces = (prior['native_support_measurements'] if 'native_support_measurements' in prior
+                                else measure_support_surfaces(geometry, entities, program,
+                                                              child_ids=refresh_support))
+            entities = {identity: {**entity, **({'support_measurement': support_surfaces[identity]}
+                        if identity in support_surfaces else {})} for identity, entity in entities.items()}
     verified_mounts = set()
     support_states = {}
     support_evidence = {}
@@ -278,30 +418,36 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         if mount:
             target = boxes.get(mount['target'])
             axis = mount['axis']
+            pair = (obj['id'], mount['target'])
+            witness = mount_surfaces.get(obj['id'])
+            native_contact = witness and witness['passed']
+            touching = inside = False
             if target:
                 face = lo if mount['object_face'] == 'min' else hi
                 target_face = target[0] if mount['target_face'] == 'min' else target[1]
                 touching = abs(face[axis] - target_face[axis]) <= .04
-                inside = all(min(hi[i], target[1][i]) - max(lo[i], target[0][i]) > .005 for i in range(3) if i != axis)
-                if touching and inside:
-                    verified_mounts.add((obj['id'], mount['target']));continue
-            pair = (obj['id'], mount['target'])
-            mount_measurement = {'mount': mount, 'object_bounds_m': boxes[obj['id']],
-                                 'target_bounds_m': target}
-            if target:
-                mount_measurement['separation_m'] = max(max(lo[i], target[0][i]) - min(hi[i], target[1][i])
-                                                       for i in range(3))
-            physical_diagnostics.append({'code': 'native_mount_unverified', 'object_ids': list(pair),
-                                         'blocking': not target or mount_measurement.get('separation_m', 0) > .04,
-                                         'evidence': mount_measurement})
-            if not target:
-                issues.append('/'.join(pair) + ': native mount target evidence is missing')
-            elif any(max(lo[i], target[0][i]) - min(hi[i], target[1][i]) > .04 for i in range(3)):
-                issues.append('/'.join(pair) + ': a measured gap separates the mount from its declared target')
+                inside = all(min(hi[i], target[1][i]) - max(lo[i], target[0][i]) > .005
+                             for i in range(3) if i != axis)
+            if native_contact or touching and inside:
+                verified_mounts.add(pair)
             else:
-                unresolved_relations.add(pair)
-                physical_advisories.append('/'.join(pair) + ': static mounting is unverified by bounds. Check native or visible attachment')
-            continue
+                mount_measurement = {'mount': mount, 'object_bounds_m': boxes[obj['id']],
+                                     'target_bounds_m': target, 'surface_measurement': witness}
+                if target:
+                    mount_measurement['separation_m'] = max(
+                        max(lo[i], target[0][i]) - min(hi[i], target[1][i]) for i in range(3))
+                physical_diagnostics.append({'code': 'native_mount_unverified', 'object_ids': list(pair),
+                    'blocking': not target or mount_measurement.get('separation_m', 0) > .04,
+                    'evidence': mount_measurement})
+                if not target:
+                    issues.append('/'.join(pair) + ': native mount target evidence is missing')
+                elif mount_measurement['separation_m'] > .04:
+                    issues.append('/'.join(pair) + ': a measured gap separates the mount from its declared target')
+                else:
+                    unresolved_relations.add(pair)
+                    physical_advisories.append('/'.join(pair) + ': static mounting is unverified. Check actual attachment')
+            if obj['id'] not in support_hops:
+                continue
         support = obj['support']
         pair = (obj['id'], support)
         passed, detail = native_support(*pair, boxes, entities, executed_parts,
@@ -430,7 +576,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
         for row in boundary_evidence:
             if row['passed']:
                 continue
-            if row.get('needs_visual_confirmation') is True and row.get('uncovered_measured_pixels') is not None:
+            if visual_fidelity.coverage_requires_review(row):
                 visual_review_views.add(row['view'])
             else:
                 detail = row.get('error') or f"{row['uncovered_fraction']:.2%} of view rays expose unbound environment"
@@ -483,9 +629,12 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             if (not isinstance(checks, list) or len(relevant) != len(expected_indices) or
                     {row.get('index') for row in relevant} != expected_indices or
                     any(not captured_observation(row, frames) for row in relevant)):
-                issues.append('Scene brief needs complete captured evidence for ' + key)
+                issue = 'Scene brief needs complete captured evidence for ' + key
+                issues.append(issue)
+                schema_issues.append(issue)
             for row in relevant:
                 if row.get('passed') is not True and not advisory_relation(row):
+                    schema_verdict_failed = True
                     fallback = (f"Scene brief {key}[{row['index']}] failed: {row.get('observation', '')}" if task_review
                                 else 'Scene brief needs complete captured evidence for ' + key)
                     issues.append(visual_issue(row, fallback))
@@ -526,37 +675,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
                 details = review.get('issues')
                 issues.extend(details if isinstance(details, list) and details and all(isinstance(x, str) and x.strip() for x in details)
                               else ['Captured views did not establish task and scene brief acceptance'])
-    files = [Path(capture).parent/'program.json',Path(capture)/'report.json',Path(capture)/'evidence.json']
-    for entity in entities.values():
-        geometry = entity.get('geometry_evidence') or {}
-        if geometry.get('source') != 'native_flattened_usd':
-            continue
-        name = geometry.get('file')
-        if not isinstance(name, str) or Path(name).name != name:
-            issues.append('Native geometry receipt needs a capture-local export')
-            continue
-        file = Path(capture) / name
-        if not file.is_file() or file.is_symlink():
-            issues.append('Native geometry export is missing')
-            continue
-        with file.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != geometry.get('sha256'):
-                issues.append('Native geometry export changed after measurement')
-        files.append(file)
-    for frame in evidence.get('frames', []):
-        if isinstance(frame, dict) and isinstance(frame.get('frame_id'), str) and Path(frame['frame_id']).name == frame['frame_id']:
-            files.extend(Path(capture) / (frame['frame_id'] + suffix) for suffix in ('.png', '.json'))
-            files.extend(capture_array_path(Path(capture) / (frame['frame_id'] + suffix))
-                         for suffix in ('_depth.npy', '_semantic.npy', '_instance.npy', '_normal_world.npy', '_range.npy', '_valid.npy'))
-    for action in evidence.get('interaction', {}).get('action_results', []):
-        if not isinstance(action, dict):
-            continue
-        recording = action.get('recording') or {}
-        for name in (action.get('trajectory_file'), action.get('before_image'), action.get('after_image'),
-                     recording.get('timeline_file'), recording.get('video')):
-            if isinstance(name, str) and Path(name).name == name:
-                files.append(Path(capture) / name)
-    versions = {file.relative_to(Path(capture).parent).as_posix():[file.stat().st_size,file.stat().st_mtime_ns] for file in files if file.is_file()}
+    versions = _capture_versions(capture, evidence, issues)
     issues = list(dict.fromkeys(issues))
     suggestions = list(review.get('optional_suggestions') or [])
     if task_review and not issues:
@@ -577,11 +696,15 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
     return {'schema':'benchforge.scene-acceptance/v1','policy_version':SCENE_ACCEPTANCE_POLICY_VERSION,
             **({'layout_identity': layout_identity} if layout_identity else {}),
             'enforced':True,'passed':not issues,'issues':issues,
+            'review_schema_issues':list(dict.fromkeys(schema_issues)),
+            'review_schema_retryable':bool(schema_issues) and not schema_verdict_failed
+                                     and set(issues) <= set(schema_issues),
             **({'artifact_integrity': artifact_integrity} if artifact_integrity else {}),
             **({'scene_source_receipt': source_receipt} if source_receipt and source_receipt['status'] != 'not_applicable' else {}),
             'optional_suggestions':list(dict.fromkeys(s for s in suggestions if isinstance(s, str) and s.strip())),
             'physical_issues':physical_issues,'physical_advisories':physical_advisories,'visual_status':'not_assessed' if visual_pending else 'assessed',
             'native_relation_checks':native_relation_checks,
+            'native_support_measurements': support_surfaces, 'native_mount_measurements': mount_surfaces,
             **({'environment_coverage': boundary_evidence,
                 'visual_fidelity': review.get('visual_fidelity')} if fidelity_required else {}),
             'physical_diagnostics':physical_diagnostics,

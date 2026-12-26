@@ -120,13 +120,28 @@ def test_room_answer_contract_declares_exact_public_ids():
     assert public_questions(task, declaration)[0]['answer_schema'] == {'enum': ['left', 'right', None]}
 
 
-def test_retained_s5_replay_uses_control_receipts_and_skips_legacy_episode(monkeypatch, tmp_path):
+@pytest.mark.parametrize('capture_sensors', [False, True])
+def test_retained_s5_replay_uses_control_receipts_with_optional_separate_capture(
+        monkeypatch, tmp_path, capture_sensors):
     record = {'provenance': {'task_id': 'sf_test.scene0', 'revision': 0},
               'retained_interaction': {'schema': 'retained'},
               'retained_controls': {'success': 'yes', 'budget_failure': 'no'}}
     sample = {'source_provenance': {'path': str(tmp_path / 'source.json')},
               'oracle': {'action': 'wait'}, 'assets': []}
     receipt = {'scene_group_id': 'group'}
+    template = {
+        'id': 'C81-X-grasp', 'composition_anchor': {'task_id': 'C81'}, 'controller_id': 'C81-T01',
+        'protocol': {'interaction_required': True},
+        'observation_requirements': {'retained_sensor_channels': ['imu']},
+    }
+    trajectory_path = tmp_path / 'trajectory.json'
+    if capture_sensors:
+        template['observation_requirements']['channels'] = ['imu']
+        record['provenance']['native_episode_id'] = 'camera'
+        receipt['native_episodes'] = [{
+            'id': 'camera', 'samples': 3, 'succeeded': True, 'action': 'record_trajectory',
+            'path': str(trajectory_path),
+        }]
     calls = []
     from capabilities.dataset_authoring import production, retained_interaction
     from capabilities.scene_library import source_policy
@@ -134,18 +149,25 @@ def test_retained_s5_replay_uses_control_receipts_and_skips_legacy_episode(monke
     monkeypatch.setattr(source_policy, 'check_source', lambda *a, **k: None)
     monkeypatch.setattr(delivery_quality, 'prepare_parameters', lambda *a: None)
     monkeypatch.setattr(delivery_quality, 'observation_sources', lambda *a: (set(), set()))
-    monkeypatch.setattr(delivery_quality, 'validate_native_episode',
-                        lambda *a, **k: pytest.fail('retained tasks must not require a symbolic episode'))
+    if not capture_sensors:
+        monkeypatch.setattr(delivery_quality, 'validate_native_episode',
+                            lambda *a, **k: pytest.fail('retained live sensors do not need a separate trajectory'))
     monkeypatch.setattr(delivery_quality, 'validate_source_binding',
                         lambda *a, **k: pytest.fail('retained tasks must use native control receipts'))
     monkeypatch.setattr(retained_interaction, 'validate_control_evidence', lambda *a: calls.append(a))
     monkeypatch.setattr(retained_interaction, 'execution_dependencies',
                         lambda config, execution: {tmp_path / (execution + '.json')})
-    output = delivery_quality.replay(
-        {'id': 'C81-T01', 'protocol': {'interaction_required': True}}, record, tmp_path,
-        SimpleNamespace(for_record=lambda r: receipt), {}, config={'artifacts': 'fixture'})
+    receipts = SimpleNamespace(for_record=lambda r: receipt)
+    output = delivery_quality.replay(template, record, tmp_path, receipts, {},
+                                     require_registered=True, config={'artifacts': 'fixture'})
     assert len(calls) == 1
-    assert output['quality_dependencies'] == {tmp_path / 'yes.json', tmp_path / 'no.json'}
+    expected = {tmp_path / 'yes.json', tmp_path / 'no.json'}
+    if capture_sensors:
+        expected.add(trajectory_path)
+        del record['provenance']['native_episode_id']
+        with pytest.raises(ValueError, match='Set provenance.native_episode_id'):
+            delivery_quality.replay(template, record, tmp_path, receipts, {}, config={'artifacts': 'fixture'})
+    assert output['quality_dependencies'] == expected
 
 
 def test_retained_public_projection_and_review_submission_agree():

@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 import uuid
 
 from sqlalchemy import create_engine, select, text
@@ -19,11 +21,13 @@ from database.schema import operations, reviews, runs, work_items, events, reque
 from database.transactions import lock_entity
 from storage.dataset_partitions import claim_partition
 from storage.plan_versions import activate
+from storage.question_groups import ProductionGraph
+from storage.scene_jobs.store import Store
 from storage.stage_reviews import complete_check, review, snapshot, read_current
 from server.database_migration import import_workspace
 
 
-# 为旧工作区构造指定表的 JSONL 导出，供数据库迁移集成测试。
+# Construct JSONL exports for specified tables in old workspaces for database migration integration tests.
 def import_rows(root, table, rows):
     directory=root / "database-import"
     directory.mkdir(exist_ok=True)
@@ -32,7 +36,7 @@ def import_rows(root, table, rows):
 
 @unittest.skipUnless(os.environ.get("BENCHFORGE_TEST_POSTGRES_URL"), "Requires disposable PostgreSQL")
 class PostgresIntegrationTests(unittest.TestCase):
-    # 连接专用集成测试数据库并创建临时工作区，准备真实并发事务验证。
+    # Connect to a dedicated integration test database and create a temporary workspace to prepare for real concurrent transaction verification.
     def setUp(self):
         self.url = os.environ["BENCHFORGE_TEST_POSTGRES_URL"]
         self.engine = engine_for(self.url)
@@ -44,15 +48,15 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.scope.__enter__()
         self.addCleanup(self.scope.__exit__, None, None, None)
 
-    # 在本组集成测试结束后释放全部共享连接池。
+    # Release all shared connection pools after this group's integration tests.
     @classmethod
     def tearDownClass(cls):
         dispose_engines()
 
-    # 验证并发计划激活原子递增版本，每个调用得到自身已提交结果。
+    # Verify that concurrent plan activations atomically increment versions, with each call receiving its own committed result.
     def test_plan_versions_are_atomic_and_return_own_committed_version(self):
         barrier = Barrier(8)
-        # 同步并发起跑后在独立数据库上下文保存一个计划版本。
+        # Save a plan version in an independent database context after concurrent synchronous runs.
         def save(index):
             with database_context(self.url):
                 barrier.wait()
@@ -62,21 +66,21 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(sorted(row["version"] for row in rows), list(range(1, 9)))
         self.assertEqual([row["plan"] for row in rows], [f"plan-{i}.json" for i in range(8)])
 
-    # 验证持有某会话计划锁时，其他会话仍能及时激活计划。
+    # Verify that while a session holds a plan lock, other sessions can still activate plans promptly.
     def test_unrelated_conversations_do_not_wait_for_plan_lock(self):
         with self.engine.begin() as connection:
             lock_entity(connection, "active-plan", workspace_id(self.root), "blocked")
-            # 在独立线程数据库上下文激活另一会话计划，以检测锁作用范围。
+            # Activate another session plan in an independent thread database context to detect lock scope.
             def other():
                 with database_context(self.url):
                     return activate(self.root, "independent", "new.json")
             with ThreadPoolExecutor(max_workers=1) as pool:
                 self.assertEqual(pool.submit(other).result(timeout=3)["version"], 1)
 
-    # 验证并发声明同一数据组时只能形成一个不可变分区。
+    # Verify that concurrent claims on the same data group result in only one immutable partition.
     def test_immutable_partition_claims_under_contention(self):
         barrier = Barrier(8)
-        # 在同步屏障后竞争不同分区，将预期冲突转成空结果。
+        # Compete for different partitions after the synchronization barrier, converting expected conflicts into empty results.
         def claim(index):
             with database_context(self.url):
                 barrier.wait()
@@ -89,7 +93,7 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(len(set(row for row in rows if row)), 1)
         self.assertEqual(rows.count(None), 4)
 
-    # 验证旧检查回执不能覆盖用户随后提交的暂停。
+    # Verify old check receipts cannot override user-submitted pauses.
     def test_old_check_cannot_override_a_user_pause(self):
         opened = review(self.root, "session", "open", stage="S1", key="plan", artifact="plan.json")
         previous = snapshot(self.root, "session", opened["review_id"])
@@ -97,13 +101,13 @@ class PostgresIntegrationTests(unittest.TestCase):
         result = complete_check(self.root, previous, None, {"passed": True})
         self.assertEqual(result["state"], "paused")
 
-    # 验证只读评审快照不等待同会话写入者持有的实体锁。
+    # Verify that read-only review snapshots do not wait for entity locks held by writers in the same session.
     def test_reads_do_not_wait_for_same_conversation_writer(self):
         opened = review(self.root, "session", "open", stage="S1", key="plan", artifact="plan.json")
         with self.engine.begin() as connection:
             lock_entity(connection, "stage-review", workspace_id(self.root), "session")
             connection.execute(reviews.update().where(reviews.c.id == opened["review_id"]).values(state="paused"))
-            # 从另一连接读取当前评审，用于检查读写锁隔离。
+            # Read the current review from another connection to check read-write lock isolation.
             def read():
                 with database_context(self.url):
                     return read_current(self.root, "session")
@@ -112,7 +116,7 @@ class PostgresIntegrationTests(unittest.TestCase):
                 self.assertTrue(all(f.result(timeout=3)["state"] == "waiting_user" for f in futures))
         self.assertEqual(read_current(self.root, "session")["state"], "paused")
 
-    # 验证两个旧工作区的重号评审可重复导入且正确重映射。
+    # Verify that duplicate review IDs from two legacy workspaces can be re-imported reproducibly with correct remapping.
     def test_import_two_workspaces_with_colliding_review_ids_is_repeatable(self):
         results = []
         for name in ("first", "second"):
@@ -140,7 +144,7 @@ class PostgresIntegrationTests(unittest.TestCase):
         next_review = review(self.root, "new", "open", stage="S1", key="new", artifact="new.json")
         self.assertGreater(next_review["review_id"], max(row["review_ids"]["1"] for row in results))
 
-    # 验证迁移保留场景运行历史及幂等请求键。
+    # Verify that migration preserves scene run history and idempotency request keys.
     def test_scene_history_and_idempotency_keys_survive_import(self):
         run_id = 'run_' + uuid.uuid4().hex
         key = 'key_' + uuid.uuid4().hex
@@ -159,7 +163,7 @@ class PostgresIntegrationTests(unittest.TestCase):
             self.assertEqual(connection.execute(select(events.c.payload)
                                                .where(events.c.run_id == run_id)).scalar_one(), {'saved': True})
 
-    # 验证并发结算不会把已取消运行恢复为活动或成功状态。
+    # Verify that concurrent settlement does not restore cancelled runs to active or successful states.
     def test_scene_settlement_does_not_restore_a_canceled_run(self):
         from storage.scene_jobs.store import Store
         from types import SimpleNamespace
@@ -173,7 +177,7 @@ class PostgresIntegrationTests(unittest.TestCase):
         store.settle_runs()
         self.assertEqual(store.snapshot(rid)['state'], 'CANCELED')
 
-    # 验证提交不同请求键不会等待无关请求的事务锁。
+    # Verify that submitting different request keys does not wait for transaction locks of unrelated requests.
     def test_submitting_another_request_does_not_wait_for_unrelated_key(self):
         from storage.scene_jobs.store import Store
         from types import SimpleNamespace
@@ -185,7 +189,69 @@ class PostgresIntegrationTests(unittest.TestCase):
                 rid = pool.submit(store.submit, 'key_' + uuid.uuid4().hex, [{'name': 'test'}]).result(timeout=3)
             self.assertTrue(rid.startswith('sf_'))
 
-    # 验证多个连接下结构升级安全执行，并覆盖旧版本升级路径。
+    def test_capture_lease_expiry_and_reclaim_fence_old_owner(self):
+        graph = ProductionGraph(self.root, database_url=self.url)
+        fresh = graph.subscribe_capture(None, {'kind': 'fresh'})['request_id']
+        reclaimed = graph.subscribe_capture(None, {'kind': 'reclaimed'})['request_id']
+        with patch('storage.question_groups.time.time', return_value=100):
+            lease = graph.claim_capture(fresh, 'first', lease_seconds=10)
+            old_lease = graph.claim_capture(reclaimed, 'first', lease_seconds=10)
+        with patch('storage.question_groups.time.time', return_value=109):
+            self.assertIsNone(graph.claim_capture(reclaimed, 'second'))
+            completed = graph.record_capture(fresh, 'completed', owner='first', expected_version=lease['version'])
+            self.assertEqual(completed['state'], 'completed')
+        with patch('storage.question_groups.time.time', return_value=110):
+            with self.assertRaisesRegex(ValueError, 'Capture lease expired'):
+                graph.record_capture(reclaimed, 'completed', owner='first', expected_version=old_lease['version'])
+            next_lease = graph.claim_capture(reclaimed, 'second', lease_seconds=10)
+            with self.assertRaisesRegex(ValueError, 'Production state changed'):
+                graph.record_capture(reclaimed, 'completed', owner='first', expected_version=old_lease['version'])
+            with self.assertRaisesRegex(ValueError, 'another worker'):
+                graph.record_capture(reclaimed, 'completed', owner='first', expected_version=next_lease['version'])
+            completed = graph.record_capture(reclaimed, 'completed', owner='second', expected_version=next_lease['version'])
+            self.assertEqual(completed['state'], 'completed')
+
+    def test_runnable_queue_rotates_phases_and_respects_ready_times_and_leases(self):
+        prefix = 'queue_' + uuid.uuid4().hex
+        run, stopped = prefix + '_live', prefix + '_stopped'
+        job = [
+            ('capture-a', run, 'capture', 'READY', None, None),
+            ('capture-b', run, 'capture', 'RUNNING', 0, 9),
+            ('capture-c', run, 'capture', 'PENDING', 10, None),
+            ('capture-d', run, 'capture', 'RUNNING', 0, None),
+            ('capture-future', run, 'capture', 'READY', 11, None),
+            ('capture-leased', run, 'capture', 'RUNNING', 0, 11),
+            ('capture-completed', run, 'capture', 'SUCCEEDED', 0, None),
+            ('capture-stopped', stopped, 'capture', 'READY', 0, None),
+            ('review-a', run, 'review', 'READY', 0, None),
+        ]
+        with self.engine.begin() as connection:
+            exclude = connection.scalars(select(work_items.c.id)).all() + [prefix + '_capture-a']
+            connection.execute(runs.insert(), [
+                {'id': run, 'state': 'RUNNING', 'plan': {}, 'code_revision': 'benchforge-0.2.0'},
+                {'id': stopped, 'state': 'CANCELED', 'plan': {}, 'code_revision': 'benchforge-0.2.0'},
+            ])
+            connection.execute(work_items.insert(), [
+                dict(id=prefix + '_' + name, run_id=run_id, unit={'phase': phase},
+                     state=state, ready_at=ready, lease_expires_at=lease)
+                for name, run_id, phase, state, ready, lease in job
+            ])
+        try:
+            store = object.__new__(Store)
+            store.repo = SimpleNamespace(engine=self.engine)
+            store._queue_cursors = {}
+            for expected in ('capture-b', 'capture-c', 'capture-d', 'capture-b'):
+                rows = store.runnable_work(limit=1, now=10, exclude=exclude)
+                self.assertEqual([row['id'] for row in rows],
+                                 [prefix + '_' + expected, prefix + '_review-a'])
+            self.assertEqual(store.capture_queue_counts(now=10, exclude=exclude),
+                             {'running': 1, 'waiting': 3})
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(work_items.delete().where(work_items.c.run_id.in_((run, stopped))))
+                connection.execute(runs.delete().where(runs.c.id.in_((run, stopped))))
+
+    # Verify structural upgrades execute safely under multiple connections and cover legacy upgrade paths.
     def test_schema_upgrade_is_safe_across_connections(self):
         # A separate schema isolates DDL and verifies the v1 -> v2 path.
         schema = "test_" + uuid.uuid4().hex
@@ -197,12 +263,14 @@ class PostgresIntegrationTests(unittest.TestCase):
             with engines[0].begin() as connection:
                 connection.execute(versions.delete().where(versions.c.version >= 2))
                 connection.execute(text("DROP INDEX ix_operations_workspace_session_sequence"))
+                connection.execute(text("DROP INDEX ix_work_items_queue_phase_id"))
             with ThreadPoolExecutor(max_workers=3) as pool:
                 list(pool.map(initialize_schema, engines[1:]))
             with engines[1].connect() as connection:
                 self.assertEqual(connection.execute(select(versions.c.version)
                                                     .order_by(versions.c.version)).scalars().all(), list(range(1, SCHEMA_VERSION + 1)))
                 self.assertIsNotNone(connection.execute(text("SELECT to_regclass('ix_operations_workspace_session_sequence')")).scalar())
+                self.assertIsNotNone(connection.execute(text("SELECT to_regclass('ix_work_items_queue_phase_id')")).scalar())
         finally:
             for engine in engines:
                 engine.dispose()

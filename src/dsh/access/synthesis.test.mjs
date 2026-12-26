@@ -7,11 +7,11 @@ import {WorkspaceBindings} from './workspaces.mjs';
 import {createPreparationHandler} from '../tools/benchmark/preparation.mjs';
 import {createSynthesisSessions} from '../workbench/sessions/synthesis.mjs';
 
-test('preparation starts a native child in its independent root with only frozen explicit inputs', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：preparation starts a native child in its independent root with only frozen explicit inputs。 */ async t => {
+test('preparation starts a native child in its independent root with only frozen explicit inputs', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: preparation starts a native child in its independent root with only frozen explicit inputs. */ async t => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-preparation-'));
   t.after(() => fs.rm(temp, {recursive: true, force: true}));
   const rows = new Map(), bindings = new WorkspaceBindings({
-    table: {entries: () => rows.entries(),/** 按测试键读取内存记录或模拟服务。 */ get: key => rows.get(key), /** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put: async (key, value) => rows.set(key, structuredClone(value))},
+    table: {entries: () => rows.entries(),/** Read in-memory records or mock services by test key. */ get: key => rows.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => rows.set(key, structuredClone(value))},
     hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(temp, 'workspaces'), resourceRoot: path.join(temp, 'resources'),
   });
   await bindings.initialize();
@@ -20,21 +20,33 @@ test('preparation starts a native child in its independent root with only frozen
   await bindings.activate(parent.session.header);
   const plan = path.join(root, 'tasks', 'plan.json'), draft = path.join(root, 'tasks', 'input.py');
   const output = path.join(root, 'tasks', 'module-group', 'work');
-  await fs.mkdir(output, {recursive: true});
   await fs.writeFile(plan, '{"frozen":true}'); await fs.writeFile(draft, 'print(1)');
   await fs.writeFile(path.join(root, 'tasks', 'request.json'), '{"context":{"session_id":"parent"}}');
   const starts = [], services = {
     agents: new Map([['parent', parent]]), benchforgeAccess: bindings,
-    llm: {/** 返回用例声明的模型推理能力，验证子任务的能力选择。 */ resolveModelInfo: async () => ({reasoning: {efforts: [{id: 'low'}]}})},
-    subagents: {/** 记录原生子会话激活请求，并回显确定的子会话与消息标识。 */ startActivation: async spec => {starts.push(spec); return {childId: spec.childId, messageId: 'message'};}},
+    llm: {/** Return the model inference capabilities declared by the use case and verify capability selection for subtasks. */ resolveModelInfo: async () => ({reasoning: {efforts: [{id: 'low'}]}})},
+    subagents: {/** Record the native child session activation request and echo the determined child session and message identifiers. */ startActivation: async spec => {starts.push(spec); return {childId: spec.childId, messageId: 'message'};}},
   };
-  const preparation = createSynthesisSessions({ctx: {/** 按测试键读取内存记录或模拟服务。 */ get: key => services[key]}, workspacePath: root});
+  const preparation = createSynthesisSessions({ctx: {/** Read in-memory records or mock services by test key. */ get: key => services[key]}, workspacePath: root});
   const request = {parentId: 'parent', batchKey: 'one', planPath: plan,
-    tasks: [{key: 'task', label: 'Task', prompt: 'Repair tasks/input.py with ' + plan + ' in ' + output, outputDirectory: output, inputFiles: [draft],
+    tasks: [{key: 'task', label: 'Task', prompt: 'Repair tasks/input.py with ' + plan + '. Ignore tasks/input.py.backup. Write in ' + output + '.', outputDirectory: output, inputFiles: [draft],
       provider: 'child-provider', model: 'child-model', reasoning_effort: 'low'}]};
   const handle = createPreparationHandler(() => preparation);
   const result = await handle({workspace: root, plan_path: plan, batch_key: 'one', tasks: request.tasks}, {agent: parent});
   assert.equal(result.state, 'accepted'); assert.equal(starts.length, 1);
+  assert.equal((await fs.stat(output)).isDirectory(), true);
+  const outside = path.join(temp, 'outside');
+  await fs.mkdir(outside);
+  await fs.symlink(outside, path.join(root, 'tasks', 'outside'), 'dir');
+  const rejectedDestinations = [path.join(root, 'tasks', 'outside', 'new'), path.join(outside, 'new'),
+    path.join(root, 'operations', 'new')];
+  for (const outputDirectory of rejectedDestinations) {
+    await assert.rejects(preparation.start({...request, batchKey: 'escape', tasks: [
+      {...request.tasks[0], outputDirectory},
+    ]}), /parent draft directories/);
+  }
+  assert.deepEqual(await fs.readdir(outside), []);
+  assert.equal(starts.length, 1);
   assert.notEqual(starts[0].cwd, root);
   assert.equal(path.dirname(starts[0].cwd), path.dirname(root));
   assert.equal(result.tasks[0].childOutputDirectory,
@@ -42,7 +54,7 @@ test('preparation starts a native child in its independent root with only frozen
   assert.equal(result.tasks[0].inputSnapshots.length, 2);
   const [frozenPlan, frozenDraft] = result.tasks[0].inputSnapshots;
   assert.ok(starts[0].prompt[0].text.endsWith(
-    'Repair ' + frozenDraft.path + ' with ' + frozenPlan.path + ' in ' + result.tasks[0].childOutputDirectory));
+    'Repair ' + frozenDraft.path + ' with ' + frozenPlan.path + '. Ignore tasks/input.py.backup. Write in ' + result.tasks[0].childOutputDirectory + '.'));
   assert.equal(result.tasks[0].reasoningSelection.model, 'child-model');
   const invalid = await preparation.start({...request, batchKey: 'invalid', tasks: [
     {...request.tasks[0], reasoning_effort: 'unsupported'},
@@ -92,7 +104,7 @@ test('preparation starts a native child in its independent root with only frozen
     {provider: 'p', model: 'm', reasoningEffort: 'low'});
 });
 
-async function handoffHarness(t, {status, whenIdle, questionPlan}) {
+async function handoffHarness(t, {status, whenIdle, questionPlan, batchKey = 'handoff'}) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-preparation-handoff-'));
   t.after(() => fs.rm(temp, {recursive: true, force: true}));
   const rows = new Map(), bindings = new WorkspaceBindings({
@@ -124,7 +136,7 @@ async function handoffHarness(t, {status, whenIdle, questionPlan}) {
   const preparation = factory(root);
   const planPath = path.join(root, 'tasks', 'plan.json');
   if (questionPlan) await fs.writeFile(planPath, JSON.stringify(questionPlan));
-  const result = await preparation.start({parentId: 'parent', batchKey: 'handoff',
+  const result = await preparation.start({parentId: 'parent', batchKey,
     ...(questionPlan ? {planPath} : {}), tasks: [
     {key: 'task', label: 'Task', prompt: 'Prepare a manifest', outputDirectory: output,
       ...(questionPlan ? {question_step:'questions_1'} : {})},
@@ -381,7 +393,7 @@ test('S2 refill assigns pending scenes ahead of preparation and releases the slo
   assert.match(starts[0].prompt[0].text, /"template_id":"distance"/);
   assert.match(starts[0].prompt[0].text, /"template_id":"cross_view"/);
   assert.doesNotMatch(starts[0].prompt[0].text, /"template_id":"other"/);
-  assert.match(starts[0].prompt[0].text, /布局、造型、材质、照明和实现方式由你决定/);
+  assert.match(starts[0].prompt[0].text, /Layout, modeling, materials, lighting, and implementation are up to you/);
   services.agents.delete(starts[0].childId);
   assert.equal((await controller.refill(parent.id, undefined, undefined, view)).pending, true);
   assert.deepEqual(starts.map(spec => spec.childId), waiting.tasks.map(task => task.childId));
@@ -495,7 +507,7 @@ test('manual and automatic scene dispatch share one durable owner and explicit c
 });
 
 
-test('freed preparation slots rotate between queued scene batches in the same workspace',async t=>{
+test('each conversation has eight independent preparation slots shared by its own batches',async t=>{
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'bf-scene-fairness-'));
   t.after(()=>fs.rm(temp,{recursive:true,force:true}));
   const rows=new Map();
@@ -515,7 +527,7 @@ test('freed preparation slots rotate between queued scene batches in the same wo
     }}};
   const active=new Set();
   const controller=createSynthesisSessions({ctx:{get:key=>services[key]},workspacePath:root,batchSize:1,
-    maxConcurrent:2,sceneBatchActive:id=>active.has(id)});
+    maxConcurrent:8,sceneBatchActive:id=>active.has(id)});
   const views={};
   for(const id of ['one','two']) {
     const binding=await bindings.reserve(id,undefined,{id:'shared-project',path:root});
@@ -526,17 +538,74 @@ test('freed preparation slots rotate between queued scene batches in the same wo
     await fs.mkdir(directory,{recursive:true});
     const plan=path.join(directory,'plan.json');
     await fs.writeFile(plan,JSON.stringify({production_contract:'benchforge.production-stages/v1',
-      assessment:{scenes:{allow_new_scenes:true,designs:['a','b','c','d'].map(name=>({id:name,name}))}}}));
+      assessment:{scenes:{allow_new_scenes:true,designs:Array.from({length:10},(_,i)=>'scene-'+i).map(name=>({id:name,name}))}}}));
     await fs.writeFile(path.join(directory,'request.json'),JSON.stringify({context:{session_id:id}}));
     views[id]={plan};
   }
+  await Promise.all(['one','two'].map(id=>controller.refill(id,undefined,undefined,views[id])));
+  assert.equal(starts.length,16,'each parent admits eight children in the same workspace');
+  assert.equal(starts.filter(spec=>spec.parent.id==='one').length,8);
+  assert.equal(starts.filter(spec=>spec.parent.id==='two').length,8);
+
+  const output=path.join(root,'tasks','extra-preparation');
+  await fs.mkdir(output);
+  const extra=await controller.start({parentId:'one',batchKey:'extra',tasks:[
+    {key:'extra',label:'Extra',prompt:'Prepare a shard',outputDirectory:output}
+  ]});
+  assert.equal(extra.tasks[0].state,'pending','a second batch shares its own parent cap');
+  const released = starts.find(spec=>spec.parent.id==='one');
+  agents.get(released.childId).status='idle';
   await controller.refill('one',undefined,undefined,views.one);
+  assert.equal(starts.length,17,'freed capacity belongs to the same parent');
+  assert.equal(starts[16].parent.id,'one');
   await controller.refill('two',undefined,undefined,views.two);
-  assert.equal(starts.length,2);
-  agents.get(starts[0].childId).status='idle';
-  await controller.refill('one',undefined,undefined,views.one);
-  assert.equal(starts.length,2,'the earlier batch yields the next free slot');
-  await controller.refill('two',undefined,undefined,views.two);
-  assert.equal(starts.length,3);
-  assert.equal(starts[2].parent.id,'two');
+  assert.equal(starts.length,17,'the second parent remains at its own cap');
+});
+
+test('automatic scene batches export settled worker deliverables through status and refill', async t => {
+  const batchKey = 's2-scenes:engineering-handoff';
+  const {preparation, parent, output, childId} = await handoffHarness(t, {
+    status: 'idle', whenIdle: () => Promise.resolve(), batchKey,
+  });
+  const receipt = await preparation.read({parentId: parent.id, batchKey});
+  assert.deepEqual(receipt.tasks[0].handoff.files, [path.join(output, 'manifest.json')]);
+  const result = await preparation.refill(parent.id, undefined, new Set([childId]));
+  assert.equal(result.handoffs.length, 1);
+  assert.equal(result.handoffs[0].childId, childId);
+  assert.equal(result.handoffs[0].directory, output);
+  assert.equal(await fs.readFile(path.join(output, 'manifest.json'), 'utf8'), '{"status":"preparing"}');
+});
+
+test('the same frozen question shard shares one owner across manual batch keys', async t => {
+  const template = {id: 'draft-template', replay_contract: {schema: 'replay'},
+    generator_dependencies: {version: 1}};
+  const questionPlan = {inputs: {seed: 4, selections: [{template_ids: [template.id], count: 2}]},
+    template_contracts: [template], steps: [{id: 'questions_1', uses: 'templates.produce',
+      arguments: {selections: '$inputs.selections', evidence: '$collection.evidence'}}]};
+  const {preparation, parent, output, childId, services} = await handoffHarness(t, {
+    status: 'running', whenIdle: () => new Promise(() => {}), questionPlan,
+  });
+  const otherOutput = path.join(path.dirname(output), 'other');
+  await fs.mkdir(otherOutput);
+  const result = await preparation.start({parentId: parent.id, batchKey: 'second-manual',
+    planPath: path.join(parent.session.header.cwd, 'tasks/plan.json'),
+    tasks: [{key: 'same-shard', label: 'Same shard', prompt: 'Prepare the frozen shard',
+      outputDirectory: otherOutput, question_step: 'questions_1'}]});
+  assert.equal(result.tasks[0].childId, childId);
+  assert.equal(result.tasks[0].ownerBatchKey, 'handoff');
+  assert.equal(services.agents.size, 2);
+  services.agents.get(childId).status = 'idle';
+  const activate = services.subagents.startActivation;
+  services.subagents.startActivation = async spec => {
+    await fs.mkdir(path.join(spec.cwd, 'tasks/module-group/work'), {recursive: true});
+    return activate(spec);
+  };
+  const repairOutput = path.join(path.dirname(output), 'repair');
+  await fs.mkdir(repairOutput);
+  const repair = await preparation.start({parentId: parent.id, batchKey: 'explicit-repair',
+    planPath: path.join(parent.session.header.cwd, 'tasks/plan.json'),
+    tasks: [{key: 'repair-shard', label: 'Repair shard', prompt: 'Repair the settled frozen shard',
+      outputDirectory: repairOutput, question_step: 'questions_1'}]});
+  assert.equal(repair.state, 'accepted');
+  assert.notEqual(repair.tasks[0].childId, childId);
 });

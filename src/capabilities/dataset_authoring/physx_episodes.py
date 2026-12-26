@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from capabilities.dataset_authoring.legacy_answers import canonical_parameter
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
 from capabilities.task_catalog.execution_support import NATIVE_EPISODES, native_interaction_parameters
 
@@ -17,7 +18,13 @@ def native_run(template_id, parameters, actions=(), *, initial_only=False):
             raise ValueError('Native manipulation parameters differ from the registered scene: ' + ', '.join(sorted(conflicts)))
     source = Path(__file__).resolve().parents[2]
     isaac = source.parent / 'third_party' / 'IsaacSim4A100'
-    interpreter = Path(os.environ.get('BENCHFORGE_ISAAC_CPU_PYTHON') or sys.executable)
+    interpreter_path = os.environ.get('BENCHFORGE_ISAAC_CPU_PYTHON')
+    if not interpreter_path and (service_config := os.environ.get('BENCHFORGE_SERVICE_CONFIG')):
+        from service_access.scene_service import load_service_client_config
+
+        config = load_service_client_config(service_config, require_operator_token=False, require_scene_policy=False)
+        interpreter_path = config.get('isaac_cpu_python')
+    interpreter = Path(interpreter_path or sys.executable)
     if not interpreter.is_absolute() or not interpreter.is_file() or not (isaac / 'tianshu' / 'physics.py').is_file():
         raise ValueError('Set BENCHFORGE_ISAAC_CPU_PYTHON to the installed Isaac CPU PhysX runtime')
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(map(str, (source, isaac, isaac / 'a100')))}
@@ -51,4 +58,5 @@ def native_answer(template_id, parameters, derivation):
 
 def release_outcome(parameters):
     outcome = native_run('C47-T01', parameters)
-    return unique_choice(parameters['options'], lambda option: option == ('落地' if outcome['landed'] else '仍在空中'))
+    expected = 'landed' if outcome['landed'] else 'still airborne'
+    return unique_choice(parameters['options'], lambda option: canonical_parameter(option) == expected)

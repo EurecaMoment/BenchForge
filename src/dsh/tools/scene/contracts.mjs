@@ -2,13 +2,13 @@
 // and operation-specific fields. Do not require fields an endpoint omits.
 import {DEFAULT_REPORT_MAX_CHARS,projectReport} from './report_view.mjs';
 import {preflightOverview} from './preflight_overview.mjs';
-/** 将结构化工具结果序列化为模型可读文本。 */
+/** Serialize structured tool results into model-readable text. */
 const textRender=(_args,value)=>[{type:'text',text:JSON.stringify(value)}];
-/** 为对象形工具结果建立宽松输出结构和统一文本渲染器。 */
+/** Establish a lenient output structure and unified text renderer for object-shaped tool results. */
 const object=(properties)=>({schema:{type:'object',additionalProperties:true,properties},render:textRender});
 const string={type:'string',required:true};
 
-/** 保留准入状态及产物路径在顶层；大诊断提供明确的分页入口而不复制几何预览。 */
+/** Preserve admission status and artifact paths at the top level; large diagnostics provide explicit pagination entries without duplicating geometry previews. */
 export function renderPreflight(args,value,maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const {geometry_preview,checked,...diagnostics}=value;
   const projected=projectReport(diagnostics,args,maxChars);
@@ -19,7 +19,7 @@ export function renderPreflight(args,value,maxChars=DEFAULT_REPORT_MAX_CHARS) {
   return [{type:'text',text:JSON.stringify(overview?{...projected.data,schema,passed,status,report_path,program_snapshot_path,report_view:projected.report_view}:projected)}];
 }
 
-/** 证据数据保持单层 data 包装，阅读状态与图片附件元信息始终留在顶层。 */
+/** Evidence data maintains a single-layer data wrapper, with reading status and image attachment metadata always remaining at the top level. */
 export function renderEvidence(args,value,maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const {image,...result}=value;
   if(value.data!==undefined) {
@@ -38,7 +38,7 @@ export const preflightOutput = {
     repair_groups: {type:'array', required:true, items:{type:'object', additionalProperties:true}},
     skipped_checks: {type:'array', required:true, items:{type:'object', additionalProperties:true}},
   }),
-  /** 保留完整诊断与分组信息，同时从模型返回内容中省略已保存的大体积几何预览。 */
+  /** Preserve full diagnostics and grouping information while omitting saved large-volume geometry previews from model return content. */
   render: renderPreflight,
 };
 export const runOutput=object({run_id:string,state:string});

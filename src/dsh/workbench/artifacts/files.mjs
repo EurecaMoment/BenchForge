@@ -1,3 +1,4 @@
+import {mediaRange, rangeFailure} from '../../host/media_range.mjs';
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {fileResponseBody} from '../../host/file_response.mjs';
@@ -19,15 +20,15 @@ const STAGES = [
   ['S3', /annotat|depth|normal|semantic|instance|ground.?truth|trajectory|episode|sensor|observation|(?:^|[_.-])collection(?:[_.-]|$)/i],
   ['S4', /question|dataset|benchmark|synthesi/i],
 ];
-/** 对产物拥有者与文件路径计算稳定摘要，作为当前会话中的文件标识。 */
+/** Compute stable digests for artifact owners and file paths to serve as file identifiers within the current session. */
 const identity = (owner, file) => createHash('sha256').update(JSON.stringify([owner, file])).digest('base64url');
-/** 判断真实文件路径是否位于指定工作区根目录内。 */
+/** Determine whether the real file path is located within the specified workspace root directory. */
 const contains = (root, file) => {
   const relative = path.relative(root.path, file);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 
-/** 为产物选择最具体的授权根目录，并同时执行路径归属和场景删除策略校验。 */
+/** Select the most specific authorized root directory for artifacts, simultaneously enforcing path ownership and scene deletion policy checks. */
 async function locate(ref, roots) {
   const file = await fs.realpath(ref.path);
   const root = roots.filter((row) => contains(row, file)).sort((a, b) => b.path.length - a.path.length)[0];
@@ -37,7 +38,7 @@ async function locate(ref, roots) {
   for (const candidate of roots.filter((row) => contains(row, file))) {
     const policy = await readJson(path.join(candidate.path, 'scene-library', 'policy.json'));
     if (policy?.enabled && (policy.excluded_paths || []).some((folder) => file === folder || file.startsWith(folder + path.sep))) {
-      throw new ApiError('此产物使用的场景已删除', 410);
+      throw new ApiError('The scene used by this artifact has been deleted', 410);
     }
   }
   const stat = await fs.stat(file);
@@ -45,7 +46,7 @@ async function locate(ref, roots) {
   return {root, file, stat};
 }
 
-/** 解析所有授权根目录的真实路径，忽略已不存在的目录。 */
+/** Resolve real paths for all authorized root directories, ignoring non-existent ones. */
 async function canonicalRoots(roots) {
   return (await Promise.all(roots.map(async (root) => {
     try { return {...root, path: await fs.realpath(root.path)}; }
@@ -53,7 +54,7 @@ async function canonicalRoots(roots) {
   }))).filter(Boolean);
 }
 
-/** 合并会话族的显式文件证据；重复路径以父会话事实优先，再按事件序号排序。 */
+/** Merge explicit file evidence from session families; duplicate paths prioritize parent session facts, then sort by event sequence. */
 function references(evidence) {
   const files = new Map();
   for (const owner of evidence) for (const ref of owner.files) {
@@ -65,7 +66,7 @@ function references(evidence) {
   return [...files.values()].sort((a, b) => b.seq - a.seq);
 }
 
-/** 将原生会话文件证据转换为有界产物目录，附加格式、可读性及文件访问链接。 */
+/** Convert native session file evidence into bounded artifact catalogs, appending format, readability, and file access links. */
 export async function conversationProducts({sessionId, evidence, roots, maxArtifacts = 300, signal}) {
   roots = await canonicalRoots(roots);
   const refs = references(evidence), items = [];
@@ -96,7 +97,7 @@ export async function conversationProducts({sessionId, evidence, roots, maxArtif
 }
 
 /** Serve only a file proven by the current conversation projection; never accept a browser path. */
-/** 仅打开当前会话明确产生或交付的文件，校验归属并支持安全的媒体范围读取。 */
+/** Open only files explicitly generated or delivered by the current session, validating ownership and supporting secure media-scoped reads. */
 export async function openConversationArtifact(id, {evidence, roots, request}) {
   const ref = references(evidence).find((row) => row.id === id);
   if (!ref) throw new ApiError('This file was not produced or delivered in the current conversation', 404);
@@ -110,27 +111,13 @@ export async function openConversationArtifact(id, {evidence, roots, request}) {
     'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
     'content-disposition': (kind === 'file' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(path.basename(file)),
   });
-  let start = 0, end = stat.size - 1, status = 200;
-  const range = request.headers.get('range');
-  if (range) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-    if (!match || !match[1] && !match[2]) { await handle.close(); return rangeFailure(headers, stat.size); }
-    start = match[1] ? Number(match[1]) : Math.max(0, stat.size - Number(match[2]));
-    end = match[1] && match[2] ? Math.min(Number(match[2]), end) : end;
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= stat.size || start < 0) {
-      await handle.close(); return rangeFailure(headers, stat.size);
-    }
-    headers.set('content-range', `bytes ${start}-${end}/${stat.size}`); status = 206;
-  }
+  const range = mediaRange(request.headers.get('range'), stat.size);
+  if (!range) { await handle.close(); return rangeFailure(headers, stat.size); }
+  const {start, end, status} = range;
+  if (status === 206) headers.set('content-range', `bytes ${start}-${end}/${stat.size}`);
   headers.set('content-length', String(Math.max(0, end - start + 1)));
   const body = stat.size ? fileResponseBody(handle, start, end, request.signal) : null;
   if (!stat.size) await handle.close();
   return new Response(body, {status, headers});
   } catch (error) { await handle.close(); throw error; }
-}
-
-/** 返回标准的不可满足字节范围响应，并声明文件完整大小。 */
-function rangeFailure(headers, size) {
-  headers.set('content-range', 'bytes */' + size);
-  return new Response(null, {status: 416, headers});
 }

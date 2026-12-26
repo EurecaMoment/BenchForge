@@ -1,5 +1,10 @@
 import path from 'node:path';
 
+/** Native history replacements update presentation without executing new work. */
+export function historicalReplacement(event) {
+  return event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace';
+}
+
 const workflowTools=new Set(['benchforge_pipeline_plan','benchforge_pipeline_run','benchforge_pipeline_status','benchforge_stage_review']);
 
 /** Read the same validated native sampling checkpoint in every progress projection. */
@@ -16,7 +21,7 @@ export function trajectoryCheckpoint(name, receipt) {
 // A successful formal receipt is also carried in metadata when the host shortens its presentation.
 export function toolReceipt(name, parsed, meta) {
   const summary=meta?.benchforgeReceipt;
-  const receipt=workflowTools.has(name) || name==='benchforge_isaac_sim' && summary?.action==='collect_trajectories'
+  const receipt=workflowTools.has(name) || name==='benchforge_isaac_sim' && ['collect_trajectories','collect_trajectory_batch'].includes(summary?.action)
     ? summary : null;
   if(!receipt)return parsed ?? null;
   return parsed && typeof parsed==='object' && !Array.isArray(parsed) ? {...receipt,...parsed} : receipt;

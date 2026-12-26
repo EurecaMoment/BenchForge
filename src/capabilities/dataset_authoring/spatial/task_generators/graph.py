@@ -4,7 +4,7 @@ import math
 from capabilities.dataset_authoring.spatial.task_generators.geometry import result
 
 
-# 将场景图转为邻接表，可按通行宽度、开闭状态和避让节点过滤。
+# Convert the scene graph into an adjacency list, filterable by passable width, open/closed status, and avoidance nodes.
 def adjacency(graph, feasible=False, avoid=()):
     adj={n:[] for n in graph['nodes'] if n not in avoid}
     for e in graph['edges']:
@@ -15,7 +15,7 @@ def adjacency(graph, feasible=False, avoid=()):
     return adj
 
 
-# 在过滤后的图上搜索最低成本路径；目标不可达时返回两个空值。
+# Search for the lowest-cost path on the filtered graph; return two null values if the target is unreachable.
 def shortest(graph,start=None,goal=None,feasible=True,avoid=()):
     start=start or graph['start'];goal=goal or graph['goal'];adj=adjacency(graph,feasible,avoid)
     if start not in adj or goal not in adj:return None,None
@@ -31,7 +31,7 @@ def shortest(graph,start=None,goal=None,feasible=True,avoid=()):
     return None,None
 
 
-# 校验整条路径均存在合法边并累加最低边成本，非法路径返回空。
+# Validate that all edges in the path are legal and accumulate the minimum edge cost, returning null for illegal paths.
 def path_cost(graph,path,feasible=True):
     if not isinstance(path,list) or not path:return None
     adj=adjacency(graph,feasible);total=0
@@ -42,7 +42,7 @@ def path_cost(graph,path,feasible=True):
     return total
 
 
-# 遍历指定起点可达的节点，可选择仅使用实际可通行边。
+# Traverse nodes reachable from a specified start node, optionally using only traversable edges.
 def reachable(graph,start,feasible=False):
     adj=adjacency(graph,feasible);seen=set();todo=[start]
     while todo:
@@ -52,7 +52,7 @@ def reachable(graph,start,feasible=False):
     return sorted(seen)
 
 
-# 依据图结构、可通行条件和局部访问观察生成建图或路径规划任务。
+# Generate mapping or path planning tasks based on graph structure, traversability conditions, and local access observations.
 def task(scene,nid,op):
     g=scene['graph'];start,goal=g['start'],g['goal'];adj=adjacency(g);route,cost=shortest(g)
     edge_list=sorted([e['a'],e['b']] for e in g['edges'])
@@ -106,18 +106,43 @@ def task(scene,nid,op):
         answer,c=shortest(g,start=goal,goal=start);rules.update(start=goal,goal=start,optimal_cost=c)
         values[op]=('Return shortest feasible route from goal back to start, or null.',answer)
     elif op=='replan':
-        modified={**g,'edges':[dict(e) for e in g['edges']]};modified['edges'][0]['open']=False
-        inputs['map']=modified;answer,c=shortest(modified);rules.update(optimal_cost=c)
+        modified = {**g,'edges':[dict(e) for e in g['edges']]}
+        # A replan item needs a feasible detour with a strictly larger cost.
+        if route is not None:
+            for a,b in zip(route,route[1:]):
+                edge = next(e for e in modified['edges']
+                            if e['a']==a and e['b']==b or not g['directed'] and e['a']==b and e['b']==a)
+                edge['open'] = False
+                answer,c = shortest(modified)
+                if c is not None and c > cost:
+                    break
+                edge['open'] = True
+            else:
+                answer = None
+        else:
+            answer = None
+        if answer is None:
+            # Add a two-leg bypass to sparse or disconnected maps. The observed
+            # closed shortcut is cheaper than either open leg.
+            middle = next(node for node in g['nodes'] if node not in (start,goal))
+            for a,b,weight,opened in [(start,middle,2,True),(middle,goal,2,True),(start,goal,0.5,False)]:
+                modified['edges'] = [e for e in modified['edges'] if not (
+                    (e['a'],e['b'])==(a,b) or not g['directed'] and (e['a'],e['b'])==(b,a))]
+                modified['edges'].append({'a':a,'b':b,'cost':weight,'width':g['body_width'],'open':opened})
+            edge = modified['edges'][-1]
+            answer,c = shortest(modified)
+        inputs['closure'] = [edge['a'],edge['b']]
+        inputs['map']=modified;rules.update(optimal_cost=c)
         values[op]=('The map includes an observed closed edge. Replan a minimum feasible route.',answer)
     text,answer=values[op]
     kind='path' if op in ['route','alternate_optimum','waypoint','avoid_node','budget_route','reverse_route','replan'] else 'exact'
     return result(text,answer,kind,inputs=inputs,path_rule=rules if kind=='path' else None)
 
 
-# 通过深度优先遍历判断有向或无向图是否存在环。
+# Determine if a directed or undirected graph contains cycles via depth-first traversal.
 def has_cycle(g):
     adj=adjacency(g);visited=set();active=set()
-    # 维护访问集和递归栈检测回边，无向图跳过父节点边。
+    # Maintain visited sets and recursion stacks to detect back edges, skipping parent node edges in undirected graphs.
     def visit(node,parent=None):
         visited.add(node);active.add(node)
         for other,_ in adj[node]:

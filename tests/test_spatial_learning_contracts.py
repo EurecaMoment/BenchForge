@@ -170,6 +170,16 @@ class TrainingBoundaryTests(unittest.TestCase):
                         output, FixedSolver())
         self.assertEqual(continued['steps'], 2)
 
+    def test_resume_requires_original_settings_and_data(self):
+        output = self.root / 'run'
+        checkpoint = run(self.config, output, FixedSolver())['checkpoint']
+        with self.assertRaisesRegex(ValueError, 'original configuration'):
+            run({**self.config, 'seed': 88, 'resume': checkpoint}, output, FixedSolver())
+        path = self.dataset / 'selection_dev/authority.jsonl'
+        jsonl(path, [{'id': 'selection_dev', 'scorer': 'numeric', 'answer': 9}])
+        with self.assertRaisesRegex(ValueError, 'dataset versions'):
+            run({**self.config, 'resume': checkpoint}, output, FixedSolver())
+
     def test_invalid_condition_and_stages_fail_before_initialization(self):
         for override in ({'condition': 'Z'}, {'stages': 'S1'}, {'stages': ['S0']},
                          {'curriculum': {'min_scenes': 0}}):

@@ -7,6 +7,8 @@ large inputs or scan unrelated files.
 from __future__ import annotations
 
 import json
+import logging
+import os
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
@@ -14,17 +16,23 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from storage.json_io import write_jsonl
+
+
+_LOG = logging.getLogger(__name__)
 
 
 STATUSES = {"draft", "candidate", "verified", "rejected", "superseded"}
 
 
-# 返回用于产物记录的 UTC ISO 时间戳。
+# Return the UTC ISO timestamp used for artifact recording.
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# 递归遍历字典和列表，产出所有带键的后代值。
+# Recursively traverse dictionaries and lists to yield all descendant values with keys.
 def _walk(value: Any):
     if isinstance(value, dict):
         for key, child in value.items():
@@ -35,7 +43,7 @@ def _walk(value: Any):
             yield from _walk(child)
 
 
-# 提取参数中声明的来源路径并去重，不读取或推断文件内容。
+# Extract and deduplicate source paths declared in parameters without reading or inferring file contents.
 def evidence_refs(arguments: dict[str, Any]) -> list[str]:
     """Return declared source paths without inspecting their contents."""
     keys = {
@@ -53,7 +61,7 @@ def evidence_refs(arguments: dict[str, Any]) -> list[str]:
     return result
 
 
-# 递归提取延迟绑定引用的根步骤名称，保持首次出现顺序。
+# Recursively extract root step names from delayed binding references, preserving first-occurrence order.
 def binding_roots(value: Any) -> list[str]:
     roots = []
     if isinstance(value, str) and value.startswith("$"):
@@ -73,7 +81,7 @@ def binding_roots(value: Any) -> list[str]:
     return roots
 
 
-# 优先采用显式产物类型，否则按操作语义推断已知类型。
+# Prioritize explicit artifact types; otherwise, infer known types based on operation semantics.
 def artifact_type(operation: str, declared: str | None = None) -> str:
     if declared:
         return declared
@@ -88,12 +96,12 @@ def artifact_type(operation: str, declared: str | None = None) -> str:
     return "pipeline.output"
 
 
-# 构造统一的契约检查记录，标注通过状态与说明。
+# Construct a unified contract check record, marking the pass status and description.
 def _check(name: str, passed: bool, message: str) -> dict[str, Any]:
     return {"id": name, "status": "passed" if passed else "failed", "message": message}
 
 
-# 只验证仓库拥有的产物结构契约；未知类型明确标为不适用，不当作真实性证明。
+# Verify only artifact structure contracts owned by the repository; explicitly mark unknown types as not applicable rather than treating them as proof of authenticity.
 def contract_result(kind: str, result: Any) -> dict[str, Any]:
     """Apply only shape-level contracts owned by this repository.
 
@@ -135,12 +143,12 @@ class ArtifactRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
 
-    # 校验产物状态属于允许集合，拒绝无效账本记录。
+    # Validate that the artifact status belongs to the allowed set, rejecting invalid ledger records.
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError(f"Unknown artifact status: {self.status}")
 
-    # 将产物记录转换为带版本标识的可持久化字典。
+    # Convert artifact records into persistable dictionaries with version identifiers.
     def to_dict(self) -> dict[str, Any]:
         return {"schema": "benchforge.artifact/v1", **asdict(self)}
 
@@ -148,44 +156,108 @@ class ArtifactRecord:
 class ArtifactGraph:
     """Append-only lineage manifest for one persisted pipeline run."""
 
-    # 绑定运行目录及产物、修复日志，并加载已有产物记录。
-    def __init__(self, run_root: str | Path):
+    # Bind the run directory, artifacts, and repair logs, and load existing artifact records.
+    def __init__(self, run_root: str | Path, *, committed=None):
         self.root = Path(run_root).resolve()
         self.path = self.root / "artifacts.jsonl"
         self.repair_path = self.root / "repair-plans.jsonl"
         self.root.mkdir(parents=True, exist_ok=True)
         self.records: list[dict[str, Any]] = []
+        self.diagnostics = []
+        if committed is None:
+            from pipelines.benchmark.execution.documents import RunDocuments
+            committed = RunDocuments(self.root).load('state.json', {})
+        self.committed_ids = set()
+        authoritative = {}
+        for step_id, step in committed.get('steps', {}).items():
+            record = step.get('artifact')
+            if isinstance(record, dict) and self._valid(record):
+                authoritative[record['artifact_id']] = record
+            elif step.get('state') == 'completed':
+                self.diagnostics.append({'code': 'missing_committed_artifact', 'step_id': step_id})
+        if isinstance(committed.get('artifact'), dict) and self._valid(committed['artifact']):
+            record = committed['artifact']
+            authoritative[record['artifact_id']] = record
+        self.committed_ids.update(authoritative)
+        damaged = False
         if self.path.exists():
-            with self.path.open(encoding="utf-8") as stream:
-                self.records = [json.loads(line) for line in stream if line.strip()]
+            with self.path.open('rb') as stream:
+                for number, line in enumerate(stream, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        record = json.loads(line)
+                        if not self._valid(record):
+                            raise ValueError('invalid artifact identity or version')
+                    except (UnicodeError, ValueError) as error:
+                        damaged = True
+                        self.diagnostics.append({'code': 'damaged_artifact_log', 'line': number,
+                                                 'error_type': type(error).__name__})
+                        continue
+                    self.records.append(record)
+        by_id = {row['artifact_id']: row for row in self.records}
+        changed = damaged
+        for identity, record in authoritative.items():
+            if by_id.get(identity) != record:
+                changed = True
+                self.diagnostics.append({'code': 'restored_committed_artifact', 'artifact_id': identity})
+                by_id[identity] = record
+        self.records = list(by_id.values())
+        if changed:
+            try:
+                if damaged:
+                    backup = self.path.with_name('artifacts.damaged.' + uuid4().hex + '.jsonl')
+                    # Keep the exact original bytes for diagnosing torn and middle records.
+                    with self.path.open('rb') as source, backup.open('xb') as target:
+                        import shutil
+                        shutil.copyfileobj(source, target)
+                    self.diagnostics.append({'code': 'artifact_log_backup', 'path': str(backup)})
+                write_jsonl(self.path, self.records)
+            except OSError:
+                _LOG.exception('Artifact projection repair failed for run %s', self.root)
+                self.diagnostics.append({'code': 'artifact_projection_pending'})
 
-    # 取得同一步骤下一产物版本号，使重复执行保留历史。
+    @staticmethod
+    def _valid(record):
+        return (isinstance(record, dict) and isinstance(record.get('artifact_id'), str)
+                and bool(record['artifact_id'].strip()) and type(record.get('version')) is int
+                and record['version'] > 0 and isinstance(record.get('metadata', {}), dict)
+                and isinstance(record.get('status', 'candidate'), str)
+                and record.get('status', 'candidate') in STATUSES)
+
+    # Retrieve the next artifact version number for the same step to preserve history on re-execution.
     def next_version(self, step_id: str) -> int:
         versions = [row.get("version", 0) for row in self.records
                     if row.get("metadata", {}).get("step_id") == step_id]
         return max(versions, default=0) + 1
 
-    # 将产物记录追加到 JSONL 账本并同步内存索引。
+    # Append artifact records to the JSONL ledger and synchronize the in-memory index.
     def append(self, record: ArtifactRecord) -> dict[str, Any]:
         payload = record.to_dict()
-        with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
         self.records.append(payload)
+        try:
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError:
+            # The committed step owns this record; the JSONL is a repairable projection.
+            _LOG.exception('Artifact projection append failed for %s', payload['artifact_id'])
+            self.diagnostics.append({'code': 'artifact_projection_pending', 'artifact_id': payload['artifact_id']})
         return payload
 
-    # 把修复方案追加到独立日志，保留此前修复决策。
+    # Append the fix plan to a separate log, preserving previous fix decisions.
     def append_repair(self, plan: dict[str, Any]) -> dict[str, Any]:
         with self.repair_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(plan, ensure_ascii=False) + "\n")
         return plan
 
-    # 按产物身份筛选账本；未指定身份时返回全部记录副本。
+    # Filter the ledger by artifact identity; return copies of all records if no identity is specified.
     def find(self, artifact_id: str | None = None) -> list[dict[str, Any]]:
-        if artifact_id is None:
-            return list(self.records)
-        return [row for row in self.records if row.get("artifact_id") == artifact_id]
+        return [{**row, 'receipt_committed': row['artifact_id'] in self.committed_ids}
+                for row in self.records if artifact_id is None or row['artifact_id'] == artifact_id]
 
-    # 汇总产物数量与各状态计数，并提供账本路径。
+    # Summarize artifact counts and status counts, and provide ledger path.
     def summary(self) -> dict[str, Any]:
         counts = {status: 0 for status in sorted(STATUSES)}
         for row in self.records:
@@ -193,10 +265,11 @@ class ArtifactGraph:
             if status in counts:
                 counts[status] += 1
         return {"total": len(self.records), "by_status": counts,
-                "path": str(self.path)}
+                "path": str(self.path), "committed": len(self.committed_ids),
+                "diagnostics": list(self.diagnostics)}
 
 
-# 根据结构契约决定候选或拒绝状态，操作完成本身不代表质量已验证。
+# Determine candidate or rejected status based on structural contracts; operation completion alone does not imply verified quality.
 def record_status(result: Any, contract: dict[str, Any]) -> str:
     if contract.get("status") == "failed":
         return "rejected"
@@ -205,13 +278,13 @@ def record_status(result: Any, contract: dict[str, Any]) -> str:
     return "candidate"
 
 
-# 结合操作、父产物、结果及错误构造带版本的产物记录并追加到账本。
+# Construct versioned artifact records combining operations, parent artifacts, results, and errors, appending them to the ledger.
 def make_record(*, graph: ArtifactGraph, run_id: str, step_id: str,
                 operation: str, arguments: dict[str, Any], result: Any,
                 parent_ids: list[str], declared_type: str | None = None,
                 result_path: str | None = None,
                 status: str | None = None,
-                error: str | None = None) -> dict[str, Any]:
+                error: str | None = None, failure_code: str | None = None) -> dict[str, Any]:
     kind = artifact_type(operation, declared_type)
     contract = contract_result(kind, result)
     if error:
@@ -229,12 +302,13 @@ def make_record(*, graph: ArtifactGraph, run_id: str, step_id: str,
         status=status or ("rejected" if error else record_status(result, contract)),
         result_path=result_path,
         metadata={"run_id": run_id, "step_id": step_id,
-                  "operation": operation, "error": error},
+                  "operation": operation, "error": error,
+                  **({"failure_code": failure_code} if failure_code else {})},
     )
     return graph.append(record)
 
 
-# 按运行、产物身份及状态读取产物图，返回记录与摘要。
+# Read the artifact graph by run, artifact identity, and status, returning records and summaries.
 def inspect(args, directory=None, config=None):
     graph = ArtifactGraph(args["run"])
     rows = graph.find(args.get("artifact_id"))

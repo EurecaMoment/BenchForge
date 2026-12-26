@@ -5,6 +5,7 @@ from itertools import groupby, product
 import math
 
 from capabilities.dataset_authoring.fixed_programs import positive
+from capabilities.dataset_authoring.legacy_answers import canonical_parameter
 
 
 def unique_choice(options, accepts):
@@ -34,9 +35,9 @@ def strict_order(p):
         raise ValueError('Order facts contain a cycle')
     first, second = p['query']
     if second in reachable(first):
-        return {'label': '小于'}
+        return {'label': 'less than'}
     if first in reachable(second):
-        return {'label': '大于'}
+        return {'label': 'greater than'}
     raise ValueError('The public constraints do not entail the requested order')
 
 
@@ -160,7 +161,7 @@ def holes_after_folding(p):
 
 def right_triangle(p):
     facts = p['facts']
-    if p['unknown'] != '斜边' or facts['shape'] != '直角三角形':
+    if canonical_parameter(p['unknown']) != 'hypotenuse' or canonical_parameter(facts['shape']) != 'right triangle':
         raise ValueError('Use the two-leg right-triangle measurement conditions')
     a, b = [float(positive(length)) for length in facts['legs']]
     return {'value': math.hypot(a, b), 'unit': facts['unit']}
@@ -171,7 +172,7 @@ def gear_direction(p):
     for first, second in p['mechanism']['meshes']:
         graph.setdefault(first, set()).add(second)
         graph.setdefault(second, set()).add(first)
-    direction = {'顺时针': 1, '逆时针': -1}[p['direction']]
+    direction = {'clockwise': 1, 'counterclockwise': -1}[canonical_parameter(p['direction'])]
     directions = {p['driver']: direction}
     queue = deque(directions)
     while queue:
@@ -182,7 +183,7 @@ def gear_direction(p):
                 queue.append(neighbor)
             elif directions[gear] == directions[neighbor]:
                 raise ValueError('Meshing constraints prohibit the specified rotation')
-    return {'label': '顺时针' if directions[p['target']] == 1 else '逆时针'}
+    return {'label': 'clockwise' if directions[p['target']] == 1 else 'counterclockwise'}
 
 
 def legal_path(grid, path, start, goal):
@@ -271,7 +272,7 @@ def camera_turn(p):
     error = ((p['target'] - p['bearing'] + 180) % 360) - 180
     if error in (0, -180):
         raise ValueError('There is no unique left/right turn')
-    return {'label': '右' if error > 0 else '左'}
+    return {'label': 'right' if error > 0 else 'left'}
 
 
 def history_location(p):
@@ -365,17 +366,17 @@ def history_delta(p):
 
 
 def analytic_section(p):
-    solid = p['solid']
-    shape = p['shape']
-    if solid not in ('球', '立方体') or shape not in ('圆', '三角形', '正方形', '矩形', '五边形', '六边形'):
+    solid = canonical_parameter(p['solid'])
+    shape = canonical_parameter(p['shape'])
+    if solid not in ('sphere', 'cube') or shape not in ('circle', 'triangle', 'square', 'rectangle', 'pentagon', 'hexagon'):
         raise ValueError('Use an analytic sphere or cube and a declared section shape')
     # This measure uses the existence of a non-degenerate plane section, not a specified plane.
-    return {'value': shape == '圆' if solid == '球' else shape != '圆'}
+    return {'value': shape == 'circle' if solid == 'sphere' else shape != 'circle'}
 
 
 def choose_tool(p):
     goal, constraints = p['goal'], p['constraints']
-    if goal != '通过孔洞':
+    if canonical_parameter(goal) != 'pass through an opening':
         raise ValueError('Use a declared rigid tool clearance task')
     opening, reach = constraints['opening_m'], constraints['min_reach_m']
     if opening <= 0 or reach <= 0:

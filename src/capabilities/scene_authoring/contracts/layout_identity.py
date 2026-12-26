@@ -28,7 +28,7 @@ def _native_aabb(obj, entities):
     return None
 
 
-def _layout_geometry(program, evidence):
+def _layout_geometry(program, evidence, *, legacy=False):
     entities = evidence.get('entities', {})
     rooms = program.get('rooms', [])
     room_objects = {object_id for room in rooms for object_id in room.get('geometry', {}).get('object_ids', [])}
@@ -49,25 +49,62 @@ def _layout_geometry(program, evidence):
     anchors = [room['bounds']['center'] for room in rooms] or [bounds[0] for bounds in structural]
     if not anchors:
         return None, (0, 0, 0)
-    origin = min(anchors)
+    # Objects contribute their authored shape or asset identity. Native poses
+    # and movable-object positions are tracked independently as scene state.
+    inventory = sorted(
+        (obj['kind'], obj.get('category') or '',
+         obj.get('asset_id') or (obj.get('native_asset') or {}).get('asset_id') or '',
+         tuple(round(length / .05) for length in obj.get('size', ())),
+         tuple(sorted(obj.get('tags', ()))))
+        for obj in program.get('objects', [])
+        if obj['id'] not in room_objects and not structure(obj)
+    )
 
-    def region(bounds):
-        return _vector(bounds['center'], origin), _quantize(bounds['size'])
+    def rotate(point, turns):
+        x, y, *extra = point
+        xy = ((x, y), (-y, x), (-x, -y), (y, -x))[turns]
+        return (*xy, *extra)
 
-    room_regions = {room['id']: region(room['bounds']) for room in rooms}
-    portals = [
-        (portal['kind'], _vector(portal['position'], origin), _quantize(portal['size']),
-         room_regions.get(portal.get('from_room')) or (), room_regions.get(portal.get('to_room')) or ())
-        for portal in program.get('portals', [])
-    ]
-    zones = [(region(zone['bounds']), room_regions.get(zone.get('room_id')) or ())
-             for zone in program.get('zones', [])]
-    return {
-        'rooms': sorted(room_regions.values()),
-        'zones': sorted(zones),
-        'portals': sorted(portals),
-        'structure': sorted((_vector(low, origin), _vector(high, origin)) for low, high in structural),
-    }, origin
+    def rotated_bounds(bounds, turns):
+        low, high = bounds
+        points = [rotate((x, y, z), turns) for x in (low[0], high[0]) for y in (low[1], high[1])
+                  for z in (low[2], high[2])]
+        axes = list(zip(*points))
+        return tuple(map(min, axes)), tuple(map(max, axes))
+
+    def canonical(turns):
+        unit = .02 if legacy else .05
+        rotated_structure = [rotated_bounds(bounds, turns) for bounds in structural]
+        rotated_anchors = [rotate(room['bounds']['center'], turns) for room in rooms]
+        origin = min(rotated_anchors or [low for low, _ in rotated_structure])
+
+        def position(values):
+            return tuple(round((value - offset) / unit) for value, offset in zip(values, origin))
+
+        def size(values):
+            planar = (values[1], values[0]) if turns % 2 else values[:2]
+            return tuple(round(value / unit) for value in (*planar, *values[2:]))
+
+        def region(bounds):
+            return position(rotate(bounds['center'], turns)), size(bounds['size'])
+
+        room_regions = {room['id']: region(room['bounds']) for room in rooms}
+        portals = []
+        for portal in program.get('portals', []):
+            endpoints = (room_regions.get(portal.get('from_room')) or (),
+                         room_regions.get(portal.get('to_room')) or ())
+            portals.append((portal['kind'], position(rotate(portal['position'], turns)),
+                            size(portal['size']), *(endpoints if legacy else sorted(endpoints))))
+        zones = [(region(zone['bounds']), room_regions.get(zone.get('room_id')) or ())
+                 for zone in program.get('zones', [])]
+        return (sorted(room_regions.values()), sorted(zones), sorted(portals),
+                sorted((position(low), position(high)) for low, high in rotated_structure))
+
+    if legacy:
+        keys = ('rooms', 'zones', 'portals', 'structure')
+        return dict(zip(keys, canonical(0))), min(anchors)
+    geometry = min(canonical(turns) for turns in range(4))
+    return [geometry, inventory], min(anchors)
 
 
 def _source_layout(root, source_receipt, current_identity):
@@ -80,7 +117,10 @@ def _source_layout(root, source_receipt, current_identity):
             continue
         directory = root / task / f'revision_{revision}'
         try:
-            old = json.loads((directory / 'scene_acceptance.json').read_text(encoding='utf-8'))
+            receipt_path = directory / 'scene_acceptance.json'
+            if receipt_path.resolve(strict=True) != receipt_path:
+                continue
+            old = json.loads(receipt_path.read_text(encoding='utf-8'))
             if old.get('passed') is not True or old.get('enforced') is not True:
                 continue
             documents = []
@@ -97,14 +137,14 @@ def _source_layout(root, source_receipt, current_identity):
         committed = old.get('layout_identity') or {}
         if committed.get('layout_id'):
             return committed['layout_id'], committed.get('layout_basis', 'source')
-        geometry, _ = _layout_geometry(*documents)
+        geometry, _ = _layout_geometry(*documents, legacy=True)
         if geometry:
             return _digest('layout-v1:', geometry), 'geometry'
         return 'scene-v1:' + task, 'lineage'
     return None
 
 
-def committed_layout_identity(root, directory, program, evidence, brief, source_receipt):
+def committed_layout_identity(root, directory, program, evidence, brief, source_receipt, *, legacy=False):
     """Bind quotas to canonical structural geometry or a verified prior capture."""
     brief = brief or {}
     directory = Path(directory)
@@ -113,14 +153,17 @@ def committed_layout_identity(root, directory, program, evidence, brief, source_
         return {}
     task_id = directory.parent.name
     revision = int(match[1])
-    geometry, origin = _layout_geometry(program, evidence)
-    if geometry:
-        layout_id, layout_basis = _digest('layout-v1:', geometry), 'geometry'
+    geometry, origin = _layout_geometry(program, evidence, legacy=legacy)
+    source = _source_layout(Path(root).resolve(), source_receipt, (task_id, revision))
+    if source is not None and (not legacy or not geometry):
+        layout_id, layout_basis = source
+    elif geometry:
+        prefix = 'layout-v1:' if legacy else 'layout-v2:'
+        layout_id, layout_basis = _digest(prefix, geometry), 'geometry'
     else:
-        source = _source_layout(Path(root).resolve(), source_receipt, (task_id, revision))
-        if source is None and 'theme_ids' not in brief and 'state_key' not in brief:
+        if 'theme_ids' not in brief and 'state_key' not in brief:
             return {}
-        layout_id, layout_basis = source or ('scene-v1:' + task_id, 'task')
+        layout_id, layout_basis = 'scene-v1:' + task_id, 'task'
     state_key = brief.get('state_key') or 'default'
     entities = evidence.get('entities', {})
     poses = sorted((obj['kind'], _vector(bounds[0], origin), _vector(bounds[1], origin),

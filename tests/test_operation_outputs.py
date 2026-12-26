@@ -16,7 +16,7 @@ from storage.operation_outputs import operation_outputs, operation_workspace, lo
 
 
 class OperationOutputPathsTests(unittest.TestCase):
-    # 验证无会话作用域的可信命令行操作仍直接使用原产物目录。
+    # Verify trusted CLI operations without session scope still directly use the original artifact directory.
     def test_unscoped_cli_keeps_original_directory(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -29,7 +29,7 @@ class OperationOutputPathsTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'posix', 'Scoped publication requires Linux descriptors')
 class ScopedOperationOutputTests(unittest.TestCase):
-    # 建立会话工作区、外部目录及可信身份，供私有暂存与发布测试。
+    # Establish session workspaces, external directories, and trusted identities for private staging and publication tests.
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -41,7 +41,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1),
                                     str(self.workspace))
 
-    # 验证评测与采集先写私有目录，发布回执返回稳定逻辑路径。
+    # Verify evaluation and collection write to private directories first, with publish receipts returning stable logical paths.
     def test_evaluation_and_capture_outputs_publish_stable_paths(self):
         with access_context(self.access), operation_outputs(self.workspace, 'capture', scoped=True) as directory:
             self.assertFalse(directory.is_relative_to(self.workspace))
@@ -58,7 +58,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual(read(expected / 'result.json')['metrics'], str(expected / 'metrics.json'))
         self.assertFalse(directory.exists())
 
-    # 验证执行中替换公开目录不能重定向私有写入或最终发布。
+    # Verify that replacing public directories during execution cannot redirect private writes or final releases.
     def test_changed_public_directory_cannot_redirect_private_writes(self):
         with access_context(self.access), operation_outputs(self.workspace, 'scene', scoped=True) as directory:
             public = self.workspace / 'operations/scene'
@@ -70,7 +70,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual(list(self.outside.iterdir()), [])
         self.assertEqual((original / 'preview.png').read_bytes(), b'image')
 
-    # 验证操作父目录已是链接时，在能力开始执行前就拒绝。
+    # Verify that operations are rejected before execution begins if the parent directory is already a link.
     def test_existing_symlink_is_rejected_before_capability_execution(self):
         (self.workspace / 'operations').symlink_to(self.outside, target_is_directory=True)
         with access_context(self.access), self.assertRaises(OSError), \
@@ -78,7 +78,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
             self.fail('Unsafe directory was admitted')
         self.assertEqual(list(self.outside.iterdir()), [])
 
-    # 验证能力执行失败时仍安全发布诊断产物，便于定位错误。
+    # Verify that diagnostic artifacts are safely published even when capability execution fails, aiding error localization.
     def test_failed_capability_publishes_diagnostics(self):
         with access_context(self.access), self.assertRaisesRegex(ValueError, 'invalid scene'):
             with operation_outputs(self.workspace, 'failure', scoped=True) as directory:
@@ -86,7 +86,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
                 raise ValueError('invalid scene')
         self.assertEqual(read(self.workspace / 'operations/failure/diagnostic.json'), {'problem': 'missing mesh'})
 
-    # 验证能力在暂存树中创建的外部链接不会被复制发布。
+    # Verify that external links created by capabilities in the staging tree are not copied during publication.
     def test_link_created_by_capability_is_not_copied(self):
         secret = self.outside / 'private'
         secret.write_bytes(b'private')
@@ -95,12 +95,12 @@ class ScopedOperationOutputTests(unittest.TestCase):
                 (directory / 'leak').symlink_to(secret)
         self.assertFalse((self.workspace / 'operations/link/leak').exists())
 
-    # 验证工作区操作在发布完成后保存稳定的产物位置。
+    # Verify that workspace operations save stable artifact locations after publication completion.
     def test_workspace_jobs_commits_stable_artifact_path_after_publish(self):
         from storage.workspace_jobs import WorkspaceJobs
 
         class Runtime(WorkspaceJobs):
-            # 在私有执行目录写入相互引用的采集与图像夹具，供逻辑路径转换验证。
+            # Write mutually referencing collection and image fixtures in a private execution directory for logical path conversion validation.
             def execute(self, tool, args, directory):
                 self.output_directory = directory
                 write(directory / 'capture.json', {'image': str(directory / 'rgb.png')})
@@ -120,7 +120,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         inserted = statements[0].args[0].compile().params
         self.assertEqual(inserted['artifact'], str(public))
 
-    # 验证流水线数据库键由逻辑运行路径生成，不随临时目录改变。
+    # Verify that pipeline database keys are generated from logical run paths and do not change with temporary directories.
     def test_pipeline_database_identity_never_uses_temporary_directory(self):
         from pipelines.benchmark.execution.documents import RunDocuments
         import hashlib
@@ -136,14 +136,14 @@ class ScopedOperationOutputTests(unittest.TestCase):
             self.assertEqual(documents.key, hashlib.sha256(str(public).encode()).hexdigest())
             self.assertEqual(save.call_args.args[4], {'output': str(public / 'steps/one/result.json')})
 
-    # 验证 JSON 原子发布不能经过父目录链接写到工作区外。
+    # Verify that atomic JSON publishing cannot write outside the workspace via parent directory links.
     def test_atomic_json_publication_does_not_write_through_parent_link(self):
         (self.workspace / 'tasks').symlink_to(self.outside, target_is_directory=True)
         with access_context(self.access), self.assertRaises(OSError):
             write(self.workspace / 'tasks/result.json', {'data': 'value'})
         self.assertEqual(list(self.outside.iterdir()), [])
 
-    # 验证真实评分入口在私有执行后正常发布指标文件。
+    # Verify that the real scoring entry point successfully publishes metric files after private execution.
     def test_real_evaluation_score_publishes_its_metrics(self):
         from capabilities.evaluation.benchmark.reports import evaluate
         items, predictions = self.workspace / 'items.jsonl', self.workspace / 'predictions.jsonl'
@@ -155,7 +155,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual(read(result['metrics'])['overall']['score'], 1)
         self.assertTrue(Path(result['scores']).is_file())
 
-    # 验证真实 Isaac 查询工具经私有输出上下文发布回执。
+    # Verify that the real Isaac query tool publishes receipts via the private output context.
     def test_real_isaac_query_publishes_its_receipt(self):
         from capabilities.isaac_sim.tool_api import execute
         from capabilities.isaac_sim.grpc import native_pb2 as pb
@@ -167,11 +167,11 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual(read(result['receipt_path'])['api_version'], 'fixture')
         self.assertTrue(Path(result['receipt_path']).is_relative_to(self.workspace / 'operations/isaac'))
 
-    # 验证采集器分派把输出位置指向私有暂存目录。
+    # Verify collector dispatch points output locations to private staging directories.
     def test_real_collector_dispatch_writes_into_private_stage(self):
         from capabilities.data_acquisition.run_collector import collect
 
-        # 检查采集命令的输出目录属于私有区域，并模拟写入图像产物。
+        # Check that the collection command's output directory belongs to the private area and simulate writing image artifacts.
         def launch(command, **_kwargs):
             output = Path(command[command.index('--output-dir') + 1])
             self.assertFalse(output.is_relative_to(self.workspace))
@@ -185,7 +185,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
                 {'collectors': {'habitat': {'command': ['fixture-python']}}}, self.workspace))
         self.assertEqual((Path(result['output_dir']) / 'rgb.png').read_bytes(), b'image')
 
-    # 验证显式指定的运行在多次调用间恢复同一私有文件状态。
+    # Verify that explicitly specified runs restore the same private file state across multiple calls.
     def test_delivery_reads_new_questions_before_the_run_is_published(self):
         from pipelines.benchmark.execution.delivery_contract import verify_delivery
 
@@ -199,7 +199,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
             question = {'item_id': 'item-1', 'template_id': 'C01-T01', 'split': 'test'}
             jsonl(folder / 'questions.jsonl', [question])
             jsonl(folder / 'authority.jsonl', [{**question, 'source': 'source.json'}])
-            write(folder / 'source.json', {})
+            write(folder / 'source.json', {'internal_source': str(folder / 'native.json')})
             write(folder / 'protocols.json', {})
             write(folder / 'quality_report.json', {'execution_mode': 'exploration'})
             self.assertFalse((dataset / 'questions.jsonl').exists())
@@ -207,15 +207,22 @@ class ScopedOperationOutputTests(unittest.TestCase):
             self.assertEqual(verify_delivery(plan, outputs, 'S4'), {'C01-T01': 1})
             bundles = {'public_bundle': ['questions.jsonl'],
                        'authority_bundle': ['authority.jsonl', 'protocols.json', 'quality_report.json', 'source.json']}
+            from capabilities.dataset_authoring.production import archive_bundle
+
             for name, files in bundles.items():
-                with ZipFile(folder / (name + '.zip'), 'w') as bundle:
-                    for filename in files:
-                        bundle.write(folder / filename, filename)
+                archive_bundle(folder / (name + '.zip'), [folder / filename for filename in files], folder)
+            with ZipFile(folder / 'authority_bundle.zip') as bundle:
+                self.assertEqual(json.loads(bundle.read('source.json')), {
+                    'internal_source': str(dataset / 'native.json'),
+                })
             write(private / 'steps/package/request.json', {'dataset': str(dataset)})
             outputs = [{'uses': 'data.package',
                         'result': {name: str(dataset / (name + '.zip')) for name in bundles},
                         'result_path': str(destination / 'steps/package/result.json')}]
             self.assertEqual(verify_delivery(plan, outputs, 'S5'), {'C01-T01': 1})
+            from storage.operation_outputs import publish_current
+            publish_current()
+        self.assertEqual(verify_delivery(plan, outputs, 'S5'), {'C01-T01': 1})
 
     def test_explicit_run_restores_private_outputs_across_calls(self):
         destination = self.workspace / 'operations/old/pipeline_run'
@@ -233,7 +240,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
             self.assertFalse(private.is_relative_to(self.workspace))
         self.assertEqual((destination / 'rgb.png').read_bytes(), b'original')
 
-    # 验证嵌套流水线使用父运行私有树，保持父子产物引用可恢复。
+    # Verify that nested pipelines use the parent run's private tree, maintaining recoverable parent-child artifact references.
     def test_nested_run_stays_inside_parent_private_tree(self):
         destination = self.workspace / 'operations/existing/pipeline_run'
         config = {'artifacts': str(self.outside / 'service-artifacts')}
@@ -247,13 +254,13 @@ class ScopedOperationOutputTests(unittest.TestCase):
         public = destination / 'steps/nested/nested-run'
         self.assertEqual(read(public / 'result.json'), {'output': str(public / 'rgb.png')})
 
-    # 验证恢复执行读取私有运行位置，对外仍返回原逻辑位置。
+    # Verify that recovery execution reads from private run locations while externally returning the original logical location.
     def test_runner_uses_private_existing_run_but_returns_its_logical_path(self):
         from pipelines.benchmark.execution.runner import run
         destination = self.workspace / 'operations/existing/pipeline_run'
         config = {'artifacts': str(self.outside / 'service-artifacts')}
 
-        # 断言执行器收到私有运行目录，并写入状态供返回路径检查。
+        # Assert the executor receives the private run directory and writes status for return path checks.
         def execute(args, _directory, _config, _client):
             self.assertFalse(Path(args['run']).is_relative_to(self.workspace))
             write(Path(args['run']) / 'state.json', {'state': 'running'})
@@ -264,7 +271,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         self.assertEqual(result['run'], str(destination))
         self.assertEqual(read(destination / 'state.json'), {'state': 'running'})
 
-    # 验证流水线恢复保留数据库权威状态及已完成步骤产物。
+    # Verify that pipeline recovery preserves authoritative database state and artifacts from completed steps.
     def test_pipeline_resume_keeps_database_state_and_completed_output(self):
         from pipelines.benchmark.execution.runner import run
         from copy import deepcopy
@@ -273,17 +280,24 @@ class ScopedOperationOutputTests(unittest.TestCase):
         write(plan, {'inputs': {}, 'steps': [{'id': 'capture', 'uses': 'benchforge.observe'}]})
         database = {}
 
-        # 从内存数据库夹具复制文档，避免测试通过共享对象绕过真实保存语义。
+        # Copy documents from in-memory database fixtures to avoid tests bypassing real save semantics via shared objects.
         def load(_engine, _scope, key, name):
-            return deepcopy(database.get((key, name)))
+            from storage.access_documents import STEP_RECEIPTS
+            row = deepcopy(database.get((key, name)))
+            if row and STEP_RECEIPTS in row['document']:
+                references = row['document'].pop(STEP_RECEIPTS)
+                row['step_references'] = references
+                row['document']['steps'] = {step: deepcopy(database[key, reference]['document'])
+                                             for step, reference in references.items()}
+            return row
 
-        # 按预期修订递增版本并复制文档，模拟数据库的版本保存回执。
-        def save(_engine, _scope, key, name, document, *, expected_revision):
+        # Increment the version by the expected revision and copy the document, simulating the database's version save receipt.
+        def save(_engine, _scope, key, name, document, *, expected_revision, **_options):
             row = {'revision': expected_revision + 1, 'document': deepcopy(document)}
             database[key, name] = row
             return row
 
-        # 向本次步骤目录写入采集文件并返回成功回执，供恢复跳过已完成步骤验证。
+        # Write collection files to the current step directory and return a success receipt for verifying recovery skips of completed steps.
         def capture(_step, _arguments, directory, _environment, _client):
             (directory / 'rgb.png').write_bytes(b'captured')
             return {'image': str(directory / 'rgb.png'), 'state': 'SUCCEEDED'}

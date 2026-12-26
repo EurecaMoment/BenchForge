@@ -121,7 +121,7 @@ published scope and schema, or `feature_id` for one catalog feature. These are
 live service reads, not Git version checks or deployment-directory discovery.
 A generic object schema does not describe supported fields. `AVAILABLE` means
 current readiness, not task acceptance; the actual job result and artifacts remain
-necessary. See [DSH–Isaac Sim interface map](../../../docs/DSH-IsaacSim-%E6%8E%A5%E5%8F%A3%E5%AF%B9%E7%85%A7.md)
+necessary. See [DSH–Isaac Sim interface map](../../../docs/DSH-IsaacSim-Interface-Comparison.md)
 for calls, source locations and the separate deployment acceptance record.
 
 The DSH tool reads discovery and sends both retained tasks and catalog features

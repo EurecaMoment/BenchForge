@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from capabilities.isaac_sim.grpc.receipts import retained_observation_timeout
+from capabilities.isaac_sim.retained_delivery import permanent_batch_failure
 from capabilities.isaac_sim.retained_view_output import RETAINED_CHANNELS
 from service_access.access_scope import current_access
 from storage.file_lock import file_lock
@@ -58,6 +59,7 @@ class RetainedRequests:
             if saved is not None:
                 assignments = saved['assignments']
                 self._subscribe(members, assignments, group_ids)
+                self._restore_reservations(assignments)
                 return assignments
             index = _read(index_path, {'schema': SCHEMA, 'requests': []})
             if index.get('schema') != SCHEMA:
@@ -71,17 +73,18 @@ class RetainedRequests:
                 previous = next((row for row in index['requests']
                                  if row['evidence_request_id'] == request['request_id']
                                  and row['spec'] == spec), None)
-                if previous is not None and (self._failed(previous)
-                        or request['state'] == 'pending' and not request['result'] and previous.get('batch_id')):
+                if previous is not None and request['state'] != 'completed' and self._failed(previous):
                     # Existing operation manifests keep their original native attempt.
                     index['requests'].remove(previous)
                     previous = None
                 reused = previous is not None
+                if reused:
+                    self._commit_reservation(previous, request)
                 if previous is None:
                     previous = {'spec': spec, 'evidence_request_id': request['request_id'],
                                 'member_id': member['request_id']}
                     index['requests'].append(previous)
-                    missing.append((previous, member, request['version']))
+                    missing.append((previous, member, request))
                 assignments[member['request_id']] = {
                     'evidence_request_id': request['request_id'], 'reused': reused, 'request': previous,
                 }
@@ -90,19 +93,57 @@ class RetainedRequests:
                 native_group, native_identity = self.service._group(
                     self.value, native_batch, len(missing), True)
                 roster = self.service._join(native_group, native_identity, [member for _, member, _ in missing])
-                for request, _, version in missing:
-                    request['batch_id'] = native_batch
-                    request['native_identity'] = native_identity
-                    request['native_members'] = roster
-                    self.graph.record_capture(request['evidence_request_id'], 'running', expected_version=version, result={
-                        'task_id': self.identity['source_task_id'],
-                        'revision': self.identity['source_revision'],
-                        'batch_id': native_batch, 'member_id': request['member_id'],
-                    })
+                for reservation, _, request in missing:
+                    reservation.update(batch_id=native_batch, native_identity=native_identity,
+                                       native_members=roster, reservation_version=request['version'])
+                # Persist the native assignment before updating the graph. A
+                # successor can finish this step without choosing a new batch.
+                write_json(index_path, index)
+                for reservation, _, request in missing:
+                    self._commit_reservation(reservation, request)
             write_json(index_path, index)
             self._subscribe(members, assignments, group_ids)
             write_json(manifest, {'schema': SCHEMA, 'assignments': assignments})
             return assignments
+
+    def _restore_reservations(self, assignments):
+        """Older manifests already own a native batch and must retain that identity."""
+        seen = set()
+        for assignment in assignments.values():
+            key = assignment['evidence_request_id']
+            if key in seen:
+                continue
+            seen.add(key)
+            reservation = assignment['request']
+            request = self.graph.capture_request(key)
+            if request['spec'] != reservation['spec']:
+                raise ValueError('Shared capture changed its frozen observation specification')
+            if request['state'] == 'pending' and not request['result'] or 'reservation_version' in reservation:
+                self._commit_reservation(reservation, request)
+                request = self.graph.capture_request(key)
+            if request['state'] != 'running' or request['result'].get('batch_id') != reservation['batch_id']:
+                continue  # Old operation manifests retain their historical native attempt.
+            group = self._native_group(reservation)
+            native = _read(group / 'jobs' / 'capture' / 'receipt.json', {})
+            job_id = native.get('job_id')
+            if request['state'] == 'running' and job_id and request.get('job_id') != job_id:
+                self.graph.record_capture(key, 'running', job_id=job_id,
+                    expected_batch_id=reservation['batch_id'])
+
+    def _commit_reservation(self, reservation, request):
+        batch_id = reservation['batch_id']
+        if (request['state'] == 'pending' and not request['result']
+                or 'reservation_version' in reservation and request['result'].get('batch_id') != batch_id):
+            request = self.graph.record_capture(
+                reservation['evidence_request_id'], 'running',
+                expected_version=reservation.get('reservation_version', request['version']), result={
+                    'task_id': self.identity['source_task_id'],
+                    'revision': self.identity['source_revision'],
+                    'batch_id': batch_id, 'member_id': reservation['member_id'],
+                })
+        if request['state'] not in {'running', 'completed'} or request['result'].get('batch_id') != batch_id:
+            raise ValueError('Retained capture reservation was cancelled or superseded')
+        reservation.pop('reservation_version', None)
 
     def _subscribe(self, members, assignments, group_ids):
         for member in members:
@@ -142,7 +183,7 @@ class RetainedRequests:
         delivered = group / 'delivered' / (view_id + '.json')
         if delivered.is_file() or (group / 'frames.json').is_file():
             return False
-        if delivered.with_suffix('.error.json').is_file() or (group / 'failure.json').is_file():
+        if delivered.with_suffix('.error.json').is_file() or permanent_batch_failure(group):
             return True
         receipt = _read(group / 'jobs' / 'capture' / 'receipt.json', {})
         if receipt.get('state') not in {'FAILED', 'CANCELLED', 'INTERRUPTED'}:
@@ -155,9 +196,16 @@ class RetainedRequests:
     def jobs(self, assignments):
         batches = {row['request']['batch_id']: row['request']
                    for row in assignments.values() if not self._ready(row)}
-        return [self.service.delivery.job_status(self._native_group(request),
-                                                request['native_identity'], request['native_members'])
-                for request in batches.values()]
+        jobs = {batch_id: self.service.delivery.job_status(self._native_group(request),
+                    request['native_identity'], request['native_members'])
+                for batch_id, request in batches.items()}
+        for assignment in assignments.values():
+            batch_id = assignment['request']['batch_id']
+            job = jobs.get(batch_id)
+            if job and job.get('job_id'):
+                self.graph.record_capture(assignment['evidence_request_id'], 'running',
+                    job_id=job['job_id'], expected_batch_id=batch_id)
+        return list(jobs.values())
 
     def receive(self, assignment):
         request = assignment['request']

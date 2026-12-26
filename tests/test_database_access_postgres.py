@@ -18,7 +18,7 @@ from storage.access_queries import query_records
 
 
 class AccessPostgresTests(unittest.TestCase):
-    # 初始化独立 PostgreSQL schema 与多个会话身份，供真实行级隔离验证。
+    # Initialize independent PostgreSQL schemas and multiple session identities for real row-level isolation verification.
     def setUp(self):
         self.url = use_postgres(self)
         self.engine = engine_for(self.url)
@@ -32,7 +32,7 @@ class AccessPostgresTests(unittest.TestCase):
             self.scopes.append(register_session_workspace(self.engine, host_id="host", session_id="session-" + name,
                 owner_id="owner", root_path=root))
 
-    # 验证重复登记保持稳定身份，不同会话查询严格隔离。
+    # Verify that duplicate registrations maintain stable identity, while queries across different sessions are strictly isolated.
     def test_stable_registration_and_cross_session_reads(self):
         a, b = self.scopes
         same = register_session_workspace(self.engine, host_id="host", session_id="session-a",
@@ -54,7 +54,26 @@ class AccessPostgresTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             query_records(self.engine, a, "runs")  # owner connections are not reader credentials
 
-    # 两个会话同时首次使用一个已选项目，检查身份复用、会话隔离以及旧版本约束升级。
+    def test_history_reconciliation_requires_a_persisted_scope_and_terminal_state(self):
+        from database.migration_access import reconcile_history
+
+        scope = self.scopes[0]
+        bound_context = {'session_id': scope.session_id, 'workspace_id': scope.workspace_id}
+        with self.engine.begin() as db:
+            db.execute(runs.insert(), [
+                {'id': 'proven', 'state': 'SUCCEEDED', 'plan': {'context': bound_context}},
+                {'id': 'unbound', 'state': 'SUCCEEDED', 'plan': {}},
+                {'id': 'active', 'state': 'RUNNING', 'plan': {'context': bound_context}},
+            ])
+            before = reconcile_history(db)
+            self.assertEqual(before['unambiguous_terminal_runs'], 1)
+            self.assertEqual(before['updated_runs'], 0)
+            self.assertEqual(reconcile_history(db, apply=True)['updated_runs'], 1)
+            self.assertEqual(reconcile_history(db, apply=True)['updated_runs'], 0)
+            matched = db.execute(select(runs.c.id, runs.c.workspace_id).order_by(runs.c.id)).all()
+            self.assertEqual(matched, [('active', None), ('proven', scope.workspace_id), ('unbound', None)])
+
+    # Two sessions simultaneously first-use a selected project; check identity reuse, session isolation, and legacy version constraint upgrades.
     def test_shared_project_registration(self):
         from database.engine import dispose_engines
         from database.migrations import versions
@@ -91,7 +110,7 @@ class AccessPostgresTests(unittest.TestCase):
             register_session_workspace(self.engine, host_id="host", session_id="third",
                 owner_id="other", workspace_id=first.workspace_id, root_path=project)
 
-    # 验证撤销使旧作用域失效，连接池复用不保留上一事务身份。
+    # Verify revocation invalidates old scopes, and connection pool reuse does not retain previous transaction identities.
     def test_revoke_invalidates_old_scope_and_pool_state_is_transaction_local(self):
         a, b = self.scopes
         with read_transaction(self.engine, a, enforce_role=False) as connection:
@@ -102,7 +121,7 @@ class AccessPostgresTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             query_records(self.engine, a, "runs", enforce_role=False)
 
-    # 验证可信存储无线程身份时仍使用登记命名空间，而不是错误的路径摘要。
+    # Verify trusted storage uses registered namespaces when thread identity is absent, rather than erroneous path digests.
     def test_existing_storage_uses_registered_namespace_without_thread_context(self):
         from storage.operation_index import query_operations
         from storage.plan_versions import activate, current
@@ -129,7 +148,7 @@ class AccessPostgresTests(unittest.TestCase):
         jobs.remember("isaac", SimpleNamespace(job_id="job", request_id="request"), a.session_id)
         self.assertEqual(jobs.require("isaac", "job", a.session_id), "request")
 
-    # 验证真实只读角色不能看到其他会话或执行写入。
+    # Verify that a real read-only role cannot see other sessions or perform writes.
     def test_rls_reader_cannot_see_other_session_or_write(self):
         with self.engine.connect() as connection:
             can_create = connection.execute(text("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname=current_user")).scalar_one()

@@ -17,13 +17,13 @@ from capabilities.isaac_sim.tool_api import execute
 
 
 class DiscoveryService(SimulationServiceServicer):
-    # 初始化可切换的能力可用性与服务调用记录。
+    # Initialize switchable capability availability and service call records.
     def __init__(self):
         self.availability = pb.AVAILABLE
         self.calls = []
         self.job = None
 
-    # 返回测试能力及当前可用性，用于区分已声明与已验证支持。
+    # Return test capabilities and current availability to distinguish declared from verified support.
     def GetCapabilities(self, request, context):
         self.calls.append('GetCapabilities')
         return pb.Capabilities(api_version='isaacsim_rpc.v1', capabilities=[
@@ -34,7 +34,7 @@ class DiscoveryService(SimulationServiceServicer):
                               'type': 'object', 'properties': {'path': {'type': 'string'}},
                               'required': ['path']}})])
 
-    # 返回含字段和功能身份的在线 API 目录夹具。
+    # Return an online API catalog fixture containing field and function identities.
     def GetApiCatalog(self, request, context):
         self.calls.append('GetApiCatalog')
         return pb.ApiCatalog(api_version='isaacsim_rpc.v1', domains=[pb.ApiDomain(
@@ -54,7 +54,7 @@ class DiscoveryService(SimulationServiceServicer):
 
 
 class GuideTests(unittest.TestCase):
-    # 启动独立本地发现服务与临时目录，供在线使用指南测试。
+    # Start an independent local discovery service and temporary directory for online usage guide testing.
     def setUp(self):
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -69,13 +69,13 @@ class GuideTests(unittest.TestCase):
         self.addCleanup(lambda: self.server.stop(0).wait())
         self.config = {'providers': {'IsaacSim4A100': {'grpc': {'host': '127.0.0.1', 'port': port}}}}
 
-    # 调用只读发现入口，并断言该操作不会初始化任务所有权数据库或请求日志。
+    # Invoke the read-only discovery entry point and assert that the operation does not initialize the task ownership database or request logs.
     def guide(self, **args):
         # Discovery must not initialize the ownership database or request journal.
         with patch('capabilities.isaac_sim.tool_api.NativeJobs', side_effect=AssertionError('Not a job action')):
             return execute({'action': 'guide', **args}, self.root / 'operations' / 'guide', self.config)
 
-    # 验证按操作筛选仍保留不完整在线 schema，不凭空补造参数。
+    # Verify that filtering by operation retains incomplete online schemas without fabricating parameters.
     def test_live_operation_filter_preserves_incomplete_schema_without_inventing_parameters(self):
         result = self.guide(operation='extension.asset.import')
         self.assertEqual(self.service.calls, ['GetCapabilities', 'GetApiCatalog'])
@@ -88,7 +88,7 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(self.guide(operation='extension.asset.import')['result']['live']['operations'][0]
                          ['availability'], 'UNAVAILABLE')
 
-    # 验证功能筛选采用目录真实身份，并保留尚未验证的支持状态。
+    # Verify that feature filtering uses the directory's real identity and preserves unverified support status.
     def test_feature_filter_preserves_unverified_support_and_uses_catalog_feature_identity(self):
         result = self.guide(feature_id='asset-load')['result']
         self.assertEqual(result['live']['features'][0]['support'], 'UNVERIFIED')
@@ -104,7 +104,7 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(operation['feature_id'], 'benchforge.collect_trajectories')
         self.assertEqual(result['live']['features'], [])
 
-    # 验证默认指南精简在线详情，同时完整说明工具的任务生命周期。
+    # Verify that the default guide simplifies online details while fully documenting the tool's task lifecycle.
     def test_default_guide_is_compact_and_contains_the_complete_tool_lifecycle(self):
         result = self.guide()['result']
         self.assertEqual(result['service'], 'isaacsim_rpc.v1.SimulationService')
@@ -140,7 +140,7 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(set(registration['request']['samples'][0]),
                          {'camera_edit', 'physics_step', 'state_observation', 'sensor_capture'})
 
-    # 验证标准与扩展操作族各自保留在线 schema 和支持状态。
+    # Verify that standard and extended operation families each retain online schemas and support status.
     def test_standard_and_extended_families_preserve_separate_live_schemas_and_support(self):
         standard = self.guide(operation='extension.asset.import')['result']['live']['operations']
         extended = self.guide(operation='extension.extended.asset.import')['result']['live']['operations']

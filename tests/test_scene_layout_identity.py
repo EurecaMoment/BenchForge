@@ -47,6 +47,52 @@ class SceneLayoutIdentityTests(unittest.TestCase):
         legacy = {**self.program, 'rooms': []}
         self.assertEqual(self.identity(program=legacy, brief={}), {})
 
+    def test_rotation_near_geometry_and_furniture_are_distinguished(self):
+        base = self.identity()
+        rotated = deepcopy(self.program)
+        rotated['rooms'][0]['bounds']['size'] = [5, 6, 3]
+        near = deepcopy(self.program)
+        near['rooms'][0]['bounds']['size'][0] += .0101
+        other = deepcopy(self.program)
+        other['objects'][0]['asset_id'] = 'furniture/sofa'
+        self.assertEqual(self.identity(program=rotated)['layout_id'], base['layout_id'])
+        self.assertEqual(self.identity(program=near)['layout_id'], base['layout_id'])
+        self.assertNotEqual(self.identity(program=other)['layout_id'], base['layout_id'])
+
+    def test_verified_rotated_layout_keeps_transitive_published_identity(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            a = root / 'sf_base.scene0' / 'revision_0'
+            b = root / 'sf_derived.scene0' / 'revision_1'
+            c = root / 'sf_transitive.scene0' / 'revision_2'
+            def accept(path, identity):
+                (path / 'capture').mkdir(parents=True)
+                versions = {}
+                for name, document in (('program.json', self.program), ('capture/evidence.json', self.evidence)):
+                    file = path / name
+                    file.write_text(json.dumps(document), encoding='utf-8')
+                    info = file.stat()
+                    versions[name] = [info.st_size, info.st_mtime_ns]
+                (path / 'scene_acceptance.json').write_text(json.dumps({
+                    'passed': True, 'enforced': True, 'evidence_versions': versions,
+                    'layout_identity': identity,
+                }), encoding='utf-8')
+
+            def source(path):
+                return {'status': 'verified', 'capture_origins': [
+                    {'task_id': path.parent.name, 'revision': int(path.name.removeprefix('revision_'))},
+                ]}
+
+            original = {'layout_id': 'layout-v1:' + '1' * 32, 'layout_basis': 'geometry'}
+            accept(a, original)
+            rotated = deepcopy(self.program)
+            rotated['rooms'][0]['bounds']['size'] = [5, 6, 3]
+            derived = committed_layout_identity(root, b, rotated, self.evidence, self.brief, source(a))
+            self.assertEqual(derived['layout_id'], original['layout_id'])
+            accept(b, derived)
+            second = committed_layout_identity(root, c, self.program, self.evidence, self.brief, source(b))
+            self.assertEqual(second['layout_id'], original['layout_id'])
+
     def test_published_task_layout_remains_frozen(self):
         from capabilities.scene_library.acceptance import verified_scene
 

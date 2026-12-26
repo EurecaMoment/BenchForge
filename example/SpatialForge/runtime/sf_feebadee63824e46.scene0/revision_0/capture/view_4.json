@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "floor_b",
-      "label": "房间地面",
+      "label": "Room floor",
       "bbox_2d": {
         "xyxy": [
           262,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "wall_n_b",
-      "label": "北墙",
+      "label": "North Wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "wall_e_b",
-      "label": "东墙",
+      "label": "East wall",
       "bbox_2d": {
         "xyxy": [
           11,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "ceiling_b",
-      "label": "吊顶",
+      "label": "ceiling",
       "bbox_2d": {
         "xyxy": [
           608,
@@ -90,7 +90,7 @@
     },
     {
       "object_id": "wall_s_b",
-      "label": "南墙（含3米窗洞）",
+      "label": "South wall (including 3m window opening)",
       "bbox_2d": {
         "xyxy": [
           630,
@@ -110,7 +110,7 @@
     },
     {
       "object_id": "window_s_b",
-      "label": "南窗",
+      "label": "South Window",
       "bbox_2d": {
         "xyxy": [
           732,
@@ -130,7 +130,7 @@
     },
     {
       "object_id": "ground_ext_b",
-      "label": "窗外地面",
+      "label": "Ground outside window",
       "bbox_2d": {
         "xyxy": [
           611,
@@ -150,7 +150,7 @@
     },
     {
       "object_id": "wall_ext_b",
-      "label": "窗外邻近建筑墙面",
+      "label": "Adjacent building wall outside window",
       "bbox_2d": {
         "xyxy": [
           759,
@@ -170,7 +170,7 @@
     },
     {
       "object_id": "wall_sk_b_e",
-      "label": "东墙踢脚线",
+      "label": "East wall baseboard",
       "bbox_2d": {
         "xyxy": [
           257,
@@ -190,7 +190,7 @@
     },
     {
       "object_id": "wall_sk_b_s1",
-      "label": "南墙踢脚线段一",
+      "label": "South wall baseboard segment 1",
       "bbox_2d": {
         "xyxy": [
           629,
@@ -210,7 +210,7 @@
     },
     {
       "object_id": "rug_b",
-      "label": "地毯",
+      "label": "Carpet",
       "bbox_2d": {
         "xyxy": [
           307,
@@ -230,7 +230,7 @@
     },
     {
       "object_id": "sofa_b",
-      "label": "双人沙发",
+      "label": "Two-seater sofa",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -250,7 +250,7 @@
     },
     {
       "object_id": "armchair_b1",
-      "label": "西侧扶手椅",
+      "label": "West Armchair",
       "bbox_2d": {
         "xyxy": [
           494,
@@ -270,7 +270,7 @@
     },
     {
       "object_id": "armchair_b2",
-      "label": "东侧扶手椅",
+      "label": "East Armchair",
       "bbox_2d": {
         "xyxy": [
           343,
@@ -290,7 +290,7 @@
     },
     {
       "object_id": "coffee_table_b",
-      "label": "茶几",
+      "label": "coffee table",
       "bbox_2d": {
         "xyxy": [
           356,
@@ -310,7 +310,7 @@
     },
     {
       "object_id": "mug_b1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "bbox_2d": {
         "xyxy": [
           511,
@@ -330,7 +330,7 @@
     },
     {
       "object_id": "mug_b2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "bbox_2d": {
         "xyxy": [
           430,
@@ -350,7 +350,7 @@
     },
     {
       "object_id": "book_b1",
-      "label": "茶几书",
+      "label": "coffee table book",
       "bbox_2d": {
         "xyxy": [
           382,
@@ -370,7 +370,7 @@
     },
     {
       "object_id": "sidecab_b",
-      "label": "边柜",
+      "label": "Sideboard",
       "bbox_2d": {
         "xyxy": [
           463,
@@ -390,7 +390,7 @@
     },
     {
       "object_id": "lamp_b",
-      "label": "边柜台灯",
+      "label": "Side table lamp",
       "bbox_2d": {
         "xyxy": [
           474,
@@ -410,7 +410,7 @@
     },
     {
       "object_id": "book_b2",
-      "label": "边柜书组",
+      "label": "Side cabinet book group",
       "bbox_2d": {
         "xyxy": [
           501,
@@ -430,7 +430,7 @@
     },
     {
       "object_id": "plant_b",
-      "label": "盆栽",
+      "label": "Potted plant",
       "bbox_2d": {
         "xyxy": [
           585,

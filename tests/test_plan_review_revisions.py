@@ -24,7 +24,7 @@ from storage.access_identity import register_session_workspace
 
 
 class PlanReviewRevisionTests(unittest.TestCase):
-    # 建立独立会话、可控时钟及评估计划夹具，供修订与评审身份测试。
+    # Establish independent sessions, controllable clocks, and evaluation plan fixtures for revision and review identity tests.
     def setUp(self):
         self.database_url = use_postgres(self)
         temporary = tempfile.TemporaryDirectory()
@@ -32,9 +32,9 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.root, self.session, self.index = Path(temporary.name), 'revision-session', 0
         self.clock = 1000
         set_continuation(self.root, self.session, 'manual', now=self.clock)
-        for name in ('validate_assessment', 'assessment_with_current_schema'):
-            validator = patch('pipelines.benchmark.design.planner.' + name, side_effect=lambda value, *args, **kwargs: value)
-            validator.start(); self.addCleanup(validator.stop)
+        validator = patch('pipelines.benchmark.design.planner.validate_assessment',
+                          side_effect=lambda value, *args, **kwargs: value)
+        validator.start(); self.addCleanup(validator.stop)
         validator = patch('capabilities.benchmark_design.assessment.validate_assessment', side_effect=lambda value, *args, **kwargs: value)
         validator.start(); self.addCleanup(validator.stop)
         clock = patch('storage.stage_reviews.time.time', side_effect=lambda: self.clock)
@@ -54,7 +54,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
                     'geometry_exceptions': [{'scene_design_id': 'room', 'scene_id': 'room',
                         'object_ids': ['sofa', 'sofa_arm'], 'reason': 'Simplified furniture only'}]}}}
 
-    # 复制计划参数并分配独立操作目录，以指定或默认会话保存计划。
+    # Copy plan parameters and allocate independent operation directories to save plans with specified or default sessions.
     def save(self, args=None, session=None):
         self.index += 1
         return plan({**deepcopy(self.args if args is None else args),
@@ -73,7 +73,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertIn('inputs.target_items', updated['review_revision']['changed_fields'])
         self.assertNotEqual(updated['stage_review']['review_id'], first['stage_review']['review_id'])
 
-    # 验证等价计划重复保存保留原评审时间窗，并展示最新产物。
+    # Verify saving equivalent plans repeatedly preserves the original review time window and displays the latest artifacts.
     def test_repeated_saves_keep_the_original_window_and_publish_the_latest_artifact(self):
         first = self.save()
         self.clock += 30
@@ -88,7 +88,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertEqual(current(self.root, self.session)['plan'], saved['plan'])
         self.assertTrue(Path(first['plan']).is_file())
 
-    # 验证用户继续后进行场景修复，不重启已完成的评审轮次。
+    # Verify that scenario repair proceeds after user continuation, without restarting completed review rounds.
     def test_continue_then_scene_repairs_do_not_restart_checked_rounds(self):
         first = self.save()
         review(self.root, self.session, 'continue')
@@ -110,7 +110,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
             self.assertNotIn('action=wait', saved['next'])
             self.assertEqual(saved['review_revision']['changed_fields'], [])
 
-    # 验证评审等待已完成的计划重新保存后仍保持放行。
+    # Verify that review waits for completed plans to remain allowed after re-saving.
     def test_elapsed_window_remains_released_on_resave(self):
         set_continuation(self.root, self.session, 'automatic', now=self.clock)
         first = self.save()
@@ -120,7 +120,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertTrue(saved['stage_review']['can_continue'])
         self.assertNotIn('action=wait', saved['next'])
 
-    # 验证描述修复保留等待进度，而实质契约变化开启新评审。
+    # Verify that description fixes preserve waiting progress, while substantive contract changes initiate new reviews.
     def test_soft_description_repair_retains_waits_but_hard_contract_does_not(self):
         first = self.save()
         self.clock += 60
@@ -156,7 +156,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertNotEqual(third['review_id'], first['review_id'])
         self.assertGreater(third['deadline'], second['deadline'])
 
-    # 验证数量、评分等硬契约变化生成新评审，并列出变化字段。
+    # Verify hard contract changes in quantities, scores, etc., generate new reviews and list changed fields.
     def test_contract_changes_require_a_new_review_and_report_changed_fields(self):
         cases = {
             'quantity': lambda args: args['assessment']['dataset'].update(target_items=5),
@@ -177,7 +177,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
                 self.assertEqual(saved['review_revision']['kind'], 'contract_change')
                 self.assertTrue(saved['review_revision']['changed_fields'])
 
-    # 验证重用同一请求文件位置不能掩盖其内容中的要求变化。
+    # Verify that reusing the same request file location cannot mask requirement changes in its content.
     def test_same_request_path_does_not_hide_a_requirement_change(self):
         request = self.root / 'tasks/room/request.json'
         write(request, self.args)
@@ -188,7 +188,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preserve require_robot_locomotion'):
             self.save({'request_path': str(request)})
 
-    # 验证执行修复不能把必需机器人改成几何例外以绕过要求。
+    # Verify that execution fixes cannot convert required robots into geometric exceptions to bypass requirements.
     def test_repair_cannot_turn_a_required_robot_into_a_geometry_exception(self):
         self.save()
         changed = deepcopy(self.args)
@@ -196,7 +196,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cannot replace required native assets'):
             self.save(changed)
 
-    # 验证正常布局修复和显式新任务仍可保存，不被契约保护误拦截。
+    # Verify that normal layout fixes and explicit new tasks can still be saved, not incorrectly blocked by contract protection.
     def test_ordinary_layout_repairs_and_new_tasks_remain_available(self):
         self.save()
         changed = deepcopy(self.args)
@@ -206,7 +206,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         changed['assessment']['scenes']['designs'][0]['hard_requirements'] = ['A new geometry experiment']
         self.assertEqual(self.save(changed)['review_revision']['kind'], 'new_task')
 
-    # 验证只有显式新任务建立新谱系，移动请求文件仍复用原审核。
+    # Verify that only explicit new tasks establish new lineages; moving request files still reuses the original audit.
     def test_explicit_new_task_is_independent_of_request_location(self):
         first = self.save()
         separate = self.save({**self.args, 'new_task': True})
@@ -219,7 +219,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertEqual(separate['stage_review']['review_id'], first['stage_review']['review_id'])
 
     def test_unfinished_execution_rejects_replacement_before_saving_or_validation(self):
-        """真实数据库内未完成的 S2 阻止隐式换任务，预检与保存返回同一个续跑入口。"""
+        """Incomplete S2 in the real database prevents implicit task switching; pre-checks and saves return the same resume entry point."""
         scope = register_session_workspace(engine_for(self.database_url), host_id='host-test',
             session_id=self.session, owner_id='owner-test', root_path=str(self.root))
         first = self.save()
@@ -243,7 +243,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
                 self.assertFalse((self.root / 'operations' / str(self.index) / 'plan.json').exists())
                 self.assertEqual(current(self.root, self.session)['plan'], first['plan'])
                 self.assertEqual(review(self.root, self.session)['review_id'], first['stage_review']['review_id'])
-        # 普通修复继续可用，且文件副本伪造完成不能解除生产保护。
+        # Standard fixes remain available, and forging completion via file copies cannot lift production protection.
         write(run / 'state.json', {'state': 'completed'})
         self.assertTrue(self.save()['review_revision']['review_reused'])
         self.assertEqual(self.save(changed)['state'], 'needs_execution_repair')
@@ -314,7 +314,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
                          recovered['stage_review']['review_id'])
 
     def test_unfinished_execution_still_allows_verified_workbench_changes(self):
-        """用户经工作台修改需求仍可保存草稿，不能把修复边界变成无法修改需求。"""
+        """Users can still save drafts after modifying requirements via the workbench; fix boundaries must not prevent requirement modification."""
         first = self.save()
         changed = deepcopy(self.args)
         changed['assessment']['dataset']['target_items'] = 5
@@ -323,7 +323,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
             self.assertEqual(self.save(changed)['state'], 'planned')
             lookup.assert_not_called()
 
-    # 验证改名或内联提交不能绕过原任务硬要求保护。
+    # Verify that renaming or inline commits cannot bypass original task hard requirement protections.
     def test_relocated_request_cannot_drop_requirements(self):
         one, two = self.root / 'original.json', self.root / 'revision.json'
         write(one, self.args)
@@ -334,7 +334,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preserve require_robot_locomotion'):
             self.save({'request_path': str(two)})
 
-    # 验证文件改为内联时继承省略的执行约束和原模板分组，不再意外重开 S1。
+    # Verify that when files switch to inline, they inherit omitted execution constraints and original template groups, avoiding accidental reopening of S1.
     def test_file_to_inline_revision_keeps_production_inputs(self):
         args = deepcopy(self.args)
         args['inputs'].update(execution_mode='production', quantity_contract='minimum',
@@ -353,7 +353,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
             self.assertEqual(document['inputs'][key], args['inputs'][key])
             self.assertIn('inputs.' + key, saved['inherited_fields'])
 
-    # 验证修复计划保留用户暂停和待处理指令状态。
+    # Verify repair plans preserve user pause and pending instruction states.
     def test_repairs_preserve_pause_and_pending_instruction(self):
         for action in ('pause', 'instruction'):
             with self.subTest(action=action):
@@ -371,7 +371,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
                     self.save({**self.args, 'new_task': True}, session)
                 self.assertEqual(current(self.root, session)['plan'], saved['plan'])
 
-    # 验证单独声称应用用户编辑不能为新要求继承旧审批。
+    # Verify that solely claiming application user edits does not inherit old approvals for new requirements.
     def test_unverified_applies_edit_does_not_grant_approval_for_new_requirements(self):
         first = self.save(); review(self.root, self.session, 'continue')
         changed = deepcopy(self.args)
@@ -381,7 +381,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertEqual(saved['review_revision']['kind'], 'contract_change')
         self.assertFalse(saved['stage_review']['can_continue'])
 
-    # 验证已核实的工作台编辑保持原评审及用户暂停状态。
+    # Verify that verified workbench edits retain their original review and user pause states.
     def test_verified_workbench_edit_keeps_its_original_review_and_pause(self):
         first = self.save()
         review(self.root, self.session, 'pause')
@@ -403,11 +403,11 @@ class PlanReviewRevisionTests(unittest.TestCase):
         self.assertEqual(read(saved['plan'])['assessment']['scenes']['designs'][0]['hard_requirements'],
                          changed['assessment']['scenes']['designs'][0]['hard_requirements'])
 
-    # 验证同会话并发保存原子化，冲突只产生明确忙碌错误。
+    # Verify that concurrent saves within the same session are atomic, with conflicts yielding only explicit busy errors.
     def test_repeated_plan_saves_are_atomic_per_conversation(self):
         self.save()
         args = {**self.args, '_dsh_context': {'session_id': self.session}}
-        # 并发保存同一会话计划，将预期锁竞争转成可检查的空结果。
+        # Concurrent saving of the same session plan converts expected lock contention into checkable empty results.
         def save(index):
             try:
                 return plan(deepcopy(args), self.root / 'operations' / ('parallel-' + str(index)))
@@ -421,7 +421,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         with engine_for(self.database_url).connect() as db:
             self.assertEqual(db.execute(text('SELECT COUNT(*) FROM reviews WHERE session=:session'), {'session':self.session}).scalar_one(), 1)
 
-    # 验证计划锁只阻止同会话，不影响另一会话保存。
+    # Verify that the plan lock only blocks the same session and does not affect saving in another session.
     def test_plan_save_lock_does_not_block_another_conversation(self):
         lock = self.root / 'plan-locks' / sha256(self.session.encode()).hexdigest()
         with exclusive_run(lock):
@@ -493,3 +493,15 @@ class RelationContractReviewTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+def test_optional_retained_controller_does_not_change_frozen_execution():
+    from capabilities.task_catalog.execution_support import supports
+    from pipelines.benchmark.design.planner import _compatible_execution
+
+    current = supports('C82-T01')
+    previous = {key: value for key, value in current.items() if key != 'retained_interaction'}
+    assert _compatible_execution(current, previous, None) == previous
+    assert _compatible_execution(current, previous, {'long_horizon_controller': 'controller'}) == current
+    assert _compatible_execution(current, {**previous, 'native_derivation': {}}, None) == current

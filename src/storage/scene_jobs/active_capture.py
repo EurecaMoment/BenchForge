@@ -9,7 +9,7 @@ from database.transactions import lock_entity
 
 
 def capture_identity(intents, submissions, design):
-    """以执行输入和冻结设计识别直接采集，同一场景换标题或复制 JSON 仍属同一输入。"""
+    """Identify direct collections by execution input and frozen design; changing titles or copying JSON within the same scenario still counts as the same input."""
     if design is None or len(intents) != 1 or not submissions or not submissions[0]:
         return None
     intent = intents[0]
@@ -24,7 +24,7 @@ def capture_identity(intents, submissions, design):
 
 
 def find_active_capture(connection, scope, identity):
-    """并发提交共享同一事务锁；只复用本工作区、本会话中仍在执行的采集。"""
+    """Concurrently submit sharing the same transaction lock; reuse only collections still executing in the current workspace and session."""
     lock_entity(connection, 'active-capture', scope.workspace_id, scope.session_id, identity)
     return connection.execute(select(runs.c.id).join(work_items,work_items.c.run_id == runs.c.id).where(
         runs.c.workspace_id == scope.workspace_id, runs.c.session_id == scope.session_id,

@@ -6,7 +6,7 @@ from storage.json_io import write_json
 from capabilities.evaluation.spatial.evaluation import read_rows
 
 
-# 对每个种子从相同初始检查点独立运行三组课程实验，并汇总对比结果。
+# Run three curriculum experiments independently from the same initial checkpoint for each seed, then aggregate and compare results.
 def experiment(args,directory,config=None):
     settings=json.loads(Path(args['config']).read_text(encoding='utf8'));root=Path(args.get('run',Path(directory)/'comparison'))
     seeds=args.get('seeds',[settings.get('seed',11)])
@@ -30,9 +30,9 @@ def experiment(args,directory,config=None):
             arm_config['model']=initial
             directory=root/f'seed_{seed}'/arm
             result=run(arm_config,directory)
-            events=read_rows(directory/'events.jsonl');updates=[e for e in events if e['event']=='update'];dev=[e for e in events if e['event']=='development']
+            events=read_rows(directory/'events.jsonl');updates=[e for e in events if e['event']=='update']
             results.append({'seed':seed,'condition':arm,'checkpoint':result['checkpoint'],
-                'initial_selection':dev[0]['selection_score'],'final_selection':dev[-1]['selection_score'],
+                'initial_selection':result['initial_selection'],'final_selection':result['final_selection'],
                 'update_steps':len(updates),'update_seconds':sum(e['seconds'] for e in updates),
                 'input_tokens':sum(e.get('input_tokens',0) for e in updates),
                 'supervised_tokens':sum(e.get('supervised_tokens',0) for e in updates)})

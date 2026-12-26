@@ -16,18 +16,18 @@ from storage.native_jobs import NativeJobs
 
 
 class WorkspaceStorageTests(unittest.TestCase):
-    # 创建独立 PostgreSQL schema 与规范临时工作区，隔离存储并发测试。
+    # Create an independent PostgreSQL schema and a standardized temporary workspace to isolate storage for concurrency testing.
     def setUp(self):
         self.database_url = use_postgres(self)
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
-    # 验证并发分区声明只产生一个不可变结果，其他分区请求失败。
+    # Verify that concurrent partition declarations produce only one immutable result, while other partition requests fail.
     def test_concurrent_partition_claims_publish_one_immutable_split(self):
         barrier = Barrier(8)
 
-        # 同步多个竞争者后声明不同分区，将预期冲突作为空结果返回。
+        # Synchronize multiple competitors before declaring different partitions, returning the expected conflict as an empty result.
         def claim(index):
             barrier.wait()
             try:
@@ -40,7 +40,7 @@ class WorkspaceStorageTests(unittest.TestCase):
         self.assertEqual(len({x for x in results if x}), 1)
         self.assertEqual(results.count(None), 4)
 
-    # 验证操作索引先按会话过滤再分页，避免其他会话挤占结果限额。
+    # Verify that operation indexes filter by session before pagination, preventing other sessions from consuming result limits.
     def test_index_filters_session_before_limit(self):
         with engine_for(self.database_url).begin() as db:
             for i in range(10):
@@ -53,7 +53,7 @@ class WorkspaceStorageTests(unittest.TestCase):
         self.assertEqual(len(query_operations(self.root, sessions=["b"], limit=2)), 2)
         self.assertEqual(query_operations(self.root), [])
 
-    # 验证旧原生任务回执恢复同时匹配会话和服务端点。
+    # Verify that old native task receipt recovery matches both session and service endpoint.
     def test_old_native_job_recovery_requires_matching_session_and_endpoint(self):
         operation = self.root / "operations" / "old"
         operation.mkdir(parents=True)
@@ -74,6 +74,13 @@ class WorkspaceStorageTests(unittest.TestCase):
         with engine_for(self.database_url).begin() as db:
             db.execute(operations.insert().values(workspace_id=workspace_id(self.root),
                 id='old', tool='isaac_sim', state='completed', artifact=str(operation), session_id='session-owner'))
+        # Recovery must find an immutable old receipt beyond the recent page.
+        with engine_for(self.database_url).begin() as db:
+            db.execute(operations.insert(), [
+                dict(workspace_id=workspace_id(self.root), id=f"later-{i}", tool="isaac_sim",
+                     state="completed", artifact=f"operations/later-{i}", session_id="session-owner")
+                for i in range(205)
+            ])
         owners = NativeJobs(self.root)
         with self.assertRaises(PermissionError):
             owners.require("sim:50051", "job-old", "session-other")

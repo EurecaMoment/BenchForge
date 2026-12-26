@@ -12,7 +12,7 @@ from capabilities.benchmark_design.assessment import assessment_template
 from service_access.tool_names import NAMES
 
 
-# 构造最小官方标准预设夹具，使生成器测试不依赖完整第三方运行时。
+# Construct minimal official standard preset fixtures so generator tests do not depend on full third-party runtimes.
 def standard():
     return [{'insert': [{'id': 'preset-standard', 'name': '@deepseek-ai/dsh-agent-preset',
                         'config': {'id': 'standard', 'plugins': [
@@ -21,20 +21,20 @@ def standard():
                         ]}}]}]
 
 
-# 从生成 profile 中定位 BenchForge 预设的插件列表。
+# Locate the BenchForge preset plugin list from the generated profile.
 def plugins(profile):
     return next(row['config']['plugins'] for patch in profile for row in patch.get('insert', [])
                 if row.get('id') == 'preset-benchforge')
 
 
-# 取得生成预设的人设配置，供提示模板和迁移断言使用。
+# Retrieve persona configurations for generation presets for use in prompt templates and migration assertions.
 def persona(profile):
     return next(row['config'] for row in plugins(profile) if row['id'] == 'persona')
 
 
 class DshPresetTests(unittest.TestCase):
     def test_benchforge_preserves_bash_and_disables_host_plugin_management(self):
-        """常规工具保留，宿主管理仅在 BenchForge 预设停用；升级后同样生效。"""
+        """Regular tools are retained; host management is disabled only for BenchForge presets; this applies after upgrades as well."""
         source = standard()
         rows = source[0]['insert'][0]['config']['plugins']
         rows.extend([{'id': 'tool-plugin-manager', 'name': '@deepseek-ai/dsh-plugin-manager/tools'},
@@ -66,7 +66,7 @@ class DshPresetTests(unittest.TestCase):
         self.assertNotIn('agent-team', {row['id'] for row in standard_plugins})
         self.assertNotIn('tool-agent-team', {row['id'] for row in standard_plugins})
 
-    # 验证组件指南在 profile 合并后仍唯一存在，且只作用于自有预设。
+    # Verify that component guides remain uniquely present after profile merging and apply only to their own presets.
     def test_component_skills_survive_profile_merge_and_remain_preset_scoped(self):
         for portable in (False, True):
             generated = self.generated(portable)
@@ -81,7 +81,7 @@ class DshPresetTests(unittest.TestCase):
             self.assertFalse(any(row.get('id') == 'benchforge-skill-files' for row in host_rows))
             self.assertEqual(len([row for row in host_rows if row.get('id') == 'benchforge-access']), 1)
 
-    # 验证宿主评审定时器与工作台读取使用同一服务数据库配置。
+    # Verify host review timers and workbench reads use the same service database configuration.
     def test_host_review_timer_uses_the_workbench_database_configuration(self):
         for portable in (False, True):
             generated = self.generated(portable)
@@ -101,13 +101,34 @@ class DshPresetTests(unittest.TestCase):
         rows = [row for row in prior if row.get('id') == 'hmr']
         self.assertEqual(rows, [{'id': 'hmr', 'config': {'root': ['/custom/file.mjs', *bundles], 'debounce': 500}}])
 
-    # 以临时且无模型凭据的配置构建本机或便携预设夹具。
+    # Build local or portable preset fixtures using temporary configurations without model credentials.
     def generated(self, portable=False):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'missing-config.json'
             return build(standard(), 'python3', config, config, package_imports=portable)
 
-    # 按 DSH 内置变量集合检查提示模板，拒绝引用不存在的模板变量。
+    def test_hot_update_verifies_every_shared_host_component(self):
+        from dsh.presets.hot_update import adopted_components
+        from dsh.presets.profile_migration import RELEASE_COMPONENTS
+
+        profile = migrate_profile(self.generated(), self.generated(), revision='candidate')
+        expected = {row['id']: row for patch in profile for row in patch.get('insert', [])}
+        runtime = {'components': {
+            component['id']: {'module': expected[component['id']]['name'],
+                              **({'revision': 'candidate'} if component.get('revision_field') else {})}
+            for component in RELEASE_COMPONENTS['host']}}
+        self.assertTrue(adopted_components(runtime, profile, 'candidate'))
+        for component in RELEASE_COMPONENTS['host']:
+            broken = deepcopy(runtime)
+            broken['components'][component['id']]['module'] += '?old'
+            self.assertFalse(adopted_components(broken, profile, 'candidate'))
+            if component.get('revision_field'):
+                self.assertEqual(expected[component['id']]['config'][component['revision_field']], 'candidate')
+                broken = deepcopy(runtime)
+                broken['components'][component['id']]['revision'] = 'old'
+                self.assertFalse(adopted_components(broken, profile, 'candidate'))
+
+    # Check prompt templates against the DSH built-in variable set, rejecting references to non-existent template variables.
     def assert_renderable(self, profile):
         values = {'provider': 'test-provider', 'model': 'test-model'}
         for field in ('prefix', 'suffix'):
@@ -117,18 +138,18 @@ class DshPresetTests(unittest.TestCase):
                               lambda match: values[match[1]], template)
             self.assertNotRegex(rendered, r'{{[^{}]+}}')
 
-    # 验证本机和便携生成预设均只依赖内置提示变量。
+    # Verify that both native and portable generation presets rely only on built-in prompt variables.
     def test_local_and_portable_presets_need_only_builtin_prompt_variables(self):
         for portable in (False, True):
             with self.subTest(portable=portable):
                 self.assert_renderable(self.generated(portable))
 
-    # 验证已发布的随包预设提示同样能用内置变量渲染。
+    # Verify that published bundled preset prompts can also be rendered with built-in variables.
     def test_published_bundle_needs_only_builtin_prompt_variables(self):
         file = Path(__file__).parents[1] / 'src/dsh/cordis.patch.yml'
         self.assert_renderable(base.yaml.load(file.read_text(encoding='utf-8'), Loader=base.Loader))
 
-    # 验证升级修正过时的自动后缀，同时保留本地部署设置。
+    # Verify that upgrades correct outdated automatic suffixes while preserving local deployment settings.
     def test_upgrade_repairs_generated_suffix_and_preserves_local_settings(self):
         generated = self.generated()
         old = deepcopy(generated)
@@ -143,7 +164,7 @@ class DshPresetTests(unittest.TestCase):
         self.assertIn(limits, updated)
         self.assertIn({'id': 'hmr', 'disabled': True}, updated)
 
-    # 验证操作者自定义的人设后缀不会被生成器升级覆盖。
+    # Verify that operator-defined persona suffixes are not overwritten by generator upgrades.
     def test_upgrade_preserves_operator_persona_suffix(self):
         generated = self.generated()
         old = deepcopy(generated)
@@ -151,7 +172,7 @@ class DshPresetTests(unittest.TestCase):
         persona(old)['suffix'] = custom
         self.assertEqual(persona(migrate_profile(old, generated))['suffix'], custom)
 
-    # 验证工具引用策略只安装一次，重复合并后依然有效。
+    # Verify that tool reference policies are installed only once and remain effective after duplicate merges.
     def test_tool_reference_policy_is_installed_once_and_survives_merge(self):
         for portable in (False, True):
             generated = self.generated(portable)
@@ -161,9 +182,9 @@ class DshPresetTests(unittest.TestCase):
             self.assertTrue(entries[0]['name'].endswith('/invocation' if portable else '/invocation.mjs'))
             reviews = [row for row in plugins(merged) if row['id'] == 'benchforge-review-policy']
             self.assertEqual(len(reviews), 1)
-            self.assertIn('S2 场景选取或新建 → S3 采集', persona(merged)['prefix'])
+            self.assertIn('S2 Select or create scenes → S3 Collection', persona(merged)['prefix'])
 
-    # 验证评估模板说明引用实际登记的规范工具名称。
+    # Verify that evaluation template descriptions reference actually registered canonical tool names.
     def test_assessment_guidance_uses_registered_tool_names(self):
         template = assessment_template()
         self.assertIn(NAMES['pipeline_catalog'], template['instructions'])
@@ -171,7 +192,7 @@ class DshPresetTests(unittest.TestCase):
         for field in ('instructions', 'scene_binding'):
             self.assertNotRegex(template[field], r'\b(' + '|'.join(NAMES) + r')\b')
 
-    # 验证全新和已有 profile 都只装配一个随包示例导入入口。
+    # Verify that both new and existing profiles assemble only one bundled example import entry.
     def test_example_import_is_installed_once_for_fresh_and_existing_profiles(self):
         generated = self.generated()
         for profile in (generated, [{'insert': [row for patch in generated for row in patch.get('insert', [])
@@ -193,35 +214,87 @@ class DshPresetTests(unittest.TestCase):
         self.assertFalse(example['config']['enabled'])
         self.assertEqual(example['config']['sourceDirectory'], '/custom/example')
 
-    # 验证便携包的示例来源显式由公开包位置解析。
+    # Verify portable package example sources are explicitly resolved from public package locations.
     def test_package_example_source_is_explicit_and_portable(self):
         row = next(row for patch in self.generated(True) for row in patch.get('insert', [])
                    if row.get('id') == base.EXAMPLES_PLUGIN_ID)
         self.assertIn('dist/example/SpatialForge', row['config']['sourceDirectory'])
         self.assertEqual(row['name'], '@eurecamoment/benchforge-dsh/examples')
 
-    # 验证随包预设的人设和工具调用配置与生成器一致。
+    # Verify that bundled preset persona and tool invocation configurations match the generator.
     def test_portable_persona_and_invocation_match_the_generator(self):
         file = Path(__file__).parents[1] / 'src/dsh/cordis.patch.yml'
         published = base.yaml.load(file.read_text(encoding='utf-8'), Loader=base.Loader)
         self.assertEqual(persona(published), persona(self.generated(True)))
         self.assertEqual(len([row for row in plugins(published) if row['id'] == 'benchforge-invocation']), 1)
 
-    # 确保活动人设与 FastTRELLIS 技能准确描述资产自动登记和适用对象偏好。
+    # Ensure the active persona and FastTRELLIS skills accurately describe automatic asset registration and applicable object preferences.
     def test_trellis_guidance_prefers_suitable_objects_and_uses_registered_asset_id(self):
         profile = self.generated(True)
         prefix = persona(profile)['prefix']
-        self.assertIn('标准模式的 Three.js 创作方式', prefix)
-        self.assertIn('直接使用其已登记 asset_id', prefix)
-        self.assertIn('按设计需要才查询 SAM3、DA3、登记资产或调用 TRELLIS', prefix)
+        self.assertIn('standard mode Three.js authoring approach', prefix)
+        self.assertIn('Directly use its registered asset_id', prefix)
+        self.assertIn('Query SAM3, DA3, registered assets, or call TRELLIS only when design requires it.', prefix)
         self.assertNotIn('SceneProgramBuilder', prefix)
-        self.assertIn('避免重复导入', prefix)
+        self.assertIn('Avoid duplicate imports', prefix)
 
         skill = Path(__file__).parents[1] / 'src/dsh/skills/fast-trellis/SKILL.md'
         text = skill.read_text(encoding='utf-8')
-        self.assertIn('该工具会登记生成的网格并返回 `asset_id`', text)
-        self.assertIn('不要再次把同一个 TRELLIS 输出交给 `benchforge_mesh_import`', text)
+        self.assertIn('This tool registers the generated mesh and returns `asset_id`', text)
+        self.assertIn('Do not pass the same TRELLIS output to `benchforge_mesh_import` again', text)
 
+
+    def test_profile_migration_replaces_managed_hmr_roots_and_preserves_custom_roots(self):
+        stale = '/old/BenchForge/src/dsh/dist/session-operations-previous.mjs'
+        custom = '/operator/file.mjs'
+        prior = [{'id': 'hmr', 'config': {'root': [stale, custom], 'debounce': 500}}]
+        updated = migrate_profile(prior, self.generated())
+        config = next(row['config'] for row in updated if row.get('id') == 'hmr')
+        self.assertNotIn(stale, config['root'])
+        self.assertIn(custom, config['root'])
+        self.assertEqual(config['debounce'], 500)
+
+    def test_versioned_release_binds_host_tools_and_browser_to_one_build(self):
+        from dsh.presets.hot_update import bind_release, release_modules
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'dsh'
+            build = Path(directory) / 'build'
+            for folder in (root / 'dist', root / 'client', build / 'dist', build / 'client'):
+                folder.mkdir(parents=True)
+            (build / 'dist/workbench.mjs').write_text('export const source = "new";')
+            (build / 'dist/benchmark-tools.mjs').write_text('export const tools = "new";')
+            (build / 'dist/live-release.mjs').write_text('export default class Release {}')
+            (build / 'client/client.js').write_text('window.testRelease = "new";')
+            (root / 'client/package.json').write_text('{"name":"@eurecamoment/benchforge-ui","type":"module"}')
+            modules = release_modules([base.WORKBENCH_PLUGIN_ID, 'benchforge-tools'], '123', root, build)
+            self.assertTrue(modules[base.WORKBENCH_PLUGIN_ID].endswith('/dist/client-123/index.js'))
+            self.assertIn('workbench-123.mjs', (root / 'dist/client-123/index.js').read_text())
+            self.assertEqual((root / 'dist/client-123/client.js').read_text(), 'window.testRelease = "new";')
+            self.assertFalse((root / 'client/client.js').exists())
+            profile = bind_release(self.generated(), modules, '123')
+            rows = {row['id']: row for patch in profile for row in patch.get('insert', [])}
+            self.assertEqual(rows[base.WORKBENCH_PLUGIN_ID]['name'], modules[base.WORKBENCH_PLUGIN_ID])
+            self.assertEqual(rows[base.WORKBENCH_PLUGIN_ID]['config']['uiRevision'], '123')
+            self.assertEqual(next(row for row in plugins(profile) if row['id'] == 'benchforge-tools')['name'],
+                             modules['benchforge-tools'])
+            (build / 'dist/workbench.mjs').write_text('export const source = "different";')
+            with self.assertRaisesRegex(RuntimeError, 'different built content'):
+                release_modules([base.WORKBENCH_PLUGIN_ID], '123', root, build)
+
+
+    def test_partial_release_keeps_all_installed_modules_and_one_rollback(self):
+        from dsh.presets.hot_update import write_release_receipt
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            write_release_receipt('one', {'access': 'old-access', 'tools': 'old-tools'}, {}, target)
+            receipt = write_release_receipt('two', {'workbench': 'new-ui'}, {
+                'components': {'access': {'module': 'old-access'}},
+                'preset_components': {'tools': {'module': 'old-tools', 'state': 2}},
+            }, target)
+            self.assertEqual(receipt['modules'],
+                             {'access': 'old-access', 'tools': 'old-tools', 'workbench': 'new-ui'})
+            self.assertEqual(receipt['rollback']['revision'], 'one')
+            self.assertNotIn('rollback', receipt['rollback'])
 
 if __name__ == '__main__':
     unittest.main()

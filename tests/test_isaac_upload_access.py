@@ -15,19 +15,19 @@ from service_access.access_scope import TrustedAccess, access_context
 
 
 class IsaacUploadAccessTests(unittest.TestCase):
-    # 创建独立临时上传目录，隔离各种容器格式的依赖引用检查。
+    # Create independent temporary upload directories to isolate dependency reference checks for various container formats.
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    # 以 UTF-8 写入指定名称的测试资源，返回待验证路径。
+    # Write a test resource with the specified name in UTF-8 and return the path for verification.
     def file(self, name, text):
         path = self.root / name
         path.write_text(text, encoding='utf-8')
         return path
 
-    # 验证 URDF 网格及纹理引用必须是安全的资源内部相对路径。
+    # Verify that URDF mesh and texture references must be safe resource-internal relative paths.
     def test_urdf_mesh_and_texture_references_are_checked(self):
         for tag in ('mesh', 'texture'):
             for reference in ('/etc/private', '../other-asset/file', 'file:///tmp/x', 'package://other/mesh'):
@@ -37,7 +37,7 @@ class IsaacUploadAccessTests(unittest.TestCase):
                         validate_upload(path)
         validate_upload(self.file('valid.urdf', '<robot name="r"><mesh filename="meshes/part.stl"/><texture filename="textures/a.png"/></robot>'))
 
-    # 验证 MJCF 包含文件、网格与纹理目录均执行相同引用边界检查。
+    # Verify that MJCF includes, mesh, and texture directories all enforce the same reference boundary checks.
     def test_mjcf_includes_and_compiler_directories_are_checked(self):
         for fragment in ('<include file="../other.xml"/>', '<compiler meshdir="/etc"/>',
                          '<compiler texturedir="file:///etc"/>', '<texture file="../secret.png"/>'):
@@ -45,12 +45,12 @@ class IsaacUploadAccessTests(unittest.TestCase):
                 validate_upload(self.file('robot.xml', '<mujoco>' + fragment + '</mujoco>'))
         validate_upload(self.file('valid.xml', '<mujoco><compiler meshdir="mesh"/><include file="parts/arm.xml"/></mujoco>'))
 
-    # 验证上传 XML 拒绝文档类型与实体定义，避免实体解析绕过检查。
+    # Verify uploaded XML rejects document type and entity definitions to prevent entity resolution bypassing checks.
     def test_xml_entities_are_not_accepted(self):
         with self.assertRaises(ValueError):
             validate_upload(self.file('r.urdf', '<!DOCTYPE robot [<!ENTITY value "x">]><robot name="&value;"/>'))
 
-    # 验证文本 glTF 与 GLB 内每个 URI 都经检查，同时允许合法内联数据。
+    # Verify that every URI in text-based glTF and GLB files is checked, while allowing valid inline data.
     def test_gltf_and_glb_check_every_uri(self):
         for reference in ('/etc/private', '..%2Fsecret', '../x', 'https://example.com/x'):
             value = {'asset': {'version': '2.0'}, 'images': [{'uri': reference}]}
@@ -66,7 +66,7 @@ class IsaacUploadAccessTests(unittest.TestCase):
                     validate_upload(path)
         validate_upload(self.file('valid.gltf', '{"buffers":[{"uri":"data:application/octet-stream;base64,YQ=="}]}'))
 
-    # 验证 OBJ 和 MTL 的材质、纹理及外部调用命令不能引用资源外位置。
+    # Verify that materials, textures, and external command calls in OBJ and MTL files cannot reference locations outside the resources.
     def test_wavefront_file_references_and_commands_are_checked(self):
         for suffix, contents in (('.obj', 'mtllib ../private.mtl'), ('.obj', 'call /etc/private'),
                                  ('.mtl', 'map_Kd /etc/private.png'), ('.mtl', 'bump -s 1 1 1 ../private.png')):
@@ -75,7 +75,7 @@ class IsaacUploadAccessTests(unittest.TestCase):
         validate_upload(self.file('good.obj', 'mtllib materials/material.mtl\nv 0 0 0'))
         validate_upload(self.file('good.mtl', 'map_Kd -s 1 1 1 textures/color.png'))
 
-    # 验证解析器按最终远端文件名选择格式，并拒绝越界名称及未知格式。
+    # Verify that the parser selects formats based on final remote filenames, rejecting out-of-bounds names and unknown formats.
     def test_remote_filename_controls_parser_and_cannot_traverse(self):
         path = self.file('pretend.bin', '<robot><texture filename="/etc/private"/></robot>')
         with self.assertRaises(PermissionError):
@@ -86,7 +86,22 @@ class IsaacUploadAccessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_upload(path, 'unknown.fbx')
 
-    # 验证 USD 子层、引用、载荷和时间采样中的资源路径均被检查。
+    def test_authored_joint_without_schema_has_an_early_diagnostic(self):
+        from pxr import Sdf
+        layer = Sdf.Layer.CreateAnonymous('.usda')
+        root = Sdf.PrimSpec(layer, 'Root', Sdf.SpecifierDef, 'Xform')
+        joint = Sdf.PrimSpec(root, 'Slide', Sdf.SpecifierDef)
+        relationship = Sdf.RelationshipSpec(joint, 'physics:body0')
+        relationship.targetPathList.explicitItems = [Sdf.Path('/Root/Base')]
+        file = self.root / 'drawer.usda'
+        layer.Export(str(file))
+        warnings = validate_upload(file)
+        self.assertEqual(warnings[0]['code'], 'usd_joint_schema_missing')
+        joint.typeName = 'PhysicsPrismaticJoint'
+        layer.Export(str(file))
+        self.assertEqual(validate_upload(file), [])
+
+    # Verify that resource paths in USD sublayers, references, payloads, and time samples are all checked.
     @unittest.skipUnless(importlib.util.find_spec('pxr'), 'USD parser is not installed')
     def test_usd_assets_sublayers_payloads_and_samples_are_checked(self):
         documents = [
@@ -101,7 +116,7 @@ class IsaacUploadAccessTests(unittest.TestCase):
                 validate_upload(self.file('scene.usda', text))
         validate_upload(self.file('good.usda', '#usda 1.0\ndef Xform "W"\n{\n asset texture = @textures/own.png@\n}\n'))
 
-    # 验证合法材质连接不被误拒绝，同时仍能发现着色器中的外部资源引用。
+    # Verify legitimate material connections are not falsely rejected, while still detecting external resource references in shaders.
     @unittest.skipUnless(importlib.util.find_spec('pxr'), 'USD parser is not installed')
     def test_usd_material_connections_preserve_asset_validation(self):
         document = '''#usda 1.0
@@ -158,7 +173,7 @@ def Cube "Wall" {
         self.assertEqual(warnings[0]['layer'], 'layers/wall.usda')
         self.assertEqual(warnings[0]['path'], '/Wall.primvars:displayColor')
 
-    # 验证二进制 USD 以不组合外部依赖的方式检查，仍能拦截越界子层。
+    # Verify binary USD checks do not combine external dependencies, still intercepting out-of-bounds sublayers.
     @unittest.skipUnless(importlib.util.find_spec('pxr'), 'USD parser is not installed')
     def test_binary_usd_is_inspected_without_composition(self):
         from pxr import Sdf
@@ -169,7 +184,7 @@ def Cube "Wall" {
         with self.assertRaises(PermissionError):
             validate_upload(path)
 
-    # 验证 USDZ 不仅检查成员名称，还递归检查成员内容中的依赖路径。
+    # Verify USDZ recursively checks dependency paths in member content, not just member names.
     @unittest.skipUnless(importlib.util.find_spec('pxr'), 'USD parser is not installed')
     def test_usdz_members_are_validated_not_only_archive_names(self):
         path = self.root / 'scene.usdz'
@@ -182,7 +197,7 @@ def Cube "Wall" {
         with self.assertRaises(PermissionError):
             validate_upload(path)
 
-    # 验证上传使用工作区外的冻结快照，原文件变化不影响快照，退出后删除暂存。
+    # Verify that uploads use frozen snapshots outside the workspace, ensuring original file changes do not affect snapshots, and delete staging on exit.
     @unittest.skipUnless(os.name == 'posix', 'Descriptor-relative snapshots require Linux')
     def test_upload_snapshot_is_frozen_and_cleaned(self):
         workspace = self.root / 'workspace'

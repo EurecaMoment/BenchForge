@@ -33,3 +33,21 @@ class RegressionReceiptVerifierTests(TestCase):
             ElementTree(root).write(path)
             self.assertEqual(verify(manifest, [path], python_only=True), [])
             self.assertEqual(verify(manifest, [path]), ['JS: ' + manifest['JS'][0]])
+
+    def test_other_class_and_partially_skipped_parameter_group_do_not_pass(self):
+        manifest = {'test': ['tests/test_production_contract.py::ProductionContractTests::test_case']}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'receipts.xml'
+            suite = Element('testsuite')
+            SubElement(suite, 'testcase', classname='tests.test_production_contract.OtherTests', name='test_case')
+            ElementTree(suite).write(path)
+            self.assertEqual(len(verify(manifest, [path])), 1)
+            classname = 'tests.test_production_contract.ProductionContractTests'
+            SubElement(suite, 'testcase', classname=classname, name='test_case[first]')
+            skipped = SubElement(suite, 'testcase', classname=classname, name='test_case[second]')
+            SubElement(skipped, 'skipped')
+            ElementTree(suite).write(path)
+            self.assertEqual(len(verify(manifest, [path])), 1)
+            skipped.remove(skipped.find('skipped'))
+            ElementTree(suite).write(path)
+            self.assertEqual(verify(manifest, [path]), [])

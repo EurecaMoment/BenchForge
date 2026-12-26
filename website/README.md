@@ -12,8 +12,8 @@ The main Paper link is https://arxiv.org/abs/2609.13082. Author names and affili
 
 This version includes:
 
-- Thirty-three selected offline examples: six each from ALFRED, Habitat, LIBERO, TartanGround, and UAV, plus three from CARLA. Each includes actual source images, a record ID, the Chinese original, an English display translation, and a reference answer.
-- Dataset tabs, per-dataset sample thumbnails, evidence-image switching, language switching, answer reveal, and individual JSON record downloads.
+- Thirty-three selected offline examples: six each from ALFRED, Habitat, LIBERO, TartanGround, and UAV, plus three from CARLA. Each includes actual source images, a record ID, an English question and choices, and a reference answer.
+- Dataset tabs, per-dataset sample thumbnails, evidence-image switching, answer reveal, and individual JSON record downloads.
 - A separate expandable area for the original six verification-and-repair case studies.
 - Original main-paper Figures 1 and 2, plus the instruction–PDDL inconsistency case from supplement Table 5.
 - Two recorded interactive trajectories, with selected task fields available as JSON.
@@ -26,8 +26,8 @@ The interactive JSON files are selected transcriptions, not full simulator-resto
 
 - `index.html`: page content and section layout.
 - `assets/site.css`: responsive visual design.
-- `assets/site.js`: dataset/sample tabs, image/language controls, record downloads, repair cases, goal comparison, and trajectory controls.
-- `assets/data/showcase/*.json`: selected records for six datasets (six per dataset, except three for CARLA). Original questions, choices, and answer codes are retained.
+- `assets/site.js`: dataset/sample tabs, image controls, record downloads, repair cases, goal comparison, and trajectory controls.
+- `assets/data/showcase/*.json`: selected records for six datasets (six per dataset, except three for CARLA). The English display fields are shared by the page and the downloads. IDs and answer codes are preserved.
 - `assets/data/showcase.json` and `showcase.js`: merged JSON and browser-loadable copy for direct file preview.
 - `assets/images/showcase/`: selected source images encoded for web display. Required labels and visual context are preserved.
 - `assets/data/cases.json`: source case records.

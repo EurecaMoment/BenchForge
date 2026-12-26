@@ -6,116 +6,116 @@
   "geometry_exception": null,
   "scene_brief": {
     "id": "design-study-pantry",
-    "name": "阅览茶水角（sf_study_pantry_corner）",
-    "purpose": "学习+茶水混合功能区，提供第三组对象间距分布；承担 test 分区约 33 题（sealed 留待后续冻结）。",
-    "layout": "5.4×4.6×2.8米房间；两张办公桌沿北墙并排，间隔30厘米，各配转椅面向对应工作目标。东墙两组书柜开口朝室内；西墙文件柜作为收纳柜，柜顶只放一个收纳盒，饮水机在柜体北侧约0.9米处。两只马克杯和两组书分别放在两桌上，台灯放左桌右前区域。南窗下阅读椅面朝房内，盆栽在其东侧1.2米中心距离处。侧方与中央安排通行，东侧连续净宽至少0.75米；不把阅读椅背后的安装间隙作为通道。",
-    "objects": "office_desk×2、office_chair×2、office_bookcase×2、office_monitor×1、office_file_cabinet、office_water_cooler、office_lamp、office_plant、office_window、office_armchair（窗边阅读椅）、mug×2、bin×1、office_books×2。",
-    "cameras": "view_0 全景、view_1 对角高机位、view_2 茶水角近景、view_3 书柜墙面近景。",
-    "variation": "对象数 18（最多），双桌双椅同型号对象测试身份去重与计数；柜顶平放书与竖放书混布测厚度/长度维度混淆。",
+    "name": "Study pantry corner (sf_study_pantry_corner)",
+    "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions in the test partition (sealed for future freezing).",
+    "layout": "5.4×4.6×2.8m room; two office desks placed side-by-side along the north wall, spaced 30cm apart, each with a swivel chair facing its respective work target. Two bookcase groups on the east wall open towards the interior; a file cabinet on the west wall serves as storage, with only one storage box on top, and a water dispenser located approximately 0.9m north of the cabinet. Two mugs and two book sets are placed on the desks, with a desk lamp in the front-right area of the left desk. A reading chair under the south window faces the room interior, with a potted plant 1.2m center-to-center to its east. Circulation is arranged on the sides and center, with continuous clear width of at least 0.75m on the east side; do not treat the installation gap behind the reading chair as a passage.",
+    "objects": "office_desk×2, office_chair×2, office_bookcase×2, office_monitor×1, office_file_cabinet, office_water_cooler, office_lamp, office_plant, office_window, office_armchair (window-side reading chair), mug×2, bin×1, office_books×2.",
+    "cameras": "view_0 panorama, view_1 diagonal high-angle, view_2 tea corner close-up, view_3 bookshelf wall close-up.",
+    "variation": "Object count 18 (max), dual desk/chair same-model objects test identity deduplication and counting; mixed flat and vertical books on cabinet top test thickness/length dimension confusion.",
     "artifact": "scenes/sf_study_pantry_corner.scene_program.json → captures/sf_study_pantry_corner/",
-    "summary": "这是一间兼具办公、阅览与饮水功能的小型仿真房间，服务两到三人，并为评测提供同型号多实例的计数与身份去重条件。房间5.4×4.6米、高2.8米，木地板与浅色墙，南墙嵌3米模块窗。北墙并排两张办公桌，中间留30厘米缝，每桌配一把转椅并留出腿部空间；左桌转椅面向对应显示器，显示器屏幕面向左桌转椅，右桌转椅面向右桌工作区，朝向按已校准的原生资产正面计算。总共只有两只马克杯，各放在一张桌面的可取用处；两组书也分别放在两桌的左侧，右桌已有书和杯，不以单个视角的遮挡认定为空。台灯放在左桌右前区域，由桌面支撑，与显示器及书组错开。东墙相邻两组书柜，开口朝室内，柜格留空以保证支撑可验证。西墙文件柜用于日常收纳，柜顶只放一个收纳盒，柜顶作为收纳平面，不作为食品操作台；饮水机在柜体北侧约0.9米处贴墙。窗下偏西放一只阅读扶手椅，背部朝南窗、正面朝房内，后方留约0.3米安装余量，通行安排在侧方及房间中央。盆栽移至阅读椅东侧，两者中心相距1.2米，东侧连续通道净宽至少0.75米，并由最终采集检查。大件静态，杯、书和收纳盒带合成质量与摩擦，最终接触、姿态和中心以新仿真沉降回执为准；公开媒体标记与真值同源。",
+    "summary": "This is a small simulated room combining office, reading, and hydration functions for two to three people, providing conditions for counting and identity deduplication of multiple instances of the same model for evaluation. The room measures 5.4×4.6 meters with a height of 2.8 meters, featuring wood flooring, light-colored walls, and a 3-meter modular window embedded in the south wall. Two office desks are placed side by side on the north wall with a 30 cm gap between them; each desk is equipped with a swivel chair and legroom. The left chair faces its corresponding monitor, with the monitor screen facing the left chair; the right chair faces the right desk workspace, with orientations calculated based on the calibrated front of native assets. There are exactly two mugs, each placed within reach on a desk surface; two groups of books are placed on the left side of each desk. The right desk already contains books and a mug, and occlusion from a single viewpoint does not imply emptiness. A desk lamp is placed in the right-front area of the left desk, supported by the desk surface and offset from the monitor and book groups. Two adjacent bookshelves are on the east wall, with openings facing the interior and empty shelves to ensure verifiable support. A filing cabinet on the west wall is used for daily storage, with only one storage box on top; the cabinet top serves as a storage surface, not a food preparation area. A water dispenser is placed against the wall approximately 0.9 meters north of the cabinet. A reading armchair is placed under the window, slightly to the west, with its back facing the south window and front facing the room interior, leaving approximately 0.3 meters of installation clearance behind it; circulation is arranged along the sides and center of the room. A potted plant is moved to the east of the reading chair, with a center-to-center distance of 1.2 meters; the continuous passage on the east side has a minimum clear width of 0.75 meters, verified by final collection checks. Large items are static; mugs, books, and storage boxes have synthetic mass and friction. Final contact, pose, and center positions are determined by the new simulation settling receipt; public media markers and ground truth share the same source.",
     "hard_requirements": [
-      "室内场景，真实可辨识资产，禁止几何盒替代家具",
-      "承担 test 分区约 33 题；同场景题目同分区，禁止跨分区泄漏",
-      "GT 仅来自官方/程序/仿真；双桌双椅同型号必须可按持久 ID 区分",
-      "公开题目不泄露答案"
+      "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
+      "Accounts for approximately 33 questions in the test split; questions from the same scenario must remain in the same split, prohibiting cross-split leakage.",
+      "GT is derived solely from official sources, programs, or simulations; identical dual-desk/dual-chair setups must be distinguishable by persistent IDs.",
+      "Public questions do not leak answers"
     ],
     "object_roles": [
       {
         "object_id": "floor_c",
-        "role": "地面，支撑全部家具并作为高度起算面"
+        "role": "Floor, supporting all furniture and serving as the height reference plane"
       },
       {
         "object_id": "wall_n_c",
-        "role": "北墙，双桌贴靠"
+        "role": "North wall, two desks against"
       },
       {
         "object_id": "wall_s_c",
-        "role": "南墙，窗与阅读椅"
+        "role": "South wall, window, and reading chair"
       },
       {
         "object_id": "wall_w_c",
-        "role": "西墙，茶水角"
+        "role": "West wall, tea corner"
       },
       {
         "object_id": "wall_e_c",
-        "role": "东墙，双书柜"
+        "role": "East wall, double bookshelves"
       },
       {
         "object_id": "ceiling_c",
-        "role": "吊顶，封闭室内体积"
+        "role": "Ceiling, enclosed indoor volume"
       },
       {
         "object_id": "window_s_c",
-        "role": "南窗，提供采光与尺度线索"
+        "role": "South window, providing lighting and scale cues"
       },
       {
         "object_id": "desk_c1",
-        "role": "办公桌1，北墙西侧，配显示器"
+        "role": "Desk 1, west side of the north wall, equipped with a monitor"
       },
       {
         "object_id": "desk_c2",
-        "role": "办公桌2，北墙东侧，配马克杯与书组，与 c1 间隔 30 cm"
+        "role": "Office Desk 2, east side of the north wall, equipped with a mug and book set, 30 cm from c1"
       },
       {
         "object_id": "chair_c1",
-        "role": "转椅1，正对 desk_c1"
+        "role": "Swivel chair 1, facing desk_c1"
       },
       {
         "object_id": "chair_c2",
-        "role": "转椅2，正对 desk_c2"
+        "role": "Swivel chair 2, facing desk_c2"
       },
       {
         "object_id": "monitor_c",
-        "role": "显示器，desk_c1 桌面"
+        "role": "Monitor, on desk_c1 surface"
       },
       {
         "object_id": "mug_c1",
-        "role": "马克杯，desk_c1 桌面"
+        "role": "Mug, on desk_c1 surface"
       },
       {
         "object_id": "mug_c2",
-        "role": "马克杯，desk_c2 桌面"
+        "role": "Mug, on desk_c2 surface"
       },
       {
         "object_id": "bookcase_c1",
-        "role": "书柜1，东墙南侧"
+        "role": "Bookshelf 1, south side of east wall"
       },
       {
         "object_id": "bookcase_c2",
-        "role": "书柜2，东墙北侧，与 c1 相邻"
+        "role": "Bookcase 2, north side of east wall, adjacent to c1"
       },
       {
         "object_id": "books_c1",
-        "role": "书组，desk_c1 桌面左角竖放"
+        "role": "Book group, placed vertically at the left corner of desk_c1"
       },
       {
         "object_id": "books_c2",
-        "role": "书组，办公桌2桌面左角竖放"
+        "role": "Book group, standing vertically at the left corner of Desk 2"
       },
       {
         "object_id": "sidecab_c",
-        "role": "西墙文件收纳柜，柜顶只放一个收纳盒，按日常收纳用途使用。"
+        "role": "Filing cabinet on the west wall, with only one storage box on top, used for daily storage purposes."
       },
       {
         "object_id": "bin_c",
-        "role": "bin，边柜台面"
+        "role": "Bin, sideboard countertop"
       },
       {
         "object_id": "cooler_c",
-        "role": "饮水机，西墙边柜北侧 0.8 m"
+        "role": "Water dispenser, 0.8 m north of west wall side cabinet"
       },
       {
         "object_id": "lamp_c",
-        "role": "台灯，办公桌1桌面右前角，阅读照明"
+        "role": "Desk lamp, front-right corner of Office Desk 1 surface, reading illumination"
       },
       {
         "object_id": "plant_c",
-        "role": "窗侧盆栽，位于阅读椅东侧，两者中心相距1.2米，保留东侧连续通道。"
+        "role": "Potted plant by the window, located east of the reading chair, with centers 1.2 meters apart, preserving a continuous east-side passage."
       },
       {
         "object_id": "armchair_c",
-        "role": "单人阅读椅，窗下面朝房内"
+        "role": "Single reading chair, under window facing into room"
       }
     ],
     "relations": [
@@ -123,104 +123,104 @@
         "source": "desk_c1",
         "type": "near",
         "target": "wall_n_c",
-        "description": "贴北墙，桌面工作区"
+        "description": "Against north wall, desktop workspace"
       },
       {
         "source": "desk_c2",
         "type": "near",
         "target": "wall_n_c",
-        "description": "贴北墙与 c1 间隔 30 cm"
+        "description": "30 cm gap from the north wall and c1"
       },
       {
         "source": "chair_c1",
         "type": "facing",
         "target": "desk_c1",
-        "description": "正对桌面留腿部空间"
+        "description": "Face the desk, leave legroom"
       },
       {
         "source": "chair_c2",
         "type": "facing",
         "target": "desk_c2",
-        "description": "正对桌面，位置与朝向符合声明的使用功能"
+        "description": "Facing the desk; position and orientation match the declared usage function"
       },
       {
         "source": "monitor_c",
         "type": "supported_by",
         "target": "desk_c1",
-        "description": "底座由左桌支撑，屏幕正面面向左桌转椅，采用已校准的原生资产正面计算朝向。"
+        "description": "The base is supported by the left desk, the screen front faces the swivel chair at the left desk, using the calibrated native asset front to calculate orientation."
       },
       {
         "source": "mug_c1",
         "type": "supported_by",
         "target": "desk_c1",
-        "description": "动态件，台面沉降"
+        "description": "Dynamic component, surface settling"
       },
       {
         "source": "mug_c2",
         "type": "supported_by",
         "target": "desk_c2",
-        "description": "动态件，台面沉降"
+        "description": "Dynamic component, surface settling"
       },
       {
         "source": "books_c1",
         "type": "supported_by",
         "target": "desk_c1",
-        "description": "书组竖放办公桌1左角，由桌面真实支撑"
+        "description": "Book group placed vertically at the left corner of Desk 1, supported by the desk surface"
       },
       {
         "source": "books_c2",
         "type": "supported_by",
         "target": "desk_c2",
-        "description": "书组竖放办公桌2桌面左角，由桌面真实支撑，与办公桌1桌面书组构成同型号双桌区分"
+        "description": "Book group stands vertically at the left corner of Desk 2 surface, supported by the desk, forming a same-model dual-desk distinction with the book group on Desk 1"
       },
       {
         "source": "sidecab_c",
         "type": "near",
         "target": "wall_w_c",
-        "description": "文件柜作为西墙日常收纳柜，柜顶放收纳盒，不作为食品操作台。"
+        "description": "The filing cabinet serves as daily storage against the west wall, with storage boxes on top, and is not used as a food preparation counter."
       },
       {
         "source": "bin_c",
         "type": "supported_by",
         "target": "sidecab_c",
-        "description": "台面放置，位置与朝向符合声明的使用功能"
+        "description": "Placed on the countertop, position and orientation consistent with declared usage function"
       },
       {
         "source": "cooler_c",
         "type": "near",
         "target": "sidecab_c",
-        "description": "文件收纳柜北侧约0.9米的贴墙取水点。"
+        "description": "Water point against the wall, approx. 0.9m north of the file cabinet."
       },
       {
         "source": "armchair_c",
         "type": "near",
         "target": "window_s_c",
-        "description": "窗下阅读位，背部朝南窗、正面朝房内，背后留约0.3米安装余量，通行在侧方。"
+        "description": "Reading position under the window, back facing the south window, front facing the room, leaving approx. 0.3 m installation clearance behind, with passage on the side."
       },
       {
         "source": "lamp_c",
         "type": "supported_by",
         "target": "desk_c1",
-        "description": "台灯底座落在办公桌1桌面右前角，与左角显示器、书组错开，提供有效桌面照明"
+        "description": "The desk lamp base rests on the front-right corner of Desk 1's surface, offset from the monitor and book group on the left corner, providing effective desk lighting"
       },
       {
         "source": "plant_c",
         "type": "supported_by",
         "target": "floor_c",
-        "description": "窗侧地面，界定软分区"
+        "description": "Window-side floor, defining soft zones"
       },
       {
         "source": "window_s_c",
         "type": "mounted_to",
         "target": "wall_s_c",
-        "description": "内嵌南墙，位置与朝向符合声明的使用功能"
+        "description": "Embedded in the south wall, position and orientation consistent with declared usage function"
       }
     ],
     "physical_assumptions": [
-      "桌/椅/柜/窗静态（原生 USD 碰撞体）；双桌双椅同型号但世界坐标与 ID 持久可分",
-      "马克杯0.35 kg、单本书0.4 kg、书组2.0 kg、收纳盒0.5 kg，静摩擦0.45、动摩擦0.38均为合成先验；接触与沉降以本次原生采集回执为准，不声明真实测得。",
-      "台灯为左桌右前区域的静态摆件，底座由办公桌1桌面支撑；不测倾覆。",
-      "窗资产透明度用 native_opacity_multiplier 先验调节，不声称光学实测透射率"
+      "Desk/chair/cabinet/window are static (native USD collision bodies); two desks and two chairs are the same model but distinguishable by persistent world coordinates and IDs.",
+      "Mug 0.35 kg, single book 0.4 kg, book set 2.0 kg, storage box 0.5 kg; static friction 0.45 and kinetic friction 0.38 are synthetic priors; contact and settling are based on this native collection receipt, with no claim of real-world measurement.",
+      "The desk lamp is a static object in the front-right area of the left desk, supported by the surface of Desk 1; tipping is not tested.",
+      "Window asset transparency adjusted via native_opacity_multiplier prior, not claiming optically measured transmittance"
     ],
     "plan_path": "/home/maqiang/GitHub/SpatialForge/operations/47803d26fc3e49d7/plan.json",
     "plan_version": [

@@ -1,3 +1,5 @@
+import {historic} from '../../../dsh/production/legacy_input.mjs';
+
 const stageStatus = {
   completed: 'done', running: 'active', failed: 'blocked', canceled: 'blocked',
   needs_evidence: 'blocked', needs_input: 'blocked', blocked: 'blocked', paused: 'paused',
@@ -30,7 +32,7 @@ export function productionTree(tree, stages, states, t) {
   }));
   const branches = tasks.map(task => {
     const {stage} = taskEvidence(task, tasks);
-    const title = stage ? task.title.replace(/^S[1-5][\s·：:]+/i, '') || task.title : task.title;
+    const title = stage ? task.title.replace(new RegExp(String.raw`^S[1-5][\s·${historic.colon}:]+`, 'i'), '') || task.title : task.title;
     return {...task, title, parent: ids.has(task.parent) ? task.parent : stage ? '@' + stage : '@other'};
   });
   if (branches.some(task => task.parent === '@other')) {
@@ -40,7 +42,7 @@ export function productionTree(tree, stages, states, t) {
   return {...tree, id: tree?.id || 'benchforge-stages', tasks: [...stageRows, ...branches]};
 }
 
-export function createProductionTimelineComponents({React, Workbench, STAGES, ui, sceneName, lifecycle}) {
+export function createProductionTimelineComponents({React, Workbench, SceneLibraryPanel, STAGES, ui, sceneName, lifecycle}) {
   const h = React.createElement;
   const {Button, IconChevronRightOutlineRegular, Tag} = ui;
 
@@ -156,12 +158,14 @@ export function createProductionTimelineComponents({React, Workbench, STAGES, ui
           reports.length > 0 && h('small', {className:'timeline-tab-count'}, reports.length))),
       showReports ? h('div', {className: 'bfw-timeline-content bfw-timeline-reports'},
         props.renderSlot('timeline.reports', {}, {fallback: h('p', {role: 'status'}, t('timelineReportsUnavailable'))})) :
-      h(Workbench, {...props, t, embedded: true, focusedTask: library ? null : task, sceneLibraryOnly: library,
-        timelineRoute: library ? {stage:'S2', production:'', run:''} : {
+      library ? h('div', {className: 'bfw-timeline-content'},
+        h(SceneLibraryPanel, {key: props.sessionId, t, sessionId: props.sessionId,
+          useSessions: props.useSessions, requestWorkbench: props.requestWorkbench})) :
+      h(Workbench, {...props, t, embedded: true, focusedTask: task,
+        timelineRoute: {
           stage, production: task ? evidence.scenes.find(id => id === route.production) || evidence.scenes[0] || '' : route.production,
         },
         renderTimeline: ({detail, states, sceneJobs, selectedScene, acceptedSceneIds, artifactRunId, running, reviewStage}) => {
-          if (library) return h('div', {className: 'bfw-timeline-content'}, detail);
           const projected = productionTree(tree, STAGES, states, t);
           const facts = STAGES.find(item => item.id === stage);
           const runningStage = STAGES.find(item => states[item.id] === 'running');

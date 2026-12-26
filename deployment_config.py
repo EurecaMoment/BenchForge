@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import json
+import logging
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -10,10 +11,18 @@ import secrets
 import shlex
 import tempfile
 import base64
+from uuid import uuid4
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from service_access.configuration import validate_providers
 from service_access.runtime_config import expand_environment, read_json
+from service_access.configuration_generation import (
+    GENERATIONS, MANIFEST, SCHEMA, committed_generation, resolve_projection,
+)
+from storage.file_versions import file_version
+
+
+_LOG = logging.getLogger(__name__)
 
 
 SECTIONS = ('web', 'server', 'database', 'client')
@@ -48,7 +57,7 @@ DEFAULT_POLICY = {
 API_NAMES = ('operator',)
 
 
-# 读取 JSON 对象配置；可选文件缺失时返回空对象，非对象正文时报错。
+# Read a JSON object. Return an empty object for a missing optional file and reject other JSON types.
 def read_object(path, *, optional=False):
     if optional and not path.exists():
         return {}
@@ -58,9 +67,10 @@ def read_object(path, *, optional=False):
     return value
 
 
-# 只解析字面的环境赋值语句，不执行 shell；可兼容受支持的引号形式。
+# Parse literal assignments with supported quoting without executing shell code.
 def read_env(path, *, shell=False):
     """Read literal .env assignments without running a shell."""
+    path = resolve_projection(path)
     values = {}
     if not path.is_file():
         return values
@@ -85,7 +95,16 @@ def read_env(path, *, shell=False):
     return values
 
 
-# 通过同目录临时文件原子替换本地配置及含密钥投影，失败时清理临时文件。
+# Replace files atomically using a sibling temporary file and clean up on failure.
+def _sync_directory(path):
+    if os.name == 'posix':
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
 def write_text(path, value):
     """Replace local settings and secret-bearing projections atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,17 +113,20 @@ def write_text(path, value):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
             stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
         temporary.replace(path)
+        _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
 
-# 以保留中文且禁止非有限数的 JSON 格式原子写入配置。
+# Write UTF-8 JSON atomically, preserving Unicode and rejecting nonfinite numbers.
 def write(path, value):
     write_text(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
 
 
-# 跨平台串行配置同步，避免并发初始化选出不同凭据。
+# Serialize configuration updates across platforms to avoid generating conflicting credentials.
 @contextmanager
 def projection_lock(generated):
     """Keep two init/sync processes from selecting different credentials."""
@@ -130,7 +152,7 @@ def projection_lock(generated):
                 fcntl.flock(marker, fcntl.LOCK_UN)
 
 
-# 接受数字或纯数字文本并校验合法 TCP 端口范围。
+# Validate a numeric TCP port or its decimal representation.
 def port(value, field):
     if isinstance(value, str) and re.fullmatch(r'[0-9]+', value):
         value = int(value)
@@ -139,28 +161,28 @@ def port(value, field):
     return value
 
 
-# 校验 Docker Compose 项目名称，防止无效部署身份进入命令参数。
+# Check the Docker Compose project name before passing it to the command line.
 def compose_name(value):
     if not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', value):
         raise ValueError('database.project must be a valid Docker Compose project name')
     return value
 
 
-# 校验设置指定的是合法环境变量名。
+# Validate the environment variable name.
 def env_name(value, field):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', value):
         raise ValueError(f'{field} must name an environment variable')
     return value
 
 
-# 要求非空单行文本，拒绝换行和空字符进入配置投影。
+# Require a nonempty single line without NUL characters.
 def text_value(value, field):
     if not isinstance(value, str) or not value or any(c in value for c in '\r\n\0'):
         raise ValueError(f'{field} must be a nonempty string without line breaks')
     return value
 
 
-# 展开路径变量并相对配置目录解析，跨宿主的显式 Windows 路径保持原值。
+# Expand variables relative to the configuration directory and preserve explicit Windows paths on other hosts.
 def _file_path(value, directory, environment):
     expanded = expand_environment(value, environment)
     if os.name != 'nt' and PureWindowsPath(expanded).is_absolute():
@@ -170,29 +192,29 @@ def _file_path(value, directory, environment):
     return str((directory / path).resolve())
 
 
-# 批量解析配置对象中已设置的路径字段。
+# Resolve all configured path fields.
 def _resolve_paths(values, fields, directory, environment):
     for field in fields:
         if values.get(field):
             values[field] = _file_path(values[field], directory, environment)
 
 
-# 返回本安装生成的服务和客户端配置的规范路径映射。
+# Return canonical paths for the generated server and client configurations.
 def local_service_configs(generated):
     return {path.resolve(): path for path in (generated / SERVER_CONFIG, generated / CLIENT_CONFIG)}
 
 
-# 未配置外部连接地址或其环境变量引用时启用托管数据库。
+# Use a managed database when neither an external URL nor its environment reference is configured.
 def database_is_managed(database):
     return not (database.get('url') or database.get('url_env'))
 
 
-# 从上一次数据库投影恢复 Compose 项目名，供安全停止旧实例使用。
+# Recover the previous Compose project name for safe shutdown.
 def previous_database_project(saved):
     return saved.get('COMPOSE_PROJECT_NAME', 'benchforge') if saved else None
 
 
-# 提取允许的部署分区并要求每个分区均为 JSON 对象。
+# Extract allowed deployment sections and validate each as a JSON object.
 def _sections(local):
     result = {}
     for name in SECTIONS:
@@ -203,7 +225,7 @@ def _sections(local):
     return result
 
 
-# 递归补齐缺失默认项，保留本地已显式设置的值。
+# Recursively fill missing defaults while preserving explicit local values.
 def _inherit_defaults(values, defaults):
     for key, value in defaults.items():
         if key not in values:
@@ -212,7 +234,7 @@ def _inherit_defaults(values, defaults):
             _inherit_defaults(values[key], value)
 
 
-# 加载模板与本地配置，迁移版本、应用显式覆盖并校验部署分区和提供方。
+# Merge template and local settings, migrate versions, apply overrides and validate sections and providers.
 def read_configuration(config, *, overrides=None):
     template = read_object(config / 'benchforge.example.json')
     path = config / 'benchforge.local.json'
@@ -250,14 +272,14 @@ def read_configuration(config, *, overrides=None):
     return registry, original, environment
 
 
-# 复用已有凭据；仅在缺失时生成指定随机强度的 URL 安全文本。
+# Reuse existing credentials or generate a URL-safe value with the requested entropy.
 def _secret(credentials, field, size):
     if not credentials.get(field):
         credentials[field] = secrets.token_urlsafe(size)
     return text_value(credentials[field], field)
 
 
-# 优先保留环境变量形式的令牌配置，否则复用或生成本地凭据并移除冲突字段。
+# Prefer token references, otherwise reuse or generate local credentials and remove conflicting fields.
 def _token(config, name, credentials):
     field = name + '_token_env'
     if config.get(field):
@@ -268,7 +290,7 @@ def _token(config, name, credentials):
         config[name + '_token'] = _secret(credentials, name + '_token', 32)
 
 
-# 生成客户端可连接的服务地址，把通配监听主机映射为本机回环地址。
+# Map wildcard bind addresses to loopback for local clients.
 def _service_url(server):
     if server.get('service_url'):
         return text_value(server['service_url'], 'server.service_url')
@@ -280,7 +302,7 @@ def _service_url(server):
     return f"http://{host}:{server['port']}"
 
 
-# 解析托管或外部数据库配置，生成服务与独立读角色一致使用的环境投影。
+# Resolve database settings and generate a consistent environment for service and read-only roles.
 def _database_projection(database, environment, credentials):
     name = database.get('url_env')
     url = database.get('url')
@@ -341,16 +363,137 @@ def _database_projection(database, environment, credentials):
     return resolved, env
 
 
-# 在同步锁内校验配置、复用凭据并原子更新本地及运行投影，清理已退役设置。
+# Under the sync lock, validate settings, reuse credentials, replace runtime files atomically and remove obsolete settings.
+def projection_generation(generated, server_path):
+    """Identify the files published as one local configuration generation."""
+    files = (server_path, generated / CLIENT_CONFIG, generated / 'database.env')
+    generation = {}
+    for path in files:
+        stamp = path.stat()
+        generation[str(path.resolve())] = [stamp.st_ino, stamp.st_size, stamp.st_mtime_ns]
+    return generation
+
+
+def _input_versions(paths):
+    versions = {}
+    for path in paths:
+        path = Path(path)
+        try:
+            versions[str(path)] = file_version(path)
+        except FileNotFoundError:
+            versions[str(path)] = None
+    return versions
+
+
+def configuration_is_current(generated, server_path):
+    try:
+        snapshot = committed_generation(generated)
+        if snapshot is not None:
+            inputs = snapshot['manifest'].get('inputs', {})
+            if _input_versions(inputs) != inputs:
+                return False
+            return all(Path(target).read_bytes() == snapshot['files'][role].read_bytes()
+                       for role, target in snapshot['manifest']['projections'].items())
+        return (read_object(generated / 'configuration-generation.json', optional=True)
+                == projection_generation(generated, server_path))
+    except (OSError, ValueError):
+        return False
+
+
+def configuration_snapshot(generated, server_path):
+    """Return paths pinned to one complete commit, or the original legacy paths."""
+    snapshot = committed_generation(generated)
+    return snapshot['files'] if snapshot else {
+        'server': Path(server_path), 'client': Path(generated) / CLIENT_CONFIG,
+        'database': Path(generated) / 'database.env',
+    }
+
+
+def repair_configuration_projections(generated):
+    """Repair copies of the last commit only while its operator inputs still match."""
+    try:
+        snapshot = committed_generation(generated)
+        if snapshot is None:
+            return False
+        inputs = snapshot['manifest'].get('inputs', {})
+        if _input_versions(inputs) != inputs:
+            return False
+        _publish_projections(snapshot['files'], snapshot['manifest']['projections'], snapshot['generation'])
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _publish_projections(files, projections, generation):
+    """Aliases are recoverable copies; their failure does not undo a committed set."""
+    for role, destination in projections.items():
+        destination = Path(destination)
+        try:
+            raw = files[role].read_bytes()
+            if destination.is_file() and destination.read_bytes() == raw:
+                continue
+            write_text(destination, raw.decode('utf-8'))
+        except OSError:
+            _LOG.warning('Configuration projection pending: generation=%s role=%s',
+                         generation, role, exc_info=True)
+
+
+def _stage_generation(generated, server_path, server, client, models, database_env, default_policy, policy):
+    """Fully encode and validate all members before exposing one commit pointer."""
+    generation = uuid4().hex
+    generations = generated / GENERATIONS
+    generations.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = generations / generation
+    server = {**server, 'models_config': str(directory / 'models.json'),
+              'configuration_generation': generation}
+    client = dict(client)
+    if client.get('service_config') and (generated / client['service_config']).resolve() == server_path.resolve():
+        client['service_config'] = str(directory / SERVER_CONFIG)
+    if client.get('models_config') and Path(client['models_config']).resolve() == (generated.parent / 'benchforge.local.json').resolve():
+        client['models_config'] = str(directory / 'models.json')
+    documents = {'server': (SERVER_CONFIG, server), 'client': (CLIENT_CONFIG, client),
+                 'models': ('models.json', models)}
+    projections = {'server': str(server_path.resolve()), 'client': str((generated / CLIENT_CONFIG).resolve()),
+                   'database': str((generated / 'database.env').resolve())}
+    if policy is not None:
+        documents['policy'] = ('policy.json', policy)
+        server['scene_policy_path'] = str(directory / 'policy.json')
+        projections['policy'] = str(default_policy.resolve())
+    database_env = {**database_env, 'BENCHFORGE_CONFIGURATION_GENERATION': generation}
+    names = {role: name for role, (name, _) in documents.items()}
+    names['database'] = 'database.env'
+    with tempfile.TemporaryDirectory(prefix='.prepare-', dir=generations) as temporary:
+        prepared = Path(temporary)
+        for name, document in documents.values():
+            write(prepared / name, document)
+            if read_object(prepared / name) != document:
+                raise ValueError('Prepared configuration did not round-trip')
+        write_text(prepared / 'database.env', ''.join(f'{key}={item}\n' for key, item in database_env.items()))
+        if read_env(prepared / 'database.env') != database_env:
+            raise ValueError('Prepared database environment did not round-trip')
+        validate_providers(read_object(prepared / 'models.json'))
+        prepared.rename(directory)
+        _sync_directory(generations)
+    files = {role: directory / name for role, name in names.items()}
+    manifest = {'schema': SCHEMA, 'generation': generation,
+                'files': {role: {'name': path.name, 'version': file_version(path)} for role, path in files.items()},
+                'projections': projections}
+    write(directory / 'generation.json', manifest)
+    return files, manifest
+
+
 def sync_configuration(config, generated, server_path, state, *, overrides=None):
+    config, generated, server_path, state = (Path(item).resolve() for item in (config, generated, server_path, state))
     path = config / 'benchforge.local.json'
     credentials_path = state / 'credentials.local.json'
     with projection_lock(generated):
+        source_paths = (config / 'benchforge.example.json', path, config / 'dsh.env', credentials_path)
+        source_versions = _input_versions((*source_paths, generated / 'scene-library/policy.json'))
         value, previous_value, environment = read_configuration(config, overrides=overrides)
         stored_credentials = read_object(credentials_path, optional=True)
         credentials = dict(stored_credentials)
         retired = [generated / 'worker.local.json', generated / 'benchforge-worker.local.json']
-        retired_keys = [key for key in credentials if 'worker' in key]
+        retired_keys = [key for key in ('worker_token', 'worker_token_env') if key in credentials]
         if previous_value.get('config_version') == 4 or any(file.exists() for file in retired) or retired_keys:
             backup = state / 'configuration-before-v5.json'
             if not backup.exists():
@@ -397,7 +540,6 @@ def sync_configuration(config, generated, server_path, state, *, overrides=None)
         for name in API_NAMES:
             _token(server, name, credentials)
         server['models_config'] = Path(os.path.relpath(path, server_path.parent)).as_posix()
-        db_file = generated / 'database.env'
         database, database_env = _database_projection(value['database'], environment, credentials)
         server.update(database)
 
@@ -412,13 +554,12 @@ def sync_configuration(config, generated, server_path, state, *, overrides=None)
 
         policy = server.get('scene_policy_path')
         default_policy = generated / 'scene-library/policy.json'
-        if policy and Path(policy) == default_policy.resolve() and not default_policy.exists():
-            write(default_policy, DEFAULT_POLICY)
-        if credentials and credentials != stored_credentials:
-            write(credentials_path, credentials)
-        write(server_path, server)
-        write(generated / CLIENT_CONFIG, client)
-        write_text(db_file, ''.join(f'{key}={item}\n' for key, item in database_env.items()))
+        projected_policy = None
+        if policy and Path(policy) == default_policy.resolve():
+            projected_policy = read_object(default_policy) if default_policy.exists() else DEFAULT_POLICY
+            if server['execution_mode'] == 'production' and (projected_policy.get('enabled') is not True
+                    or projected_policy.get('enforce_realism') is not True):
+                raise ValueError('Production configuration requires an enabled, realistic scene policy')
         saved = {
             key: item for key, item in value.items() if key not in SECTIONS
         }
@@ -440,12 +581,27 @@ def sync_configuration(config, generated, server_path, state, *, overrides=None)
                         section.pop(key, None)
             if section:
                 saved[name] = section
+        models = {key: item for key, item in value.items() if key not in SECTIONS}
+        files, manifest = _stage_generation(generated, server_path, server, client, models,
+                                            database_env, default_policy, projected_policy)
+        if _input_versions(source_versions) != source_versions:
+            raise ValueError('Configuration inputs changed while preparing a generation; retry sync')
+        if credentials and credentials != stored_credentials:
+            write(credentials_path, credentials)
         if saved != previous_value or not path.exists():
             if path.exists() and previous_value.get('config_version') == 4:
                 backup = state / 'configuration-before-v5.json'
                 if not backup.exists():
                     write(backup, previous_value)
             write(path, saved)
+        manifest['inputs'] = _input_versions(source_paths)
+        # The manifest is the sole commit point. Old sets remain usable until
+        # every new member has been serialized, read back, and durably written.
+        write(generated / MANIFEST, manifest)
+        _publish_projections(files, manifest['projections'], manifest['generation'])
         for file in retired:
-            file.unlink(missing_ok=True)
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                _LOG.warning('Retired configuration cleanup pending: %s', file.name, exc_info=True)
     return value

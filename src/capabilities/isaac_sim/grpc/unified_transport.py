@@ -58,10 +58,10 @@ def download_manifest_files(directory, entries, fetch):
     return files
 
 
-# 保留协议字段名与默认值转换为 JSON，并将负零规范化以兼容宿主。
+# Preserve protocol field names and default values when converting to JSON, normalizing negative zero for host compatibility.
 def document(message):
     """Preserve protocol names and defaults; DSH JSON also requires positive zero."""
-    # 递归清理字典和数组，把浮点零统一为正零。
+    # Recursively clean dictionaries and arrays, normalizing floating-point zeros to positive zero.
     def clean(value):
         if isinstance(value, dict):
             return {key: clean(item) for key, item in value.items()}
@@ -72,7 +72,7 @@ def document(message):
                               always_print_fields_with_no_presence=True))
 
 
-# 状态字符串大小写不敏感，兼容上游枚举输出。
+# Status strings are case-insensitive, compatible with upstream enum outputs.
 def job_state(job):
     return (job.state or '').strip().lower()
 
@@ -82,13 +82,13 @@ class ObservationWindowExpired(TimeoutError):
 
 
 class RemoteJobFailed(RuntimeError):
-    # 保留远程任务完整回执，并将状态与错误写入异常。
+    # Preserve the complete receipt for remote tasks, and write status and errors into exceptions.
     def __init__(self, job):
         self.job = document(job)
         super().__init__(f"Isaac Sim job {job.id} {job_state(job)}: {job.error}")
 
 
-# 自适应轮询间隔：先密后疏，避免长任务持续高频查询。
+# Adaptive polling interval: start dense then sparse to avoid high-frequency queries for long tasks.
 def poll_interval(elapsed):
     if elapsed < 10:
         return .5
@@ -100,7 +100,7 @@ def poll_interval(elapsed):
 class SimulationClient:
     """A shared thread-safe channel; each independent scene owns its own request IDs."""
 
-    # 从服务配置建立带认证与可选 TLS 的 gRPC 连接，设置请求和任务超时。
+    # Establish a gRPC connection with authentication and optional TLS from service configuration, setting request and task timeouts.
     def __init__(self, config):
         settings = isaac_unified_settings(isaac_config(config))
         connection = settings.get('grpc', {})
@@ -126,22 +126,22 @@ class SimulationClient:
             self.channel = grpc.insecure_channel(self.endpoint, options=options)
         self.stub = SimulationServiceStub(self.channel)
 
-    # 关闭远端仿真服务的 gRPC 连接。
+    # Close gRPC connection to remote simulation service.
     def close(self):
         self.channel.close()
 
-    # 带统一认证元数据和超时调用指定 gRPC 方法。
+    # Call the specified gRPC method with unified authentication metadata and timeout.
     def call(self, method, request=None, *, timeout=None):
         if request is None:
             request = Empty()
         return getattr(self.stub, method)(request, timeout=timeout or self.timeout,
                                          metadata=self.metadata)
 
-    # 读取服务健康状态与契约版本。
+    # Read service health status and contract version.
     def health(self):
         return self.call('Health', pb.HealthRequest())
 
-    # 幂等提交仿真请求，返回任务句柄。
+    # Idempotently submits simulation requests, returning task handles.
     def submit(self, simulation, request_id):
         message = pb.SubmitJobRequest(request_id=request_id)
         if isinstance(simulation, pb.SimulateRequest):
@@ -150,24 +150,24 @@ class SimulationClient:
             ParseDict(simulation, message.simulation)
         return self.call('SubmitJob', message)
 
-    # 按任务标识读取远程任务的最新状态与产物清单。
+    # Read the latest status and artifact manifest of remote tasks by task identifier.
     def get(self, job_id):
         return self.call('GetJob', pb.GetJobRequest(job_id=job_id))
 
-    # 向服务请求取消任务，由服务决定排队或运行中的任务能否取消。
+    # Request task cancellation from the service, which determines whether queued or running tasks can be canceled.
     def cancel(self, job_id):
         return self.call('CancelJob', pb.GetJobRequest(job_id=job_id))
 
-    # 确认产物已在本地校验落盘，允许服务端回收磁盘。
+    # Confirm artifacts have been locally validated and persisted, allowing server-side disk reclamation.
     def ack(self, job_id, *, timeout=None):
         return self.call('AckJob', pb.AckJobRequest(job_id=job_id), timeout=timeout)
 
-    # 可选的服务端推送；轮询仍是主要机制。
+    # Optional server-side push; polling remains the primary mechanism.
     def watch(self, job_id, *, timeout=None):
         return self.stub.WatchJob(pb.GetJobRequest(job_id=job_id),
                                   timeout=timeout or self.timeout, metadata=self.metadata)
 
-    # 轮询任务直至终态、超时或停止，区分显式取消和仅停止本地观察。
+    # Poll tasks until terminal state, timeout, or stop, distinguishing explicit cancellation from local observation stop.
     def wait(self, job, *, stop=None, on_status=lambda job: None, timeout=None):
         deadline = time.monotonic() + (self.job_timeout if timeout is None else timeout)
         started = time.monotonic()
@@ -198,13 +198,13 @@ class SimulationClient:
                 if error.code() not in TRANSIENT:
                     raise
 
-    # 在回执锁内下载任务清单指定的产物，支持校验偏移和断点续传。
+    # Download artifacts specified in the task manifest within the receipt lock, supporting checksum offsets and resumable transfers.
     def download(self, job, directory, *, stop=None):
         """Download manifest identities with checked offsets, resumable files and receipts."""
         with receipt_lock(directory):
             return self._download(job, directory, stop=stop)
 
-    # 校验不可变产物清单，逐项验证身份、流偏移、长度和摘要并保存下载回执。
+    # Validate immutable artifact manifests, verifying identity, stream offsets, lengths, and digests item by item, and save download receipts.
     def _download(self, job, directory, *, stop=None):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -254,7 +254,7 @@ class SimulationClient:
         return {'artifact_id': item.artifact_id, 'name': name, 'relative_path': item.relative_path,
                 'source_path': str(target), 'size_bytes': size, 'sha256': digest, 'media_type': item.media_type}
 
-    # 将单个产物流式写入 partial 文件，严格校验块偏移与清单长度。
+    # Stream individual artifacts to partial files, strictly validating block offsets against manifest lengths.
     def _stream(self, job_id, item, partial, offset, *, stop=None):
         size = int(item.size_bytes)
         stream = self.stub.DownloadArtifact(pb.DownloadArtifactRequest(

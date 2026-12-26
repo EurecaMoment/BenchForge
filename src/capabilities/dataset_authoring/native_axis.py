@@ -66,7 +66,7 @@ def _mesh_lengths(path, version, prim_path, settled_transform):
     return tuple(lengths.tolist())
 
 
-def validate_mesh_axis(template, record, receipt, entity_id, answer):
+def validate_mesh_axis(template, record, receipt, entity_id, answer, *, derive=False):
     if template['id'] != 'C07-T01' or not isinstance(entity_id, str):
         raise ValueError('The native mesh axis oracle requires C07-T01 and an accepted entity ID')
     capture = Path(receipt['source_directory']).resolve() / 'capture'
@@ -75,22 +75,31 @@ def validate_mesh_axis(template, record, receipt, entity_id, answer):
     geometry = next((file for file in (capture / 'native_geometry.usdc', capture / 'scene.usdc')
                      if str(file) in approved), None)
     if str(evidence) not in approved or geometry is None:
-        raise ValueError('Native mesh axis oracle requires a service-accepted flattened USD and entity evidence')
+        raise ValueError('Local-axis replay needs the service-accepted capture/evidence.json and a flattened '
+                         'capture/native_geometry.usdc or capture/scene.usdc from the same revision. '
+                         'Reuse a certified mesh revision or request only the missing geometry evidence.')
     entity = read(evidence).get('entities', {}).get(entity_id)
     parameters = record['parameters']
     if (not entity or entity.get('id') != entity_id or not isinstance(parameters.get('object'), str)
             or parameters.get('object') not in (entity_id, entity.get('label'))):
         raise ValueError('The public object must identify the accepted entity measured by the axis oracle')
     axis = str(parameters.get('axis')).lower()
-    units = {'m': ('m', 1), '米': ('m', 1), 'cm': ('cm', 100), '厘米': ('cm', 100)}
-    if axis not in ('x', 'y', 'z') or parameters.get('unit') not in units:
+    units = {'m': ('m', 1), 'cm': ('cm', 100)}
+    units.update(dict.fromkeys(('meter', 'meters', 'metre', 'metres'), units['m']))
+    units.update(dict.fromkeys(('centimeter', 'centimeters', 'centimetre', 'centimetres'), units['cm']))
+    requested_unit = str(parameters.get('unit', '')).lower()
+    if axis not in ('x', 'y', 'z') or requested_unit not in units:
         raise ValueError('Specify the public local axis x/y/z and declared length unit m/cm')
-    unit, factor = units[parameters['unit']]
+    unit, factor = units[requested_unit]
     stat = geometry.stat()
     lengths = _mesh_lengths(geometry, (stat.st_size, stat.st_mtime_ns), entity['prim_path'],
                             tuple(np.asarray(entity['world_transform'], dtype=float).ravel()))
     expected = lengths['xyz'.index(axis)] * factor
-    if (expected <= 0 or not isinstance(answer, dict) or answer.get('unit') != unit
+    if expected <= 0:
+        raise ValueError('Local-axis answer does not match the accepted mesh surface and declared unit')
+    if derive:
+        return {'value': expected, 'unit': unit}, {geometry, evidence}
+    if (not isinstance(answer, dict) or answer.get('unit') != unit
             or type(answer.get('value')) not in (int, float)
             or not math.isclose(answer['value'], expected, rel_tol=1e-12, abs_tol=1e-12)):
         raise ValueError('Local-axis answer does not match the accepted mesh surface and declared unit')
@@ -138,22 +147,22 @@ def _extent_sources(receipt):
     return read(evidence)['entities'], geometry, {geometry, evidence} if geometry else {evidence}
 
 
-def validate_longest_span(record, receipt, entity_id, answer):
+def validate_longest_span(record, receipt, entity_id, answer, *, derive=False):
     entities, geometry, dependencies = _extent_sources(receipt)
     entity = entities.get(entity_id) if isinstance(entity_id, str) else None
     if not entity or entity.get('id') != entity_id or record['parameters'].get('object') not in (entity_id, entity.get('label')):
         raise ValueError('Bind the public object to its exact accepted ID or label')
     expected = 100 * _longest_span(entity, geometry)
+    if derive:
+        return {'value': expected, 'unit': 'cm'}, dependencies
     if (not isinstance(answer, dict) or answer.get('unit') != 'cm' or type(answer.get('value')) not in (float, int)
             or not math.isclose(answer['value'], expected, rel_tol=1e-12, abs_tol=1e-12)):
         raise ValueError('Longest local extent must match the accepted geometry in centimetres')
     return dependencies
 
 
-def validate_mesh_size_order(template, record, receipt, answer):
-    NativeInputError = __import__(
-        'capabilities.dataset_authoring.source_binding', fromlist=['NativeInputError']
-    ).NativeInputError
+def validate_mesh_size_order(template, record, receipt, answer, *, derive=False):
+    from capabilities.dataset_authoring.evidence_contract import NativeInputError
     if template['id'] != 'C09-T01':
         raise ValueError('Native mesh size comparison requires C09-T01')
     entities, geometry, dependencies = _extent_sources(receipt)
@@ -181,6 +190,8 @@ def validate_mesh_size_order(template, record, receipt, answer):
     if abs(lengths[0]-lengths[1]) <= epsilon:
         raise NativeInputError('Size comparison does not have a distinct answer at the public tolerance')
     expected = {'choice_id': first if lengths[0] > lengths[1] else second}
+    if derive:
+        return expected, dependencies
     if answer != expected:
         raise ValueError('Size comparison mismatches the accepted geometry')
     return dependencies

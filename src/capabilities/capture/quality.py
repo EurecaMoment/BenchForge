@@ -128,7 +128,7 @@ def evaluate_frame_exposure(exposure, finite_fraction, count):
     return exposure
 
 
-# 根据RGB、深度和对象可见性统计评估单个采集视图的质量。
+# Assess the quality of individual collection views based on RGB, depth, and object visibility statistics.
 def assess_view(rgb, depth, objects, *, photometry=None):
     import numpy as np
 

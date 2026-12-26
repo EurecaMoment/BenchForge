@@ -1,26 +1,27 @@
+import {isSessionId} from '../production/identities.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {AccessError, within} from './workspaces.mjs';
 
-/** 构造带 HTTP 状态的工作区迁移访问错误。 */
+/** Construct workspace migration access error with HTTP status. */
 const fail = (message, status = 409) => Object.assign(new AccessError(message), {status});
-/** 优先读取观察结果的正式版本，没有版本时以事件游标作为一致性标记。 */
+/** Prefer reading the formal version of observation results; use event cursors as consistency markers when versions are absent. */
 const revisionOf = observation => observation.revision ?? {cursor: observation.cursor};
-/** 比较可序列化的迁移版本或清单是否完全一致。 */
+/** Compare whether serializable migration versions or manifests are exactly identical. */
 const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-/** 将文件相对路径、类型与版本编码为迁移候选标识，使文件变化能够被检测。 */
+/** Encode file relative paths, types, and versions as migration candidate identifiers to enable change detection. */
 const candidateId = file => Buffer.from(JSON.stringify([
   file.relativePath, file.kind, file.version.size, file.version.mtimeMs,
 ])).toString('base64url');
 
 /** Host-only administration. Selections are looked up in fresh native/PG evidence. */
-/** 创建迁移预览和执行接口；只有用户选择且版本仍一致的源会话文件可以迁入新工作区。 */
+/** Create migration preview and execution interfaces; only source session files selected by the user and with consistent versions can be migrated to the new workspace. */
 export function createWorkspaceMigration({observe, readOperations, access, sessions, agents, createMessage,
   projectionKey = 'benchforgeArtifacts'}) {
-  /** 检查源会话已停止且具有原生产物投影，返回可迁移文件及当前源版本。 */
+  /** Check that the source session is stopped and has native artifact projections, returning migratable files and the current source version. */
   async function preview(sessionId, signal) {
-    if (typeof sessionId !== 'string' || !/^session-[A-Za-z0-9-]+$/.test(sessionId))
+    if (typeof sessionId !== 'string' || !isSessionId(sessionId))
       throw fail('A source conversation ID is required', 400);
     if (agents.get(sessionId)?.status === 'running') throw fail('Stop the source conversation before migration');
     const observation = await observe(sessionId, {signal});
@@ -33,7 +34,7 @@ export function createWorkspaceMigration({observe, readOperations, access, sessi
       const declaredRoot = path.resolve(header.cwd);
       // Rebase the trusted root alias, preserving every task-controlled child
       // component so the regular-file/link check below still rejects links.
-      /** 把声明根目录中的文件路径映射到经过解析的真实源工作区。 */
+      /** Map file paths in the declared root directory to the resolved real source workspace. */
       const resolveSource = value => {
         const file = path.resolve(root, value);
         return within(declaredRoot, file) ? path.resolve(root, path.relative(declaredRoot, file)) : file;
@@ -67,7 +68,7 @@ export function createWorkspaceMigration({observe, readOperations, access, sessi
     } finally { observation[Symbol.dispose](); }
   }
 
-  /** 验证显式候选选择和源版本，在维护作用域内创建并完成独立会话迁移。 */
+  /** Validate explicit candidate selection and source version, creating and completing independent session migrations within the maintenance scope. */
   async function migrate(sessionId, selection, signal) {
     if (!selection || typeof selection !== 'object' || Array.isArray(selection) ||
         Object.keys(selection).some(key => !['source_revision', 'selected'].includes(key)) ||
@@ -75,7 +76,7 @@ export function createWorkspaceMigration({observe, readOperations, access, sessi
         selection.selected.some(id => typeof id !== 'string') ||
         new Set(selection.selected).size !== selection.selected.length || selection.source_revision === undefined)
       throw fail('Select candidate IDs and the source revision returned by migration preview', 400);
-    /** 合并请求与维护取消信号，重新核验候选文件后创建目标会话并复制批准的输入。 */
+    /** Merge requests with cancellation signals, re-verify candidate files, then create the target session and copy approved inputs. */
     const operation = async maintenanceSignal => {
       const combined = signal && maintenanceSignal ? AbortSignal.any([signal, maintenanceSignal]) : signal || maintenanceSignal;
       const current = await preview(sessionId, combined);
@@ -97,12 +98,12 @@ export function createWorkspaceMigration({observe, readOperations, access, sessi
       const imported = files.map(row => ({path: row.kind === 'draft' ? path.join(prepared.rootPath, row.relativePath) :
         prepared.grants.find(grant => grant.source.endsWith(path.sep + row.relativePath.split('/').join(path.sep)))?.path,
         kind: row.kind}));
-      const text = '工作区迁移记录：' + JSON.stringify({source_session_id: sessionId,
+      const text = 'Workspace migration log:' + JSON.stringify({source_session_id: sessionId,
         source_revision: current.source_revision, files: imported,
         history_preserved: true, production_authority_transferred: false}) +
-        '。仅草稿可编辑；证据是只读快照，旧验收和任务控制权未转移。继续生产时依据当前正式接口重新建立任务。';
+        '. Only drafts are editable; evidence is a read-only snapshot, and old acceptance and task control rights have not been transferred. When resuming production, re-establish tasks based on current official interfaces.';
       // Native inbox insertion is logged without starting model work or rewriting old events.
-      agent.inject(createMessage({source: {kind: 'benchforge/workspace-migration', form: 'notice', summary: '工作区迁移来源'},
+      agent.inject(createMessage({source: {kind: 'benchforge/workspace-migration', form: 'notice', summary: 'Workspace Migration Source'},
         content: [{type: 'text', text}]}));
       return {session_id: created.sessionId, workspace: prepared.rootPath, migration_from: prepared.migrationFrom,
         files: imported, history_preserved: true, production_authority_transferred: false};

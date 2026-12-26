@@ -1,6 +1,7 @@
 """Report the versions and capabilities returned by running BenchForge services."""
 
 import argparse
+import gzip
 from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import CookieJar
 import json
@@ -38,6 +39,8 @@ def isaac_runtime(config):
         value, call = client.stub.Health.with_call(HealthRequest(), timeout=4, metadata=client.metadata)
         metadata = dict(call.initial_metadata())
         actual = metadata.get('x-benchforge-fleet-runtime-bin')
+        if zipped := metadata.get('x-benchforge-fleet-runtime-gzip-bin'):
+            actual = gzip.decompress(zipped)
         return {'status': value.status, 'isaac_version': value.isaac_sim,
                 'capabilities': list(value.capabilities),
                 'deployment': json.loads(actual) if actual else None}

@@ -4,7 +4,7 @@ import {ApiError, inside, matchesSession, readJson, resolveToken, token} from '.
 
 const PIPELINE_TOOLS = new Set(['pipeline_run', 'pipeline_status', 'pipeline_artifacts', 'pipeline_repair_plan']);
 
-/** 一次批量读取当前工作区及可信会话族的数据库快照，不以文件副本作为状态兜底。 */
+/** Batch read database snapshots for the current workspace and trusted session families in one go, without using file copies as a state fallback. */
 export async function queryRunSnapshots(config, root, scope, runs, signal, view = 'summary') {
   const paths = [...new Set(runs)];
   if (!paths.length) return new Map();
@@ -28,7 +28,7 @@ export async function queryRunSnapshots(config, root, scope, runs, signal, view 
   return new Map(result.runs.map(row => [row.run, row]));
 }
 
-/** 读取单个运行的权威状态；未登记或不属于当前会话的路径统一返回不存在。 */
+/** Read the authoritative state of a single run; paths that are unregistered or do not belong to the current session uniformly return not found. */
 export async function readRunSnapshot(config, root, scope, directory, signal) {
   const records = await queryRunSnapshots(config, root, scope, [directory], signal, 'detail');
   const record = records.get(directory);
@@ -36,7 +36,7 @@ export async function readRunSnapshot(config, root, scope, directory, signal) {
   return record;
 }
 
-/** 从有界操作账本提取运行引用，再批量查询一次；文件只提供引用与工件内容。 */
+/** Extract run references from the bounded operation ledger, then batch query once; files provide only references and artifact content. */
 export async function operationRunEntries(config, root, scope, rows, signal) {
   const entries = [];
   for (const row of rows) {
@@ -72,9 +72,9 @@ export async function operationRunEntries(config, root, scope, rows, signal) {
   return entries;
 }
 
-/** 解析运行标识并校验会话归属，读取流水线状态、产物清单、修复记录和计划。 */
+/** Parse run identifiers and validate session ownership, reading pipeline status, artifact manifests, repair records, and plans. */
 export function createRunReader({manifest, tailJsonl, publicPlan, runProducts}) {
-  /** 从数据库取得状态，再读取已授权运行目录中的展示工件。 */
+  /** Retrieve status from the database, then read display artifacts from the authorized run directory. */
   return async function readRun(id, roots, config, signal, scope) {
     const {root, directory} = await resolveToken(id, roots);
     const {state, plan, updated_at, authority} = await readRunSnapshot(config, root, scope, directory, signal);
@@ -94,10 +94,10 @@ export function createRunReader({manifest, tailJsonl, publicPlan, runProducts}) 
   };
 }
 
-/** 收集权威流水线结果中的全部合法场景运行标识，用于逐场景授权。 */
+/** Collect all valid scenario run identifiers from authoritative pipeline results for per-scenario authorization. */
 export function pipelineSceneIds(state) {
   const ids = new Set();
-  /** 从嵌套步骤结果中添加唯一场景标识。 */
+  /** Add unique scene identifiers from nested step results. */
   const collect = (result) => {
     if (!result) return;
     if (typeof result.run_id === 'string' && /^sf_[a-zA-Z0-9_-]+$/.test(result.run_id)) ids.add(result.run_id);

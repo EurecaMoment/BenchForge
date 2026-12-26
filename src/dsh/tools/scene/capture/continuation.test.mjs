@@ -55,56 +55,56 @@ import {createDeliveryReview} from './quality_review.mjs';
 import {currentAccessScope, runWithAccessScope} from '../../../access/context.mjs';
 import {createProductionLifecycle} from '../../../production/lifecycle.mjs';
 
-/** 构造带场景质量诊断的最终失败观察结果，允许指定运行和具体问题。 */
+/** Construct a final failed observation result with scenario quality diagnostics, allowing specification of the run and specific issues. */
 const failure = (run='sf_scene', issue='dog_go2 has no recognizable asset', scene='apartment') => ({
   run_id:run,state:'FAILED_FINAL',terminal:true,tasks:[{id:run+'.scene0',state:'FAILED_FINAL',unit:{revision:0},
     failure:{next_action:'repair_complete_program_and_resubmit',scene_review:{passed:false,issues:[issue],
       production_acceptance:{passed:false,enforced:true,scene_id:scene}}},result:{directory:'/artifacts/'+run+'.scene0/revision_0'}}],
 });
 const running = {run_id:'sf_scene',state:'RUNNING',terminal:false,tasks:[]};
-/** 创建可控事件历史、持久化续接表和采集服务，收集通知、请求与错误。 */
+/** Create controllable event history, persistent continuation tables, and collection services to gather notifications, requests, and errors. */
 function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/artifacts',review=()=>null,readOwner,deliverMessage,observeRetained,advanceTrajectory,retryService}={}) {
   const sent=[],errors=[],requests=[],abort=new AbortController();
   let seq=events.at(-1)?.seq||0;
-  /** 把原生事件加入测试历史并分配连续序号及确定性时间。 */
+  /** Add native events to the test history, assigning sequential numbers and deterministic timestamps. */
   const append=(type,values)=>{const event={type,seq:++seq,time:seq*1000,data:values};events.push(event);return event;};
-  /** 以标准工具调用和结果事件记录一次采集业务回执。 */
+  /** Record a collection business receipt using standard tool call and result events. */
   const call=(name,value)=>{
     const callId='call-'+seq;
     append('tool/call',{name,callId,arguments:'{}'});
     append('tool/result',{message:{source:{callId},toolCallId:callId,content:[{type:'text',text:JSON.stringify(value)}]}});
   };
-  const agent={id:'session-owner',status:'idle',session:{header:{cwd:'/workspace'},/** 返回夹具当前原生历史，供续接上下文增量归约。 */ snapshotEvents:()=>events},
-    inbox:{nextStep:[],nextTurn:[]},/** 记录当前步骤收到的引导消息，并加入测试收件箱。 */ steer:message=>{sent.push(message);agent.inbox.nextStep.push(message);},
-    /** 记录下一轮收到的跟进消息，并加入测试收件箱。 */
+  const agent={id:'session-owner',status:'idle',session:{header:{cwd:'/workspace'},/** Return the fixture’s current native history for incremental reduction of continuation context. */ snapshotEvents:()=>events},
+    inbox:{nextStep:[],nextTurn:[]},/** Record the guidance message received by the current step and add it to the test inbox. */ steer:message=>{sent.push(message);agent.inbox.nextStep.push(message);},
+    /** Log the follow-up message received in the next round and add it to the test inbox. */
     followup:message=>{sent.push(message);agent.inbox.nextTurn.push(message);}};
-  /** 把待处理通知写入原生用户消息历史，再清空测试收件箱。 */
+  /** Write pending notifications to the native user message history, then clear the test inbox. */
   const consume=()=>{
     for(const message of [...agent.inbox.nextStep,...agent.inbox.nextTurn]) append('user/message',message);
     agent.inbox.nextStep=[];agent.inbox.nextTurn=[];
   };
-  const table={/** 按测试键读取内存记录或模拟服务。 */ get:key=>data.get(key),/** 返回测试内存表中的全部记录，供恢复与遍历逻辑使用。 */ entries:()=>data.entries(),/** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put:async(key,value)=>{data.set(key,structuredClone(value));},
-    /** 按更新函数修改持久化记录并保存副本，模拟原子表更新。 */
+  const table={/** Read in-memory records or mock services by test key. */ get:key=>data.get(key),/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>data.entries(),/** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put:async(key,value)=>{data.set(key,structuredClone(value));},
+    /** Modify persisted records via the update function and save a copy, simulating an atomic table update. */
     update:async(key,fn)=>{const value=fn(data.get(key));data.set(key,structuredClone(value));return value;}};
   const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,observeRetained,advanceTrajectory,retryService,
-    /** 收集采集服务路由与参数，再转给测试传入的可控读取器。 */
+    /** Collect collection service routes and parameters, then pass them to the controllable reader provided by the test. */
     read:async(route,args,signal)=>{requests.push({route,args});return read(route,args,signal);},
-    /** 返回持有采集任务的测试 Agent，模拟重载后的原生恢复。 */
-    resolveAgent:async()=>agent,readOwner,deliverMessage,/** 保留测试消息结构，便于断言实际投递内容。 */ createMessage:value=>value,/** 收集后台续接错误，供测试在结束时确认没有遗漏异常。 */ onError:error=>errors.push(error),/** 立即完成测试退避等待，使故障重试无需真实计时。 */ delay:async()=>{}});
-  /** 写入原生轮次开始和生产计划回执，建立续接所属的生产任务。 */
+    /** Return a test Agent holding collection tasks, simulating native recovery after reload. */
+    resolveAgent:async()=>agent,readOwner,deliverMessage,/** Preserve the test message structure to facilitate assertions on actual delivered content. */ createMessage:value=>value,/** Collect background continuation errors to allow tests to confirm no exceptions were missed at the end. */ onError:error=>errors.push(error),/** Immediately complete the test backoff wait so that fault retries do not require real timing. */ delay:async()=>{}});
+  /** Write native turn start and production plan receipts to establish the production task for continuation. */
   const plan=()=>{append('turn/start',{turn:1});call('benchforge_pipeline_plan',{production_contract:'benchforge.production-stages/v1',state:'planned'});};
-  /** 写入指定运行的采集提交回执，模拟模型已经成功启动任务。 */
+  /** Write a collection submission receipt for the specified run, simulating successful task initiation by the model. */
   const capture=(run='sf_scene')=>call('benchforge_capture',{run_id:run,task_id:run+'.scene0',state:'submitted'});
-  /** 以夹具取消信号触发生产停止前的采集协调。 */
+  /** Trigger pre-shutdown collection coordination using the fixture cancellation signal. */
   const stop=()=>runtime.stopping({agent,signal:abort.signal});
   return {runtime,agent,append,call,consume,plan,capture,stop,sent,requests,data,events,errors,abort,
-    /** 取消并等待后台观察退出，再断言没有未处理的续接异常。 */
+    /** Cancel and wait for background observations to exit, then assert no unhandled continuation exceptions. */
     dispose:async()=>{abort.abort();await runtime.dispose();assert.deepEqual(errors,[]);}};
 }
 
-test('failure after the model final response wakes the same idle conversation without a wait tool',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：failure after the model final response wakes the same idle conversation without a wait tool。 */ async()=>{
+test('failure after the model final response wakes the same idle conversation without a wait tool',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: failure after the model final response wakes the same idle conversation without a wait tool. */ async()=>{
   const terminal=Promise.withResolvers();let reads=0;
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async()=>++reads===1?running:terminal.promise});h.plan();h.capture();
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>++reads===1?running:terminal.promise});h.plan();h.capture();
   await h.runtime.reconcile(h.agent);
   await h.stop();
   h.append('turn/end',{turn:1,reason:{kind:'completed'}});
@@ -112,13 +112,13 @@ test('failure after the model final response wakes the same idle conversation wi
   terminal.resolve(failure());await h.runtime.settled();
   assert.equal(h.sent.length,1);assert.equal(h.agent.inbox.nextTurn.length,1);
   assert.match(h.sent[0].content[0].text,/dog_go2 has no recognizable asset/);
-  assert.match(h.sent[0].content[0].text,/保留原始硬要求/);
+  assert.match(h.sent[0].content[0].text,/Retain original hard requirements/);
   assert.deepEqual(h.requests.map(row=>row.route),['/observe','/wait']);
   await h.dispose();
 });
 
-test('concurrent registrations observe one run once and preserve independent runs',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：concurrent registrations observe one run once and preserve independent runs。 */ async()=>{
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async(_route,args)=>failure(args.run_id)});
+test('concurrent registrations observe one run once and preserve independent runs',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: concurrent registrations observe one run once and preserve independent runs. */ async()=>{
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,args)=>failure(args.run_id)});
   await Promise.all(Array.from({length:8},()=>h.runtime.register(h.agent,{run_id:'sf_scene'})));
   await h.runtime.settled();
   assert.equal(h.requests.length,1);assert.equal(h.sent.length,1);
@@ -208,7 +208,7 @@ test('production stops while an explicit owned layout wait is live and resumes n
   const terminal=Promise.withResolvers();
   const h=harness({read:()=>terminal.promise});h.plan();
   t.after(async()=>{terminal.resolve(layout('sf_layout','SUCCEEDED'));await h.dispose();});
-  const view={active:true,pendingCaptures:[{run:'sf_layout',name:'布局'}],turn:1,workflowTurn:1,state:'running',plan:'/workspace/plan.json',workspace:'/workspace',run:'',revision:1};
+  const view={active:true,pendingCaptures:[{run:'sf_layout',name:'Layout'}],turn:1,workflowTurn:1,state:'running',plan:'/workspace/plan.json',workspace:'/workspace',run:'',revision:1};
   const lifecycle=createProductionLifecycle({projection:{stateOf:()=>({view,notices:[],lastResponse:{seq:h.events.length,visible:false}})},
     table:{get:()=>undefined,put:()=>{}},createMessage:value=>value,hasPendingWait:h.runtime.hasPendingWait});
   t.after(()=>lifecycle.dispose());
@@ -258,8 +258,8 @@ test('explicit waits keep distinct outcomes across reload and cancellation',asyn
   assert.equal(next.sent.length,2);
 });
 
-test('capture reconciliation and stopping can be cancelled during a stalled backend read',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：capture reconciliation and stopping can be cancelled during a stalled backend read。 */ async t=>{
-  const reader=createStageReviewReader({/** 提供用例控制的服务响应，覆盖正常返回、超时和取消等读取边界。 */ service:()=>new Promise(()=>{})});
+test('capture reconciliation and stopping can be cancelled during a stalled backend read',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: capture reconciliation and stopping can be cancelled during a stalled backend read. */ async t=>{
+  const reader=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:()=>new Promise(()=>{})});
   const h=harness({review:reader.latest});h.plan();h.capture();
   t.after(()=>h.dispose());
   for(const operation of ['reconcile','stopping']){
@@ -272,10 +272,10 @@ test('capture reconciliation and stopping can be cancelled during a stalled back
   }
 });
 
-test('a review read delayed past cancellation, completion or a new task cannot deliver an old capture',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：a review read delayed past cancellation, completion or a new task cannot deliver an old capture。 */ async()=>{
+test('a review read delayed past cancellation, completion or a new task cannot deliver an old capture',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: a review read delayed past cancellation, completion or a new task cannot deliver an old capture. */ async()=>{
   for(const change of ['cancel','complete','new-task']){
     const entered=Promise.withResolvers(),released=Promise.withResolvers();let reads=0;
-    const h=harness({/** 提供该用例的可控复核状态，并允许在读取边界制造并发变化。 */ review:async()=>{if(++reads===3){entered.resolve();await released.promise;}return null;}});
+    const h=harness({/** Provide a controllable review state for this use case and allow concurrent changes at the read boundary. */ review:async()=>{if(++reads===3){entered.resolve();await released.promise;}return null;}});
     h.plan();h.capture();
     try{
       await h.runtime.reconcile(h.agent);await entered.promise;
@@ -287,9 +287,9 @@ test('a review read delayed past cancellation, completion or a new task cannot d
   }
 });
 
-test('host reload restores an unfinished wait; consumed notices do not replay',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：host reload restores an unfinished wait; consumed notices do not replay。 */ async()=>{
+test('host reload restores an unfinished wait; consumed notices do not replay',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: host reload restores an unfinished wait; consumed notices do not replay. */ async()=>{
   const entered=Promise.withResolvers();
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:(_route,_args,signal)=>new Promise((resolve,reject)=>{
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:(_route,_args,signal)=>new Promise((resolve,reject)=>{
     entered.resolve();signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
   })});h.plan();h.capture();await h.runtime.reconcile(h.agent);await entered.promise;
   await h.dispose();
@@ -358,7 +358,7 @@ test('a transport failure offers only the original failed task for retry, withou
   await h.runtime.settled();
   const message=h.sent[0].content[0].text;
   assert.match(message,/"recovery":\{"tool":"benchforge_retry","arguments":\{"task_id":"sf_original.scene0"\}\}/);
-  assert.doesNotMatch(message,/本次采集验收失败|批量预检/);
+  assert.doesNotMatch(message,/This collection acceptance failed | Batch pre-check /);
   assert.equal(h.runtime.waitingForCapture(h.agent),false);
   await h.dispose();
 });
@@ -388,13 +388,13 @@ test('a background review outage keeps the same observer and honors a newly paus
   assert.equal(h.runtime.records(h.agent.id)[0].state,'paused');await h.dispose();
 });
 
-test('a notice lost before log commit is redelivered after restart',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：a notice lost before log commit is redelivered after restart。 */ async()=>{
+test('a notice lost before log commit is redelivered after restart',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a notice lost before log commit is redelivered after restart. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();await h.dispose();
   const next=harness({data:h.data,events:h.events});next.runtime.restore();await next.runtime.settled();
   assert.equal(next.sent.length,1);await next.dispose();
 });
 
-test('reload during an unfinished repair resumes once after the original notice was consumed',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：reload during an unfinished repair resumes once after the original notice was consumed。 */ async()=>{
+test('reload during an unfinished repair resumes once after the original notice was consumed',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: reload during an unfinished repair resumes once after the original notice was consumed. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.append('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});await h.dispose();
   const next=harness({data:h.data,events:h.events});next.runtime.restore();await next.runtime.settled();
@@ -404,9 +404,9 @@ test('reload during an unfinished repair resumes once after the original notice 
   assert.equal(again.sent.length,0);await again.dispose();
 });
 
-test('explicit cancellation and a paused review park results until authorized continuation',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：explicit cancellation and a paused review park results until authorized continuation。 */ async()=>{
+test('explicit cancellation and a paused review park results until authorized continuation',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: explicit cancellation and a paused review park results until authorized continuation. */ async()=>{
   let state='paused';
-  const h=harness({/** 提供该用例的可控复核状态，并允许在读取边界制造并发变化。 */ review:()=>({state})});h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();
+  const h=harness({/** Provide a controllable review state for this use case and allow concurrent changes at the read boundary. */ review:()=>({state})});h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();
   assert.equal(h.sent.length,0);assert.equal(h.runtime.records(h.agent.id)[0].state,'paused');
   state='elapsed';h.append('turn/start',{turn:2});h.append('user/message',{source:{kind:'benchforge/production-resume'}});
   await h.runtime.reconcile(h.agent);await h.runtime.settled();assert.equal(h.sent.length,1);await h.dispose();
@@ -415,25 +415,25 @@ test('explicit cancellation and a paused review park results until authorized co
   await cancelled.runtime.reconcile(cancelled.agent);assert.equal(cancelled.requests.length,0);await cancelled.dispose();
 });
 
-test('final text does not discharge repair obligations; duplicate queued reminders are suppressed',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：final text does not discharge repair obligations; duplicate queued reminders are suppressed。 */ async()=>{
+test('final text does not discharge repair obligations; duplicate queued reminders are suppressed',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: final text does not discharge repair obligations; duplicate queued reminders are suppressed. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
-  h.append('assistant/message',{message:{content:[{type:'text',text:'下一步我会修复。'}]}});
+  h.append('assistant/message',{message:{content:[{type:'text',text:'I will fix this in the next step.'}]}});
   await h.stop();await h.stop();assert.equal(h.sent.length,2);
   h.consume();await h.stop();h.consume();await h.stop();
   assert.equal(h.runtime.records(h.agent.id)[0].state,'blocked');
-  assert.match(h.sent.at(-1).content[0].text,/连续三次收尾/);
+  assert.match(h.sent.at(-1).content[0].text,/three consecutive finalizations/);
   h.consume();const count=h.sent.length;await h.stop();assert.equal(h.sent.length,count);
   await h.dispose();
 });
 
-test('pipeline completion releases capture obligations; unrelated follow-up is not restarted',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：pipeline completion releases capture obligations; unrelated follow-up is not restarted。 */ async()=>{
+test('pipeline completion releases capture obligations; unrelated follow-up is not restarted',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: pipeline completion releases capture obligations; unrelated follow-up is not restarted. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.call('benchforge_pipeline_run',{state:'completed'});await h.stop();assert.equal(h.sent.length,1);
-  h.append('turn/start',{turn:2});h.append('assistant/message',{message:{content:[{type:'text',text:'解释工作流程。'}]}});
+  h.append('turn/start',{turn:2});h.append('assistant/message',{message:{content:[{type:'text',text:'Explain the workflow.'}]}});
   await h.stop();assert.equal(h.sent.length,1);await h.dispose();
 });
 
-test('shell activity cannot reset repeated final responses, including after host reload',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：shell activity cannot reset repeated final responses, including after host reload。 */ async()=>{
+test('shell activity cannot reset repeated final responses, including after host reload',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: shell activity cannot reset repeated final responses, including after host reload. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   await h.stop();h.consume();h.call('bash',{output:'go'});await h.stop();h.consume();await h.dispose();
   const next=harness({data:h.data,events:h.events});
@@ -443,7 +443,7 @@ test('shell activity cannot reset repeated final responses, including after host
   await next.dispose();
 });
 
-test('a newly submitted repair gets its own budget; active captures are never stopped',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：a newly submitted repair gets its own budget; active captures are never stopped。 */ async()=>{
+test('a newly submitted repair gets its own budget; active captures are never stopped',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a newly submitted repair gets its own budget; active captures are never stopped. */ async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   await h.stop();h.consume();await h.stop();h.consume();
   h.capture('sf_repaired');await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
@@ -451,7 +451,7 @@ test('a newly submitted repair gets its own budget; active captures are never st
   await h.dispose();
 });
 
-test('capture notices deduplicate and bound diagnostics while retaining evidence references',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：capture notices deduplicate and bound diagnostics while retaining evidence references。 */ ()=>{
+test('capture notices deduplicate and bound diagnostics while retaining evidence references',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: capture notices deduplicate and bound diagnostics while retaining evidence references. */ ()=>{
   const issues=Array.from({length:30},(_,i)=>`object_${i}: wrong support `+'x'.repeat(800));
   const records={scene_review_path:'/artifacts/review.json'};
   const value=captureNotice({run_id:'sf_scene',state:'FAILED_FINAL',tasks:[{id:'sf_scene.scene0',records,
@@ -461,7 +461,7 @@ test('capture notices deduplicate and bound diagnostics while retaining evidence
   assert.deepEqual(value.detail,{tool:'benchforge_scene_status',run_id:'sf_scene',detail:true});
 });
 
-test('retrying a settled service task tracks its new attempt and receives one new result',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：retrying a settled service task tracks its new attempt and receives one new result。 */ async()=>{
+test('retrying a settled service task tracks its new attempt and receives one new result',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: retrying a settled service task tracks its new attempt and receives one new result. */ async()=>{
   const h=harness();await h.runtime.register(h.agent,{run_id:'sf_scene',call_id:'first'});await h.runtime.settled();h.consume();
   await h.runtime.register(h.agent,{run_id:'sf_scene',call_id:'retry',retry:true});await h.runtime.settled();
   assert.equal(h.sent.length,2);assert.notEqual(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);await h.dispose();
@@ -484,9 +484,9 @@ test('a background wait resumes an external retry without replaying a stale acti
   assert.notEqual(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);
 });
 
-test('a retry supersedes an active observation without losing the new generation',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：a retry supersedes an active observation without losing the new generation。 */ async()=>{
+test('a retry supersedes an active observation without losing the new generation',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a retry supersedes an active observation without losing the new generation. */ async()=>{
   const entered=Promise.withResolvers();let reads=0,aborted=false;
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async(_route,_args,signal)=>{
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,_args,signal)=>{
     if(++reads>1)return failure();
     entered.resolve();
     return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(signal.reason);},{once:true}));
@@ -543,9 +543,9 @@ test('restore resumes a legacy observation timeout even after an automatic stop'
   }
 });
 
-test('observer errors are bounded; explicit recovery can deliver a distinct terminal result',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：observer errors are bounded; explicit recovery can deliver a distinct terminal result。 */ async()=>{
+test('observer errors are bounded; explicit recovery can deliver a distinct terminal result',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: observer errors are bounded; explicit recovery can deliver a distinct terminal result. */ async()=>{
   let available=false;
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async()=>{if(!available)throw Error('service temporarily unavailable');return failure();}});
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>{if(!available)throw Error('service temporarily unavailable');return failure();}});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();
   assert.equal(h.requests.length,3);assert.equal(h.sent.length,1);h.consume();
   for(let i=0;i<4;i++)await h.runtime.reconcile(h.agent);
@@ -556,9 +556,9 @@ test('observer errors are bounded; explicit recovery can deliver a distinct term
   assert.match(h.sent[1].source.noticeKey,/:FAILED_FINAL$/);await h.dispose();
 });
 
-test('new production objectives do not inherit or wake old capture obligations',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：new production objectives do not inherit or wake old capture obligations。 */ async()=>{
+test('new production objectives do not inherit or wake old capture obligations',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: new production objectives do not inherit or wake old capture obligations. */ async()=>{
   const terminal=Promise.withResolvers(),entered=Promise.withResolvers();
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async()=>{entered.resolve();return terminal.promise;}});
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>{entered.resolve();return terminal.promise;}});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await entered.promise;
   h.call('benchforge_pipeline_plan',{production_contract:'benchforge.production-stages/v1',state:'planned',
     plan:'/workspace/new-plan.json',review_revision:{kind:'new_task'}});
@@ -567,7 +567,7 @@ test('new production objectives do not inherit or wake old capture obligations',
   assert.equal(captureContinuations(h.events).captures.length,0);await h.dispose();
 });
 
-test('execution repairs retain ownership but a completed task is not resurrected on reload',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：execution repairs retain ownership but a completed task is not resurrected on reload。 */ async()=>{
+test('execution repairs retain ownership but a completed task is not resurrected on reload',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: execution repairs retain ownership but a completed task is not resurrected on reload. */ async()=>{
   const h=harness();h.plan();h.capture();
   const before=captureContinuations(h.events);
   h.call('benchforge_pipeline_plan',{production_contract:'benchforge.production-stages/v1',state:'planned',
@@ -581,8 +581,8 @@ test('execution repairs retain ownership but a completed task is not resurrected
   assert.equal(next.sent.length,0);assert.equal(next.requests.length,0);await next.dispose();
 });
 
-test('checking an old stage does not complete production after a successful capture',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：checking an old stage does not complete production after a successful capture。 */ async()=>{
-  const h=harness({/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async()=>({run_id:'sf_scene',state:'SUCCEEDED',terminal:true,tasks:[]})});
+test('checking an old stage does not complete production after a successful capture',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: checking an old stage does not complete production after a successful capture. */ async()=>{
+  const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>({run_id:'sf_scene',state:'SUCCEEDED',terminal:true,tasks:[]})});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.call('benchforge_stage_review',{stage:'S1',state:'elapsed'});await h.stop();
   assert.equal(h.sent.length,2);h.consume();
@@ -590,9 +590,9 @@ test('checking an old stage does not complete production after a successful capt
   assert.equal(h.sent.length,2);await h.dispose();
 });
 
-test('a service submission retains its identity if durable tracking cannot be registered',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：a service submission retains its identity if durable tracking cannot be registered。 */ async()=>{
+test('a service submission retains its identity if durable tracking cannot be registered',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a service submission retains its identity if durable tracking cannot be registered. */ async()=>{
   const exec={agent:{id:'owner'},callId:'capture-call'};
-  const tracking={/** 模拟持久化登记失败，验证已提交的采集回执仍可返回和恢复。 */ register:async()=>{throw Error('storage write failed');}};
+  const tracking={/** Simulate persistent registration failure and verify that committed capture receipts can still be returned and recovered. */ register:async()=>{throw Error('storage write failed');}};
   const submitted=await trackCaptureSubmission({state:'accepted',run_id:'sf_scene',task_id:'sf_scene.scene0'},'/capture',{},exec,tracking);
   assert.equal(submitted.run_id,'sf_scene');assert.equal(submitted.state,'submitted');
   assert.equal(submitted.submission_accepted,true);assert.equal(submitted.scene_acceptance,'pending');
@@ -602,9 +602,9 @@ test('a service submission retains its identity if durable tracking cannot be re
   assert.deepEqual(JSON.parse(JSON.stringify(retried)),retried);
 });
 
-test('quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs。 */ async()=>{
+test('quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs. */ async()=>{
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'benchforge-continuation-'));
-  const h=harness({artifacts:folder,/** 提供该用例定义的可控采集服务响应，模拟等待、终态、取消或短暂不可用。 */ read:async(_route,args)=>failure(args.run_id)});
+  const h=harness({artifacts:folder,/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,args)=>failure(args.run_id)});
   try {
     for(const run of ['sf_first','sf_second']) {
       await fs.mkdir(path.join(folder,run+'.scene0','revision_0'),{recursive:true});
@@ -623,7 +623,7 @@ test('quality failure cannot masquerade as an external blocker; unchanged eviden
   }
 });
 
-test('canonical metadata, PTC and incremental history preserve native ownership',/** 验证采集后台观察、状态恢复和通知投递在该用例中的具体边界，完成准备、调用和结果断言。用例：canonical metadata, PTC and incremental history preserve native ownership。 */ ()=>{
+test('canonical metadata, PTC and incremental history preserve native ownership',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: canonical metadata, PTC and incremental history preserve native ownership. */ ()=>{
   const h=harness();h.plan();
   h.append('tool/ptc-dispatch',{name:'benchmarkforge_capture',subCallId:'inner',arguments:{},isError:false,
     content:[{type:'text',text:JSON.stringify({run_id:'sf_ptc',state:'submitted'})}]});
@@ -703,8 +703,10 @@ test('trajectory checkpoints advance in parallel and wake their original owner e
     return request==='first'?first.promise:second.promise;
   }});
   h.plan();
-  h.call('benchforge_isaac_sim',receipt('first'));
-  h.call('benchforge_isaac_sim',receipt('second'));
+  // One batch response must register both original route requests rather
+  // than leave their newly created checkpoints unadvanced.
+  h.call('benchforge_isaac_sim',{action:'collect_trajectory_batch',state:'RUNNING',
+    routes:[receipt('first'),receipt('second')]});
   await h.stop();
   assert.equal(h.runtime.hasPendingWait(h.agent),true);
   await h.runtime.reconcile(h.agent);
@@ -767,4 +769,124 @@ test('service recovery waits for a host probe and resumes the original run befor
   assert.equal(h.sent[0].source.capture.state,'SUCCEEDED');
   assert.equal(h.runtime.records(h.agent.id)[0].service_recovery.attempts,1);
   await h.dispose();
+});
+
+test('delivery review skips replaced native and PTC capture receipts',()=>{
+  for(const surfaceOp of ['replace',{op:'replace',startSeq:1,endSeq:2}]) {
+    const start={seq:1,type:'turn/start',data:{turn:1}};
+    const ptc={seq:2,type:'tool/ptc-dispatch',surfaceOp,data:{
+      subCallId:'stale',name:'benchforge_capture',arguments:{},
+      content:[{type:'text',text:'{"run_id":"sf_stale"}'}]}};
+    assert.equal(pendingCapture([start,ptc],1),undefined);
+    const call={seq:2,type:'tool/call',data:{name:'benchforge_capture',callId:'capture',arguments:'{}'}};
+    const result={seq:3,type:'tool/result',surfaceOp,data:{message:{toolCallId:'capture',
+      content:[{type:'text',text:'{"run_id":"sf_stale"}'}]}}};
+    const live={...result,seq:4,surfaceOp:undefined,data:{message:{toolCallId:'capture',
+      content:[{type:'text',text:'{"run_id":"sf_live"}'}]}}};
+    assert.equal(pendingCapture([start,call,result],1),undefined);
+    assert.equal(pendingCapture([start,call,result,live],1).runId,'sf_live');
+  }
+});
+
+
+test('reconciliation restores each tracked capture for the current task',async()=>{
+  const runs=['sf_earlier','sf_latest'];
+  const h=harness({read:async(_route,args)=>({run_id:args.run_id,state:'SUCCEEDED',terminal:true,tasks:[]})});
+  h.plan();
+  for(const run_id of runs) h.call('benchforge_capture',{
+    run_id,state:'submitted',submission_accepted:true,watch:{background:true,accepted:true,state:'watching'},
+  });
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  assert.deepEqual(h.sent.map(message=>message.source.capture.run_id).sort(),runs.sort());
+  await h.dispose();
+});
+
+test('persistent service probe failures release the observer and retain the original receipt',async()=>{
+  const run_id='sf_service_wait';
+  let calls=0;
+  const h=harness({
+    read:async()=>({run_id,state:'FAILED_FINAL',terminal:true,tasks:[{id:run_id+'.scene0',
+      state:'FAILED_FINAL',phase:'capture',failure:{stage:'capture_transport',error:'TimeoutError'}}]}),
+    retryService:async()=>{calls++;throw Object.assign(new Error('unavailable'),{status:503});},
+  });
+  h.plan();
+  h.capture(run_id);
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  assert.equal(calls,3);
+  assert.equal(h.runtime.records(h.agent.id)[0].service_recovery.probe_failures,3);
+  assert.equal(h.sent[0].source.capture.run_id,run_id);
+  assert.equal(h.sent[0].source.capture.state,'FAILED_FINAL');
+  await h.dispose();
+});
+
+test('completion retains only newly accepted waits from the same task',async t=>{
+  const outcome=Promise.withResolvers();
+  const run='sf_late';
+  const h=harness({read:async()=>outcome.promise});
+  t.after(()=>{outcome.resolve(layout(run,'SUCCEEDED'));return h.dispose();});
+  const accepted=(id)=>({...layout(id),submission_accepted:true,watch:{background:true,accepted:true}});
+  h.plan();
+  h.call('benchforge_capture',accepted('sf_old'));
+  h.append('tool/call',{name:'benchforge_capture',callId:'old-in-flight',arguments:'{}'});
+  h.call('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
+  const completionSeq=h.events.at(-1).seq;
+  assert.equal((await h.runtime.register(h.agent,{run_id:'sf_stale',call_id:'old-in-flight'})).watch.accepted,false);
+  h.append('tool/result',{message:{source:{callId:'old-in-flight'},
+    content:[{type:'text',text:JSON.stringify(accepted('sf_stale'))}]}});
+  h.call('benchforge_capture',accepted('sf_cancelled'));
+  h.call('benchforge_cancel',{run_id:'sf_cancelled',cancel_requested:true});
+  h.call('benchforge_capture',{...accepted('sf_unaccepted'),watch:{background:true,accepted:false}});
+  h.call('benchforge_capture',accepted(run));
+  h.call('benchforge_wait',{...layout('sf_other'),watch:{background:true,accepted:true}});
+  h.call('benchforge_scene_status',layout('sf_other','SUCCEEDED'));
+  await h.runtime.reconcile(h.agent,{recover:true});
+  await nextTick();
+  assert.deepEqual([...h.data.values()].map(row=>[row.run_id,row.task_seq,row.completion_seq]),
+    [[run,captureContinuations(h.events).taskSeq,completionSeq]]);
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  assert.equal(h.runtime.hasPendingWait({...h.agent,id:'foreign'}),false);
+  outcome.resolve(layout(run,'SUCCEEDED'));
+  await h.runtime.settled();
+  h.consume();
+  await h.runtime.reconcile(h.agent,{recover:true});
+  await h.runtime.settled();
+  assert.equal(h.runtime.hasPendingWait(h.agent),false);
+  assert.deepEqual(h.sent.map(message=>message.source.capture.run_id),[run]);
+  assert.deepEqual(h.errors,[]);
+});
+
+test('newly registered scoped background waits can finish after completion',async t=>{
+  const run='sf_scoped';
+  const done=Promise.withResolvers();
+  const h=harness({read:async()=>done.promise});
+  t.after(()=>{done.resolve(layout(run,'SUCCEEDED'));return h.dispose();});
+  h.plan();
+  h.call('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
+  const receipt=await h.runtime.wait(h.agent,run,layout(run));
+  h.call('benchforge_wait',receipt);
+  assert.equal(receipt.watch.accepted,true);
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  done.resolve(layout(run,'SUCCEEDED'));
+  await h.runtime.settled();
+  assert.equal(h.sent[0]?.source.capture.run_id,run);
+});
+
+test('cancelling a scoped wait during observation suppresses a racing success receipt',async t=>{
+  const run='sf_cancel_race';
+  const done=Promise.withResolvers();
+  const h=harness({read:async()=>done.promise});
+  t.after(()=>{done.resolve(layout(run,'SUCCEEDED'));return h.dispose();});
+  h.plan();
+  h.call('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
+  h.call('benchforge_wait',await h.runtime.wait(h.agent,run,layout(run)));
+  await nextTick();
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  h.call('benchforge_cancel',{run_id:run,cancel_requested:true});
+  assert.equal(h.runtime.hasPendingWait(h.agent),false);
+  done.resolve(layout(run,'SUCCEEDED'));
+  await h.runtime.settled();
+  assert.equal([...h.data.values()][0].state,'settled');
+  assert.deepEqual(h.sent,[]);
 });

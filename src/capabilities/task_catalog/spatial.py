@@ -2,35 +2,39 @@
 import json
 from pathlib import Path
 from functools import lru_cache
+from copy import deepcopy
+from capabilities.task_catalog.registry import resolve_template, synthetic_selection
+from capabilities.task_catalog.registry import synthetic_templates as templates
 
 ROOT = Path(__file__).resolve().parent / 'resources'
 
 
-# 读取空间能力图的节点和关联数据。
+# Read nodes and associated data from the spatial capability graph.
 @lru_cache(maxsize=1)
-def graph():
+def _graph():
     return json.loads((ROOT / 'capability_graph.json').read_text(encoding='utf8'))
 
 
-# 读取空间任务模板注册表。
-@lru_cache(maxsize=1)
-def _templates():
-    return json.loads((ROOT / 'spatial_templates.json').read_text(encoding='utf8'))
+def graph():
+    return deepcopy(_graph())
 
 
-# 返回全部空间模板，或仅保留指定主能力的模板。
-def templates(capability=None):
-    rows = _templates()
-    return [row for row in rows if capability is None or capability in row['primary_capabilities']]
-
-
-# 查询空间能力图或按能力与文字筛选并分页返回模板。
+# Query spatial capability graph or filter templates by capability and text, returning paginated results.
 def catalog(args, directory=None, config=None):
     if args.get('section', 'graph') == 'graph':
         return graph()
-    rows = templates(args.get('capability'))
-    query = args.get('query', '').casefold()
-    rows = [row for row in rows if query in json.dumps(row, ensure_ascii=False).casefold()]
+    capability, query = args.get('capability'), args.get('query', '').casefold()
+    if query:
+        identities = [row['id'] for row in templates(capability)
+                      if query in json.dumps(row, ensure_ascii=False).casefold()]
+        rows = synthetic_selection(capability=capability, template_ids=identities) if identities else []
+    else:
+        rows = synthetic_selection(capability=capability)
     offset, limit = args.get('offset', 0), args.get('limit', 20)
-    return {'templates': rows[offset:offset+limit], 'total': len(rows),
+    results = []
+    for row in rows[offset:offset+limit]:
+        reference = resolve_template(row['id'], purpose='training')
+        results.append({**row, **{key: reference[key] for key in
+                                  ('contract_id', 'contract_version', 'generation_config')}})
+    return {'purpose': 'training', 'templates': results, 'total': len(rows),
             'next_offset': offset+limit if offset+limit < len(rows) else None}

@@ -125,3 +125,20 @@ test('host reload does not strand an idle original owner with a retained next-st
   h.apply('turn/end',{turn:2,reason:{kind:'error',error:{message:"domain 'benchforge_production' is closed"}}});
   assert.equal(recovery.recover(agent),false);
 });
+
+test('transport recovery wakes retained next-step results and preserves explicit pause and next-turn user work',()=>{
+  const h=sessionHarness(),sent=[],dispatch={source:{kind:'benchforge/capture-watch',noticeKey:'capture-one'}};
+  const agent={id:h.session.id,session:h.session,status:'idle',inbox:{nextTurn:[],nextStep:[dispatch]},
+    followup:message=>sent.push(message)};
+  h.apply('turn/end',{turn:1,reason:{kind:'error',error:{code:'TIMEOUT',message:'upstream timed out'}}});
+  const paused=createOutputLimitRecovery({projection:h.projection,createMessage:value=>value,canRecoverTransport:()=>false});
+  assert.equal(paused.recover(agent),false);
+  const recovery=createOutputLimitRecovery({projection:h.projection,createMessage:value=>value});
+  agent.inbox.nextTurn.push({source:{kind:'user'}});
+  assert.equal(recovery.recover(agent),false);
+  agent.inbox.nextTurn=[];
+  assert.equal(recovery.recover(agent),true);
+  assert.deepEqual(agent.inbox.nextStep,[dispatch]);
+  assert.equal(sent.length,1);
+  assert.equal(recovery.recover(agent),false);
+});

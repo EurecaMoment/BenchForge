@@ -1,10 +1,12 @@
 """Matched controls use the same world and final goal, with explicit assistance."""
 from copy import deepcopy
-from capabilities.dataset_authoring.spatial.scenes import rotate
+CONDITIONS = ("natural", "supplied_intermediate", "isolated")
 
 
-# 在保持源世界和最终目标一致的前提下构造自然、提供中间结果或隔离能力条件。
+# Construct natural conditions that provide intermediate results or isolate capabilities, while maintaining consistency between the source world and the final goal.
 def apply_condition(public, authority, condition):
+    if condition not in CONDITIONS:
+        raise ValueError(f"Unknown spatial observation condition: {condition!r}")
     public=deepcopy(public);authority=deepcopy(authority)
     public['condition']=condition
     nid=public['capabilities'][0];query=public['template_id'].split('.')[1]

@@ -48,17 +48,50 @@ def receipt_path(scene, identifier):
     return safe_path(root, 'registered_trajectories/' + identifier + '/episode.json')
 
 
-def registered_native_episodes(scene, episode_ids, *, reader_owner=None):
+class EpisodeHandoffDenied(PermissionError):
+    code = 'native_episode_handoff_denied'
+
+
+def _direct_child_episode_owners(engine):
+    from sqlalchemy import select
+    from database.schema import workspace_sessions, workspaces
+
+    scope = current_access().scope
+    with engine.connect() as connection:
+        rows = connection.execute(select(
+            workspace_sessions.c.session_id, workspaces.c.workspace_id, workspaces.c.legacy_namespace,
+        ).join(workspaces, workspaces.c.workspace_id == workspace_sessions.c.workspace_id).where(
+            workspace_sessions.c.host_id == scope.host_id,
+            workspace_sessions.c.parent_session_id == scope.session_id,
+            workspaces.c.owner_id == scope.owner_id, workspaces.c.state == 'active',
+        ))
+        return {(scope.host_id, session, namespace, scope.owner_id)
+                for session, workspace, legacy in rows for namespace in (workspace, legacy) if namespace}
+
+
+def registered_native_episodes(scene, episode_ids, *, reader_owner=None, allowed_owners=None, handoff_engine=None):
     if not isinstance(episode_ids, list) or len(episode_ids) > 1000:
         raise ValueError('Expected a bounded list of registered episode IDs')
     result = []
+    child_owners = None
     for identifier in episode_ids:
         path = receipt_path(scene, identifier)
         if not path.is_file():
             raise ValueError('No registered trajectory for this accepted revision: ' + identifier)
         doc = json.loads(path.read_bytes())
-        if not permits_evidence_owner(doc['owner'], reader_owner):
-            raise PermissionError('Native episode belongs to another conversation scope')
+        owner = doc['owner']
+        if allowed_owners is None:
+            authorized = permits_evidence_owner(owner, reader_owner)
+            if not authorized and handoff_engine is not None and isinstance(owner, list) and len(owner) in (4, 6):
+                if child_owners is None:
+                    child_owners = _direct_child_episode_owners(handoff_engine)
+                authorized = tuple(owner[:4]) in child_owners
+        else:
+            authorized = isinstance(owner, list) and tuple(owner) == allowed_owners.get(identifier)
+        if not authorized:
+            raise EpisodeHandoffDenied(
+                f'Native episode {identifier} for {scene["task_id"]} revision {scene["revision"]} '
+                'belongs to another conversation scope; a verified collection-child handoff is required.')
         schema = doc.get('schema')
         if (schema not in {'benchforge.registered-native-trajectory/v1',
                            'benchforge.registered-native-trajectory/v2'} or doc['id'] != identifier

@@ -9,7 +9,7 @@ from service_access.access_scope import TrustedAccess, access_context
 
 class NativeResourceAccessTests(TestCase):
     def test_uploaded_asset_features_do_not_require_a_retained_world(self):
-        """资产导入及转换与原生提交遵循同一授权规则，不要求先创建世界。"""
+        """Asset import and conversion follow the same authorization rules as native commits, not requiring prior world creation."""
         access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), '/tmp/workspace')
         cases = {'assets.import_robot': 'import_robot', 'assets.convert_glb': 'convert_asset',
                  'robot_types.robot_assets': 'import_robot'}
@@ -25,7 +25,7 @@ class NativeResourceAccessTests(TestCase):
                     require.assert_called_once_with('asset', 'mine')
 
     def test_asset_features_cannot_bypass_ownership_or_service_path_checks(self):
-        """放行资产处理不能赋予其他会话的资产、世界或服务器文件权限。"""
+        """Allowing asset processing must not grant asset, world, or server file permissions for other sessions."""
         access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), '/tmp/workspace')
         with access_context(access), patch('capabilities.isaac_sim.resource_access.engine_for'):
             resources = NativeResources('127.0.0.1:50051')
@@ -42,7 +42,7 @@ class NativeResourceAccessTests(TestCase):
             with self.assertRaises(PermissionError):
                 resources.check({'extension': {'operation': 'assets.import_robot', 'arguments': {}}})
 
-    # 验证跨会话世界被拒绝，自有世界中的 USD 场景节点路径可正常使用。
+    # Verify that cross-session worlds are rejected, while USD scene node paths in owned worlds function correctly.
     def test_other_world_is_denied_and_owned_session_is_allowed(self):
         access = TrustedAccess(AccessScope('host','session','workspace','owner',1,1), '/tmp/workspace')
         with access_context(access), patch('capabilities.isaac_sim.resource_access.engine_for'), \
@@ -55,7 +55,7 @@ class NativeResourceAccessTests(TestCase):
             with patch.object(resources, 'owns', return_value=True):
                 resources.check({'extension': {'operation': 'scene.capture', 'arguments': {'session_id': 'mine', 'cameras': [{'path': '/World/Camera'}]}}})
 
-    # 验证无世界归属的全局修改及服务本地来源路径均被拒绝。
+    # Verify that global modifications without world attribution and service-local source paths are rejected.
     def test_global_world_mutation_and_local_source_paths_are_rejected(self):
         access = TrustedAccess(AccessScope('host','session','workspace','owner',1,1), '/tmp/workspace')
         with access_context(access), patch('capabilities.isaac_sim.resource_access.engine_for'):
@@ -65,7 +65,7 @@ class NativeResourceAccessTests(TestCase):
             with self.assertRaises(PermissionError):
                 resources.check({'extension': {'operation': 'asset.import', 'arguments': {'source': '/service/secret.usd'}}})
 
-    # 验证 USD 场景树中的绝对节点路径不会被误当作主机文件路径。
+    # Verify that absolute node paths in the USD scene tree are not mistakenly treated as host file paths.
     def test_usd_prim_paths_are_not_host_paths(self):
         from service_access.input_policy import check_arguments
         access = TrustedAccess(AccessScope('host','session','workspace','owner',1,1), '/tmp/workspace')

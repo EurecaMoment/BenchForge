@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 
-# 遍历预设内的分组，定位原生压缩插件，不介入第三方引擎实现。
+# Traverse groups within presets to locate native compression plugins, without intervening in third-party engine implementations.
 def _compactions(plugins):
     for plugin in plugins:
         if plugin.get('name') == '@deepseek-ai/dsh-compaction-basic':
@@ -14,23 +14,23 @@ def _compactions(plugins):
             yield from _compactions(options['plugins'])
 
 
-# 按模型的实际输入余量分配摘要预算，保留主模型的上下文和回答上限。
+# Allocate summary budgets based on the model's actual input margin, preserving the main model's context and answer limits.
 def _model_defaults(patches):
     for patch in patches:
         if patch.get('id') != 'llm-pi-ai':
             continue
-        provider = patch.get('config', {}).get('providers', {}).get('benchforge-models', {})
-        for model in provider.get('models', []):
-            window, output = model.get('contextWindow'), model.get('maxTokens')
-            if (type(window) is not int or type(output) is not int
-                    or not 0 < output < window or not model.get('id')):
-                continue
-            headroom = min(32_768, max(1, (window - output) // 4))
-            yield {'provider': 'benchforge-models', 'model': model['id'],
-                   'headroomTokens': headroom, 'maxTokens': min(16_384, headroom, output)}
+        for name, provider in patch.get('config', {}).get('providers', {}).items():
+            for model in provider.get('models', []):
+                window, output = model.get('contextWindow'), model.get('maxTokens')
+                if (type(window) is not int or type(output) is not int
+                        or not 0 < output < window or not model.get('id')):
+                    continue
+                headroom = min(32_768, max(1, (window - output) // 4))
+                yield {'provider': name, 'model': model['id'],
+                       'headroomTokens': headroom, 'maxTokens': min(16_384, headroom, output)}
 
 
-# 为指定模型补齐缺省字段，显式的模型策略和插件全局选项优先。
+# Fill in default fields for specified models, with explicit model policies and global plugin options taking precedence.
 def _fill_policy(options, defaults):
     policies = options.setdefault('modelPolicies', [])
     if not isinstance(policies, list):
@@ -44,7 +44,7 @@ def _fill_policy(options, defaults):
         policy.setdefault(field, options.get(field, defaults[field]))
 
 
-# 在生成与模型配置刷新时应用相同策略，只影响已明确配置模型的 BenchForge 预设。
+# Apply the same policy during generation and model configuration refreshes, affecting only BenchForge presets with explicitly configured models.
 def configure_context_policy(profile, model_patches):
     defaults = list(_model_defaults(model_patches))
     if not defaults:
@@ -61,7 +61,7 @@ def configure_context_policy(profile, model_patches):
                         _fill_policy(options, policy)
 
 
-# 升级预设分组时保留操作者的压缩设置，再补入新生成的模型缺省策略。
+# Preserve operator compression settings when upgrading preset groups, then append newly generated model default policies.
 def preserve_context_overrides(incoming, previous):
     existing = list(_compactions(previous))
     for plugin in _compactions(incoming):

@@ -64,7 +64,7 @@ def native_job(envelope, job_id):
 
 
 class RemoteJobFailed(RuntimeError):
-    # 保留远程任务完整回执，并将失败状态、错误码和原因写入异常。
+    # Preserve complete receipts for remote tasks, writing failure status, error codes, and reasons into exceptions.
     def __init__(self, job):
         self.job = document(job)
         super().__init__(f"Isaac Sim job {job.job_id} {pb.JobState.Name(job.state)}: "
@@ -114,7 +114,7 @@ class A100Client(SimulationClient):
     def cancel(self, job_id):
         return native_job(super().cancel(job_id), job_id)
 
-    # 轮询任务直至终态、超时或停止，区分显式取消和仅停止本地观察。
+    # Poll tasks until terminal state, timeout, or stop, distinguishing explicit cancellation from local observation stop.
     def wait(self, job, *, stop=None, on_status=lambda job: None, timeout=None):
         deadline = time.monotonic() + (self.job_timeout if timeout is None else timeout)
         while True:
@@ -157,7 +157,7 @@ class A100Client(SimulationClient):
             finally:
                 stream.cancel()
 
-    # 计算文件摘要并分块上传，返回服务登记的不可变资产句柄。
+    # Compute file digests and upload in chunks, returning an immutable asset handle registered by the service.
     def upload(self, path, *, asset_id='', relative_path=None, stop=None, deadline=None, sha256=None):
         path = Path(path)
         digest = sha256
@@ -263,7 +263,7 @@ class A100Client(SimulationClient):
             finally:
                 stream.cancel()
 
-    # 校验不可变产物清单，逐项验证身份、流偏移和摘要并保存下载回执。
+    # Validate immutable artifact manifests, verifying identity, stream offsets, and digests item-by-item, and save download receipts.
     def _download(self, job, directory, *, stop=None):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)

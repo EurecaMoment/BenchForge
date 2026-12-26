@@ -5,11 +5,13 @@ import math
 import re
 
 from capabilities.dataset_authoring.retained_control import (
-    IllegalInteractionAction, REGION, box, body_at, fields, inside, number, vector,
+    GRIPPER_SPEED, IllegalInteractionAction, REGION, SCHEMA, box, body_at, fields, inside, number, vector,
 )
 
+from capabilities.task_catalog.observation_contracts import MULTI_ROOM_CONTROLLER_VERSION
+
 KIND = 'multi_gripper'
-VERSION = 'ovphysx-multi-room-gripper/v1'
+VERSION = MULTI_ROOM_CONTROLLER_VERSION
 BOX = ('min_world_m', 'max_world_m')
 ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 PATH = re.compile(r'/World/Scene(?:/[A-Za-z_][A-Za-z0-9_]*)+')
@@ -83,6 +85,22 @@ def validate(declaration):
                 or type(goal['hold_ticks']) is not int or not 1 <= goal['hold_ticks'] <= min(240, budget * ticks)):
             raise ValueError('Each terminal goal must define a stable, bounded region inside an authored room')
     return deepcopy(declaration)
+
+
+def public_contract(declaration):
+    control = declaration['controller']
+    rooms = {name: {key: deepcopy(room[key]) for key in BOX} for name, room in control['rooms'].items()}
+    return {'schema': SCHEMA, 'max_actions': declaration['budget'],
+            'physics_steps_per_action': declaration['physics_steps'],
+            'controller': {
+                'kind': KIND, 'objects': sorted(control['objects']), 'rooms': rooms,
+                'doorways': [sorted(door['rooms']) for door in control['doors']],
+                'max_move_distance_m': GRIPPER_SPEED * (1 / 240) * (declaration['physics_steps'] - 1),
+                'grasp_precondition': 'free gripper', 'release_precondition': 'active grasp',
+            },
+            'actions': [{'action': 'grasp', 'object': 'public object ID'}, {'action': 'release'},
+                        {'action': 'move', 'room': 'public room ID', 'target_position_world_m': 'XYZ vector, metres'},
+                        {'action': 'wait'}]}
 
 
 def check_action(action, declaration):

@@ -3,10 +3,10 @@
   "items": [
     {
       "id": "N01",
-      "name": "距离感知",
+      "name": "Distance perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -33,10 +33,10 @@
     },
     {
       "id": "N02",
-      "name": "尺寸感知",
+      "name": "Size perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -58,10 +58,10 @@
     },
     {
       "id": "N03",
-      "name": "形状感知",
+      "name": "Shape Perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -84,10 +84,10 @@
     },
     {
       "id": "N04",
-      "name": "自运动感知",
+      "name": "Ego-motion perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -106,10 +106,10 @@
     },
     {
       "id": "N05",
-      "name": "外部运动感知",
+      "name": "External motion perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -128,10 +128,10 @@
     },
     {
       "id": "N06",
-      "name": "重力方向感知",
+      "name": "Gravity direction awareness",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -148,10 +148,10 @@
     },
     {
       "id": "N07",
-      "name": "物体朝向感知",
+      "name": "Object orientation perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -171,10 +171,10 @@
     },
     {
       "id": "N08",
-      "name": "拓扑关系感知",
+      "name": "Topological relationship awareness",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -191,10 +191,10 @@
     },
     {
       "id": "N09",
-      "name": "跨视角对应",
+      "name": "Cross-view Correspondence",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -222,10 +222,10 @@
     },
     {
       "id": "N10",
-      "name": "目标检测",
+      "name": "Object detection",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -248,10 +248,10 @@
     },
     {
       "id": "N11",
-      "name": "空间定位",
+      "name": "Spatial localization",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -279,10 +279,10 @@
     },
     {
       "id": "N12",
-      "name": "空间描述",
+      "name": "Spatial description",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial Capability Knowledge Graph_Weekly Report.pptx",
         "pages": [
           3,
           4
@@ -306,7 +306,7 @@
   "capability_policy": "Catalog links select candidates; task operation and measurement variant define measured scope.",
   "question_authoring": {
     "schema": "benchforge.question-writing/v1",
-    "instructions": "每题提交 question_spec：简短自然题干 stem、公开已知条件 context、必要作答规则 conditions、候选 options、作答说明 response、逐项媒体标题 media_labels，以及与 parameters 完全一致的 parameter_bindings。题干先说看什么和问什么；采集说明、坐标定义、单位和容差分别放在条件中，必要条件不能藏在技术详情。对象称呼必须对应公开图片中的真实名称或编号；禁止凭空命名物体。禁止把内部运行号、路径、相机代码、原始字典或列表拼进题干。中心、采样点、参照轴等若用于作答，必须在公开媒体中提供对应标记或可用条件。保留准确模板的目标、参照系、单位、容差、候选和输出合同；改表达不能改变问题。无需模型判断题目质量。程序检查字段与绑定，并逐模板实际看图检查代表题。",
+    "instructions": "For each item, submit a question_spec containing: a concise natural language stem, public known conditions (context), necessary response rules (conditions), candidate options, response instructions, per-item media labels, and parameter_bindings identical to the parameters. The stem must first state what to observe and what to ask. Collection instructions, coordinate definitions, units, and tolerances must be placed in the conditions; necessary conditions must not be hidden in technical details. Object names must correspond to actual names or IDs in the public images; inventing object names is prohibited. Do not include internal run IDs, paths, camera codes, raw dictionaries, or lists in the stem. If centers, sampling points, or reference axes are required for answering, corresponding markers or usable conditions must be provided in the public media. Preserve the accurate template's targets, reference frames, units, tolerances, candidates, and output contracts; rephrasing must not alter the problem. No model judgment on question quality is required. Programmatic checks verify fields and bindings, and representative questions are visually inspected against each template.",
     "evidence_field": "question_spec",
     "required_fields": [
       "stem",
@@ -319,22 +319,22 @@
     ],
     "example": {
       "schema": "benchforge.question-writing/v1",
-      "stem": "看图1，标记A的物体在标记B的哪一侧？",
+      "stem": "In Image 1, on which side of marker B is marker A?",
       "context": [
-        "图中编号用于识别物体。"
+        "Numbers in the image are used to identify objects."
       ],
       "conditions": [
-        "以画面为参照，按图中中心标记判断方向。"
+        "Using the image as reference, determine direction based on center markers in the figure."
       ],
       "options": [
-        "左侧",
-        "右侧",
-        "上方",
-        "下方"
+        "Left side",
+        "Right side",
+        "Above",
+        "Below"
       ],
-      "response": "按当前模板的输出合同提交一个方向。",
+      "response": "Submit one direction according to the current template's output contract.",
       "media_labels": [
-        "图1：场景与物体中心标记"
+        "Figure 1: Scene and object center markers."
       ],
       "parameter_bindings": "copy the exact evidence parameters object"
     },

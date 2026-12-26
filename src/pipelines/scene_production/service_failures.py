@@ -25,7 +25,7 @@ def capture_service_defect(value):
 
 
 def failure_issues(value):
-    """从异常或持久失败报告提取完整问题，保留所有字段及原始消息。"""
+    """Extract complete issues from exception or persistent failure reports, preserving all fields and original messages."""
     if isinstance(value, dict):
         rows = value.get('issues', [])
         if isinstance(rows, list):
@@ -102,9 +102,9 @@ def is_execution_diagnosis(value):
 
 
 def stage_failure(error, phase):
-    """持久保存阶段异常及完整服务问题，避免把服务错配交给几何修复。"""
+    """Persist stage anomalies and complete service issues, avoiding delegation of service mismatches to geometric repairs."""
     failure = {'error': type(error).__name__, 'detail': str(error)[:1000]}
-    from service_access.http_tools import ProviderJobFailed
+    from capabilities.asset_generation.model_client import ProviderJobFailed
     if isinstance(error, ProviderJobFailed):
         failure.update(stage=phase, provider='FastTrellis2', provider_job=error.receipt)
     issues = failure_issues(error)
@@ -132,7 +132,7 @@ def stage_failure(error, phase):
 
 
 def current_capture_settings(fallback=None):
-    """优先读取当前统一模型配置，未提供配置路径时保留任务的冻结设置。"""
+    """Prefer reading the current unified model configuration; retain the task's frozen settings if no configuration path is provided."""
     from service_access.configuration import isaac_config
     from service_access.runtime_config import environment_value, read_json
     path = environment_value('BENCHFORGE_MODELS_CONFIG')
@@ -140,7 +140,7 @@ def current_capture_settings(fallback=None):
 
 
 def require_live_service(program, settings, capture_options=None):
-    """只读核对本次完整采集范围，服务仍不兼容时禁止提交或修改场景。"""
+    """Read-only verification of the current full collection scope; prohibit submission or scenario modification if services remain incompatible."""
     from capabilities.capture.capture_scope import capture_scope
     from capabilities.isaac_sim.capture_contract import inspect_live_capture_service
     from capabilities.isaac_sim.scene_requirements import UnsupportedScene
@@ -161,7 +161,7 @@ def require_live_service(program, settings, capture_options=None):
 
 
 def verify_capture_service_recovery(task, directory, *, capture_settings=None):
-    """从保存程序重新发现服务，仅在实时核对通过后允许恢复原采集。"""
+    """Rediscover services from saved programs, allowing resumption of original collection only after real-time verification passes."""
     unit = task['unit']
     frozen_path = directory / 'isaac_sim' / f"attempt_{unit.get('capture_generation', 0)}" / 'capture.json'
     frozen = json.loads(frozen_path.read_text(encoding='utf-8')) if frozen_path.is_file() else {}

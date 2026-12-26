@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "wall_n_c",
-      "label": "北墙",
+      "label": "North Wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "wall_e_c",
-      "label": "东墙",
+      "label": "East wall",
       "bbox_2d": {
         "xyxy": [
           10,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "desk_c2",
-      "label": "办公桌2",
+      "label": "Office Desk 2",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "bookcase_c1",
-      "label": "书柜1",
+      "label": "bookcase 1",
       "bbox_2d": {
         "xyxy": [
           837,
@@ -90,7 +90,7 @@
     },
     {
       "object_id": "bookcase_c2",
-      "label": "书柜2",
+      "label": "Bookcase 2",
       "bbox_2d": {
         "xyxy": [
           61,

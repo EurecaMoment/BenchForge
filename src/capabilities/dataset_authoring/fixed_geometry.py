@@ -3,6 +3,8 @@ import math
 
 import numpy as np
 
+from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.legacy_answers import CENTER_DESCRIPTION, canonical_parameter
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
 from capabilities.dataset_authoring.fixed_native import center, dominant_direction, entity, transform
 from storage.artifacts import read
@@ -86,7 +88,7 @@ def visibility_pair(capture, p):
     entity(capture.entities(), p['object'])
     visible_a = visible(capture.view(0), p['object'])
     visible_b = visible(capture.view(1), p['object'])
-    return {'label': {(True, False): 'A', (False, True): 'B', (True, True): '两张', (False, False): '都不可见'}[
+    return {'label': {(True, False): 'A', (False, True): 'B', (True, True): 'both', (False, False): 'neither'}[
         visible_a, visible_b]}
 
 
@@ -98,7 +100,7 @@ def view_visibility_set(capture, p):
 
 def north_reference(capture, p):
     origin = center(capture.entities(), p['building'])
-    labels = (('西', '东'), ('南', '北'))
+    labels = (('west', 'east'), ('south', 'north'))
     directions = []
     for index in (0, 1):
         view = capture.view(index)
@@ -106,7 +108,7 @@ def north_reference(capture, p):
             raise ValueError('The shared building must be visible in both public views')
         position = transform(view['camera'])[3, :3]
         directions.append(dominant_direction((position - origin)[:2], labels))
-    if directions[0]['label'] != '北':
+    if directions[0]['label'] != 'north':
         raise ValueError('The first public view must be from the north side')
     return directions[1]
 
@@ -165,7 +167,7 @@ def displacement_after_yaw(capture, p):
     updated_x = math.cos(yaw) * vector[0] + math.sin(yaw) * vector[2]
     if abs(updated_x) < 1e-6:
         raise ValueError('Target is on the new view’s left/right boundary')
-    return {'label': '右' if updated_x > 0 else '左'}
+    return {'label': 'right' if updated_x > 0 else 'left'}
 
 
 def primitive_class(capture, p):
@@ -174,26 +176,56 @@ def primitive_class(capture, p):
     if supplied['source'] != 'executed_primitive_construction' or len(supplied['parts']) != 1:
         raise ValueError('Use a single analytic primitive')
     part = supplied['parts'][0]
-    label = {'sphere': '球', 'cylinder': '圆柱', 'cone': '圆锥'}.get(part['shape'])
+    label = part['shape'] if part['shape'] in ('sphere', 'cylinder', 'cone') else None
     if part['shape'] == 'box':
         sizes = part['size']
-        label = '立方体' if math.isclose(max(sizes), min(sizes), abs_tol=1e-8) else '长方体'
-    if label not in p['classes']:
+        label = 'cube' if math.isclose(max(sizes), min(sizes), abs_tol=1e-8) else 'cuboid'
+    if label is None or label not in [canonical_parameter(name) for name in p['classes']]:
         raise ValueError('The accepted primitive must belong to the declared label set')
     return {'label': label}
 
 
 def detections(capture, p):
     classes = set(p['classes'])
-    rows = []
-    for identifier, obj in sorted(capture.entities().items()):
-        if obj['kind'] not in classes:
-            continue
-        low, high = limits(obj)
-        rows.append({'id': identifier, 'center': ((low + high) / 2).tolist(), 'size': (high - low).tolist(),
-                     'class': obj['kind'], 'confidence': 1.0})
-    return {'detections': [{key: value for key, value in row.items() if key != 'id'} for row in rows]}
+    entities = capture.entities()
+    if 'class_dictionary' in p:
+        dictionary = p['class_dictionary']
+        if not isinstance(dictionary, dict) or not dictionary:
+            raise ValueError('Detection needs a nonempty frozen class dictionary')
+        labels = {}
+        for entry in dictionary.values():
+            if not isinstance(entry, dict):
+                raise ValueError('Each detection dictionary entry must identify an entity and its class')
+            identifier, label = entry.get('entity_id'), entry.get('class')
+            if not isinstance(identifier, str) or identifier not in entities or identifier in labels:
+                raise ValueError('Each detection dictionary entity must identify a unique accepted object')
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError('A detection class label must be a nonempty string')
+            labels[identifier] = label
+    else:
+        labels = {identifier: obj['kind'] for identifier, obj in entities.items()}
 
+    scope = p.get('detection_scope', 'scene')
+    if scope not in ('scene', 'visible_in_rgbd'):
+        raise ValueError('Specify a supported 3D detection scope')
+    if scope == 'visible_in_rgbd':
+        if not capture.media:
+            raise ValueError('Visible RGB-D detection needs native observations')
+        observed = set()
+        for index in range(len(capture.media)):
+            view = capture.view(index)
+            if 'objects' not in view:
+                raise ValueError('Visible RGB-D detection needs certified instance visibility')
+            observed.update(obj['object_id'] for obj in view['objects'] if obj['mask']['area_px'] > 0)
+        labels = {identifier: label for identifier, label in labels.items() if identifier in observed}
+
+    detections = []
+    for identifier, label in sorted(labels.items()):
+        if label in classes:
+            low, high = limits(entities[identifier])
+            detections.append({'center': ((low + high) / 2).tolist(), 'size': (high - low).tolist(),
+                               'class': label, 'confidence': 1.0})
+    return {'detections': detections}
 
 
 def includes_pixel(polygon, pixel):
@@ -310,7 +342,7 @@ def intrinsic_side(capture, p):
     eye = transform(view['camera'])[3, :3]
     offset = (eye - center(capture.entities(), p['object']))[:2]
     return dominant_direction([offset @ forward_world, offset @ right_world],
-                              (('背面', '正面'), ('左侧', '右侧')))
+                              (('back', 'front'), ('left', 'right')))
 
 
 def handle_point(capture, p):
@@ -339,7 +371,7 @@ def handle_point(capture, p):
 
 
 def structured_detections(capture, p):
-    classes = set(p['classes'])
+    classes = {canonical_parameter(name) for name in p['classes']}
     entities = capture.entities()
     result = []
     for identifier, row in sorted(entities.items()):
@@ -348,24 +380,23 @@ def structured_detections(capture, p):
         low, high = limits(row)
         position = (low + high) / 2
         result.append({'id': identifier, 'box3d': {'center': position.tolist(), 'size': (high - low).tolist()},
-                       'description': '中心位于世界坐标（{:.2f}, {:.2f}, {:.2f}）米'.format(*position)})
+                       'description': CENTER_DESCRIPTION.format(*position)})
     return {'objects': result}
 
 
 def spatial_text(capture, p):
-    answer = choose_relation(capture, p)
-    return {'text': answer}
+    return {'text': choose_relation(capture, p)}
 
 
 def choose_relation(capture, p):
-    if p['frame'] != '世界XYZ':
+    if p['frame'] not in (f'{historic.world}XYZ', 'world XYZ'):
         raise ValueError('Use the world XYZ referential convention')
     view = capture.view(0)
     if not all(visible(view, p[key]) for key in ('A', 'B')):
         raise ValueError('Both described objects must be identified in the public observation')
     entities = capture.entities()
     delta = center(entities, p['A']) - center(entities, p['B'])
-    return dominant_direction(delta, (('左', '右'), ('后', '前'), ('下', '上')))['label']
+    return dominant_direction(delta, (('left', 'right'), ('behind', 'in front'), ('below', 'above')))['label']
 
 
 def cognitive_map(capture, p):

@@ -195,6 +195,7 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(collection.collect_trajectories(self.store, self.config, plan, 'body-only')['state'], 'RUNNING')
             ledger = json.loads(save.read_bytes())
             self.assertEqual(ledger['validated_tracks'], {'cameras': [], 'bodies': [body]})
+            self.assertFalse(ledger['imu_requested'])
             self.assertEqual(ledger['native_clearance']['authority'], 'accepted-native-world-bounds')
             advance.assert_called_once()
             save.unlink()
@@ -202,6 +203,28 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'body swept corridor hits static obstacle wall'):
                 collection.collect_trajectories(self.store, self.config, plan, 'unsafe-body')
             advance.assert_called_once()
+
+    def test_stationary_mounted_sensor_sampling_checks_accepted_body_without_swept_route(self):
+        from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
+        from capabilities.scene_library import trajectory_collection as collection
+        from storage.files import write_json
+
+        source = self.root / 'stationary-sensor-scene'
+        (source / 'capture').mkdir(parents=True)
+        write_json(source / 'program.json', {'objects': [{'id': 'carrier', 'dynamic': True}]})
+        write_json(source / 'capture/evidence.json', {'entities': {'carrier': {}}})
+        plan = {'tracks': [{'body_path': '/World/Scene/Objects/carrier',
+                           'camera_path': '/World/Scene/Objects/carrier/Camera'}],
+                'sensor_mount_contract': MOUNT_CONTRACT, 'samples': [[], [], []]}
+        with patch.object(collection, 'audit_trajectory_clearance') as route_audit:
+            clearance = collection._frozen_native_clearance({'source_directory': str(source)}, plan, '/World/Scene/')
+            self.assertEqual(clearance['authority'], 'accepted-native-unedited-sensor-observations')
+            self.assertFalse(clearance['physical_route_certified'])
+            route_audit.assert_not_called()
+            plan['tracks'][0]['body_path'] = '/World/Scene/Objects/unknown'
+            with self.assertRaisesRegex(ValueError, 'accepted movable native body'):
+                collection._frozen_native_clearance({'source_directory': str(source)}, plan, '/World/Scene/')
+            route_audit.assert_not_called()
 
     def test_continuous_native_clearance_uses_oriented_wall(self):
         from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
@@ -298,6 +321,43 @@ class RegistrationEntryTests(unittest.TestCase):
         self.assertEqual(register.call_args.args[-1]['event'], event)
         self.assertEqual([row['tick'] for row in ledger['event_timeline']], [1, 2, 3, 4, 5])
 
+    def test_trajectory_sensor_policy_preserves_native_request_shape_on_resume(self):
+        from capabilities.scene_library import trajectory_collection as collection
+        from google.protobuf.json_format import ParseDict
+        from capabilities.isaac_sim.grpc.native_pb2 import Job
+
+        body = '/World/Scene/Objects/cup'
+        plan = {'import_job_id': '1' * 32, 'task_id': self.body['task_id'], 'revision': 0,
+                'tracks': [{'body_path': body}], 'samples': [[], []],
+                'physics': {'steps': 1, 'dt': .01},
+                'capture': {'size': 64, 'spp': 1, 'render_mode': 'hybrid', 'indices': []}}
+        for index, policy in enumerate(({}, {'imu_requested': False}, {'imu_requested': True})):
+            with self.subTest(policy=policy):
+                submitted = []
+                def submit(identity, payload):
+                    submitted.append(payload['extension'])
+                    return ParseDict({'job_id': f'{len(submitted):032x}', 'request_id': identity,
+                                      'operation': 'extension.' + payload['extension']['operation'],
+                                      'state': 'SUCCEEDED', 'result': {}}, Job())
+                directory = self.root / str(index) / 'batch'
+                ledger = {'samples': [], 'episodes': [], **policy}
+                episode = {'id': 'episode', 'path': '/private/episode.json', 'samples': 2, 'frames': []}
+                with (
+                    access_context(self.owner),
+                    patch.object(collection, 'persistent_outputs', return_value=nullcontext(directory)),
+                    patch.object(collection, 'DurableTasks', return_value=SimpleNamespace(submit=submit)),
+                    patch.object(collection, '_registration', return_value=nullcontext(())),
+                    patch.object(collection, '_register_episode', return_value=episode),
+                ):
+                    result = collection._advance(self.store, self.config, plan, str(index), directory,
+                                                 Mock(), Mock(), SimpleNamespace(endpoint='fixture'),
+                                                 'world', [], [body], directory / 'checkpoint.json', ledger)
+                self.assertEqual(result['state'], 'SUCCEEDED')
+                self.assertEqual(len(submitted), 4)
+                expected = policy.get('imu_requested', True)
+                for row in submitted:
+                    self.assertEqual(row['arguments'].get('imu', False), expected)
+
     def test_background_acceptance_binds_import_before_returning(self):
         from capabilities.scene_library import trajectory_collection as collection
 
@@ -371,6 +431,25 @@ class RegistrationEntryTests(unittest.TestCase):
 
 
 class TrajectoryRenderBoundaryTests(unittest.TestCase):
+    def test_batch_reference_bodies_are_explicit_native_observation_targets(self):
+        from capabilities.scene_library.trajectory_collection import _plan
+
+        camera = '/World/Scene/Cameras/Main'
+        first, second = '/World/Scene/Objects/A', '/World/Scene/Objects/B'
+        plan = {'task_id': 'sf_fixture.scene0', 'revision': 0,
+                'tracks': [{'camera_path': camera, 'body_path': first, 'reference_body_paths': [second]}],
+                'samples': [[], []], 'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                'physics': {'steps': 8, 'dt': .02},
+                'clearance': {'bounds': {'x': [-4., 4.], 'y': [-4., 4.]}, 'margin_m': .05,
+                              'camera_radius_m': .05, 'body_radius_m': .2,
+                              'parked_paths': [{'path': second, 'radius_m': .2}], 'static_obstacles': []}}
+        self.assertEqual(_plan(plan, validate_only=True), ([camera], [first, second]))
+        plan['tracks'][0]['reference_body_paths'] = [first]
+        with self.assertRaisesRegex(ValueError, 'distinct absolute native prim paths'):
+            _plan(plan, validate_only=True)
+        del plan['tracks'][0]['reference_body_paths']
+        self.assertEqual(_plan(plan, validate_only=True), ([camera], [first]))
+
     def test_render_values_match_the_uint32_native_wire_fields(self):
         from capabilities.scene_library.trajectory_collection import _plan
 

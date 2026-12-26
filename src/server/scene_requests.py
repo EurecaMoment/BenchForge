@@ -3,8 +3,10 @@ from dataclasses import replace
 import json
 import re
 
+from capabilities import legacy_input as historic
 from capabilities.capture.capture_scope import capture_scope
 from capabilities.asset_generation.layout import default_layout, design_directory, validate_layout
+from pipelines.benchmark.design.plan_input import PLAN_DOCUMENT_LIMIT
 from pipelines.scene_production.preflight import NEW_DESIGN_GUIDANCE, has_code_first_reference, read_capture_submission
 from capabilities.dataset_authoring.quantity import validate_quantity_contract
 from service_access.request_context import RunContext
@@ -54,7 +56,7 @@ def start_layout_request(store, value):
         path = workspace_path(plan_path)
         if explicit:
             key = require_stage_artifact(workspace, session, 'S1', str(path))
-        raw, version = read_owned_resource(path, limit=2 * 1024 * 1024)
+        raw, version = read_owned_resource(path, limit=PLAN_DOCUMENT_LIMIT)
         plan = json.loads(raw.decode('utf-8-sig'))
         designs = (plan.get('assessment') or {}).get('scenes', {}).get('designs', [])
         if explicit:
@@ -69,7 +71,7 @@ def start_layout_request(store, value):
             if not matches:
                 matches = [row for row in designs if row['name'] == name]
             if not matches:
-                qualified = re.fullmatch(r'(.*?)\s*(?:\([^()]+\)|\uff08[^\uff08\uff09]+\uff09)', name)
+                qualified = re.fullmatch(rf'(.*?)\s*(?:\([^()]+\)|{historic.open_paren}[^{historic.open_paren}{historic.close_paren}]+{historic.close_paren})', name)
                 if qualified:
                     matches = [row for row in designs if qualified[1] in (row['id'], row['name'])]
             if not matches:
@@ -117,13 +119,13 @@ def scene_plan_progress(store, value):
     if not active or active.get('pending'):
         raise ValueError('Save and apply the production plan before checking scene progress')
     plan_path = workspace_path(active['plan'])
-    raw, _ = read_owned_resource(plan_path, limit=2 * 1024 * 1024)
+    raw, _ = read_owned_resource(plan_path, limit=PLAN_DOCUMENT_LIMIT)
     plan = json.loads(raw.decode('utf-8-sig'))
     family = plan.get('stage_review_key') or str(plan_path)
     if value.get('plan_path'):
         requested = workspace_path(value['plan_path'])
         if requested != plan_path and str(requested) != family:
-            supplied, _ = read_owned_resource(requested, limit=2 * 1024 * 1024)
+            supplied, _ = read_owned_resource(requested, limit=PLAN_DOCUMENT_LIMIT)
             if (json.loads(supplied.decode('utf-8-sig')).get('stage_review_key') or str(requested)) != family:
                 raise ValueError('Scene progress requires the current plan family')
     scenes = plan.get('assessment', {}).get('scenes', {})
@@ -145,7 +147,7 @@ def register_trajectory_request(store, config, value):
     return {"action": "register_trajectory", "episode": register_native_trajectory(store, config, value)}
 
 
-# 校验单个场景意图的必填字段、允许字段、数量约定及程序引用。
+# Validate required fields, allowed fields, quantity conventions, and program references for individual scenario intents.
 def scene_intent(intent):
     required = {"name", "description", "split"}
     allowed = required | {
@@ -182,7 +184,7 @@ def scene_intent(intent):
     return intent
 
 
-# 补齐请求级执行模式和数量约定，校验意图并加载工作区对应策略。
+# Complete request-level execution modes and quantity conventions, validate intent, and load workspace-specific policies.
 def _scene_intent(value, request):
     intent = dict(value)
     if "execution_mode" not in intent:
@@ -196,7 +198,7 @@ def _scene_intent(value, request):
     return intent
 
 
-# 解析外部运行上下文，并在派生操作中补齐父运行身份。
+# Parse external run context and supplement parent run identity in derived operations.
 def context_from_request(request, parent_run_id=None):
     value = request.get("context")
     context = RunContext.from_request(value)
@@ -229,7 +231,7 @@ def asset_reference_options(store, layout, *, prior=None):
     return options
 
 
-# 规范有限批次的场景意图，校验显式程序及参考后幂等提交生产运行。
+# Normalize finite batch scene intents, validate explicit programs and references, then idempotently submit production runs.
 def start_scene_request(
     store,
     value,
@@ -278,7 +280,7 @@ def start_scene_request(
     }
 
 
-# 校验指定 SceneProgram 与执行策略，提交只采集的场景任务。
+# Validate the specified SceneProgram and execution policy, submitting scene tasks for collection only.
 def start_capture_request(
     store,
     value,
@@ -352,7 +354,7 @@ def captured_refinement_source(store, value):
     return task, source_revision, directory
 
 
-# 检查父场景的工作流和完成状态，保留来源关系并提交修订场景。
+# Check parent scenario workflow and completion status, preserve source relationships, and submit revised scenarios.
 def refine_scene_request(
     store,
     value,
@@ -435,7 +437,7 @@ def refine_scene_request(
     }
 
 
-# 要求父场景已成功采集，在原修订产物基础上提交扩展任务。
+# Require successful parent scene collection, then submit extension tasks based on original revision artifacts.
 def extend_scene_request(
     store,
     value,

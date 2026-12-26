@@ -26,7 +26,7 @@ from capabilities.dataset_authoring.scene_capture.product_packaging import packa
 
 
 
-# 只按中心标记所需空间筛选候选，保留原始几何和真值并记录筛除原因。
+# Filter candidates solely based on the space required by center markers, preserving original geometry and ground truth while recording exclusion reasons.
 def filter_readable_candidates(pairs):
     """Keep geometry and GT untouched; require room around the center marker.
 
@@ -65,7 +65,7 @@ def filter_readable_candidates(pairs):
                        'Visual item review still applies; review decisions are model opinions, not benchmark certification.']}
 
 
-# 先验证场景验收与交付合同，再原子发布完整数据版本并保留失败导出供审计。
+# First verify scene acceptance and delivery contracts, then atomically publish the complete data version and retain failed exports for audit.
 def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=None):
     """Commit a complete release atomically; keep partial export attempts for audit."""
     intent = intent or {}
@@ -111,7 +111,7 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=Non
         return summary
 
 
-# 从采集帧生成确定性的空间题目候选，暂不渲染标记图像。
+# Generate deterministic spatial question candidates from collection frames, deferring marker image rendering.
 def _question_candidates(capture,frames,target):
     pairs=[]
     sources={f['frame_id']:capture/f['image'] for f in frames}
@@ -122,7 +122,7 @@ def _question_candidates(capture,frames,target):
     return pairs
 
 
-# 为选中候选绘制题目图像，并保留原候选记录供诊断。
+# Draw question images for selected candidates and retain original candidate records for diagnostics.
 def _render_question_images(directory,capture,frames,pairs):
     sources={f['frame_id']:capture/f['image'] for f in frames}
     selected=[]
@@ -135,7 +135,7 @@ def _render_question_images(directory,capture,frames,pairs):
     return selected
 
 
-# 先筛选可读且覆盖多样的候选，再生成题目标记图像。
+# First filter for readable and diverse candidates, then generate question marker images.
 def _select_question_images(directory,capture,frames,target):
     """Select eligible unchanged candidates before writing question overlays."""
     pairs=_question_candidates(capture,frames,target)
@@ -144,7 +144,7 @@ def _select_question_images(directory,capture,frames,target):
     return pairs,selected
 
 
-# 在有限审查预算内选择、渲染和审查题目，输出公开题目、私有答案及诊断报告。
+# Select, render, and review questions within a limited review budget, outputting public questions, private answers, and diagnostic reports.
 def _produce(directory,release,split,intent,*,stop=None,context=None,model=None):
     intent = intent or {}
     target = intent.get('target_items', 24)
@@ -162,7 +162,7 @@ def _produce(directory,release,split,intent,*,stop=None,context=None,model=None)
     pool=select_diverse(eligible,review_budget)
     selected=[];cursor=0;batch_index=0
     public=[];authority=[];reviews=[]
-    # 把当前导出尝试、候选池和审查预算状态持久化，便于审计未完成选择。
+    # Persist the current export attempt, candidate pool, and review budget status to facilitate auditing of incomplete selections.
     def save_selection(state):
         selection.update({
             'export_attempt': release.name,
@@ -188,13 +188,13 @@ def _produce(directory,release,split,intent,*,stop=None,context=None,model=None)
         batch=_render_question_images(release,capture,evidence['frames'],pool[cursor:cursor+batch_count])
         cursor+=len(batch);selected.extend(batch)
         author_input=[{k:row[k] for k in ('item_id','question','options','task_contract')} for row,_ in batch]
-        authored=completion('你为人类撰写空间智能题目。下面每题的实体字母、可见标注框中心、关系方向、排序/单选要求是结构化任务语义，不得改变。仅润色表达，避免冗长机械化，保留作答依据与选项语义。不要猜答案。返回JSON {"items":[{"item_id":string,"question":string}]}。'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context,model=model)
+        authored=completion('You are writing spatial intelligence questions for humans. The entity letters, visible annotation box centers, relationship directions, and sorting/single-choice requirements in each question below constitute structured task semantics and must not be changed. Only polish the expression to avoid verbosity and mechanical tone, preserving answer basis and option semantics. Do not guess answers. Return JSON with English text fields: {"items":[{"item_id":string,"question":string}]}.'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context,model=model)
         wording={item['item_id']:item['question'] for item in authored.get('items',[]) if isinstance(item.get('question'),str)}
         batch_index+=1
         for row,record in batch:
             check_cancelled(stop, 'question review')
             original=row['question'];row['question']=wording.get(row['item_id'],original)
-            prompt='你是独立审题者。只依据给出的图片判断下面题目是否目标明确、标记对应正确、可以从图片作答、表达自然，同时检查改写是否保持原始题目语义（对象、方向、中心点定义、排序/单选）。不要给答案或改变GT。返回JSON {"valid":boolean,"issues":[string],"quality":1到5}。原始语义题目：'+original+'。待审题目：'+json.dumps({k:row[k] for k in ('question','options','answer_type')},ensure_ascii=False)
+            prompt='You are an independent question reviewer. Based solely on the provided image, determine if the question is clear, labels correspond correctly, it is answerable from the image, and the expression is natural. Also check if the rewrite preserves the original semantics (objects, direction, center point definition, sorting/single-choice). Do not provide answers or change the GT. Return JSON with English text fields: {"valid":boolean,"issues":[string],"quality":integer from 1 to 5}. Original semantic question:'+original+'. Pending review question:'+json.dumps({k:row[k] for k in ('question','options','answer_type')},ensure_ascii=False)
             review=completion(prompt,release/'model_calls'/f'item_review_{len(reviews)}',[row['image']],2048,stop=stop,context=run_context,model=model)
             reviews.append({**review,'item_id':row['item_id']})
             if review.get('valid') is True:

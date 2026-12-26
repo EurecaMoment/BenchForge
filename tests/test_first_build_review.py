@@ -60,10 +60,10 @@ class FirstBuildReviewTests(unittest.TestCase):
             asset_id = 'asset_1234567890abcdef'
             write_json(shared, {'asset_id': asset_id, 'status': 'generated'})
             write_json(private, {'asset_id': asset_id, 'status': 'generated', 'source': ['fasttrellis2']})
-            target = 'capabilities.scene_authoring.validation.first_build_assets.registered_asset_path'
-            with patch(target, side_effect=[shared, private]) as asset_path:
+            target = 'capabilities.scene_authoring.validation.first_build_assets.registered_asset_record'
+            with patch(target, return_value=json.loads(private.read_text())) as asset_path:
                 self.assertTrue(trellis_registration(root, asset_id, access=object()))
-                self.assertEqual(asset_path.call_count, 2)
+                self.assertEqual(asset_path.call_count, 1)
             with patch(target, side_effect=PermissionError('asset is outside this scope')) as asset_path:
                 self.assertFalse(trellis_registration(root, asset_id, access=object()))
                 asset_path.assert_called_once()
@@ -256,11 +256,11 @@ class FirstBuildReviewTests(unittest.TestCase):
         submitted = copy.deepcopy(self.program)
         submitted['objects'][1].update(kind='mesh', asset_id=aid)
         submitted['provenance']['revision'] = 'bound'
-        with patch('capabilities.asset_generation.asset_access.registered_asset_path',
-                   side_effect=[public, private]) as resolve:
+        with patch('capabilities.asset_generation.asset_access.registered_asset_record',
+                   return_value=json.loads(private.read_text())) as resolve:
             review.validate_review_program(self.store.root, self.design, result['review_id'], submitted)
             self.assertIsNotNone(resolve.call_args_list[0].kwargs['access'])
-        with patch('capabilities.asset_generation.asset_access.registered_asset_path',
+        with patch('capabilities.asset_generation.asset_access.registered_asset_record',
                    side_effect=PermissionError('private')) as denied:
             with self.assertRaises(PermissionError):
                 review.validate_review_program(self.store.root, self.design, result['review_id'], submitted)

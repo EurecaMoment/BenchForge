@@ -18,6 +18,34 @@ from pipelines.scene_production.service_failures import stage_failure
 
 
 class ExposurePreflightTests(TestCase):
+    def test_uncertain_depth_coverage_reaches_formal_review_but_measured_gap_blocks(self):
+        from capabilities.isaac_sim.exposure_preflight import save_report
+        from capabilities.scene_authoring.validation.visual_fidelity import native_view_coverage
+
+        program = {'rooms': [{'id': 'room', 'bounds': {'center': [0, 0, 0], 'size': [8, 8, 8]}}]}
+        camera = {'T_world_camera_usd': np.eye(4).tolist(), 'depth_convention': 'camera-forward Z',
+                  'K': [[256, 0, 256], [0, 256, 256], [0, 0, 1]]}
+        depth = np.full((512, 512), 4., dtype=np.float32)
+        depth[200:212, 3:5] = 0
+        coverage = native_view_coverage(program, camera, depth)
+        self.assertFalse(coverage['passed'])
+        self.assertTrue(coverage['needs_visual_confirmation'])
+        context = {'mode': 'persistent_scene', 'physics_tick': 180, 'size': 128, 'spp': 1}
+        frame = {'camera_index': 0, 'frame_id': 'view_0', 'reason': None, 'environment_coverage': coverage}
+        with TemporaryDirectory() as temporary:
+            attempt = Path(temporary)
+            report = save_report(attempt, context, [frame], ['probe'])
+            self.assertTrue(report['passed'])
+            self.assertEqual(ExposurePreflightFailed(report, attempt, attempt).issues, [])
+            # Actual first-hit geometry beyond the declared boundary remains blocking.
+            depth[200:212, 3:5] = 6.
+            frame['environment_coverage'] = native_view_coverage(program, camera, depth)
+            self.assertFalse(frame['environment_coverage']['needs_visual_confirmation'])
+            report = save_report(attempt, context, [frame], ['probe'])
+            self.assertFalse(report['passed'])
+            self.assertEqual(ExposurePreflightFailed(report, attempt, attempt).issues[0]['code'],
+                             'capture_environment_uncovered')
+
     def test_exposure_extremes_and_dark_scene_details(self):
         rgb = np.zeros((128, 128, 3), dtype=np.uint8)
         self.assertEqual(assess_exposure(rgb)['reason'], 'underexposed')

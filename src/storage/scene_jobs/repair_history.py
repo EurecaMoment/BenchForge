@@ -3,7 +3,7 @@ from sqlalchemy import text
 
 
 def repair_history(engine, task, acceptance):
-    """只查询同一已授权会话、冻结计划与场景下的终态采集。"""
+    """Query only terminal collections within the same authorized session, frozen plan, and scenario."""
     brief = acceptance.get('scene_brief') or {}
     if not brief.get('id') or not acceptance.get('scene_id'):
         return []

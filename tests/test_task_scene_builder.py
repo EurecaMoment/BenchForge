@@ -49,10 +49,10 @@ def test_detailed_surface_requirements_are_independent_of_generator():
     from capabilities.scene_authoring.task_scene_builder import requires_detailed_surface
 
     assert not requires_detailed_surface({'id': 'chair_1', 'label': 'dining chair'})
-    assert not requires_detailed_surface({'id': 'seat_1', 'label': '扶手椅'})
+    assert not requires_detailed_surface({'id': 'seat_1', 'label': 'Armchair'})
     assert not requires_detailed_surface({'id': 'sofa_1', 'label': 'sofa'})
     assert requires_detailed_surface({'id': 'tree_1', 'label': 'courtyard tree'})
     assert not requires_detailed_surface({'id': 'table_1', 'label': 'coffee table'})
     assert not requires_detailed_surface({'id': 'cabinet_1', 'label': 'storage cabinet'})
-    assert not requires_detailed_surface({'id': 'side_table', 'label': '小圆桌（扶手椅东侧）'})
-    assert not requires_detailed_surface({'id': 'armchair', 'label': '单人扶手椅（面向东北）'})
+    assert not requires_detailed_surface({'id': 'side_table', 'label': 'Small round table (east of the armchair)'})
+    assert not requires_detailed_surface({'id': 'armchair', 'label': 'Single armchair (facing northeast)'})

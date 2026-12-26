@@ -3,15 +3,18 @@
 class MissingBinding(ValueError):
     pass
 
-# 递归解析以美元符号开头的环境绑定引用，支持数组索引并明确报告缺失绑定。
+# Recursively resolve environment binding references starting with a dollar sign, supporting array indices and explicitly reporting missing bindings.
 def bind(value, environment):
     if isinstance(value, str) and value.startswith('$'):
         current = environment
         for key in value[1:].split('.'):
             if isinstance(current, list):
-                current = current[int(key)]
+                try:
+                    current = current[int(key)]
+                except (ValueError, IndexError):
+                    raise MissingBinding(value) from None
                 continue
-            if key not in current:
+            if not isinstance(current, dict) or key not in current:
                 raise MissingBinding(value)
             current = current[key]
         return current

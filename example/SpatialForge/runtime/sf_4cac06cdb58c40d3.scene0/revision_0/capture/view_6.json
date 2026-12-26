@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "floor_c",
-      "label": "房间地面",
+      "label": "Room floor",
       "bbox_2d": {
         "xyxy": [
           57,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "wall_n_c",
-      "label": "北墙",
+      "label": "North Wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "wall_w_c",
-      "label": "西墙",
+      "label": "West Wall",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "wall_sk_c_n",
-      "label": "北墙踢脚线",
+      "label": "Baseboard on north wall",
       "bbox_2d": {
         "xyxy": [
           90,
@@ -90,7 +90,7 @@
     },
     {
       "object_id": "wall_sk_c_w",
-      "label": "西墙踢脚线",
+      "label": "Baseboard on west wall",
       "bbox_2d": {
         "xyxy": [
           34,
@@ -110,7 +110,7 @@
     },
     {
       "object_id": "desk_c1",
-      "label": "办公桌1",
+      "label": "Office Desk 1",
       "bbox_2d": {
         "xyxy": [
           120,
@@ -130,7 +130,7 @@
     },
     {
       "object_id": "desk_c2",
-      "label": "办公桌2",
+      "label": "Office Desk 2",
       "bbox_2d": {
         "xyxy": [
           816,
@@ -150,7 +150,7 @@
     },
     {
       "object_id": "chair_c1",
-      "label": "转椅1",
+      "label": "chair 1",
       "bbox_2d": {
         "xyxy": [
           393,
@@ -170,7 +170,7 @@
     },
     {
       "object_id": "monitor_c",
-      "label": "显示器",
+      "label": "display",
       "bbox_2d": {
         "xyxy": [
           239,
@@ -190,7 +190,7 @@
     },
     {
       "object_id": "mug_c1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "bbox_2d": {
         "xyxy": [
           620,
@@ -210,7 +210,7 @@
     },
     {
       "object_id": "books_c1",
-      "label": "桌面书组",
+      "label": "Desk book set",
       "bbox_2d": {
         "xyxy": [
           119,
@@ -230,7 +230,7 @@
     },
     {
       "object_id": "lamp_c",
-      "label": "台灯",
+      "label": "Desk lamp",
       "bbox_2d": {
         "xyxy": [
           634,
@@ -250,7 +250,7 @@
     },
     {
       "object_id": "cooler_c",
-      "label": "饮水机",
+      "label": "water dispenser",
       "bbox_2d": {
         "xyxy": [
           0,

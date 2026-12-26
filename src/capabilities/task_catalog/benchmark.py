@@ -14,12 +14,12 @@ def all_templates():
     return bases + list((planned_templates() | approved).values())
 
 
-# 读取基准能力概览目录。
+# Read the baseline capability overview directory.
 def overview():
     return json.loads((ROOT / 'capabilities.json').read_text(encoding='utf-8'))
 
 
-# 将能力编号或名称解析为目录中的规范编号，未知能力时报错。
+# Resolve capability IDs or names to canonical IDs in the catalog; raise an error for unknown capabilities.
 def capability_id(value):
     value = value.strip()
     if re.fullmatch(r'N\d{1,2}', value, re.I):
@@ -31,7 +31,7 @@ def capability_id(value):
     return match
 
 
-# 按明确模板、任务和能力筛选模板，并拒绝未知选择。
+# Filter templates by explicit template, task, and capability, rejecting unknown selections.
 def selected_templates(args):
     rows = all_templates()
     ids = args.get('template_ids', [])
@@ -53,22 +53,23 @@ def selected_templates(args):
     return rows
 
 
-# 用中英文词片与标识的文字匹配计算目录相关度。
+# Calculate directory relevance using text matching of Chinese/English word fragments and identifiers.
 def relevance(row, query):
     text = (row.get('task_name', row.get('name', '')) + ' ' + row.get('title', '') + ' ' + row.get('description', '')).casefold()
     identity = row.get('id', '').casefold()
     query = query.casefold()
     if query == identity and identity:
         return 100
-    native = (row.get('execution') or {}).get('native_derivation')
+    execution = row.get('execution')
+    native = execution.get('native_derivation') if isinstance(execution, dict) else None
     if native:
         text += ' native_derivation ' + native['oracle'].casefold()
-    words = re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]+', query)
+    words = re.findall(rf'[a-z0-9_]+|[{chr(19968)}-{chr(40959)}]+', query)
     tokens = [piece for word in words for piece in ([word] if len(word) < 3 or word.isascii() else [word, *[word[i:i+2] for i in range(len(word)-1)]])]
     return sum(3 if token == row.get('id', '').casefold() else 1 for token in set(tokens) if token in text or token in row.get('id', '').casefold())
 
 
-# 按条目标识及查询相关度筛选，再返回分页结果与下一页偏移。
+# Filter by item ID and query relevance, then return paginated results with the next page offset.
 def page(rows, args):
     if args.get('item_id'):
         rows = [row for row in rows if row['id'] == args['item_id']]
@@ -89,35 +90,43 @@ def page(rows, args):
     }
 
 
-# 返回协议、能力、任务或模板目录，并应用对应筛选分页。
+# Return protocol, capability, task, or template catalogs with corresponding filtering and pagination.
 def catalog(args):
     section = args.get('section', 'templates')
     if section == 'protocol':
         return {'common_protocol': document()['common_protocol'],
                 'source_status': document()['meta']['evidence_status']}
     if section == 'capabilities':
-        rows = [
-            {**node, 'linked_tasks': [
-                task['id'] for task in document()['tasks']
-                if any(link['id'] == node['id'] for link in task['catalog_capability_links'])
-            ]}
-            for node in graph()['nodes']
-        ]
+        linked_tasks = {}
+        for task in document()['tasks']:
+            for link in task['catalog_capability_links']:
+                linked_tasks.setdefault(link['id'], []).append(task['id'])
+        direct_capabilities = {row['task_id'] for row in all_templates()
+                               if 'capability_id' in row.get('composition_anchor', {})}
+        rows = [{**node, 'linked_tasks': linked_tasks.get(node['id'], [])
+                 + ([node['id']] if node['id'] in direct_capabilities else [])}
+                for node in graph()['nodes']]
     elif section == 'tasks':
         from capabilities.task_catalog.execution_support import fixed_program
 
+        tasks = document()['tasks']
+        known_tasks = {task['id'] for task in tasks}
         templates = {}
         executable = {}
         for template in all_templates():
             task_id, template_id = template['task_id'], template['id']
             templates.setdefault(task_id, []).append(template_id)
+            if task_id not in known_tasks:
+                tasks.append({'id': task_id, 'name': template['task_name'], 'operation': template['operation'],
+                              'catalog_capability_links': template['catalog_capability_links']})
+                known_tasks.add(task_id)
             if fixed_program(template_id):
                 executable.setdefault(task_id, []).append(template_id)
         rows = [
             {key: value for key, value in task.items() if key != 'templates'}
             | {'template_ids': templates[task['id']],
                'executable_template_ids': executable.get(task['id'], [])}
-            for task in document()['tasks']
+            for task in tasks
         ]
     elif section == 'templates':
         from capabilities.task_catalog.execution_support import supports

@@ -26,7 +26,7 @@ from pipelines.scene_production.service_failures import (
 
 
 def require_repair_service(report, program, directory):
-    """服务预检阻断时保存原候选并退出，不让模型通过修改几何规避服务问题。"""
+    """Save original candidates and exit when service pre-checks block; do not allow models to bypass service issues by modifying geometry."""
     if not is_service_failure(report):
         return
     from capabilities.isaac_sim.scene_requirements import UnsupportedScene
@@ -39,7 +39,7 @@ def require_repair_service(report, program, directory):
 
 
 def wait_for_service(record, failure, resume_state):
-    """单独保存服务等待状态及恢复位置，保留场景修复次数和原有反馈。"""
+    """Separately save service wait status and recovery positions, preserving scenario repair counts and original feedback."""
     previous = record.get('failure')
     record.update(state='waiting_service', service_resume_state=resume_state,
                   service_previous_failure=previous,
@@ -52,13 +52,13 @@ def wait_for_service(record, failure, resume_state):
 
 
 def resume_service_wait(record, config, post):
-    """先实时核对原场景或由服务重查原任务，通过后再恢复保存的处理位置。"""
+    """First verify the original scenario in real-time or re-query the original task via the service; restore the saved processing position only after passing."""
     target = record['service_resume_state']
     try:
         if target == 'capturing':
             task = post('/inspect', {'run_id': record['run_id']})['tasks'][0]
             if task['state'] == 'FAILED_FINAL':
-                # /retry 在服务端重新发现原任务的完整采集能力后才重新入队。
+                # /retry re-enqueues only after the server-side rediscovery of the original task's full collection capabilities.
                 post('/retry', {'task_id': record['task_id']})
             elif task['state'] == 'CANCELED':
                 record['state'] = 'failed_final'
@@ -77,7 +77,7 @@ def resume_service_wait(record, config, post):
     return True
 
 
-# 发送有界场景编写请求并复用保存响应，不改变模型或服务配置。
+# Send bounded scenario writing requests and reuse saved responses, without changing model or service configurations.
 def author_completion(prompt, directory, images, max_tokens=14000):
     """Bounded authoring request; does not alter the model or its service."""
     import os
@@ -102,7 +102,7 @@ def author_completion(prompt, directory, images, max_tokens=14000):
     return _json_text(message['message']['content'])
 
 
-# 先写待发布 JSON 文件再原子替换，保留中文且避免半写状态。
+# Write the pending JSON file first, then perform an atomic replacement, preserving Unicode and avoiding partial writes.
 def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.pending.json')
@@ -110,7 +110,7 @@ def save(path, value):
     temporary.replace(path)
 
 
-# 汇总修复批次终态；只有每个目标均获真实验收才报告成功。
+# Summarize the final state of repair batches; report success only if every target receives real acceptance.
 def batch_summary(targets, root):
     records = {}
     for target in targets:
@@ -129,7 +129,7 @@ def batch_summary(targets, root):
             'needs_execution_diagnosis': blocked, 'updated_at': time.time()}
 
 
-# 将服务 HTTP 错误恢复成结构化预检异常或可诊断的服务调用错误。
+# Recover service HTTP errors into structured pre-check exceptions or diagnosable service call errors.
 def raise_service_error(route, error):
     body = error.read().decode(errors='replace')
     try:payload = json.loads(body)
@@ -145,7 +145,7 @@ def raise_service_error(route, error):
     raise ValueError(route+': '+detail) from error
 
 
-# 优先使用最近采集或反馈对应程序作为修复基线，避免回退到过时编写草稿。
+# Prioritize the program corresponding to the most recent collection or feedback as the repair baseline, avoiding fallback to outdated writing drafts.
 def repair_baseline(row, folder, attempt=0, feedback=None):
     """Use the captured predecessor rather than an obsolete authoring draft."""
     source=Path(row['source_directory'])
@@ -157,7 +157,7 @@ def repair_baseline(row, folder, attempt=0, feedback=None):
     return program_path,context,frozen
 
 
-# 从选定基线生成并预检场景修复，保存程序、要求及可评审计划。
+# Generate and pre-check scenario fixes from the selected baseline, saving programs, requirements, and reviewable plans.
 def revise(config, row, folder, attempt=0, feedback=None):
     from pipelines.scene_production.planning import apply_scene_replacements
     from capabilities.scene_authoring.catalog.native import ASSETS
@@ -171,9 +171,9 @@ def revise(config, row, folder, attempt=0, feedback=None):
         frozen_file=source/'scene_brief.json'
         frozen=json.loads(frozen_file.read_text(encoding='utf-8')) if frozen_file.is_file() else {}
         requirements=list(dict.fromkeys([*frozen.get('hard_requirements',[]),
-            '保留本场景原有的真实用途、主要家具或工具及整体风格，使用真实可辨识的资产。',
-            '修复悬空、倾倒、支撑和穿插错误，保证合理比例、取用空间、通行空间和物体使用关系。',
-            '不得将场景降级为方块替代物；不能通过改写摘要免除原始要求，所有变更保留依据。']))
+            'Preserve the scenario’s original real-world purpose, primary furniture or tools, and overall style, using real and identifiable assets.',
+            'Fix floating, tipping, support, and intersection errors, ensuring reasonable proportions, access space, passage space, and object usage relationships.',
+            'Do not downgrade scenes to block substitutes; do not exempt original requirements by rewriting summaries; retain justification for all changes.']))
         save(baseline_file, {'source_task': row['id'], 'source_name': row['name'], 'requirements': requirements})
     original = json.loads(baseline_file.read_text(encoding='utf-8'))
     protected=list(dict.fromkeys([*original['requirements'],*frozen.get('hard_requirements',[])]))
@@ -186,26 +186,26 @@ def revise(config, row, folder, attempt=0, feedback=None):
     require_repair_service(diagnostic, program, work)
     visible_diagnostic = {key: value for key, value in diagnostic.items()
                           if key not in {'geometry_preview', 'geometry_checkpoint', 'checked'}}
-    prompt = '''你是场景制作与空间布局修复者。使用所附实际场景图片、原始完整程序、物理/几何反馈，修复真实场景中不合生活常识或物理逻辑的关系，同时保留用途、主要物体和风格。不要泛泛而谈，不准改服务或降低验收标准。
-返回严格 JSON：{"brief":{"name":"中文标题","summary":"200到400字的完整场景段落，描述用途、空间、主要物体、朝向、支撑、照明、动线及取用关系","hard_requirements":[原始硬要求逐字保留],"object_roles":[{"object_id":"真实id","role":"用途与位置关系"}],"relations":[{"source":"id","type":"supported_by|mounted_to|clearance|near|facing|inside","target":"id或ground","description":"明确关系及理由"}],"physical_assumptions":["仿真材质、质量和安装方式的假设及验证范围"]},"changes":["引用实际视角或物理回执，说明发现及如何修改"],"unresolved":["尚未解决、需要补充机位或等待后续验证的问题；没有则返回空数组"],"evidence_refs":[{"path":"capture/view_0.png","observation":"该真实视角中的具体发现"},{"path":"capture/evidence.json","observation":"原生物理或验收回执中的具体发现"}],"replacements":[{"path":"/objects/0","value":完整物体记录}]}
-replacements 使用 JSON Pointer；新增字段可以直接添加，删除物体时替换完整 /objects 列表。不可只改摘要而不改错误程序；若上一轮发现摘要遗漏，可补充或修订软设计，但保留原始硬要求，写清观察依据。不要重复已失败的方案。
-保留语义、形态和用途匹配的现有网格。实拍中缺失或形态错误的独立物件若没有合适资产，优先在原对象记录使用 kind:"generated"、generation:{"prompt":"完整独立物件的形态、材质和外观"}，清除旧网格标识或代理部件，保留 ID、尺寸、姿态和物理要求。执行阶段会通过 TRELLIS 生成并登记网格，再用实际几何预检和采集。建筑构件可保留原生构造；关节、驱动和传感器依赖合适的原生本体。比例与朝向按实际图像和资产尺寸判断。
-support 引用整个父物体顶部，不是内部层板；内部层板用准确负 base_z 和真实层板几何计算。多部件整体 envelope 可能大于实际零件高度，须按实际接触面设偏移。桌面物品和书架摆件应清楚支撑，不能穿进桌面或漂浮。不要把桌上物体放在座椅/柜体内部。
-地面和墙体保留实际厚度和合理位置。悬挂/壁挂静态物应在 metadata.spatial_attachment 显式写 {target:实际墙或顶棚id,method:"static_mount",axis:0|1|2,object_face:"min"|"max",target_face:相反面}，并真正贴合相应表面（不能只写metadata）；这仅代表静态固定安装，不能冒充动态物理实测。放置地面的物体实际底部贴地。
-家具面向用途：沙发/椅子朝向桌面或活动区，窗与墙洞一致，柜门、座椅使用空间、走道不得被遮挡；不必要的重复残次小装饰可在changes说明后整理，不能删掉主要物体以绕过修复。不要引入不可用的外部依赖。
-动态物体显式 physics:{static_friction:0.6,dynamic_friction:0.5,restitution:0.05,mass_source:"synthetic_prior"}。保留静态建筑/家具及固定安装，不需要把所有物体改为动态。
-实际图中物体已翻倒时修正资产姿态或换正确资产；检查椅背、桌腿、抽屉、工具头部等身份特征。仅依据AABB不能声称精确接触或mesh穿插。
+    prompt = '''You are a scenario creation and spatial layout fixer. Use the attached actual scenario images, the original complete program, and physical/geometric feedback to fix relationships in the real scenario that violate common sense or physical logic, while preserving purpose, main objects, and style. Do not speak in generalities; do not alter services or lower acceptance standards.
+Return strict JSON:{"brief":{"name":"English title","summary":"A complete scene paragraph of 200-400 words describing purpose, space, main objects, orientation, support, lighting, traffic flow, and accessibility relationships.","hard_requirements":[Original hard requirements preserved verbatim],"object_roles":[{"object_id":"Real ID","role":"Usage and Spatial Relationships"}],"relations":[{"source":"id","type":"supported_by|mounted_to|clearance|near|facing|inside","target":"id or ground","description":"Clarify Relationships and Rationale"}],"physical_assumptions":["Assumptions and validation scope for simulation material, mass, and mounting method."]},"changes":["Reference actual view or physical receipts, explaining findings and how to modify."],"unresolved":["Issues that are unresolved, require additional camera positions, or await subsequent validation; return an empty array if none."],"evidence_refs":[{"path":"capture/view_0.png","observation":"Specific findings in this real-world perspective"},{"path":"capture/evidence.json","observation":"Specific findings from native physical or acceptance receipts"}],"replacements":[{"path":"/objects/0","value":Complete object records}]}
+replacements Use JSON Pointer; new fields can be added directly, and deleting objects requires replacing the entire /objects list. Do not modify only the summary without fixing the erroneous program; if the previous round found summary omissions, supplement or revise soft designs, but preserve original hard requirements and clearly state observation basis. Do not repeat failed solutions.
+Retain existing meshes that match semantics, morphology, and usage. For missing or morphologically incorrect standalone objects in real photos, if no suitable asset exists, prioritize using the following fields in the original object record: kind:"generated", generation:{"prompt":"Form, material, and appearance of complete independent objects"}. Clear old mesh identifiers or proxy parts, preserving ID, dimensions, pose, and physical requirements. The execution phase generates and registers meshes via TRELLIS, then performs pre-checks and collection using actual geometry. Architectural components may retain native construction; joints, drives, and sensors depend on appropriate native bodies. Scale and orientation are determined by actual images and asset dimensions.
+support Reference the top of the entire parent object, not internal shelves; calculate internal shelves using accurate negative base_z and real shelf geometry. The overall envelope of multi-part assemblies may exceed actual part heights; offsets must be set based on actual contact surfaces. Tabletop items and bookshelf decorations must be clearly supported, not intersecting the table surface or floating. Do not place tabletop objects inside seats or cabinets.
+Floors and walls retain actual thickness and reasonable positions. Suspended/wall-mounted static objects must explicitly specify in metadata.spatial_attachment {target:the actual wall or ceiling id, method:"static_mount",axis:0|1|2,object_face:"min"|"max",target_face:opposite face}, and truly adhere to the corresponding surface (metadata alone is insufficient); this represents only static fixed installation and cannot masquerade as dynamic physical measurement. Objects placed on the ground must have their actual bottoms touching the floor.
+Furniture faces its intended use: sofas/chairs face tables or activity areas, windows align with wall openings, cabinet doors, seat usage space, and walkways must not be obstructed; unnecessary duplicate defective small decorations may be organized after noting in changes, but main objects cannot be deleted to bypass repairs. Do not introduce unavailable external dependencies.
+Dynamic objects explicitly specify physics:{static_friction:0.6,dynamic_friction:0.5,restitution:0.05,mass_source:"synthetic_prior"}. Retain static architecture/furniture and fixed installations; do not convert all objects to dynamic.
+If objects in the actual image are toppled, correct the asset pose or replace with the correct asset; check identity features such as chair backs, table legs, drawers, and tool heads. Do not claim precise contact or mesh intersection based solely on AABB.
 '''
-    prompt += '\n原始及已冻结硬要求：' + json.dumps(protected, ensure_ascii=False)
-    prompt += '\n前次反馈：' + json.dumps(feedback, ensure_ascii=False)
+    prompt += '\nOriginal and frozen hard requirements:' + json.dumps(protected, ensure_ascii=False)
+    prompt += '\nPrevious feedback:' + json.dumps(feedback, ensure_ascii=False)
     prompt += '\n' + REPAIR_GUIDANCE
-    prompt += '\n完整入队诊断：' + json.dumps(visible_diagnostic, ensure_ascii=False)
-    prompt += '\n可用 native 资产：' + json.dumps({k: {'size': v['size']} for k, v in ASSETS.items()})
-    prompt += '\n原始完整程序：' + json.dumps(program, ensure_ascii=False)
-    prompt += '\n执行合同：保留未修改字段；新增字段只能使用上述支持的字段，物体 id 唯一，尺寸为米，base_z 相对于所选支撑面顶部。输出要紧凑，只返回必要字段修改。'
+    prompt += '\nFull queue diagnostics:' + json.dumps(visible_diagnostic, ensure_ascii=False)
+    prompt += '\nAvailable native assets:' + json.dumps({k: {'size': v['size']} for k, v in ASSETS.items()})
+    prompt += '\nOriginal complete program:' + json.dumps(program, ensure_ascii=False)
+    prompt += '\nExecution contract: Retain unmodified fields; new fields may only use the supported fields listed above, object ids must be unique, dimensions in meters, base_z relative to the top of the selected support surface. Output must be compact, returning only necessary field modifications.'
     last_error = None
     for trial in range(3):
-        result = author_completion(prompt + ('\n上次候选不符合合同：' + str(last_error) if last_error else ''),
+        result = author_completion(prompt + ('\nPrevious candidate did not comply with the contract:' + str(last_error) if last_error else ''),
                             work / ('bounded_author_' + str(trial)), images)
         try:
             # Models sometimes cite the right object but an obsolete list index.
@@ -271,7 +271,7 @@ support 引用整个父物体顶部，不是内部层板；内部层板用准确
     raise ValueError('Candidate still fails authoring admission: ' + str(last_error))
 
 
-# 加载修复批次配置，按计划或执行动作并行处理所选场景并管理恢复回执。
+# Load repair batch configuration; process selected scenarios in parallel according to plan or execution actions; manage recovery receipts.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True);parser.add_argument('--workspace', required=True)
@@ -294,7 +294,7 @@ def main():
         targets = [by_id[scene_id] for scene_id in dict.fromkeys(args.ids)]
         save(targets_file, targets)
     if args.action == 'plan':
-        # 为单个场景生成修复计划，保留已有可恢复状态并防止慢失败覆盖新计划。
+        # Generate repair plans for individual scenarios; preserve existing recoverable states and prevent slow failures from overwriting new plans.
         def plan_one(row):
             folder = root / row['id']
             existing = folder / 'status.json'
@@ -317,7 +317,7 @@ def main():
     from service_access.scene_service import post_service_json
 
     url = config.get('service_url') or 'http://127.0.0.1:' + str(config.get('port', 3841))
-    # 按路由选择请求超时并调用修复服务，将 HTTP 错误转换为领域异常。
+    # Select request timeout by route and invoke the repair service, converting HTTP errors into domain exceptions.
     def post(route, value):
         try:
             return post_service_json(url, route, value, token=config['operator_token'],

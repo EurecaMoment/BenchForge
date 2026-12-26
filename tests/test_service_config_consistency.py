@@ -1,4 +1,4 @@
-"""服务、Python 客户端与 DSH 使用同一组部署配置行为样例。"""
+"""Services, Python clients, and DSH use the same set of deployment configuration behavior examples."""
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ from service_access.scene_service import load_service_client_config
 
 class ServiceConfigConsistencyTests(unittest.TestCase):
     def test_shared_configuration_cases(self):
-        """同一输入在服务与客户端得到相同地址、凭据、模式及路径。"""
+        """The same input yields identical addresses, credentials, schemas, and paths on server and client."""
         cases = json.loads((Path(__file__).parent / 'fixtures/service_config.json').read_text(encoding='utf-8'))
         for case in cases:
             with self.subTest(case=case['name']), TemporaryDirectory() as directory:
@@ -34,7 +34,7 @@ class ServiceConfigConsistencyTests(unittest.TestCase):
                             self.assertEqual(Path(result[key]), root / relative)
 
     def test_policy_discovery_uses_environment_task_root_for_both_python_entries(self):
-        """环境覆盖任务根后，两端应发现同一份场景策略。"""
+        """After overriding the task root via environment, both ends should discover the same scene policy."""
         with TemporaryDirectory() as directory:
             root = Path(directory)
             policy = root / 'tasks/scene-library/policy.json'

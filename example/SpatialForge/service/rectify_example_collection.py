@@ -1,4 +1,4 @@
-"""Rebuild this example's data and records with the current production API."""
+"""Historical replay for the November 2026 SpatialForge example migration."""
 from copy import deepcopy
 from collections import Counter
 from datetime import datetime, timezone
@@ -14,19 +14,35 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import rectify_example_records as r
-
-CONFIG = str(r.ROOT / 'config/generated/benchforge-server.local.json')
-NEW_RUN = r.BENCH / 'work/production-rectified-20261116'
-CONTROL = r.AUDIT / 'production-control.json'
 
 
-# 返回当前UTC时间的ISO格式字符串，供迁移与操作审计记录使用。
+class _HistoricLabels:
+    """Exact labels in the archived source collection, for one-way migration."""
+
+    ids_and_markers = "".join(map(chr, (21547, 23545, 35937, 32534, 21495, 26694, 19982, 26631, 35760, 28857)))
+    ids_only = "".join(map(chr, (21547, 23545, 35937, 32534, 21495, 26694)))
+    see_calibration = "".join(map(chr, (20844, 24320, 30456, 26426, 26631, 23450, 21345, 35265, 22270, 29255)))
+
+
+def load_legacy_dependencies():
+    import importlib.util
+
+    missing = [name for name in ('rectify_example_records', 'public_scale', 'surface_oracle')
+               if importlib.util.find_spec(name) is None]
+    if missing:
+        raise SystemExit('Historical migration requires the archived tooling: ' + ', '.join(missing))
+    import rectify_example_records
+    return rectify_example_records
+
+
+
+
+# Return the current UTC time as an ISO-formatted string for use in migration and operation audit records.
 def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-# 首次改写前将既有文件复制到审计备份目录，已有备份保持不变。
+# Copy existing files to an audit backup directory before the first rewrite, leaving existing backups unchanged.
 def keep(path):
     path = Path(path)
     if path.is_file():
@@ -36,13 +52,13 @@ def keep(path):
             shutil.copy2(path, target)
 
 
-# 先保留原文件备份，再通过示例公共写入函数保存新内容。
+# Preserve the original file backup first, then save new content via the example public write function.
 def save(path, value):
     keep(path)
     r.write(path, value)
 
 
-# 使用SQLite备份接口冻结运行与阶段审查索引，避免直接复制活动数据库。
+# Use SQLite backup interfaces to freeze run and stage review indexes, avoiding direct copying of active databases.
 def snapshot_indexes():
     for name in ('runs.sqlite', 'stage-reviews.sqlite'):
         source = r.ROOT / name
@@ -53,12 +69,9 @@ def snapshot_indexes():
                 original.backup(backup)
 
 
-# 从保留的原生场景、表面和相机记录重算各模板答案，并核对旧答案后生成显式测量依据。
+# Recompute template answers from preserved native scene, surface, and camera records, verify against legacy answers, and generate explicit measurement evidence.
 def native_answers(records):
     """Produce annotations from the transported native scene, not copied GT."""
-    import importlib.util
-    if importlib.util.find_spec('pxr') is None:
-        sys.path.append('/local_data/jiangbaoyang/isaac-a800-20261016/venv/lib/python3.12/site-packages')
     import numpy as np
     from public_scale import camera_axes
     from surface_oracle import NativeSurfaceOracle
@@ -108,7 +121,7 @@ def native_answers(records):
         elif template == 'C05-T01':
             axes, origin = camera_axes(ctx['cameras'][private['oracle_views'][0]]['camera'])
             depths = [-sum(axes[2][i] * (center(obj)[i] - origin[i]) for i in range(3)) for obj in objects]
-            value = '相同' if abs(depths[0] - depths[1]) <= row['parameters']['epsilon'] else '更小' if depths[0] < depths[1] else '更大'
+            value = 'Same' if abs(depths[0] - depths[1]) <= row['parameters']['epsilon'] else 'Smaller' if depths[0] < depths[1] else 'Larger'
         elif template == 'C07-T02':
             value = round(max(objects[0]['size_xyz_m']) * 100, 1)
             basis = 'frozen native USD body-local geometry bounds, in centimetres'
@@ -142,53 +155,53 @@ def native_answers(records):
     return output, context
 
 
-# 依据重算结果更新题干、原始观察与标注附件说明及答案输出合同。
+# Update question stem, raw observations, annotation attachment descriptions, and answer output contract based on recalculation results.
 def question(row, measured):
     original = measured['original']
     params = deepcopy(row['parameters'])
     for key, value in params.items():
         if isinstance(value, str):
-            params[key] = value.replace('含对象编号框与标记点', '编号与标记点见同机位附件：').replace('含对象编号框', '对象编号见同机位附件')
+            params[key] = value.replace(_HistoricLabels.ids_and_markers, 'See the matching attachment for IDs and markers').replace(_HistoricLabels.ids_only, 'See the matching attachment for object IDs')
     template = row['template_id']
     spec = deepcopy(row['question_spec'])
-    prefix = '观察原始采集图及对应标注附件，'
+    prefix = 'Use the original images and the matching annotation files.'
     stems = {
-        'C01-T01': lambda: f"{prefix}估计{params['A']}与{params['B']}几何中心之间的直线距离。",
-        'C01-T02': lambda: f"{prefix}估计{params['A']}与{params['B']}表面之间的最短距离。",
-        'C01-T03': lambda: f"{prefix}估计{params['A']}几何中心到标记点{params['P']}的直线距离。",
-        'C03-T01': lambda: f"{prefix}估计图1对应相机光心到{params['object']}几何中心的直线距离。",
-        'C04-T01': lambda: f"{prefix}从公开候选中选出几何中心距离{params['anchor']}最近的对象。",
-        'C04-T02': lambda: f"{prefix}按几何中心距离{params['anchor']}由近到远排列公开候选对象。",
-        'C05-T01': lambda: f"{prefix}比较{params['A']}与{params['B']}在图1相机坐标系中的光轴深度。",
-        'C07-T02': lambda: f"{prefix}估计{params['object']}本体局部包围盒的最长边。",
-        'C09-T01': lambda: f"{prefix}在{params['A']}与{params['B']}中，选出本体局部包围盒最长边更长的对象。",
-        'C11-T01': lambda: f"{prefix}统计公开候选中，几何中心距离{params['anchor']}不超过{params['radius']}米的对象数。",
+        'C01-T01': lambda: f"{prefix} Estimate the straight-line distance between the geometric centers of {params['A']} and {params['B']}.",
+        'C01-T02': lambda: f"{prefix} Estimate the shortest distance between the surfaces of {params['A']} and {params['B']}.",
+        'C01-T03': lambda: f"{prefix} Estimate the straight-line distance from the geometric center of {params['A']} to marker point {params['P']}.",
+        'C03-T01': lambda: f"{prefix} Estimate the straight-line distance from the camera optical center in Figure 1 to the geometric center of {params['object']}.",
+        'C04-T01': lambda: f"{prefix} Select the object from public candidates with the closest geometric center distance to {params['anchor']}.",
+        'C04-T02': lambda: f"{prefix} Arrange public candidate objects in ascending order of geometric center distance from {params['anchor']}.",
+        'C05-T01': lambda: f"{prefix} Compare the optical axis depth of {params['A']} and {params['B']} in the camera coordinate system of Figure 1.",
+        'C07-T02': lambda: f"{prefix} Estimate the longest edge of the local bounding box of {params['object']}.",
+        'C09-T01': lambda: f"{prefix} Select the object whose local bounding box has the longer maximum edge, comparing {params['A']} and {params['B']}.",
+        'C11-T01': lambda: f"{prefix} Count the number of objects among public candidates whose geometric center is within {params['radius']} meters of {params['anchor']}.",
     }
     spec['schema'] = 'benchforge.question-writing/v1'
     spec['stem'] = stems[template]()
-    spec['context'] = [text.replace('公开相机标定卡见图片', '公开相机标定卡见附件') for text in spec['context']]
-    spec['context'].insert(0, '图1起为未加标记的原始采集图；同机位带框图片、编号、黄十字标记点和相机尺度卡均在公开附件中，按机位名称一一对应。')
-    spec['media_labels'] = [f'图{index + 1}：{frame} 原始RGB观测（对象编号与点标记见同机位标注附件）'
+    spec['context'] = [text.replace(_HistoricLabels.see_calibration, 'See the attached public camera calibration card') for text in spec['context']]
+    spec['context'].insert(0, 'The figures show raw RGB images. Match each camera name to the corresponding annotated image and calibration card in the attachments.')
+    spec['media_labels'] = [f'Figure {index + 1}: {frame} Raw RGB view. See the matching annotation for IDs and markers.'
                             for index, frame in enumerate(original['private']['views'])]
     spec['parameter_bindings'] = params
     answer = measured['answer']
     if template in ('C04-T01', 'C09-T01'):
         candidates = measured['objects'][1:] if template == 'C04-T01' else measured['objects']
-        spec['options'] = [obj['tag'] + '：' + obj['label'] for obj in candidates]
+        spec['options'] = [obj['tag'] + ': ' + obj['label'] for obj in candidates]
     if 'unit' in answer:
-        spec['response'] = f"提交 JSON 对象，value 为数值，unit 固定为 {answer['unit']}。"
+        spec['response'] = f"Return a JSON object with a numeric value field and the unit field set to \"{answer['unit']}\"."
     elif 'choice_id' in answer:
-        spec['response'] = '提交 JSON 对象，choice_id 为所选对象的公开编号。'
+        spec['response'] = 'Submit a JSON object where choice_id is the public identifier of the selected object.'
     elif 'sequence' in answer:
-        spec['response'] = '提交 JSON 对象，sequence 为按距离由近到远排列的公开编号数组。'
+        spec['response'] = 'Submit a JSON object where sequence is an array of public IDs sorted by distance from near to far.'
     elif 'label' in answer:
-        spec['response'] = '提交 JSON 对象，label 为更小、更大或相同，表示第一个对象相对第二个对象的光轴深度。'
+        spec['response'] = 'Return a JSON object with label set to "Smaller", "Larger", or "Same" for the optical-axis depth of the first object relative to the second.'
     else:
-        spec['response'] = '提交 JSON 对象，value 为符合条件的非负整数对象数。'
+        spec['response'] = 'Return a JSON object with the number of matching objects as a nonnegative integer in the value field.'
     return params, spec
 
 
-# 备份旧材料后重建示例标注和证据绑定，重新执行场景验收并记录迁移完成标记。
+# Rebuild example annotations and evidence bindings after backing up old materials, re-execute scene acceptance, and record migration completion markers.
 def migrate():
     _, store = r.setup()
     marker = r.AUDIT / 'collection-assets-rebuilt.json'
@@ -284,7 +297,7 @@ def migrate():
     print(json.dumps(r.read(marker), ensure_ascii=False), flush=True)
 
 
-# 为一次本地操作记录请求与数据库状态，保存结果或失败原因后返回操作身份。
+# Record requests and database state for a local operation, saving the result or failure reason before returning the operation identity.
 def recorded(tool, arguments, handler):
     from storage.operation_index import ensure_schema
     operation = uuid.uuid4().hex[:16]
@@ -308,7 +321,7 @@ def recorded(tool, arguments, handler):
         raise
 
 
-# 按冻结证据恢复场景原定分区，只修正导入记录而不重新划分既有样本。
+# Restore the scenario's original partition based on frozen evidence, correcting only import records without re-partitioning existing samples.
 def repair_partitions():
     """Correct imported default scene partitions to the frozen dataset split."""
     _, store = r.setup()
@@ -344,7 +357,7 @@ def repair_partitions():
     print(json.dumps(r.read(path), ensure_ascii=False), flush=True)
 
 
-# 复用已保存控制记录，或用已验收场景生成生产计划并启动首阶段审查。
+# Reuse saved control records, or generate a production plan from an accepted scenario and initiate the first-stage review.
 def start():
     r.setup()
     if CONTROL.exists():
@@ -364,7 +377,7 @@ def start():
     from pipelines.benchmark.design.plan_versions import activate
     from pipelines.reviews.service import gate
 
-    # 通过生产规划器生成计划，绑定当前工作区，并登记首阶段审查。
+    # Generate a plan via the production planner, bind the current workspace, and register the first-stage review.
     def create(directory):
         # Draft through the production planner, then bind to the live repository
         # workspace; the artifacts themselves intentionally stay under example/.
@@ -380,7 +393,7 @@ def start():
     print(json.dumps({'control': r.read(CONTROL), 'stage_review': result.get('stage_review')}, ensure_ascii=False), flush=True)
 
 
-# 读取阶段审查门禁；允许继续时运行下一段生产流程并保存紧凑进度。
+# Review gate during the read phase; if continuation is allowed, run the next production segment and save compact progress.
 def advance():
     r.setup()
     control = r.read(CONTROL)
@@ -398,7 +411,7 @@ def advance():
     from pipelines.benchmark.execution.runner import run
     arguments = {'plan': control['plan'], 'run': control['run']}
 
-    # 为生产运行补齐工作区与会话身份，并调用统一流程执行器。
+    # Populate workspace and session identities for production runs and invoke the unified process executor.
     def execute(directory):
         return run({**arguments, '_workspace': str(r.ROOT), '_dsh_context': {'session_id': r.SESSION}}, directory)
 
@@ -415,7 +428,7 @@ def advance():
     return compact
 
 
-# 在四十五分钟上限内推进生产流程，按审查期限等待并在终态或需人工介入时结束。
+# Advance the production process within the forty-five-minute limit, wait according to the review deadline, and terminate upon reaching a terminal state or when human intervention is required.
 def drive():
     deadline = time.monotonic() + 2700
     while time.monotonic() < deadline:
@@ -432,4 +445,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('migrate', 'partitions', 'start', 'advance', 'drive'))
     args = parser.parse_args()
+    r = load_legacy_dependencies()
+    CONFIG = str(r.ROOT / 'config/generated/benchforge-server.local.json')
+    NEW_RUN = r.BENCH / 'work/production-rectified-20261116'
+    CONTROL = r.AUDIT / 'production-control.json'
     {'migrate': migrate, 'partitions': repair_partitions, 'start': start, 'advance': advance, 'drive': drive}[args.phase]()

@@ -27,7 +27,7 @@ def production_acceptance(task):
     return receipt
 
 
-# 验证服务任务快照与冻结采集证据，返回规范的场景采集身份。
+# Validate service task snapshots and frozen collection evidence, returning canonical scene collection identities.
 def verified_scene(root, task, *, declaration_owner=None):
     """Validate a service task snapshot and return its canonical capture identity."""
     task_id, revision = task['id'], task['unit']['revision']
@@ -50,7 +50,7 @@ def verified_scene(root, task, *, declaration_owner=None):
     source_receipt = receipt.get('scene_source_receipt') or {}
     if layout is None:
         evidence = json.loads((directory / 'capture/evidence.json').read_text(encoding='utf-8'))
-        layout = committed_layout_identity(root, directory, program, evidence, brief, source_receipt)
+        layout = committed_layout_identity(root, directory, program, evidence, brief, source_receipt, legacy=True)
     metadata = {'plan_path', 'plan_version', 'authority', 'iteration_rule', 'object_bindings'}
     return {
         'task_id': task_id, 'run_id': task_id.split('.')[0], 'revision': revision, 'state': 'accepted',
@@ -109,7 +109,50 @@ def _historical_task(store, task, revision):
     raise ValueError('No service acceptance is recorded for the requested scene revision: ' + task_id)
 
 
-def _declaration_owner(store, task, receipt):
+def _scene_reader_key(source, reader, task_id, revision):
+    return (source.host_id, source.owner_id, reader.host_id, reader.owner_id,
+            reader.session_id, reader.workspace_id, task_id, revision)
+
+
+def scene_acceptance_read_grants(rows):
+    """Compile explicit server-side grants for one accepted revision and reader."""
+    from database.access import identifier
+    from capabilities.scene_library.registered_episode_receipts import ID_PATTERN
+
+    fields = ('source_host_id', 'source_owner_id', 'reader_host_id', 'reader_owner_id',
+              'reader_session_id', 'reader_workspace_id', 'task_id', 'revision')
+    required = set(fields)
+    if not isinstance(rows, list):
+        raise ValueError('scene_acceptance_read_grants must be a list')
+    grants = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) not in (required, required | {'registered_episodes'}):
+            raise ValueError('Each scene acceptance grant requires an exact source and reader binding')
+        for field in fields[:-2]:
+            identifier(row[field])
+        if (not isinstance(row['task_id'], str) or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.scene\d+', row['task_id'])
+                or type(row['revision']) is not int or row['revision'] < 0):
+            raise ValueError('Scene acceptance grants require an exact task and revision')
+        key = tuple(row[field] for field in fields)
+        episodes = row.get('registered_episodes', {})
+        if key in grants or not isinstance(episodes, dict):
+            raise ValueError('Scene acceptance grants must be unique and specify an episode map')
+        allowed = {}
+        for episode_id, owner in episodes.items():
+            if (not isinstance(episode_id, str) or not re.fullmatch(ID_PATTERN, episode_id)
+                    or not isinstance(owner, list) or len(owner) not in (4, 6)
+                    or (owner[0], owner[3]) != (row['source_host_id'], row['source_owner_id'])):
+                raise ValueError('Episode grants require the exact owner in the source library')
+            for field in owner[:4]:
+                identifier(field)
+            if len(owner) == 6 and any(type(epoch) is not int or epoch < 1 for epoch in owner[4:]):
+                raise ValueError('Invalid episode owner generation')
+            allowed[episode_id] = tuple(owner)
+        grants[key] = allowed
+    return grants
+
+
+def _declaration_owner(store, task, receipt, read_grants):
     caller = current_access()
     if caller is None:
         return None
@@ -144,8 +187,12 @@ def _declaration_owner(store, task, receipt):
             raise PermissionError('Scene is unavailable in this conversation: select its accepted revision in the shared library')
         with access_context(None):
             producer = task_access(store.repo.engine, task['id'])
-        if producer is None or (producer.scope.host_id, producer.scope.owner_id) != (
-                caller.scope.host_id, caller.scope.owner_id):
+        if producer is None:
+            raise PermissionError('Selected scene is unavailable in this shared library')
+        source_scope, reader = producer.scope, caller.scope
+        same_library = (source_scope.host_id, source_scope.owner_id) == (reader.host_id, reader.owner_id)
+        grant = _scene_reader_key(source_scope, reader, task['id'], unit['revision'])
+        if not same_library and (caller.scene_assignment or (read_grants is None or grant not in read_grants)):
             raise PermissionError('Selected scene is unavailable in this shared library')
         if assignment:
             from service_access.scene_delegation import assignment_owner, check_assignment
@@ -157,7 +204,7 @@ def _declaration_owner(store, task, receipt):
     return None
 
 
-def accepted_scene_source(store, task_id, revision, *, snapshots=None):
+def accepted_scene_source(store, task_id, revision, *, snapshots=None, read_grants=None):
     """Resolve one authorized, frozen scene without granting access to its run."""
     if (not isinstance(task_id, str) or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.scene\d+', task_id)
             or type(revision) is not int or revision < 0):
@@ -172,13 +219,13 @@ def accepted_scene_source(store, task_id, revision, *, snapshots=None):
     if revision < task['unit']['revision']:
         task = _historical_task(store, task, revision)
     receipt = production_acceptance(task)
-    owner = _declaration_owner(store, task, receipt)
+    owner = _declaration_owner(store, task, receipt, read_grants)
     scene = verified_scene(store.root, task, declaration_owner=owner)
     return scene, task, owner
 
 
-# 按明确任务和修订引用加载场景，逐项验证服务验收后返回可信快照。
-def accepted_scenes(store, sources):
+# Load scenarios by explicit task and revision reference, validate service acceptance item-by-item, and return a trusted snapshot.
+def accepted_scenes(store, sources, *, read_grants=None):
     if not isinstance(sources, list) or not 1 <= len(sources) <= 1000:
         raise ValueError('scene_sources must contain 1..1000 task_id/revision references')
     snapshots, receipts, registrations = {}, [], {}
@@ -189,13 +236,14 @@ def accepted_scenes(store, sources):
             raise ValueError('Production scenes require a service-issued task_id; local labels are not acceptance')
         if type(revision) is not int or revision < 0:
             raise ValueError('Production scenes require an explicit nonnegative revision')
-        scene, task, declaration_owner = accepted_scene_source(store, task_id, revision, snapshots=snapshots)
+        scene, task, declaration_owner = accepted_scene_source(store, task_id, revision, snapshots=snapshots,
+                                                               read_grants=read_grants)
         caller = current_access()
         from capabilities.scene_library.capability_catalog import register_accepted_scene
         version_key = (task_id, revision)
+        engine = getattr(getattr(store, 'repo', None), 'engine', None)
         if version_key not in registrations:
             graph_owner = declaration_owner if caller and caller.scene_assignment else caller
-            engine = getattr(getattr(store, 'repo', None), 'engine', None)
             registered = register_accepted_scene(
                 scene, task, graph_owner if engine is not None else None,
                 database_url=engine.url.render_as_string(hide_password=False) if engine is not None else None,
@@ -209,7 +257,19 @@ def accepted_scenes(store, sources):
         original_ids = {episode['id'] for episode in scene['native_episodes']}
         registered_ids = [x for x in dict.fromkeys(episode_ids)
                           if x not in original_ids and re.fullmatch(r'trajectory-[0-9a-f]{32}', x)]
-        registered = registered_native_episodes(scene, registered_ids, reader_owner=declaration_owner) if registered_ids else []
+        allowed_owners = None
+        if read_grants and caller and declaration_owner and not caller.scene_assignment:
+            key = _scene_reader_key(declaration_owner.scope, caller.scope, task_id, revision)
+            allowed_owners = read_grants.get(key)
+            if allowed_owners is not None and not set(registered_ids) <= allowed_owners.keys():
+                raise PermissionError('Registered trajectory is outside this scene acceptance grant')
+        same_library = (caller and (declaration_owner is None or
+            (declaration_owner.scope.host_id, declaration_owner.scope.owner_id)
+            == (caller.scope.host_id, caller.scope.owner_id)))
+        registered = registered_native_episodes(
+            scene, registered_ids, reader_owner=declaration_owner, allowed_owners=allowed_owners,
+            handoff_engine=engine if same_library and not caller.scene_assignment and allowed_owners is None else None,
+        ) if registered_ids else []
         scene['native_episodes'].extend(registered)
         if 'retained_frames' in source:
             refs = source['retained_frames']
@@ -223,6 +283,8 @@ def accepted_scenes(store, sources):
                               {**frame, 'batch_id': episode['id']}
                               for episode in registered for frame in episode['frames']}
             standalone = [ref for ref in refs if ref['batch_id'] not in registered_ids]
+            if allowed_owners is not None and standalone:
+                raise PermissionError('Standalone frames are outside this scene acceptance grant')
             scene['retained_frames'] = certified_frames(scene, standalone, reader_owner=declaration_owner) if standalone else []
             scene['retained_frames'].extend(episode_frames[key] for ref in refs
                                             if (key := (ref['batch_id'], ref['job_id'], ref['view_id'])) in episode_frames)

@@ -4,7 +4,7 @@ import json
 import struct
 
 
-# 读取 glTF 文档或有界的 GLB JSON 块，避免加载几何与纹理数据。
+# Read glTF documents or bounded GLB JSON blocks, avoiding loading geometry and texture data.
 def gltf_document(path):
     if path.suffix.lower() == ".gltf":
         return json.loads(path.read_text(encoding="utf-8"))

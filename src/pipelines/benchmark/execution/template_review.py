@@ -1,14 +1,20 @@
 """Review catalog variants against the registered measurement and its outcomes."""
 import argparse
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
+from capabilities import legacy_input as historic
 from capabilities.task_catalog.template_admission import (
-    CANDIDATE_DIR, RECORD_LIMIT, _sign, approved_templates, base_contract, candidate_id,
-    check_tolerance, design_for as registered_design,
+    CANDIDATE_DIR, RECORD_LIMIT, _sign, approval_contract, approved_templates, candidate_id,
+    check_tolerance, design_for as registered_design, resolve_anchor,
 )
+from capabilities.dataset_authoring.retained_reasoning import retained_shortcuts
+from capabilities.task_catalog.interactive_programs import controller_id
 from service_access.access_scope import current_access, workspace_path
+from service_access.scene_service import load_service_client_config
 from storage.confined_files import open_write, read_bytes
 from storage.file_lock import file_lock
 
@@ -34,28 +40,129 @@ def case_binding(template, row):
     signed = {
         'template': template['candidate_design'], 'id': template['id'],
         'item': row['item_id'], 'parameters': row['parameters'], 'provenance': row['provenance'],
+        **{key: row[key] for key in ('retained_interaction', 'retained_controls') if key in row},
     }
     encoded = json.dumps(signed, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
     return hmac.digest(current_access().template_key.encode(), b'benchforge.review-case/v1\0' + encoded, 'sha256').hex()
 
 
+def numeric_review_answer(template, answer):
+    """Normalize a scalar review only for an explicitly fixed numeric unit.
+
+    The reviewer must still supply the independently calculated value. Units
+    that vary with the answer program, ambiguous prose, and unequal units must
+    retain their original form and fail the ordinary strict contract if invalid.
+    """
+    schema = template.get('output_schema', {})
+    if template.get('output_kind') != 'numeric' or set(schema) != {'value', 'unit'} or isinstance(answer, dict):
+        return answer
+    program = template.get('operator_program') or {}
+    unit_step = program.get('result', {}).get('unit')
+    step = next((row for row in program.get('steps', []) if row.get('id') == unit_step), {})
+    args = step.get('args', [])
+    if (step.get('op') != 'choose_text' or len(args) != 3
+            or not isinstance(args[1], dict) or not isinstance(args[2], dict)
+            or args[1] != args[2] or set(args[1]) != {'value'}
+            or not isinstance(args[1]['value'], str)):
+        return answer
+    unit = args[1]['value']
+    if schema['unit'].strip() != 'string: ' + unit:
+        return answer
+    if type(answer) in (int, float) and math.isfinite(answer):
+        return {'value': answer, 'unit': unit}
+    if not isinstance(answer, str):
+        return answer
+    number = r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
+    suffix = rf'[^\s(){historic.open_paren}{historic.close_paren}]*'
+    match = re.fullmatch(
+        rf'\s*({number})\s*({suffix})\s*(?:[({historic.open_paren}]\s*(?:≈|~|approx.)\s*({number})\s*({suffix})\s*[){historic.close_paren}])?\s*',
+        answer)
+    if not match:
+        return answer
+    aliases = {'m/s^2': 'm/s²', 'm/s2': 'm/s²'}
+    for explicit in (match[2], match[4]):
+        if explicit and aliases.get(explicit, explicit) != unit:
+            return answer
+    value = float(match[1])
+    if not math.isfinite(value):
+        return answer
+    if match[3]:
+        # An explicitly marked rounded display is redundant. Keep the exact
+        # independently produced value for scoring and reject contradictory
+        # secondary numbers instead of treating them as an alternative answer.
+        from decimal import Decimal, DecimalException
+
+        try:
+            precise, rounded = Decimal(match[1]), Decimal(match[3])
+            if not math.isfinite(float(rounded)) or abs(precise - rounded) > Decimal(1).scaleb(rounded.as_tuple().exponent) / 2:
+                return answer
+        except (DecimalException, OverflowError):
+            return answer
+    return {'value': value, 'unit': unit}
+
+
+def retained_candidate_gold(template, row, receipt):
+    from capabilities.dataset_authoring.retained_interaction import validate_declaration
+    from capabilities.task_catalog.composed_templates import program_binding
+
+    if 'evidence_roles' not in template or not template['protocol']['interaction_required']:
+        raise ValueError('Retained candidate review requires a role-aware interactive proposal')
+    declaration = validate_declaration(row['retained_interaction'])
+    if declaration['source'] != {key: receipt.get(key) for key in ('task_id', 'revision')}:
+        raise ValueError('Retained candidate review must bind the exact accepted scene revision')
+    derivation = row['provenance'].get('derivation') or {}
+    binding = program_binding(template['id'])
+    if (derivation.get('schema') != 'benchforge.native-derivation/v1'
+            or derivation.get('oracle') != binding or row.get('oracle_version') != binding):
+        raise ValueError('Use the published answer program for ' + template['id'])
+    return {key: row[key] for key in (
+        'item_id', 'template_id', 'oracle_version', 'retained_interaction', 'parameters'
+    )} | {'protocol_id': template['protocol_id']}
+
+
+def review_execution_id(binding):
+    return 'quality-review-template-' + binding
+
+
+def review_file_matches(snapshot, certified):
+    if snapshot == certified:
+        return True
+    snapshot = workspace_path(snapshot)
+    if snapshot.stat().st_size != certified.stat().st_size:
+        return False
+    from capabilities.dataset_authoring.source_binding import open_workspace_source
+
+    with open_workspace_source(snapshot) as candidate, certified.open('rb') as original:
+        while chunk := original.read(1024 * 1024):
+            if candidate.read(len(chunk)) != chunk:
+                return False
+        return not candidate.read(1)
+
+
 def media_matches_review(reviewed, certified):
+    return len(reviewed) == len(certified) and all(
+        review_file_matches(snapshot, source) for snapshot, source in zip(reviewed, certified))
+
+
+def assets_match_review(reviewed, certified, *, item_id=None, media_count=0):
+    """Verify original names or explicit item-indexed transport copies byte-for-byte."""
     if len(reviewed) != len(certified):
         return False
-    for copy, source in zip(reviewed, certified):
-        if copy == source:
-            continue
-        copy = workspace_path(copy)
-        if copy.stat().st_size != source.stat().st_size:
+    if sorted(reviewed) == sorted(certified):
+        return True
+    indexed = isinstance(item_id, str) and re.fullmatch(r'[A-Za-z0-9_-]+', item_id)
+    remaining = list(certified)
+    for position, snapshot in enumerate(reviewed, media_count):
+        # A workspace transport may prefix a public attachment by the sealed
+        # item identity and its ordinal so files from different cases do not
+        # collide. Keep the complete original manifest member name in that
+        # mapping and verify the actual contents. Arbitrary renames fail.
+        source = next((asset for asset in remaining if (
+            asset.name == snapshot.name or indexed and snapshot.name == f'{item_id}_{position}_{asset.name}')
+            and review_file_matches(snapshot, asset)), None)
+        if source is None:
             return False
-        from capabilities.dataset_authoring.source_binding import open_workspace_source
-
-        with open_workspace_source(copy) as candidate, source.open('rb') as original:
-            while chunk := original.read(1024 * 1024):
-                if candidate.read(len(chunk)) != chunk:
-                    return False
-            if candidate.read(1):
-                return False
+        remaining.remove(source)
     return True
 
 
@@ -114,7 +221,9 @@ def admit(request, service_config):
     receipts = SceneReceipts(service_config)
     receipts.require([row['provenance'] for row in index.values()])
     policy = load_policy(access.root_path, service_config)
-    truth, sample_identity = {}, {}
+    truth, sample_identity, shortcut_checks = {}, {}, {}
+    config = (load_service_client_config(service_config)
+              if any(row.get('retained_interaction') for row in index.values()) else None)
     for item_id, row in index.items():
         if row.get('template_id') != reviewed_template['id']:
             raise ValueError('Review evidence must bind ' + reviewed_template['id'])
@@ -129,7 +238,17 @@ def admit(request, service_config):
             raise ValueError('Review evidence must preserve its accepted dataset partition')
         prepare_parameters(reviewed_template, row)
         sample = bind_record(reviewed_template, row, source.parent, receipt)
-        validate_source_binding(template, row, source.parent, receipt, sample['oracle'], require_replay=True)
+        retained = None
+        if row.get('retained_interaction'):
+            from capabilities.dataset_authoring.retained_interaction import validate_control_evidence
+
+            retained = retained_candidate_gold(template, row, receipt)
+            validate_control_evidence(row, template, receipt, sample['oracle'], config)
+        else:
+            requirements = template.get('observation_requirements') or {}
+            if requirements.get('long_horizon_controller') or requirements.get('retained_sensor_channels'):
+                raise ValueError('This candidate requires retained native control receipts')
+            validate_source_binding(template, row, source.parent, receipt, sample['oracle'], require_replay=True)
         spec = validate_spec(sample['question_spec'], sample['parameters'], len(sample['media']), sample.get('assets', ()))
         if template.get('reasoning_contract'):
             from capabilities.task_catalog.composed_templates import require_prompt_matches
@@ -150,15 +269,18 @@ def admit(request, service_config):
         labels = [ref['label'] for ref in item['attachments'][:len(media)]]
         if (item['question'] != question_text({**spec, 'options': []}) or item['options'] != spec['options']
                 or not media_matches_review(reviewed[:len(media)], media)
-                or sorted(reviewed[len(media):]) != sorted(assets)
+                or not assets_match_review(reviewed[len(media):], assets, item_id=item_id, media_count=len(media))
                 or labels != spec['media_labels']):
             raise ValueError('Reviewed public question, options and attachments must match replayed evidence: ' + item_id)
         gold = {'answer': sample['oracle'], 'tolerance': tolerance, 'parameters': sample['parameters'],
                 'oracle_version': sample['oracle_version'], 'source_provenance': origin}
-        if template.get('reasoning_contract'):
+        if retained:
+            gold.update(retained)
+            shortcut_checks[item_id] = retained_shortcuts(template, row, config)
+        elif template.get('reasoning_contract'):
             from capabilities.dataset_authoring.composed_execution import audit_reasoning_shortcuts
 
-            audit_reasoning_shortcuts(
+            shortcut_checks[item_id] = audit_reasoning_shortcuts(
                 template, row, source.parent, receipt, sample['oracle'],
                 oracle_version=sample['oracle_version'],
                 source_provenance=sample['source_provenance'], tolerance=tolerance,
@@ -168,30 +290,45 @@ def admit(request, service_config):
 
             if gold['oracle_version'] != program_binding(template_id):
                 raise ValueError('Review answers must use the candidate version binding')
-            verified = review_episode(template, gold, answers[item_id]).get('success')
+            if retained and answers[item_id] != {'execution_id': review_execution_id(item['case_binding'])}:
+                raise ValueError('Retained independent answer must identify its sealed review execution')
+            verified = review_episode(template, gold, answers[item_id], config=config).get('success')
         else:
-            verified = score(gold, answers[item_id], template)['success']
+            prediction = numeric_review_answer(template, answers[item_id])
+            verified = score(gold, prediction, template)['success']
         if not verified:
             raise ValueError('Independent answer differs from the deterministic score: ' + item_id)
         truth[item_id] = gold
+        episode_identity = origin['derivation'].get('seed') if interactive else None
+        if retained:
+            from capabilities.dataset_authoring.retained_interaction import retained_instance_key
+
+            episode_identity = retained_instance_key(retained['retained_interaction'])
         sample_identity[item_id] = (origin['task_id'], origin['revision'], origin.get('native_episode_id'),
-                                    origin['derivation'].get('seed') if interactive else None,
-                                    json.dumps(sample['parameters'], sort_keys=True))
+                                    episode_identity, json.dumps(sample['parameters'], sort_keys=True))
     if len(set(sample_identity.values())) != len(sample_identity):
         raise ValueError('Each reviewed sample needs a distinct accepted scene state or parameter binding')
     if not {cases[name] for name in ('control', 'changed', 'invariant')} <= set(request['holdout_ids']):
         raise ValueError('Run the counterfactual and its controls on the independent holdout')
     control = truth[cases['control']]
     if interactive:
-        validate_episode_controls(template, truth, cases, request.get('episode_controls'))
+        retained_cases = {bool(gold.get('retained_interaction')) for gold in truth.values()}
+        if len(retained_cases) != 1:
+            raise ValueError('Use one closed-loop controller contract throughout candidate review')
+        if retained_cases == {True}:
+            validate_retained_episode_controls(template, truth, cases, request.get('retained_episode_controls'), config)
+        else:
+            validate_episode_controls(template, truth, cases, request.get('episode_controls'))
     elif (score(control, truth[cases['changed']]['answer'], template)['success']
             or not score(control, truth[cases['invariant']]['answer'], template)['success']):
         raise ValueError('Replayed outcomes must change with the target relation and stay stable under its irrelevant control')
+    if shortcut_checks and not interactive and template['output_kind'] == 'boolean':
+        validate_boolean_omissions(truth, shortcut_checks, request['holdout_ids'])
     from capabilities.task_catalog.catalog_source import builtin_templates
 
     builtins = builtin_templates()
-    original = next(row for row in builtins if row['id'] == base['base_template_id'])
-    record = {'id': template_id, 'design': design, 'base_contract': base_contract(original),
+    original = resolve_anchor(design, builtins)
+    record = {'id': template_id, 'design': design, 'base_contract': approval_contract(original),
               'reviewers': reviewers, 'review_authority': {
                   'host_id': access.scope.host_id, 'session_id': access.scope.session_id,
                   'workspace_id': access.scope.workspace_id},
@@ -246,6 +383,10 @@ def preview(request, service_config):
     template = design_for(request['design'])
     if 'operator_program' not in template:
         raise ValueError('Preview is for composed templates')
+    tolerance = request.get('tolerance')
+    if tolerance is not None:
+        check_tolerance(template, tolerance)
+        template['candidate_tolerance'] = tolerance
     template['id'] = candidate_id(template, request['candidate_key'])
     index = read_review_rows(source)
     ids = request.get('item_ids') or list(index)
@@ -256,6 +397,9 @@ def preview(request, service_config):
     receipts.require([row['provenance'] for row in rows])
     result = {}
     interactive = template['protocol']['interaction_required']
+    requirements = template.get('observation_requirements') or {}
+    config = (load_service_client_config(service_config)
+              if any(row.get('retained_interaction') for row in rows) else None)
     for row in rows:
         if row.get('template_id') != template['id']:
             raise ValueError('Preview evidence must use the proposed template ID')
@@ -270,24 +414,45 @@ def preview(request, service_config):
 
         question = render_prompt(template, parameters)
         derivation = row['provenance'].get('derivation') or {}
+        retained = None
+        if row.get('retained_interaction'):
+            retained = retained_candidate_gold(template, row, receipt)
+        elif requirements.get('long_horizon_controller') or requirements.get('retained_sensor_channels'):
+            raise ValueError('This candidate requires retained native control receipts')
         if request.get('packets'):
             packet = {'case_binding': case_binding(template, row), 'question': question}
-            if interactive:
-                packet.update(observation=initial_observation(template['base_template_id'], parameters, derivation),
+            if retained:
+                from dataclasses import asdict
+
+                access = current_access()
+                packet.update(retained, template=template, execution_id=review_execution_id(packet['case_binding']),
+                              review_scope={**asdict(access.scope), 'root_path': access.root_path})
+            elif interactive:
+                packet.update(observation=initial_observation(controller_id(template), parameters, derivation),
                               template=template, parameters=parameters,
                               episode={key: derivation[key] for key in ('seed',) if key in derivation})
             result[row['item_id']] = packet
             continue
-        if interactive:
+        if retained:
+            from capabilities.dataset_authoring.production import bind_record
+            from capabilities.dataset_authoring.retained_interaction import validate_control_evidence
+
+            sample = bind_record(template, row, source.parent, receipt)
+            answer = sample['oracle']
+            validate_control_evidence(row, template, receipt, answer, config)
+        elif interactive:
             from capabilities.dataset_authoring.pipeline_interaction import replay_template
 
             episode = replay_template(template, parameters, derivation, derivation.get('actions'))
-            answer = answer_from_trace(template['base_template_id'], episode, derivation.get('turn'))
+            answer = answer_from_trace(controller_id(template), episode, derivation.get('turn'))
         else:
             answer, _ = execute_static(template, row, source.parent, receipt)
         validate_answer(template, answer)
         packet = {'answer': answer, 'question': question}
-        if template.get('reasoning_contract'):
+        if retained:
+            packet['reasoning_profile'] = template['reasoning_profile']
+            packet['shortcut_checks'] = retained_shortcuts(template, row, config)
+        elif template.get('reasoning_contract'):
             from capabilities.dataset_authoring.composed_execution import audit_reasoning_shortcuts
 
             packet['reasoning_profile'] = template['reasoning_profile']
@@ -301,8 +466,111 @@ def preview(request, service_config):
             'oracle_version': program_binding(template['id']), 'items': result}
 
 
-def play(packet, actions, *, config=None, execution_id=None, step_index=None, expected_state_version=None, answers=None):
+def search_public_prefix(observe_prefix, initial, query, *, navigation):
+    """Find a public-view predicate using only identical ordinary replay responses."""
+    from collections import deque
+
+    if not isinstance(query, dict) or set(query) - {'goal_in_range', 'object_id', 'max_depth'}:
+        raise ValueError('Provide a public goal predicate or observed object ID')
+    goal = query.get('goal_in_range') is True
+    object_id = query.get('object_id')
+    if navigation:
+        if not goal or object_id is not None:
+            raise ValueError('Navigation public search uses goal_in_range=true')
+    elif goal or not isinstance(object_id, str) or not object_id.strip():
+        raise ValueError('Exploration public search needs an explicit public object_id')
+    budget = initial.get('budget')
+    depth = query.get('max_depth', budget)
+    if type(budget) is not int or type(depth) is not int or depth < 0:
+        raise ValueError('Use a nonnegative public action depth')
+    depth = min(depth, max(0, budget - (1 if navigation else 2)), 32)
+    queue = deque([([], initial)])
+    visited = {tuple(initial['position'])}
+    while queue and len(visited) <= 512:
+        prefix, observation = queue.popleft()
+        if (observation.get('goal_in_range') is True if navigation else
+                any(obj.get('id') == object_id for obj in observation.get('objects', []))):
+            return {'state': 'public_match', 'prefix': prefix, 'observation': observation,
+                    'visited_public_positions': len(visited)}
+        if len(prefix) >= depth:
+            continue
+        moves = observation.get('legal_moves', ['north', 'east', 'south', 'west'])
+        for move in moves:
+            trial = [*prefix, {'action': move}]
+            result = observe_prefix(trial)
+            public = result.get('observation', {})
+            position = tuple(public.get('position', ()))
+            if not position or position in visited:
+                continue
+            visited.add(position)
+            queue.append((trial, public))
+    return {'state': 'public_match_not_found', 'visited_public_positions': len(visited),
+            'max_public_move_depth': depth}
+
+
+def public_prefix_observer(packet):
+    """Reuse a deterministic controller snapshot for each public move prefix.
+
+    The search reads the same public step responses as ordinary replay. Shared
+    geometry and registered camera cards are immutable; each branch owns its
+    position, step count, trace and observed-fact state.
+    """
+    from copy import copy
+
+    template = packet['template']
+    binding = packet['episode']
+    tid = controller_id(template)
+    if 'operator_program' in template:
+        return lambda prefix: play(packet, prefix)
+    if tid == 'C77-T01' and 'native_navigation' in binding:
+        from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
+        initial = SceneNavigationEpisode(packet['parameters'], binding['native_navigation'])
+    elif tid in ('C80-T01', 'P006-T01') and 'native_exploration' in binding:
+        from capabilities.dataset_authoring.scene_exploration import SceneExplorationEpisode
+        initial = SceneExplorationEpisode(tid, packet['parameters'], binding['native_exploration'])
+    else:
+        return lambda prefix: play(packet, prefix)
+    states = {(): initial}
+
+    def observe(prefix):
+        key = tuple(action['action'] for action in prefix)
+        parent = states[key[:-1]]
+        branch = copy(parent)
+        branch.trace = list(parent.trace)
+        if hasattr(parent, 'observed'):
+            branch.observed = dict(parent.observed)
+        observation = branch.step(prefix[-1])
+        states[key] = branch
+        if packet.get('navigation_public_projection'):
+            from capabilities.dataset_authoring.navigation_public import SUPPORTED_PROJECTIONS, project_observation
+            if packet['navigation_public_projection'] not in SUPPORTED_PROJECTIONS:
+                raise ValueError('Unrecognized public navigation projection')
+            observation = project_observation(binding, observation)
+        return {'observation': observation}
+
+    return observe
+
+
+def play(packet, actions, *, config=None, execution_id=None, step_index=None, expected_state_version=None, answers=None, prefixes=None):
+    from capabilities.evaluation.benchmark.review_packet_codec import expand_symbolic_review_packet
+
+    packet = expand_symbolic_review_packet(packet)
+    search_query = None
+    if (isinstance(actions, list) and len(actions) == 1 and isinstance(actions[0], dict)
+            and set(actions[0]) == {'public_search'}):
+        search_query, actions = actions[0]['public_search'], []
+        if search_query is None:
+            raise ValueError('A public search needs an explicit query')
+    # Older live reviewers have only the actions field in their mounted tool
+    # schema. The explicit wrapper reaches the same sealed public replay API.
+    if (isinstance(actions, list) and len(actions) == 1 and isinstance(actions[0], dict)
+            and set(actions[0]) == {'prefixes'}):
+        if prefixes is not None:
+            raise ValueError('Provide a single batch of action prefixes')
+        prefixes, actions = actions[0]['prefixes'], []
     if packet.get('retained_interaction'):
+        if prefixes is not None or search_query is not None:
+            raise ValueError('Native retained execution accepts one real action at a time')
         from capabilities.dataset_authoring.retained_interaction import RetainedEpisode
         from capabilities.evaluation.benchmark.protocol_scores import interaction_step
 
@@ -325,15 +593,65 @@ def play(packet, actions, *, config=None, execution_id=None, step_index=None, ex
 
     if not isinstance(actions, list):
         raise ValueError('Provide a sequence of structured actions')
+    measured_prefix = any(key in packet.get('episode', {}) for key in (
+        'native_navigation', 'native_exploration', 'native_information'))
+    if search_query is not None:
+        episode = packet.get('episode', {})
+        if prefixes is not None or not ('native_navigation' in episode or 'native_exploration' in episode):
+            raise ValueError('Public search is available only for frozen measured navigation and exploration')
+        return search_public_prefix(public_prefix_observer(packet), packet['observation'], search_query,
+                                    navigation='native_navigation' in episode)
+    if prefixes is not None:
+        if (not measured_prefix or actions or not isinstance(prefixes, list)
+                or not 1 <= len(prefixes) <= 32 or any(
+                    not isinstance(prefix, list) or len(prefix) > 128
+                    or any(not isinstance(action, dict) for action in prefix) for prefix in prefixes)):
+            raise ValueError('Batch queries require 1–32 valid symbolic action prefixes and actions=[]')
+        # Each observation is exactly the existing public replay of a supplied
+        # prefix. Never expose the sealed graph, reference actions or truth.
+        observations = []
+        for prefix in prefixes:
+            try:
+                observations.append(play(packet, prefix))
+            except (ValueError, KeyError, TypeError):
+                observations.append({'state': 'invalid_prefix'})
+        return {'state': 'prefix_observations', 'observations': observations}
+
+    def prefix_contract(done):
+        if not measured_prefix:
+            return {}
+        return {'action_input_mode': 'full_prefix_from_initial_observation',
+                'actions_replayed': len(actions),
+                **({'next_action_prefix_length': len(actions) + 1} if not done else {})}
+
     if not actions:
-        return {'state': 'awaiting_action', 'observation': packet['observation']}
+        batch_interface = ({'public_prefix_batch': {
+            'max_prefixes': 32,
+            'legacy_actions_wrapper': 'actions=[{"prefixes":[prefix1,prefix2,...]}], with each prefix an ordinary action list for this interface.',
+            'semantics': 'Each prefix is an independent replay from the frozen initial public observation. Submit your chosen ordinary action sequence, not a batch, as the final answer.',
+        }} if measured_prefix else {})
+        episode = packet.get('episode', {})
+        if 'native_navigation' in episode or 'native_exploration' in episode:
+            batch_interface['public_view_search'] = {
+                'actions_wrapper': [{'public_search': {'goal_in_range': True}}] if 'native_navigation' in episode
+                else 'actions=[{"public_search":{"object_id":"the explicit public target id"}}]',
+                'semantics': 'Traverses public move responses from the initial observation, returns a proposed prefix and that public observation. Verify the final action or observed answer yourself. No hidden reference or truth is used.',
+            }
+        return {'state': 'awaiting_action', 'observation': packet['observation'],
+                **prefix_contract(False), **batch_interface}
     template = packet['template']
     result = replay_template(template, packet['parameters'], packet['episode'], actions)
     step = result['trajectory'][-1]
-    public = step['public_response'] if template.get('base_template_id', template['id']) in NATIVE_EPISODES else step['response']
+    public = step['public_response'] if controller_id(template) in NATIVE_EPISODES else step['response']
     observation = {**public, 'success': result['success']} if 'success' in public else public
+    if packet.get('navigation_public_projection'):
+        from capabilities.dataset_authoring.navigation_public import SUPPORTED_PROJECTIONS, project_observation
+        if packet['navigation_public_projection'] not in SUPPORTED_PROJECTIONS:
+            raise ValueError('Unrecognized public navigation projection')
+        observation = project_observation(packet['episode'], observation)
     return {'state': 'completed' if result['done'] else 'awaiting_action',
-            'observation': observation, 'steps': result['steps'], 'success': result['success']}
+            'observation': observation, 'steps': result['steps'], 'success': result['success'],
+            **prefix_contract(result['done'])}
 
 
 def review_episode(template, gold, submission, *, config=None):
@@ -348,6 +666,19 @@ def review_episode(template, gold, submission, *, config=None):
     if not isinstance(submission, dict) or set(submission) != {'actions'}:
         raise ValueError('The independent reviewer must submit an executed action sequence')
     return replay_template(template, gold['parameters'], gold['source_provenance']['derivation'], submission['actions'])
+
+
+def validate_boolean_omissions(truth, shortcut_checks, holdout_ids):
+    """Each omission needs both directions of disagreement in independent cases."""
+    errors = {}
+    for item_id in holdout_ids:
+        expected = truth[item_id]['answer']['value']
+        for proof in shortcut_checks[item_id]:
+            observed = errors.setdefault(proof['id'], set())
+            if expected != proof['answer']['value']:
+                observed.add(expected)
+    if any(values != {True, False} for values in errors.values()):
+        raise ValueError('Each boolean omission control must miss a positive case and falsely accept a negative holdout case')
 
 
 def validate_episode_controls(template, truth, cases, controls):
@@ -373,6 +704,32 @@ def validate_episode_controls(template, truth, cases, controls):
         raise ValueError('Closed-loop controls must isolate the proposed goal using executed trajectories')
 
 
+def validate_retained_episode_controls(template, truth, cases, controls, config):
+    from capabilities.dataset_authoring.retained_interaction import execution_trace, score_execution
+
+    slots = {'success': 'control', 'failure': 'control', 'wrong_order': 'control',
+             'changed': 'changed', 'invariant': 'invariant'}
+    if (not isinstance(controls, dict) or controls.keys() != slots.keys()
+            or any(not isinstance(value, str) or not value for value in controls.values())
+            or len(set(controls.values())) != len(controls)):
+        raise ValueError('Provide distinct retained execution receipts for success, failure, wrong order, changed and invariant')
+    outcomes, actions = {}, {}
+    for name, case in slots.items():
+        gold = truth[cases[case]]
+        execution_id = controls[name]
+        outcomes[name] = score_execution(gold, template, config, execution_id, authored_control=True)['success']
+        episode = execution_trace(gold, template, config, execution_id, authored_control=True)
+        actions[name] = [json.dumps(step['action'], sort_keys=True) for step in episode['trajectory']]
+    if outcomes != {'success': True, 'failure': False, 'wrong_order': False,
+                    'changed': False, 'invariant': True}:
+        raise ValueError('Retained controls must isolate the composed goal under native replay')
+    positive = actions['success']
+    reordered = actions['wrong_order']
+    if (positive != actions['changed'] or positive != actions['invariant']
+            or reordered == positive or sorted(reordered) != sorted(positive)):
+        raise ValueError('Retained controls must preserve the actions across cases and reorder only the wrong-order trace')
+
+
 def main():
     from database.engine import engine_for
     from service_access.access_scope import cli_access
@@ -386,32 +743,49 @@ def main():
     with cli_access(engine_for(), args.workspace):
         request = json.load(sys.stdin)
         if args.action == 'guide':
-            from capabilities.task_catalog.composed_templates import FIELDS, OUTPUT_FIELDS, SCHEMA
+            from capabilities.task_catalog.composed_templates import (
+                FIELDS, SCHEMA, V3_FIELDS, V3_OPTIONAL, V3_OUTPUT_FIELDS, V3_SCHEMA,
+            )
             from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS
-            from capabilities.task_catalog.template_program import operator_catalog, PROGRAM_SCHEMA
+            from capabilities.task_catalog.template_program import operator_catalog, PROGRAM_SCHEMA, ROLE_PROGRAM_SCHEMA
 
             result = {
-                'proposal_schema': SCHEMA, 'proposal_fields': sorted(FIELDS),
+                'proposal_schema': V3_SCHEMA, 'proposal_fields': sorted(V3_FIELDS),
+                'one_of': ['task_id', 'capability_id'],
+                'optional_fields': sorted(V3_OPTIONAL),
+                'previous_proposal': {'schema': SCHEMA, 'fields': sorted(FIELDS)},
+                'evidence_roles': {
+                    'scene': {'kind': 'scene'},
+                    'view': {'kind': 'view', 'parameter': 'public zero-based view index parameter'},
+                    'trajectory': {'kind': 'trajectory'},
+                    'event': {'kind': 'event', 'contract': 'native event with subject_role and frozen conditions'},
+                    'imu': {'kind': 'imu'},
+                    'rgbd': {'kind': 'rgbd', 'parameter': 'public zero-based calibrated RGB view index parameter'},
+                    'contacts': {'kind': 'contacts'},
+                    'episode': {'kind': 'episode'},
+                },
+                'composition': 'Choose one catalog task or capability. Supply controller_id for interactive tasks. An existing base_template_id is optional lineage.',
                 'reasoning_contract': {
                     'schema': 'benchforge.reasoning-contract/v1',
                     'fields': ['critical_steps', 'required_reasoning', 'shortcuts'],
                     'requirement': 'one executable shortcut program per critical answer step',
-                    'closed_loop_omission': 'Each review/production evidence record includes provenance.derivation.shortcut_actions keyed by shortcut ID. Each action sequence completes the base goal, fails the full composed goal and satisfies the reduced goal.',
+                    'closed_loop_omission': 'Use provenance.derivation.shortcut_actions for deterministic replay or shortcut_executions for retained native receipt IDs, keyed by shortcut ID. Each must complete the base goal, fail the composed goal and satisfy the reduced goal.',
                     'profile': ['operator_step_count', 'dependency_depth', 'critical_step_count',
                                 'critical_dependency_depth', 'required_reasoning', 'structural_band'],
                     'band_rules': [
-                        {'band': '挑战', 'critical_step_count': '>= 8', 'critical_dependency_depth': '>= 4'},
-                        {'band': '高级', 'critical_step_count': '>= 5', 'critical_dependency_depth': '>= 3'},
-                        {'band': '进阶', 'critical_step_count': '>= 3', 'critical_dependency_depth': '>= 2'},
-                        {'band': '基础', 'critical_step_count': 'below higher bands'},
+                        {'band': 'Challenge', 'critical_step_count': '>= 8', 'critical_dependency_depth': '>= 4'},
+                        {'band': 'Advanced', 'critical_step_count': '>= 5', 'critical_dependency_depth': '>= 3'},
+                        {'band': 'Intermediate', 'critical_step_count': '>= 3', 'critical_dependency_depth': '>= 2'},
+                        {'band': 'Basic', 'critical_step_count': 'below higher bands'},
                     ],
                 },
                 'parameter': {'name': 'identifier', 'type': 'operator input type', 'domain_or_binding': 'public binding'},
-                'static_answer_fields': OUTPUT_FIELDS, 'closed_loop_answer_fields': {'success': 'boolean'},
+                'static_answer_fields': V3_OUTPUT_FIELDS, 'closed_loop_answer_fields': {'success': 'boolean'},
+                'static_fields': ['output_kind', 'output_schema'], 'interactive_fields': ['controller_id'],
                 'closed_loop_adapters': sorted(INTERACTIVE_PROGRAM_IDS), 'operators': operator_catalog(),
-                'program': {'schema': PROGRAM_SCHEMA, 'steps': [
+                'program': {'schema': ROLE_PROGRAM_SCHEMA, 'legacy_schema': PROGRAM_SCHEMA, 'steps': [
                     {'id': 'step identifier', 'op': 'registered operator', 'args': [
-                        'one of {parameter: name}, {step: preceding step id}, {value: scalar}']},
+                        'one of {parameter: name}, {step: preceding step id}, {value: scalar}, {role: declared evidence role}']},
                 ], 'result': 'answer field to step identifier map'},
             }
         elif args.action == 'play':
@@ -420,21 +794,22 @@ def main():
             packet = request['packet']
             config = None
             if packet.get('retained_interaction'):
-                from service_access.scene_service import load_service_client_config
-
                 config_path = environment_value('BENCHFORGE_SERVICE_CONFIG')
                 config = load_service_client_config(config_path)
             result = play(packet, request['actions'], config=config, execution_id=request.get('execution_id'),
                           step_index=request.get('step_index'), expected_state_version=request.get('expected_state_version'),
-                          answers=request.get('answers'))
+                          answers=request.get('answers'), prefixes=request.get('prefixes'))
         elif args.action == 'preview':
             result = preview(request, environment_value('BENCHFORGE_SERVICE_CONFIG'))
         elif args.action == 'design':
             from capabilities.task_catalog.execution_support import supports
             template = design_for(request['design'])
-            result = {'state': 'design_ready', 'base_template_id': template['base_template_id'],
+            result = {'state': 'design_ready',
+                      **{key: template[key] for key in ('base_template_id', 'composition_anchor',
+                                                       'controller_id', 'evidence_roles', 'observation_requirements')
+                         if key in template},
                       'task_id': template['task_id'], 'candidate_design': template['candidate_design'],
-                      'native_replay_available': bool(supports(template['base_template_id']).get('native_derivation')),
+                      'native_replay_available': bool(supports(template.get('base_template_id', '')).get('native_derivation')),
                       'interaction_required': template['protocol']['interaction_required'],
                       'next': 'Use accepted evidence for independent review, then select the approved template ID in S1.'}
             if 'operator_program' in template:
@@ -445,12 +820,19 @@ def main():
                               native_replay_available=True)
                 if template.get('reasoning_profile'):
                     result['reasoning_profile'] = template['reasoning_profile']
+                    result['next'] = (
+                        'In this S1 plan, add the design object and candidate_key to inputs.template_candidates '
+                        '(include tolerance for numeric answers), then allocate the returned template_id. '
+                        'Use accepted S2/S3 evidence for independent admission before S4.'
+                    )
         elif args.action in ('quality_item', 'quality_seal'):
-            from capabilities.evaluation.benchmark.delivery_quality import item_review
-            from service_access.scene_service import load_service_client_config
+            from capabilities.evaluation.benchmark.delivery_quality import ReviewFormatError, item_review
 
             service = load_service_client_config(environment_value('BENCHFORGE_SERVICE_CONFIG'))
-            result = item_review(request, seal=args.action == 'quality_seal', config=service)
+            try:
+                result = item_review(request, seal=args.action == 'quality_seal', config=service)
+            except ReviewFormatError as error:
+                result = {'state': 'review_format_invalid', 'detail': str(error)}
         else:
             result = admit(request, environment_value('BENCHFORGE_SERVICE_CONFIG'))
         print(json.dumps(result, ensure_ascii=False))

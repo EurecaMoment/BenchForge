@@ -13,7 +13,7 @@ class RunBusyError(RuntimeError):
                          "Read its status or resume after the current executor exits.")
 
 
-# 持有运行目录的非阻塞本地锁，已有执行者时返回明确的忙碌错误。
+# Hold a non-blocking local lock on the run directory, returning a clear busy error if an executor is already present.
 @contextmanager
 def exclusive_run(directory):
     """Reject competing local execution; distributed stages use database leases."""

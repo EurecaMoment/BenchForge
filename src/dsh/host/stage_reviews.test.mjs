@@ -4,13 +4,13 @@ import {createStageReviewClient} from './stage_reviews.mjs';
 import path from 'node:path';
 import {pythonHostDirectory} from './python_environment.mjs';
 
-test('host review calls the shared CLI through the subprocess seam and releases its handle',/** 验证宿主进程、取消信号和资源清理在该用例中的具体边界，完成准备、调用和结果断言。用例：host review calls the shared CLI through the subprocess seam and releases its handle。 */ async()=>{
+test('host review calls the shared CLI through the subprocess seam and releases its handle',/** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: host review calls the shared CLI through the subprocess seam and releases its handle. */ async()=>{
   let spec,terminated=0,reaped=0;
-  const subprocess={/** 返回固定的测试 Python 路径，避免访问真实解释器发现服务。 */ resolveExecutable:async()=>'/env/bin/python',/** 提供该用例控制的进程句柄，记录启动并模拟输出、终止和退出等待。 */ spawn:value=>{
+  const subprocess={/** Return a fixed test Python path to avoid accessing real interpreter discovery services. */ resolveExecutable:async()=>'/env/bin/python',/** Provide the process handle controlled by this case, recording startup and simulating output, termination, and exit waiting. */ spawn:value=>{
     spec=value;
-    return {done:Promise.resolve({exitCode:0}),collected:{stdout:{/** 返回夹具预设的进程输出片段，供结果读取及错误解析断言。 */ readFrom:()=>({text:'{"state":"waiting_user","waits_completed":1}',lossy:false})}},
-      /** 模拟终止请求；具有计数器的用例同时记录请求次数。 */
-      terminate:()=>terminated++,/** 按用例设定确认或延迟进程退出，覆盖回收成功与超时边界。 */ waitForExit:async()=>{reaped++;}};
+    return {done:Promise.resolve({exitCode:0}),collected:{stdout:{/** Return fixture-preset process output fragments for result reading and error parsing assertions. */ readFrom:()=>({text:'{"state":"waiting_user","waits_completed":1}',lossy:false})}},
+      /** Simulate termination requests; test cases with counters also record the request count. */
+      terminate:()=>terminated++,/** Confirm or delay process exit according to case settings, covering successful reclamation and timeout boundaries. */ waitForExit:async()=>{reaped++;}};
   }};
   const client=createStageReviewClient(subprocess,{python:'/env/bin/python'});
   const result=await client.advance('/workspace with spaces','session-test',3);
@@ -23,14 +23,42 @@ test('host review calls the shared CLI through the subprocess seam and releases 
   await client.dispose();
 });
 
-test('review config is resolved at Host creation, before changing to the workspace', /** 验证宿主进程、取消信号和资源清理在该用例中的具体边界，完成准备、调用和结果断言。用例：review config is resolved at Host creation, before changing to the workspace。 */ async () => {
+test('continuation passes the verified binding through the child environment only', async () => {
+  const calls = [];
+  const subprocess = {
+    resolveExecutable: async () => '/env/bin/python',
+    spawn: spec => {
+      calls.push(spec);
+      return {
+        done: Promise.resolve({exitCode: 0}),
+        collected: {stdout: {readFrom: () => ({text: '{"mode":"manual"}'})}},
+        terminate() {},
+        async waitForExit() {},
+      };
+    },
+  };
+  const access = {BENCHFORGE_ACCESS_TICKET: 'local-test-ticket', BENCHFORGE_ACCESS_KEY: 'local-test-key'};
+  const client = createStageReviewClient(subprocess);
+  await client.continuation('/workspace', 'session-test', undefined, access);
+  await client.setContinuation('/workspace', 'session-test', {mode: 'manual'}, undefined, access);
+  await client.advance('/workspace', 'session-test', 1);
+  for (const spec of calls.slice(0, 2)) {
+    assert.equal(spec.env.BENCHFORGE_ACCESS_TICKET, access.BENCHFORGE_ACCESS_TICKET);
+    assert.equal(spec.env.BENCHFORGE_ACCESS_KEY, access.BENCHFORGE_ACCESS_KEY);
+    assert.ok(!spec.argv.join(' ').includes('local-test-'));
+  }
+  assert.ok(!Object.hasOwn(calls[2].env, 'BENCHFORGE_ACCESS_TICKET'));
+  await client.dispose();
+});
+
+test('review config is resolved at Host creation, before changing to the workspace', /** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: review config is resolved at Host creation, before changing to the workspace. */ async () => {
   let spec;
-  const subprocess = {/** 返回固定的测试 Python 路径，避免访问真实解释器发现服务。 */ resolveExecutable: async () => 'python', /** 提供该用例控制的进程句柄，记录启动并模拟输出、终止和退出等待。 */ spawn: value => {
+  const subprocess = {/** Return a fixed test Python path to avoid accessing real interpreter discovery services. */ resolveExecutable: async () => 'python', /** Provide the process handle controlled by this case, recording startup and simulating output, termination, and exit waiting. */ spawn: value => {
     spec = value;
     return {done: Promise.resolve({exitCode: 0}),
-      collected: {stdout: {/** 返回夹具预设的进程输出片段，供结果读取及错误解析断言。 */ readFrom: () => ({text: '{"state":"waiting_user"}'})}},
-      /** 模拟终止请求；具有计数器的用例同时记录请求次数。 */
-      terminate() {}, /** 按用例设定确认或延迟进程退出，覆盖回收成功与超时边界。 */ async waitForExit() {}};
+      collected: {stdout: {/** Return fixture-preset process output fragments for result reading and error parsing assertions. */ readFrom: () => ({text: '{"state":"waiting_user"}'})}},
+      /** Simulate termination requests; test cases with counters also record the request count. */
+      terminate() {}, /** Confirm or delay process exit according to case settings, covering successful reclamation and timeout boundaries. */ async waitForExit() {}};
   }};
   const client = createStageReviewClient(subprocess, {productionConfig: 'config/instance.json'});
   await client.advance('/another/workspace', 'session-a', 4);
@@ -38,12 +66,12 @@ test('review config is resolved at Host creation, before changing to the workspa
   await client.dispose();
 });
 
-test('unloading the host aborts an in-flight review subprocess before disposal completes',/** 验证宿主进程、取消信号和资源清理在该用例中的具体边界，完成准备、调用和结果断言。用例：unloading the host aborts an in-flight review subprocess before disposal completes。 */ async()=>{
+test('unloading the host aborts an in-flight review subprocess before disposal completes',/** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: unloading the host aborts an in-flight review subprocess before disposal completes. */ async()=>{
   const spawned=Promise.withResolvers();let terminated=0,reaped=0;
-  const subprocess={/** 返回固定的测试 Python 路径，避免访问真实解释器发现服务。 */ resolveExecutable:async()=>'/env/bin/python',/** 提供该用例控制的进程句柄，记录启动并模拟输出、终止和退出等待。 */ spawn:spec=>{
+  const subprocess={/** Return a fixed test Python path to avoid accessing real interpreter discovery services. */ resolveExecutable:async()=>'/env/bin/python',/** Provide the process handle controlled by this case, recording startup and simulating output, termination, and exit waiting. */ spawn:spec=>{
     const done=new Promise((resolve,reject)=>spec.signal.addEventListener('abort',()=>reject(spec.signal.reason),{once:true}));
     spawned.resolve();
-    return {done,/** 模拟终止请求；具有计数器的用例同时记录请求次数。 */ terminate:()=>terminated++,/** 按用例设定确认或延迟进程退出，覆盖回收成功与超时边界。 */ waitForExit:async()=>{reaped++;}};
+    return {done,/** Simulate termination requests; test cases with counters also record the request count. */ terminate:()=>terminated++,/** Confirm or delay process exit according to case settings, covering successful reclamation and timeout boundaries. */ waitForExit:async()=>{reaped++;}};
   }};
   const client=createStageReviewClient(subprocess);
   const rejected=assert.rejects(client.advance('/workspace','session-test',1),{name:'AbortError'});
@@ -51,10 +79,10 @@ test('unloading the host aborts an in-flight review subprocess before disposal c
   assert.ok(terminated>=1);assert.ok(reaped>=1);
 });
 
-test('review deadline covers both a stalled subprocess and its stale systemd scope',/** 验证宿主进程、取消信号和资源清理在该用例中的具体边界，完成准备、调用和结果断言。用例：review deadline covers both a stalled subprocess and its stale systemd scope。 */ async()=>{
+test('review deadline covers both a stalled subprocess and its stale systemd scope',/** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: review deadline covers both a stalled subprocess and its stale systemd scope. */ async()=>{
   const reports=[];
-  const subprocess={/** 返回固定的测试 Python 路径，避免访问真实解释器发现服务。 */ resolveExecutable:async()=>'/python',/** 提供该用例控制的进程句柄，记录启动并模拟输出、终止和退出等待。 */ spawn:()=>({done:new Promise(()=>{}),/** 模拟终止请求；具有计数器的用例同时记录请求次数。 */ terminate(){},/** 按用例设定确认或延迟进程退出，覆盖回收成功与超时边界。 */ waitForExit:()=>new Promise(()=>{})})};
-  const client=createStageReviewClient(subprocess,{reviewTimeoutMs:15,cleanupTimeoutMs:15,/** 收集子进程清理错误，供宿主卸载与回收断言。 */ onCleanupError:error=>reports.push(error)});
+  const subprocess={/** Return a fixed test Python path to avoid accessing real interpreter discovery services. */ resolveExecutable:async()=>'/python',/** Provide the process handle controlled by this case, recording startup and simulating output, termination, and exit waiting. */ spawn:()=>({done:new Promise(()=>{}),/** Simulate termination requests; test cases with counters also record the request count. */ terminate(){},/** Confirm or delay process exit according to case settings, covering successful reclamation and timeout boundaries. */ waitForExit:()=>new Promise(()=>{})})};
+  const client=createStageReviewClient(subprocess,{reviewTimeoutMs:15,cleanupTimeoutMs:15,/** Collect subprocess cleanup errors for host unload and reclamation assertions. */ onCleanupError:error=>reports.push(error)});
   const keepAlive=setInterval(()=>{},1_000);
   try {
     await assert.rejects(client.advance('/workspace','session-test',1),{name:'TimeoutError'});
@@ -65,10 +93,10 @@ test('review deadline covers both a stalled subprocess and its stale systemd sco
   }
 });
 
-test('user cancellation is propagated to a running background review',/** 验证宿主进程、取消信号和资源清理在该用例中的具体边界，完成准备、调用和结果断言。用例：user cancellation is propagated to a running background review。 */ async()=>{
+test('user cancellation is propagated to a running background review',/** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: user cancellation is propagated to a running background review. */ async()=>{
   const spawned=Promise.withResolvers(),controller=new AbortController();let signal;
-  const subprocess={/** 返回固定的测试 Python 路径，避免访问真实解释器发现服务。 */ resolveExecutable:async()=>'/python',/** 提供该用例控制的进程句柄，记录启动并模拟输出、终止和退出等待。 */ spawn:spec=>{
-    signal=spec.signal;spawned.resolve();return {done:new Promise(()=>{}),/** 模拟终止请求；具有计数器的用例同时记录请求次数。 */ terminate(){},/** 按用例设定确认或延迟进程退出，覆盖回收成功与超时边界。 */ waitForExit:async()=>true};
+  const subprocess={/** Return a fixed test Python path to avoid accessing real interpreter discovery services. */ resolveExecutable:async()=>'/python',/** Provide the process handle controlled by this case, recording startup and simulating output, termination, and exit waiting. */ spawn:spec=>{
+    signal=spec.signal;spawned.resolve();return {done:new Promise(()=>{}),/** Simulate termination requests; test cases with counters also record the request count. */ terminate(){},/** Confirm or delay process exit according to case settings, covering successful reclamation and timeout boundaries. */ waitForExit:async()=>true};
   }};
   const client=createStageReviewClient(subprocess),operation=client.advance('/workspace','session-test',1,0,controller.signal);
   const stopped=assert.rejects(operation,{name:'AbortError'});

@@ -1,0 +1,220 @@
+"""Re-admit an upstream shard after a formally detected delivery defect."""
+from pathlib import Path
+import json
+
+from capabilities import legacy_input as historic
+from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, stage_of, STAGES
+from pipelines.benchmark.execution.artifact_graph import binding_roots
+from service_access.access_scope import current_access, workspace_path
+from storage.artifacts import read
+from storage.operation_outputs import logical_path, physical_path
+
+
+def stage_identity(run, stage, state):
+    revision = state.get('replay_review_revisions', {}).get(stage, 0)
+    suffix = f'.replay-{revision}' if revision else ''
+    return f'{run}:stage:{stage}{suffix}', f'{stage}{suffix}.json'
+
+
+REVIEW_EVIDENCE_CONTRACTS = {'missing_public_fact', 'ambiguous_evidence', 'measurement_mismatch', 'answer_leakage'}
+
+
+def review_requires_evidence_repair(issue):
+    if issue.get('check') != 'review_finding':
+        return False
+    if 'findings' in issue:
+        findings = issue['findings']
+        return isinstance(findings, list) and any(
+            isinstance(finding, dict) and finding.get('contract') in REVIEW_EVIDENCE_CONTRACTS
+            for finding in findings)
+    # Older formal audits serialized each sealed blocking finding as
+    # "contract at target: evidence (impact)". Preserve recovery for those receipts.
+    return any(part.startswith(tuple(contract + ' at ' for contract in REVIEW_EVIDENCE_CONTRACTS))
+               for part in str(issue.get('issue', '')).split(' | '))
+
+
+def _episode_rows(path, origin_field):
+    with physical_path(path).open(encoding='utf-8') as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            origin = row.get(origin_field) or {}
+            yield origin.get('native_episode_id'), row.get('item_id')
+
+
+def _source_collision_findings(plan, state, members, target, question):
+    # The exception is limited to an explicitly frozen unique-episode batch,
+    # and an unfinished question shard with a demonstrable S3 collision.
+    rule = plan.get('assessment', {}).get('dataset', {}).get('deduplication', '')
+    if not isinstance(rule, str) or 'native_episode_id' not in rule or not (
+            historic.unique_key in rule or 'unique key' in rule.casefold()):
+        return [], None
+    if state['steps'].get(question, {}).get('state') not in {'needs_input', 'needs_evidence', 'failed'}:
+        return [], None
+    evidence = state['steps'][target].get('result', {}).get('evidence')
+    if not evidence:
+        return [], None
+    occupied = {}
+    for name, step in state['steps'].items():
+        if name == question or members.get(name, {}).get('uses') != 'templates.produce' or step.get('state') != 'completed':
+            continue
+        dataset = step.get('result', {}).get('dataset')
+        if not dataset:
+            continue
+        for episode, item in _episode_rows(Path(dataset) / 'authority.jsonl', 'source_provenance'):
+            if episode:
+                occupied[episode] = (name, item)
+    findings = []
+    for episode, item in _episode_rows(evidence, 'provenance'):
+        if episode in occupied:
+            name, existing = occupied[episode]
+            findings.append({'check': 'duplicate_native_episode', 'stage': 'S3',
+                             'native_episode_id': episode, 'item_id': item,
+                             'completed_question_step': name, 'existing_item_id': existing,
+                             'issue': 'Accepted observation conflicts with the frozen unique-episode allocation.'})
+    return findings, occupied
+
+
+def prepare_replay(plan, state, request, workspace, documents):
+    """Return isolated input changes and record the prior receipts before invalidation."""
+    if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
+        raise ValueError('Replay requires step and optional evidence or question_evidence JSONL')
+    members = {step['id']: step for step in plan['steps']}
+    target = request.get('step')
+    operation = members.get(target, {}).get('uses')
+    if not plan.get('assessment') or operation not in (*COLLECTION_OPERATIONS, 'templates.produce'):
+        raise ValueError('Replay targets an S3 or S4 production shard')
+    root = Path(workspace).resolve()
+    previous = state.get('targeted_replays', [])
+    if any(entry['request'] == request and state.get('replay_step_revisions', {}).get(target) == entry['revision']
+           for entry in previous):
+        return {}
+    if state['steps'].get(target, {}).get('state') != 'completed':
+        raise ValueError('Use ordinary evidence recovery for an unfinished upstream shard')
+    affected = {target}
+    for step in plan['steps']:
+        if affected.intersection(binding_roots(step.get('arguments', {}))):
+            affected.add(step['id'])
+    downstream = [name for name in affected if members[name]['uses'] == 'data.package']
+    if len(downstream) != 1 or any(state['steps'].get(name, {}).get('state') == 'completed' for name in downstream):
+        raise ValueError('A replay requires one undelivered package and cannot invalidate completed delivery')
+    name = downstream[0]
+    report = state['steps'].get(name, {}).get('result', {}).get('item_quality')
+    if not report and operation in COLLECTION_OPERATIONS:
+        # A failed S4-only replay can reveal that its admitted observations also
+        # need repair. Recover the same shard's preserved formal finding.
+        for replay in reversed(previous):
+            if name not in replay.get('affected_steps', []):
+                continue
+            question = replay['request']['step']
+            revision = replay['revision']
+            if (question in affected and members[question]['uses'] == 'templates.produce'
+                    and state['steps'].get(question, {}).get('state') == 'failed'
+                    and state.get('replay_step_revisions', {}).get(question) == revision):
+                saved = documents.load(f'replays/{revision}/{name}.json', {})
+                prior = saved.get('step_receipt', {})
+                if prior.get('state') == 'needs_input':
+                    report = prior.get('result', {}).get('item_quality')
+            break
+    questions = [name for name in affected if members[name]['uses'] == 'templates.produce']
+    if len(questions) != 1:
+        raise ValueError('Replay requires exactly one dependent question shard')
+    question = questions[0]
+    occupied = None
+    if not report:
+        findings = []
+        if operation in COLLECTION_OPERATIONS and request.get('evidence') and request.get('question_evidence'):
+            findings, occupied = _source_collision_findings(plan, state, members, target, question)
+            if not findings and plan.get('requirement_contract'):
+                result = state['steps'].get(question, {}).get('result') or {}
+                witness = result.get('selection_witness') or {}
+                if result.get('stage') == 'S4' and result.get('state') == 'needs_input' and witness.get('deficits'):
+                    findings = [{'check': 'question_supply', 'stage': 'S4', 'deficits': witness['deficits']}]
+        if not findings:
+            raise ValueError('Replay requires a formal S5 finding, S4 supply deficit or verified S3 episode collision')
+    else:
+        issues = read(physical_path(report)).get('issues', [])
+        eligible = {'source_receipt', 'program_check', 'public_binding', 'scene_quota'} if operation in COLLECTION_OPERATIONS else {'program_check', 'public_binding'}
+        # A review finding authorizes evidence repair only when its actual
+        # replacement records accompany the request.
+        supplied_review_repair = bool(request.get('question_evidence') and
+                                      (operation not in COLLECTION_OPERATIONS or request.get('evidence')))
+        findings = [issue for issue in issues
+                    if issue.get('check') in eligible or
+                    supplied_review_repair and review_requires_evidence_repair(issue)]
+        if not findings:
+            raise ValueError('The recorded delivery finding does not authorize upstream replay')
+    if operation in COLLECTION_OPERATIONS and not request.get('evidence'):
+        raise ValueError('An S3 replay requires a newly submitted evidence ledger')
+    if operation == 'templates.produce' and 'evidence' in request:
+        raise ValueError('S4 replay must preserve the admitted S3 evidence')
+    def validate_path(name):
+        if not isinstance(name, str) or not name:
+            raise ValueError('Provide a workspace JSONL ledger')
+        path = workspace_path(name) if current_access() else (root / name).resolve()
+        if path.suffix.lower() != '.jsonl' or not path.is_relative_to(root) or not path.is_file():
+            raise ValueError('Provide an existing workspace JSONL ledger')
+        return str(path)
+    changes = {}
+    if request.get('evidence'):
+        replacement = validate_path(request['evidence'])
+        if occupied is not None:
+            episodes = [episode for episode, _ in _episode_rows(replacement, 'provenance')]
+            original_count = state['steps'][target]['result'].get('items', 0)
+            if (len(episodes) < original_count or any(not episode for episode in episodes)
+                    or len(set(episodes)) != len(episodes) or set(episodes).intersection(occupied)):
+                raise ValueError('Replacement must provide enough distinct unused native episode observations')
+        changes['evidence_by_step'] = {target: replacement}
+    if request.get('question_evidence'):
+        changes['question_evidence_by_step'] = {question: validate_path(request['question_evidence'])}
+    elif old := documents.load(f'steps/{question}/request.json', {}).get('question_evidence'):
+        if operation in COLLECTION_OPERATIONS:
+            raise ValueError('Supply the matching question ledger for the revised S3 observations')
+        changes['question_evidence_by_step'] = {question: str(logical_path(old))}
+    revision = max([0, *(entry['revision'] for entry in previous),
+                    *state.get('replay_step_revisions', {}).values(),
+                    *state.get('replay_review_revisions', {}).values()]) + 1
+    for name in affected:
+        prior = state['steps'].get(name)
+        if prior:
+            documents.save(f'replays/{revision}/{name}.json', {
+                'step_receipt': prior, 'request': documents.load(f'steps/{name}/request.json')})
+    history = {'revision': revision, 'request': request, 'affected_steps': sorted(affected),
+               'findings': findings}
+    state.setdefault('targeted_replays', []).append(history)
+    revisions = state.setdefault('replay_step_revisions', {})
+    for name in affected:
+        state['steps'].pop(name, None)
+        revisions[name] = revision
+    reviews = state.setdefault('replay_review_revisions', {})
+    for stage in STAGES[STAGES.index(stage_of(members[target])):]:
+        reviews[stage] = revision
+    state['state'] = 'running'
+    for key in ('candidate_steps', 'candidate_progress'):
+        state.get(key, {}).pop(target, None)
+    state.get('bindings', {}).get('item_repairs', {}).pop(question, None)
+    state.get('s4_applied_item_repairs', {}).pop(question, None)
+    return changes
+
+
+def selected_sources(arguments):
+    """A replacement ledger reuses only its actually referenced accepted scenes."""
+    required = set()
+    with Path(arguments['evidence']).open(encoding='utf-8') as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            origin = record.get('provenance') or record.get('s3_provenance') or {}
+            if not origin.get('task_id') or type(origin.get('revision')) is not int:
+                # A non-annotation ledger retains the ordinary S3 source check.
+                return arguments
+            required.add((origin['task_id'], origin['revision']))
+    if not required:
+        return arguments
+    allowed = {(source['task_id'], source['revision']) for source in arguments['scene_sources']}
+    if not required <= allowed:
+        raise ValueError('Revised evidence references a scene outside the admitted S2 sources')
+    return {**arguments, 'scene_sources': [source for source in arguments['scene_sources']
+        if (source['task_id'], source['revision']) in required]}

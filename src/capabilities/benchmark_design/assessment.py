@@ -5,23 +5,40 @@ from copy import deepcopy
 from pathlib import Path
 from service_access.tool_names import qualify
 from capabilities.benchmark_design.stages import CONTRACT
+from capabilities.benchmark_design.requirements import validate_measurement
 
 
 class AssessmentValidationError(ValueError):
-    # 保存结构化评估问题，并为调用者构建可读的校验错误。
+    # Save structured evaluation questions and construct readable validation errors for callers.
     def __init__(self, issues):
         self.issues = issues
         super().__init__('Plan needs corrections:\n' + '\n'.join('- ' + issue for issue in issues)
                          + '\nEdit these fields in the saved source file; do not rewrite the complete assessment.')
 
 
-# 加载基准设计评估模板，返回独立的模板数据。
+# Load the benchmark design evaluation template and return independent template data.
 def assessment_template():
     from capabilities.dataset_authoring.question_writing import contract
     value = json.loads((Path(__file__).with_name('resources') / 'assessment_template.json').read_text(encoding='utf-8'))
     for field in ('instructions', 'scene_binding'):
         value[field] = qualify(value[field])
     value['stage_contract'] = deepcopy(CONTRACT)
+    value['requirement_options'] = {
+        'authoring': 'Choose your own designs, wording, alternatives, repairs and evidence strategy. '
+                     'Bind each requested objective to coverage. Express hard numeric limits in dataset fields. '
+                     'Keep preferences and uncertain tradeoffs in prose. Reuse certified sources and batch independent work.',
+        'assessment.objectives[].capability_id': 'Optional exact catalog ID for a requested named capability. '
+                                                'Use the existing prose capability field for custom measurement objectives.',
+        'assessment.dataset.limits': 'Optional positive caps by scene, scene_template, episode, episode_template or layout.',
+        'assessment.dataset.layout_counts': 'Optional exact counts keyed by certified layout ID.',
+        'assessment.dataset.layout_quota': 'When the requirement gives a number of independent layouts and exact items per layout, set {layouts, items_per_layout}. The producer may choose the layouts.',
+        'assessment.dataset.label_counts': 'Optional exact label distribution per template, e.g. {"C15-T01":{"left":4,"right":4}}.',
+        'assessment.dataset.quantity_bounds': 'Optional floor for best_effort and cap for minimum or best_effort.',
+        'assessment.dataset.blind_review_fraction': 'Optional minimum independent review coverage, from 0 to 1.',
+        'assessment.scoring.metrics[].tolerance_policy': 'Optional absolute tolerance in the answer unit and relative tolerance as a fraction for numeric or angle scorers. Vectors support only absolute tolerance.',
+        'assessment.dataset.template_quantities': 'Optional per-template overrides with mode, floor and cap.',
+        'assessment.dataset.production_budget': 'Optional dispatch attempts, concurrency and deadline_at (ISO with offset).',
+    }
     value['question_authoring'] = contract()
     value['native_episode_contract'] = {
         'field': 'assessment.annotations.require_native_episode',
@@ -36,10 +53,15 @@ def assessment_template():
     }
     value['template_candidate_contract'] = {
         'input': 'inputs.template_candidates',
-        'entry': {'design': 'Executable composed-design/v2 object', 'candidate_key': 'Immutable revision key',
+        'entry': {'design': 'Executable benchforge.template-proposal/v3 object',
+                  'candidate_key': 'Immutable revision key',
                   'tolerance': 'Required numeric tolerance for applicable outputs'},
-        'schedule': 'Select the candidate ID in S1. Collect accepted sample evidence during S2/S3. '
-                    'Complete independent candidate admission before that template enters S4.',
+        'design': 'Choose a registered task_id or capability_id. Declare the measurement gap, public parameters, '
+                  'typed evidence roles, executable answer program and reasoning omissions. A parent template is optional. '
+                  'Closed-loop proposals select a registered controller_id and bind the executed episode.',
+        'schedule': 'Explicitly select the candidate ID and allocate the requested item count in S1. '
+                    'Collect accepted sample evidence during S2/S3. Complete independent candidate admission '
+                    'before that template enters S4.',
     }
     value['annotation_source_contract'] = {
         'batch_preflight': {
@@ -73,83 +95,79 @@ def assessment_template():
     }
     value['annotation_source_contract']['sensor_observations'] = {
         's1': 'Declare observation_requirements per template with channels and sensor_representations. '
+              'Bind only the allocated template IDs that require each modality. Put the requirements in '
+              'inputs.observation_requirements; prose alone does not request capture or public inputs. '
+              'Static RGB groups and moving sensor groups may use separate template IDs. '
               'Select a configured evaluation endpoint that supports the published representation.',
-        'carrier': 'For physical observations, mount each camera to the same native rigid body as its IMU '
+        'carrier': 'For physical observations, mount each camera to the same controllably moving native body as its IMU '
                    'and contact sensor. An observed external event may bind to a different scene body.',
         'frames': 'Optical RGB-D uses the camera calibration. Ideal IMU specific force and angular velocity '
                   'are expressed in the body frame; contact forces are newtons and positions are world metres.',
         'clock': 'Publish synchronized images and readings from the registered native simulation clock. '
                  'A contact impulse in newton-seconds is the time integral of the force for a declared contact pair.',
     }
-    value['instructions'] += ' 题面写作约束：' + value['question_authoring']['instructions']
+    value['instructions'] += 'Problem Statement Writing Constraints:' + value['question_authoring']['instructions']
     value['scene_authoring'] = {
-        'default': '真实可辨识资产；简化几何用于计划明确声明的空间实验。',
-        'optional_field': 'assessment.scenes.geometry_exceptions (省略或空数组均可)',
-        'declaration': {'scene_design_id': '对应 scenes.designs[].id', 'scene_id': '对应 SceneProgram.scene_id',
-                        'object_ids': ['精确对应简化物体的 id'], 'purpose': '具体测量目的',
-                        'reason': '该测量为何需要简化', 'simplifications': '简化内容及使用范围',
-                        'retained_constraints': '保留的物理规律及实验布局约束',
-                        'excluded_claims': '不声称的实景、生活真实性等能力'},
-        'program_reference': {'kind': 'scene_plan', 'path': '保存计划的绝对路径',
-                              'scene_design_id': '对应的设计 id'},
-        'instructions': '每项说明填写具体内容，简洁完整即可，不按字数判定质量。SceneProgram.provenance.sources 引用保存的计划；口头声明或只在程序中写用途不构成例外。前端优先展示目的、简化范围和约束，标识放在技术详情。'}
+        'default': 'Real recognizable assets; simplified geometry for spatial experiments explicitly declared in the plan.',
+        'optional_field': 'assessment.scenes.geometry_exceptions (omission or empty array is acceptable)',
+        'declaration': {'scene_design_id': 'Corresponds to scenes.designs[].id', 'scene_id': 'Corresponds to SceneProgram.scene_id',
+                        'object_ids': ['Precisely corresponds to the simplified object’s id'], 'purpose': 'Specific measurement purpose',
+                        'reason': 'Why this measurement requires simplification', 'simplifications': 'Simplification content and scope of use',
+                        'retained_constraints': 'Preserved physical laws and experimental layout constraints',
+                        'excluded_claims': 'Do not claim real-world or life-like authenticity capabilities.'},
+        'program_reference': {'kind': 'scene_plan', 'path': 'Absolute path to save the plan',
+                              'scene_design_id': 'Corresponding Design ID'},
+        'instructions': 'Give concise, specific descriptions. Quality is independent of length. Reference the saved plan in SceneProgram.provenance.sources. Verbal claims and purpose labels alone do not qualify for an exception. Show purpose, simplifications and constraints first, with identifiers in technical details.'}
     value['scene_authoring']['theme_catalog'] = {
         'tool': 'benchforge_scene_catalog', 'section': 'themes',
-        'use': '按主题、空间和能力检索。Places365 保留原始编号。现有工作区 scene-library/themes.json 可登记布局规则、角色和能力，新增主题采用 theme: 前缀。',
+        'use': 'Search by topic, space and capability. Preserve Places365 IDs. Register layout rules, roles and capabilities in scene-library/themes.json. Prefix new themes with theme:.',
     }
     value['scene_authoring']['theme_quotas'] = {
         'field': 'assessment.scenes.theme_quotas',
-        'quota': {'theme_id': '主题目录 ID', 'layout_count': '独立布局数', 'state_keys': ['每个布局须验收的状态键']},
-        'design_fields': {'theme_ids': '目录 ID 数组，可关联多个主题', 'state_key': '此设计要采集的状态键'},
-        'acceptance': 'S1 联合核对同一已验收布局的可复用状态与计划新增状态。S2 按已验收的结构布局和不同现场状态计数。家具微调和重复采集共享布局。'
+        'quota': {'theme_id': 'Theme directory ID', 'layout_count': 'Number of Independent Layouts', 'state_keys': ['State keys to be accepted for each layout']},
+        'design_fields': {'theme_ids': 'Array of directory IDs, can associate with multiple topics', 'state_key': 'State keys to be collected in this design'},
+        'acceptance': 'S1 jointly verifies reusable states and planned new states for the same accepted layout. S2 counts based on the accepted structural layout and distinct on-site states. Furniture fine-tuning and repeated collection share the layout.'
     }
     value['scene_authoring']['preflight'] = {
         'tool': 'benchforge_scene_preflight', 'input': 'scene_program_path',
         'reports': ['issues', 'repair_groups', 'skipped_checks', 'report_path'],
-        'workflow': '首次采集及每批修订前批量检查完整程序；结合全部已有物理和逐图问题，成组修复后统一复检与采集。',
-        'limits': 'error 是合同或准入问题；warning 是疑点，pending/skipped 不是通过。包围盒不能证明碰撞、姿态或外观错误；不为消除启发式警告而盲目改正确资产。预检通过不等于实拍验收。'}
+        'workflow': 'Batch check the complete program before initial collection and each batch revision; combine all existing physical and per-image issues, fix them in groups, then perform unified re-inspection and collection.',
+        'limits': 'Errors are contract or admission issues; warnings are doubts; pending/skipped are not passes. Bounding boxes cannot prove collision, pose, or appearance errors; do not blindly modify correct assets to eliminate heuristic warnings. Passing pre-checks does not equal passing real-shot acceptance.'}
     value['scene_authoring']['scene_brief'] = {
-        'location': 'assessment.scenes.designs[]', 'name': '清晰的场景标题',
-        'summary': '先写200到400字的详细段落，说明用途、空间、物体、朝向、支撑、光照、动线和取用关系。',
-        'spatial_reference': '使用前后左右先明确世界/使用者参照和对象原点。桌面前沿是靠使用者侧，使用者前方是其面朝方向，二者不得混用；不按相机画面上下左右判定。可填写具体说明文本，或按 spatial_reference_example 给出可解析的参照。方向关系用 reference_frame 与 expected_direction 显式绑定；支撑与朝向仍需实图和原生回执共同检查。',
+        'location': 'assessment.scenes.designs[]', 'name': 'Clear scene titles',
+        'summary': 'First write a detailed 200-400 word paragraph describing purpose, space, objects, orientation, support, lighting, traffic flow, and retrieval relationships.',
+        'spatial_reference': 'Use front/back/left/right to explicitly define world/user references and object origins. The front edge of the desk is the user side; the user’s front is their facing direction. Do not mix these. Do not determine orientation based on camera image up/down/left/right. Provide specific descriptive text or a parseable reference per spatial_reference_example. Bind directional relationships explicitly using reference_frame and expected_direction. Support and orientation still require verification via actual images and native receipts.',
         'spatial_reference_example': {'schema': 'benchforge.review-reference/v1', 'world_up': [0, 0, 1], 'frames': [{'id': 'left_work_surface_user', 'kind': 'user', 'origin_object_id': 'desk_c1', 'observer_object_id': 'chair_c1', 'facing_target_object_id': 'desk_c1', 'front': 'toward_observer'}]},
-        'hard_requirements': '只记录用户明确提出的硬要求，逐项保留；此场景没有额外硬要求时可省略。',
-        'requirement_stages': '可选，与hard_requirements逐项对应的S2/S3/S4/S5数组；省略默认S2。场景身份和布局属S2，轨迹数量及同步读数属S3，题目属S4，交付属S5。混合要求应拆成独立条目，不能把场景身份挪到后续阶段。',
-        'object_roles': [{'object_id': '稳定唯一的 SceneProgram ASCII ID', 'role': '中文物体名、可辨识特征、作用与位置'}],
-        'object_references': 'relations、spatial_reference 和 cameras[].required_object_ids 使用同一张对象 ID 表。设计 id 在计划中唯一，每个设计对应一个场景任务。',
-        'camera_plan': 'cameras 可写机位说明，也可填写机位对象数组。各机位的 required_object_ids 引用本设计的 object_roles。',
-        'required_asset_identity': '必须保留真实资产的object_roles条目加representation=native_asset。已登记的生成或导入网格用kind=mesh和登记的asset_id，目录原生资产或已授权USD使用各自的原生入口。运动采集的机器人加representation=articulated_robot并保留原生关节。这些对象不能放入geometry_exceptions；资产加载失败时修复绑定或报告缺口，不能用盒体和metadata替代。普通几何实验无需此字段。',
-        'relations': [{'source': '实际物体 id', 'type': 'supported_by|mounted_to|clearance|near|facing|inside',
-                       'target': '对象表 ID，supported_by 和 clearance 可以引用隐式 ground', 'description': '具体空间关系与使用理由'}],
-        'relation_purpose': '题目、物理实验或用户要求依赖的关系用 purpose=measurement。仅用于搭景的支撑或安装建议可写 purpose=staging，场景可根据构造选择真实的承托物，但正式验收仍须有原生接触或安装证据。无需指定支撑对象时放进 summary。动态、动作相关、定量与方向关系照原合同严格验收。',
-        'directional_relation_example': {'source': 'lamp_c', 'type': 'supported_by', 'target': 'desk_c1', 'description': '台灯底座由桌面支撑，并位于靠使用者的右前区域。', 'reference_frame': 'left_work_surface_user', 'expected_direction': ['right', 'front']},
-        'optional_direction_fields': '只有含前后左右/上下要求的关系填写 reference_frame 与 expected_direction，其余关系省略；不把方向例子套给全部支撑关系。',
-        'physical_assumptions': ['明确质量、摩擦、支撑、固定安装的先验与验证限制'],
+        'hard_requirements': 'Record only hard requirements explicitly stated by the user, preserving them item by item; omit if no additional hard requirements exist in this scenario.',
+        'requirement_stages': 'Optional arrays for S2/S3/S4/S5 corresponding item-by-item to hard_requirements; defaults to S2 if omitted. Scene identity and layout belong to S2, trajectory count and synchronized readings to S3, questions to S4, and deliverables to S5. Mixed requirements must be split into separate entries; scene identity cannot be moved to later stages.',
+        'object_roles': [{'object_id': 'Stable unique SceneProgram ASCII ID', 'role': 'English object names, identifiable features, functions, and locations'}],
+        'object_references': 'relations, spatial_reference, and cameras[].required_object_ids use the same object ID table. Design IDs are unique within the plan, and each design corresponds to one scene task.',
+        'camera_plan': 'cameras Accepts writable camera position descriptions or an array of camera position objects. Each camera position’s required_object_ids references the object_roles of this design.',
+        'required_asset_identity': 'Preserve object_roles entries for real assets with representation=native_asset. Registered generated or imported meshes use kind=mesh and the registered asset_id; directory-native assets or authorized USDs use their respective native entries. Motion-captured robots use representation=articulated_robot and preserve native joints. These objects must not be placed in geometry_exceptions; if asset loading fails, fix bindings or report gaps instead of substituting boxes and metadata. This field is not required for standard geometry experiments.',
+        'relations': [{'source': 'Actual object IDs', 'type': 'supported_by|mounted_to|clearance|near|facing|inside',
+                       'target': 'Object table ID; supported_by and clearance may reference implicit ground.', 'description': 'Specific spatial relationships and usage rationale'}],
+        'relation_purpose': 'Use purpose=measurement for relationships required by the problem, physics experiment, or user requirements. Support or installation suggestions used only for staging can be marked purpose=staging; the scene may select real supports based on construction, but formal acceptance still requires native contact or installation evidence. If no support object needs to be specified, include it in the summary. Dynamic, action-related, quantitative, and directional relationships are strictly accepted according to the original contract.',
+        'directional_relation_example': {'source': 'lamp_c', 'type': 'supported_by', 'target': 'desk_c1', 'description': 'The desk lamp base is supported by the desktop and located in the front-right area closer to the user.', 'reference_frame': 'left_work_surface_user', 'expected_direction': ['right', 'front']},
+        'optional_direction_fields': 'Fill reference_frame and expected_direction only for relations requiring front/back/left/right/up/down; omit for other relations; do not apply directional examples to all support relations.',
+        'physical_assumptions': ['Define priors and validation constraints for quality, friction, support, and fixed mounting.'],
         'revision_history': [],
-        'revision_policy': '新建场景保留空数组，省略 previous_capture_directory。只有修订已有正式采集时才追加 revision、changes、unresolved、evidence_directory 和 evidence_refs。previous_capture_directory 指向该次正式采集绝对目录，evidence_refs 逐项填写相对路径 path 与观察 observation，至少包含 capture/view_N.png 和 capture/evidence.json 或 scene_acceptance.json。首建预览单独记录。',
-        'iteration': '按摘要生产并比对实拍；发现遗漏可基于实拍修订软设计与摘要。每次保存新版本、依据、改动和待解问题；硬要求受保护。修订摘要不能代替修正程序、重新采集和验收。'}
+        'revision_policy': 'For new scenes, keep an empty array and omit previous_capture_directory. Append revision, changes, unresolved, evidence_directory, and evidence_refs only when revising an existing formal capture. previous_capture_directory points to the absolute directory of that formal capture. For each item in evidence_refs, provide a relative path and observation, including at least capture/view_N.png and capture/evidence.json or scene_acceptance.json. Record initial previews separately.',
+        'iteration': 'Produce and compare against real captures based on the summary; revise soft designs and summaries based on real captures if omissions are found. Save new versions, basis, changes, and open issues each time; hard requirements are protected. Revised summaries cannot replace program corrections, re-collection, and acceptance.'}
     value['scene_authoring']['realism_review'] = {
-        'purpose_and_identity': '先说明谁在何处做什么；主要物件具有可辨识结构，容器有真实开口，家具保持原资产比例，避免按名字推断身份。',
-        'functional_relations': '检查椅子前侧与工作面、腿部空间、门和抽屉开启范围、取物高度、工具操作范围、连续通路与门窗净空；同一物件不得承担相互矛盾的用途。',
-        'physical_relations': '明确支撑链、实际接触面、固定安装连接；空心家具按真实层板和箱底检查，叶片、把手和桌腿保留余量。不能只靠整体包围盒或声明支撑。',
-        'actions': '检查动作前沉降、实际施力轨迹和动作后画面；推动后的滑移、倾倒、掉落及最终支撑须符合原实验目的。修复不得悄悄移除交互或放宽用户硬指标。',
-        'evidence_and_iteration': '采用全景布局与关键接触近景，逐图、逐关系核对；看不清则补机位。硬要求保持，软设计按证据修订，保留旧版、差异、依据与未解问题。',
-        'spatial_reference': '使用前后左右先明确世界/使用者参照和对象原点。桌面前沿是靠使用者侧，使用者前方是其面朝方向，二者不得混用；不按相机画面上下左右判定。可填写具体说明文本，或按 spatial_reference_example 给出可解析的参照。方向关系用 reference_frame 与 expected_direction 显式绑定；支撑与朝向仍需实图和原生回执共同检查。',
-        'multi_view_and_repair': '用全部本次机位查证必要事实；某图遮挡但另一实图和原生回执已确认支撑时，不把单图不可见当作支撑缺失。低可信或互相矛盾的意见先澄清参照/改善观察，不直接移动已获支持的物体。确需移位先保护支撑余量、碰撞、操作空间和硬要求，重新实拍验收。',
-        'limits': '原生碰撞与沉降只证明本次参数和动作范围；静态布局不证明动力学，合成质量摩擦不等于实测。无法验证的要求明确失败并停在场景阶段。'}
-    value['instructions'] += (' 场景质量约束：默认使用真实可辨识资产。模型在保存的场景生产计划中明确声明测量目的、简化原因、物体范围、保留约束和不声称的能力时，允许简化几何实验；按 scene_authoring 合同填写可选声明并绑定程序。'
-                              '先审查完整SceneProgram再采集，实际看图并检查物理、支撑及符合实验设定的生活合理性后出题。已删除场景及派生产物不得复用；资产不足不能成为未经计划声明的自动降级理由。')
+        'purpose_and_identity': 'First state who is doing what where; main objects have identifiable structures, containers have real openings, furniture maintains original asset proportions, avoiding identity inference based on names.',
+        'functional_relations': 'Check chair front clearance with work surface, legroom, door and drawer opening ranges, reach height, tool operation range, continuous pathways, and door/window clearances; a single object must not serve contradictory purposes.',
+        'physical_relations': 'Explicit support chains, actual contact surfaces, and fixed mounting connections; hollow furniture is checked against real shelf boards and box bottoms, with clearance retained for blades, handles, and table legs. Relying solely on overall bounding boxes or declarations is insufficient.',
+        'actions': 'Check settling before action, actual force application trajectory, and post-action visuals; sliding, tipping, falling, and final support after pushing must align with the original experimental purpose. Fixes must not silently remove interactions or relax user hard metrics.',
+        'evidence_and_iteration': 'Adopt panoramic layouts and close-ups of key contacts; verify image-by-image and relation-by-relation; add camera positions if unclear. Hard requirements are maintained; soft designs are revised based on evidence, retaining old versions, differences, rationale, and unresolved issues.',
+        'spatial_reference': 'Use front/back/left/right to explicitly define world/user references and object origins. The front edge of the desk is the user side; the user’s front is their facing direction. Do not mix these. Do not determine orientation based on camera image up/down/left/right. Provide specific descriptive text or a parseable reference per spatial_reference_example. Bind directional relationships explicitly using reference_frame and expected_direction. Support and orientation still require verification via actual images and native receipts.',
+        'multi_view_and_repair': 'Verify necessary facts using all current camera views; do not treat invisibility in one image as lack of support if another real image and native receipt confirm support. Clarify references or improve observation for low-confidence or contradictory opinions before moving supported objects. If relocation is necessary, first protect support margins, collisions, operational space, and hard requirements, then re-capture for acceptance.',
+        'limits': 'Native collision and settling only prove validity for the current parameters and action range; static layout does not prove dynamics; synthetic mass/friction does not equal measured values. Requirements that cannot be verified are explicitly marked as failed, halting at the scene stage.'}
+    value['instructions'] += ('Scene quality constraints: Default to using real, identifiable assets. Simplified geometric experiments are allowed if the model explicitly declares measurement purpose, simplification reasons, object scope, retained constraints, and non-claimed capabilities in the saved scene production plan; fill in optional declarations and bind programs according to the scene_authoring contract.'
+                              'Review the complete SceneProgram before collection; visually inspect physics, supports, and real-world plausibility against experimental settings before generating questions. Deleted scenes and derived artifacts must not be reused; insufficient assets cannot justify unplanned automatic downgrades.')
     return value
 
 
-# 保留已有评估及其模式标识；缺少模式声明的输入原样返回。
-def assessment_with_current_schema(assessment):
-    if not isinstance(assessment, dict) or 'schema' not in assessment:
-        return assessment
-    return {**assessment, 'schema': assessment['schema']}
-
-
-# 结合模板选择和输入材料检查设计评估，汇总字段路径明确的全部问题。
+# Combine template selection and input materials to inspect design assessments, summarizing all issues with explicit field paths.
 def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
     if not isinstance(value, dict):
         raise AssessmentValidationError(['assessment must be an object'])
@@ -157,19 +175,19 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
     issues = []
     invalid = set()
 
-    # 向问题清单追加字段路径和对应的校验说明。
+    # Append field paths and corresponding validation notes to the issue list.
     def issue(path, message):
         invalid.add(path)
         text = f'{path} {message}'
         if text not in issues:
             issues.append(text)
 
-    # 判断指定评估路径是否已具备后续检查所需的有效内容。
+    # Determine whether the specified evaluation path contains valid content required for subsequent checks.
     def ready(path):
         return not any(path == item or path.startswith(item + '.') or path.startswith(item + '[') or
                        item.startswith(path + '.') or item.startswith(path + '[') for item in invalid)
 
-    # 递归对照模板检查评估结构，并记录类型或内容不匹配的位置。
+    # Recursively validate evaluation structures against templates, logging type or content mismatches.
     def check(actual, expected, path):
         if isinstance(expected, dict):
             if not isinstance(actual, dict):
@@ -197,8 +215,12 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             for index, camera in enumerate(actual):
                 if not isinstance(camera, dict) or not camera:
                     issue(f'{path}[{index}]', 'must be a planned camera object')
+        elif path.endswith(('.tolerance', '.threshold')) and type(actual) in (int, float):
+            import math
+            if not math.isfinite(actual):
+                issue(path, 'must be finite')
         elif isinstance(expected, str):
-            if not isinstance(actual, str) or not actual.strip() or actual.strip().lower() in ('todo', 'tbd', '待填写'):
+            if not isinstance(actual, str) or not actual.strip() or actual.strip().lower() in ('todo', 'tbd', 'To Be Filled'):
                 issue(path, 'needs concrete text')
 
     # An empty selection_path is valid when no scene catalog is attached.
@@ -255,7 +277,7 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
                 check(declaration, declaration_outline, path)
                 if isinstance(declaration, dict):
                     for key in declaration_parser.DETAIL_FIELDS:
-                        if isinstance(declaration.get(key), str) and declaration[key].strip().casefold() in {'无', 'none', 'n/a'}:
+                        if isinstance(declaration.get(key), str) and declaration[key].strip().casefold() in {'None', 'none', 'n/a'}:
                             issue(f'{path}.{key}', 'needs concrete text')
 
     expected_counts = Counter()
@@ -368,6 +390,8 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
         issue('assessment.execution', 'must cover S1 through S5')
     if ready('assessment.delivery.artifacts') and {row['stage'] for row in value['delivery']['artifacts']} != stages:
         issue('assessment.delivery.artifacts', 'must declare viewable artifacts for all five stages')
+    if not issues:
+        issues.extend(validate_measurement(value))
     if issues:
         raise AssessmentValidationError(issues)
     return deepcopy(value)

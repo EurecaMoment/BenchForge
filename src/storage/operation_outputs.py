@@ -22,7 +22,7 @@ _persistent = ContextVar('benchforge_persistent_outputs', default=())
 _TEXT_SUFFIXES = {'.json', '.jsonl', '.md', '.txt', '.log', '.csv', '.yaml', '.yml'}
 
 
-# 只替换已知私有暂存目录的完整前缀，保留相似名称和普通资源引用。
+# Replace only the full prefix of known private staging directories, preserving similar names and normal resource references.
 def _replace_prefix(value, source, destination):
     # A private stage is not a user-controlled file reference. Only translate
     # its exact directory prefix, including occurrences in diagnostic prose.
@@ -30,7 +30,7 @@ def _replace_prefix(value, source, destination):
         if value != source else destination
 
 
-# 将当前操作暂存路径映射为发布后的逻辑产物路径。
+# Map current operation staging paths to logical artifact paths after publication.
 def logical_path(value):
     path = Path(value)
     for output in _outputs():
@@ -41,7 +41,7 @@ def logical_path(value):
     return path
 
 
-# 将已登记逻辑产物路径映射回当前私有暂存目录。
+# Map registered logical artifact paths back to the current private staging directory.
 def physical_path(value):
     path = Path(value)
     for output in _outputs():
@@ -52,13 +52,13 @@ def physical_path(value):
     return path
 
 
-# 按嵌套优先级收集持久运行与当前操作的有效输出上下文。
+# Collect effective output contexts for persistent runs and current operations based on nested priority.
 def _outputs():
     current = _current.get()
     return (*reversed(_persistent.get()), *((current,) if current else ()))
 
 
-# 递归转换结构中的已知暂存前缀，不推断或打开用户资源路径。
+# Recursively convert known staging prefixes in the structure without inferring or opening user resource paths.
 def logical_value(value):
     """Translate only known staging prefixes; never infer or open resource paths."""
     if isinstance(value, dict):
@@ -73,7 +73,7 @@ def logical_value(value):
     return value
 
 
-# 递归把结构中的已登记逻辑路径转换为当前执行可用的私有路径。
+# Recursively convert registered logical paths in structures to private paths available for current execution.
 def physical_value(value):
     if isinstance(value, dict):
         return {key: physical_value(child) for key, child in value.items()}
@@ -85,13 +85,13 @@ def physical_value(value):
     return value
 
 
-# 取得当前操作绑定的工作区；无输出上下文时按标准目录结构推导。
+# Obtain the workspace bound to the current operation; derive from standard directory structure if no output context exists.
 def operation_workspace(directory):
     output = _current.get()
     return output.workspace if output else Path(directory).parents[1]
 
 
-# 确认绝对路径确实位于本次操作的私有暂存树内，允许内部消费尚未发布的产物。
+# Confirm that absolute paths are indeed within the private staging tree of the current operation, allowing internal consumption of unpublished artifacts.
 def trusted_output_path(path):
     """Allow internal consumers to read this operation's own staged products."""
     candidate = Path(path)
@@ -100,8 +100,22 @@ def trusted_output_path(path):
                and candidate.resolve().is_relative_to(output.directory) for output in _outputs())
 
 
+
+def is_projected_text(path, size):
+    """Keep archive text and the workspace projection on the same file policy."""
+    return Path(path).suffix.lower() in _TEXT_SUFFIXES and size <= 64 * 1024 * 1024
+
+def projected_text(raw):
+    """Canonical bytes for text published from a private operation directory."""
+    for output in _outputs():
+        raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
+        raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
+                          json.dumps(str(output.destination))[1:-1].encode())
+    return raw
+
+
 class OperationOutputs:
-    # 保存工作区、发布目录、暂存目录及已固定的目标目录描述符。
+    # Save descriptors for workspace, publish directory, staging directory, and pinned target directory.
     def __init__(self, workspace, destination, directory, descriptor, publication_index=None):
         self.workspace = Path(workspace)
         self.destination = Path(destination)
@@ -109,6 +123,7 @@ class OperationOutputs:
         self.descriptor = descriptor
         self.publication_index = publication_index
         self.published = {}
+        self.suppressed = set()
         if publication_index and publication_index.is_file():
             try:
                 self.published = json.loads(publication_index.read_text(encoding='utf-8'))
@@ -130,13 +145,9 @@ class OperationOutputs:
     def projection_source(self, relative, info):
         """Use the same path translation for comparison and publication."""
         with open_read(self.directory, relative) as source:
-            if relative.suffix.lower() in _TEXT_SUFFIXES and info.st_size <= 64 * 1024 * 1024:
+            if is_projected_text(relative, info.st_size):
                 from io import BytesIO
-                raw = source.read()
-                for output in _outputs():
-                    raw = raw.replace(str(output.directory).encode(), str(output.destination).encode())
-                    raw = raw.replace(json.dumps(str(output.directory))[1:-1].encode(),
-                                      json.dumps(str(output.destination))[1:-1].encode())
+                raw = projected_text(source.read())
                 yield BytesIO(raw), len(raw)
             else:
                 yield source, info.st_size
@@ -165,7 +176,7 @@ class OperationOutputs:
         temporary.write_text(json.dumps(self.published, separators=(',', ':')), encoding='utf-8')
         os.replace(temporary, self.publication_index)
 
-    # 遍历并原子发布普通产物文件，拒绝链接目录和非普通文件。
+    # Traverse and atomically publish regular artifact files, rejecting linked directories and non-regular files.
     def publish(self, paths=None, *, trees=()):
         """Publish regular files atomically while holding the destination root."""
         changed = False
@@ -192,7 +203,9 @@ class OperationOutputs:
                           *(os.walk(root, followlinks=False) for root in selected))
         try:
             for current, folders, files in walks:
-                folders[:] = [name for name in folders if not name.startswith('.delivery-staging-')]
+                folders[:] = [name for name in folders if not name.startswith('.delivery-staging-')
+                              and not (name.startswith('delivery-') and
+                                       (Path(current) / name / '.delivery-staging-invalid').is_file())]
                 for name in folders:
                     if (Path(current) / name).is_symlink():
                         raise PermissionError('Operation outputs cannot contain linked directories')
@@ -205,6 +218,8 @@ class OperationOutputs:
                     if name in ('.execution.lock', '.item-quality-resume.json', '.item-quality-resume.jsonl'):
                         continue
                     path = Path(current) / name
+                    if path in self.suppressed:
+                        continue
                     if not stat.S_ISREG(path.lstat().st_mode):
                         raise PermissionError('Operation outputs must be regular files')
                     relative = path.relative_to(self.directory)
@@ -228,7 +243,14 @@ class OperationOutputs:
 
 
 
-# 将所有有效输出上下文的产物发布，使后续数据库记录中的逻辑路径可访问。
+def suppress_publication(paths):
+    """Keep changed authority files from replacing an already published copy."""
+    for output in _outputs():
+        output.suppressed.update(path for value in paths
+                                 if (path := physical_path(value)).is_relative_to(output.directory))
+
+
+# Publish artifacts for all valid output contexts, making logical paths in subsequent database records accessible.
 def publish_current(paths=None, *, trees=()):
     """Publish selected artifacts, or reconcile the full workspace projection."""
     if paths is not None:
@@ -238,7 +260,7 @@ def publish_current(paths=None, *, trees=()):
         output.publish(paths, trees=trees)
 
 
-# 将可恢复运行文件保存在私有目录，重用嵌套运行上下文并维持数据库的状态权威。
+# Save recoverable run files in a private directory, reuse nested run contexts, and maintain the database as the state authority.
 @contextmanager
 def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
     """Keep resumable run bytes private; PostgreSQL remains state authority."""
@@ -287,7 +309,7 @@ def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
                 _persistent.reset(token)
 
 
-# 为有作用域的操作建立私有暂存区和固定发布根，结束时安全发布产物。
+# Establish private staging areas and fixed publication roots for scoped operations, securely publishing artifacts upon completion.
 @contextmanager
 def operation_outputs(workspace, operation, *, scoped, artifacts=None):
     destination = Path(workspace) / 'operations' / operation

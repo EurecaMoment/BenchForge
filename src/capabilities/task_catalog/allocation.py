@@ -4,7 +4,7 @@ from collections import Counter
 from heapq import heapify, heappop, heappush
 
 
-# 将每组选定模板的总量均匀分配，并保证每个显式模板至少获得一条。
+# Distribute the total quantity evenly among selected templates per group, ensuring each explicit template receives at least one item.
 def counts_for(selections):
     counts = Counter()
     for selection in selections:
@@ -34,8 +34,10 @@ def instance_quotas(selections):
             raise ValueError('Declare one instance quota per exact template version')
         tid = ids[0]
         required = {'layouts', 'instances', 'max_items_per_instance'}
-        if not isinstance(quota, dict) or not required <= quota.keys() or quota.keys() - required - {'conditions'}:
-            raise ValueError(f'{tid}: specify layouts, instances, max_items_per_instance and optional conditions')
+        if not isinstance(quota, dict) or not required <= quota.keys() or quota.keys() - required - {'conditions', 'instance_kind'}:
+            raise ValueError(f'{tid}: specify layouts, instances, max_items_per_instance and optional conditions and instance_kind')
+        if quota.get('instance_kind', 'state') not in ('state', 'observation'):
+            raise ValueError(f'{tid}: instance_kind must be state or observation')
         if any(type(quota[key]) is not int or not 1 <= quota[key] <= counts[tid] for key in required):
             raise ValueError(f'{tid}: coverage quotas must be positive integers within its question allocation')
         if quota['layouts'] > quota['instances']:

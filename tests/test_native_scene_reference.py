@@ -23,7 +23,7 @@ from pipelines.scene_production.preflight import inspect_capture_program, read_c
 from service_access.access_scope import TrustedAccess, access_context, current_access
 
 
-# 构造使用显式上传原生机器人引用的场景夹具。
+# Construct scenario fixtures using explicit upload native robot references.
 def scene():
     return {'schema': 'benchforge.scene/v2', 'scene_id': 'native_test', 'title': 'Native uploaded robot',
             'objects': [{'id': 'robot', 'label': 'Uploaded robot', 'kind': 'native',
@@ -35,19 +35,19 @@ def scene():
 
 
 class NativeReferenceTests(unittest.TestCase):
-    # 创建临时工作区、仿真端点及可信访问身份，隔离原生引用归属测试。
+    # Create temporary workspaces, simulation endpoints, and trusted access identities, isolating native reference ownership tests.
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        # 归属与静态合同测试不连接宿主仿真器；实时协议由服务合同测试单独覆盖。
+        # Attribution and static contract tests do not connect to the host simulator; real-time protocols are covered separately by service contract tests.
         self.enterContext(patch('capabilities.isaac_sim.capture_contract.inspect_live_capture_service',
                                 return_value=[]))
         self.settings = {'grpc': {'host': '127.0.0.1', 'port': 50051}}
         self.access = TrustedAccess(AccessScope('host', 'session-a', 'workspace-a', 'owner', 1, 1),
                                     str(self.root))
 
-    # 验证原生对象必须声明安全的上传引用，且校验不改动静态资源目录。
+    # Verify that native objects must declare safe upload references, and validation does not modify static resource directories.
     def test_contract_requires_explicit_safe_upload_reference(self):
         original_catalog = deepcopy(ASSETS)
         program = scene()
@@ -73,7 +73,7 @@ class NativeReferenceTests(unittest.TestCase):
         self.assertIn('/objects/0/native_asset', {row['path'] for row in program_contract_issues(candidate)})
         self.assertEqual(ASSETS, original_catalog)
 
-    # 验证已授权上传资源无需绑定静态目录也能通过预检。
+    # Verify that authorized upload resources pass preflight checks without requiring static directory binding.
     def test_owned_native_asset_preflights_without_static_catalog_binding(self):
         program = scene()
         with access_context(self.access), patch('capabilities.isaac_sim.resource_access.NativeResources') as owner:
@@ -83,7 +83,7 @@ class NativeReferenceTests(unittest.TestCase):
             owner.return_value.require.assert_called_once_with('asset', 'upload-robot')
             self.assertEqual(report['runtime_checks']['status'], 'not_evaluated')
 
-    # 验证所有适配入口在资源归属校验失败时一致拒绝访问。
+    # Verify that all adapter entry points consistently deny access when resource ownership validation fails.
     def test_ownership_failure_blocks_all_adapter_entry_points(self):
         program = scene()
         with access_context(self.access), patch('capabilities.isaac_sim.resource_access.NativeResources') as owner:
@@ -97,7 +97,7 @@ class NativeReferenceTests(unittest.TestCase):
             report = inspect_capture_program(self.root, program, settings=self.settings, policy={})
             self.assertFalse(report['passed'])
 
-    # 验证原生资源身份可满足角色声明，但不自动证明关节控制能力。
+    # Verify that native resource identity satisfies role declarations but does not automatically prove joint control capabilities.
     def test_native_identity_satisfies_declared_role_without_certifying_articulation(self):
         program = scene()
         design = {'id': 'robot_design', 'name': 'Uploaded robot', 'summary': 'A real robot on the floor',
@@ -117,7 +117,7 @@ class NativeReferenceTests(unittest.TestCase):
         report = inspect_capture_program(self.root, program, settings=self.settings, policy={'enforce_realism': True})
         self.assertIn('native_asset_scale', {row['code'] for row in report['issues']})
 
-    # 验证直接提交在任何持久写入前核对原生资源所有权。
+    # Verify that direct submissions validate native resource ownership before any persistent writes.
     def test_direct_admission_checks_native_ownership_before_persistence(self):
         config = self.root / 'models.json'
         config.write_text(json.dumps({'providers': {'IsaacSim4A100': self.settings}}))
@@ -130,7 +130,7 @@ class NativeReferenceTests(unittest.TestCase):
                                                 [{'program': scene()}])
             owner.assert_called_once_with('127.0.0.1:50051')
 
-    # 验证后台编译恢复原任务所有者，并拒绝猜测的资源句柄。
+    # Verify that background compilation restores the original task owner and rejects guessed resource handles.
     def test_queued_compile_recovers_owner_and_denies_guessed_handles(self):
         store = SimpleNamespace(root=self.root, repo=SimpleNamespace(engine=object()))
         task = {'id': 'run-a.scene0'}
@@ -144,7 +144,7 @@ class NativeReferenceTests(unittest.TestCase):
             owner.return_value.require.assert_called_once_with('asset', 'upload-robot')
             self.assertIsNone(current_access())
 
-    # 验证原生导入沿用现有 gRPC 契约并按源坐标轴解释尺寸。
+    # Verify that native imports reuse existing gRPC contracts and interpret dimensions according to source coordinate axes.
     def test_native_import_uses_existing_grpc_contract_and_source_axis_dimensions(self):
         program = scene()
         obj = program['objects'][0]
@@ -180,7 +180,7 @@ class NativeReferenceTests(unittest.TestCase):
         _native_imports(requests, 'owned-world', compiled)
         self.assertEqual(requests.extension.call_args_list[-1].args[1], 'scene.edit')
 
-    # 验证带 asset 前缀的原生句柄不会被误当成生成网格。
+    # Verify that native handles with the 'asset' prefix are not mistakenly treated as generated meshes.
     @unittest.skipUnless(os.name == 'posix', 'Confined submission read requires Linux descriptors')
     def test_native_handle_named_asset_prefix_is_not_a_generated_mesh(self):
         program = scene()
