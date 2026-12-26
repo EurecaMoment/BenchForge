@@ -209,13 +209,20 @@ from unittest.mock import Mock,patch
 from database.access import AccessScope
 from server.task_workspace import submit_task_code
 from service_access.access_scope import TrustedAccess,access_context
-root,private,release,session=sys.argv[1:]
+root,private,start,release,session=sys.argv[1:]
 a=TrustedAccess(AccessScope('host',session,session,'owner',1,1),root)
-def execute(*args,**kwargs):
-    deadline=time.monotonic()+12
-    while not Path(release).exists() and time.monotonic()<deadline:
+def wait_for_marker(marker):
+    deadline=time.monotonic()+45
+    while not Path(marker).exists():
+        if time.monotonic()>=deadline:
+            raise TimeoutError(marker)
         time.sleep(.01)
+
+def execute(*args,**kwargs):
+    wait_for_marker(release)
     return Mock(returncode=0)
+
+wait_for_marker(start)
 with access_context(a),patch('shutil.which',return_value='/usr/bin/bwrap'),patch('server.task_workspace.subprocess.Popen',side_effect=execute):
     try:
         reply=submit_task_code(private,'sample','pass',request_key='stable')
@@ -224,23 +231,35 @@ with access_context(a),patch('shutil.which',return_value='/usr/bin/bwrap'),patch
     print(json.dumps(reply),flush=True)
 '''
     clients = []
+    starts = []
     try:
         for index in range(3):
             workspace = tmp_path / f'conversation-{index}'
             workspace.mkdir()
+            start = tmp_path / f'start-{index}'
+            starts.append(start)
             clients.append(subprocess.Popen([sys.executable, '-c', program, str(workspace), str(private),
-                                             str(release), f'parallel-{index}'],
+                                             str(start), str(release), f'parallel-{index}'],
                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         replies = []
-        for client in clients:
+        # Admit clients in order while keeping every admitted executor active.
+        for start, client in zip(starts, clients, strict=True):
+            start.touch()
             assert select.select([client.stdout], [], [], 10)[0], 'Missing task submission receipt'
             line = client.stdout.readline()
             assert line, client.stderr.read()
             replies.append(json.loads(line))
-        assert sum(reply.get('state') == 'running' for reply in replies) == task._BACKGROUND_ACTIVE_LIMIT
-        assert sum(reply.get('state') == 'queued' for reply in replies) == 1
+        assert all('job_id' in reply for reply in replies), replies
+        # Check the active count in a single journal snapshot.
+        with jobs.journal(private) as directory:
+            states = [jobs.read_record(directory / (reply['job_id'] + '.json'))['reply']['state']
+                      for reply in replies]
+        assert states.count('running') == task._BACKGROUND_ACTIVE_LIMIT, states
+        assert states.count('queued') == 1, states
     finally:
         release.touch()
+        for start in starts:
+            start.touch()
         for client in clients:
             _, errors = client.communicate(timeout=15)
             assert client.returncode == 0, errors
