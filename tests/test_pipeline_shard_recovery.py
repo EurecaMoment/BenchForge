@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Barrier, Event, Lock
 import time
 from unittest import TestCase
 from unittest.mock import patch
@@ -374,6 +374,9 @@ class PipelineShardRecoveryTests(TestCase):
             active_packages = 0
             maximum_packages = 0
             s4_overlapped_s3 = False
+            collections_started = Barrier(2, timeout=10)
+            first_questions_started = Event()
+            packages_started = Barrier(2, timeout=10)
 
             def execute(step, arguments, step_directory, environment, client):
                 nonlocal active_collection, maximum_collections
@@ -386,7 +389,10 @@ class PipelineShardRecoveryTests(TestCase):
                         active_collection += 1
                         maximum_collections = max(maximum_collections, active_collection)
                     try:
-                        time.sleep(0.03 if name == 'collection_1' else 0.2)
+                        collections_started.wait()
+                        if name == 'collection_2':
+                            self.assertTrue(first_questions_started.wait(10),
+                                            'S4 did not start while collection_2 was active')
                     finally:
                         with lock:
                             active_collection -= 1
@@ -398,6 +404,7 @@ class PipelineShardRecoveryTests(TestCase):
                     with lock:
                         s4_overlapped_s3 = s4_overlapped_s3 or active_collection > 0
                     if name == 'questions_1':
+                        first_questions_started.set()
                         record_model_call(
                             {'provider': 'ephone', 'model': 'Qwen3.8-Flash-Next'},
                             {'input_tokens': 80, 'output_tokens': 15, 'total_tokens': 95},
@@ -408,7 +415,7 @@ class PipelineShardRecoveryTests(TestCase):
                         active_packages += 1
                         maximum_packages = max(maximum_packages, active_packages)
                     try:
-                        time.sleep(0.05)
+                        packages_started.wait()
                     finally:
                         with lock:
                             active_packages -= 1
