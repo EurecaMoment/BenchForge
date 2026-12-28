@@ -84,3 +84,54 @@ def test_model_receipt_keeps_shard_context_and_summarizes_durable_queue(tmp_path
     assert model['ready_queue_summary']['counts'] == {'completed': 80}
     assert model['ready_queue_summary']['stage_elapsed_seconds'] == {'S3': 100.0}
     assert model['active_shard_context']['step_id'] == 'collection_2'
+
+
+def test_compacted_receipt_keeps_action_and_target_without_changing_the_work_key(tmp_path):
+    from pipelines.benchmark.execution.recovery_tasks import step_tasks
+    from pipelines.benchmark.execution.decision_state import recovery_work
+
+    step = {'id': 'questions_b', 'uses': 'templates.produce'}
+    issues = [{'check': 'annotation_source', 'issue': 'Invalid JSON', 'record': n,
+               'template_id': 'T', 'item_id': f'q{n}'} for n in range(1, 201)]
+    result = {'state': 'needs_input', 'accepted_collection': 'collection.jsonl',
+              'submitted_evidence': 'rows.jsonl', 'issues': issues}
+    tasks = step_tasks(step, result)
+    status = {'artifact_dir': str(tmp_path), 'decision': {'recovery_tasks': tasks},
+              'state': 'needs_evidence', 'padding': 'x' * 50000}
+    model = json.loads(_operation_receipt(status, model_receipt=True))
+    correction, = model['repair_actions']
+    assert correction['step'] == 'questions_b'
+    assert correction['resume']['binding'] == 'question_evidence_by_step'
+    assert correction['source'] == 'rows.jsonl'
+    sample, = correction['examples']
+    assert sample['count'] == 200 and sample['record'] == 1
+    assert 'answer_selector' in sample['fix']
+    assert 'fix' not in issues[0]
+    counters = {'certified': 200, 'validated': 0, 'packaged': 0}
+    previous = recovery_work(tasks, {}, **counters)
+    tasks[0].pop('corrections')
+    assert recovery_work(tasks, previous, **counters) == previous
+
+
+def test_prior_task_and_oversized_receipt_retain_correction(tmp_path):
+    task = {'step': 'draft', 'operation': 'repair_questions', 'checks': ['annotation_source'],
+            'completion': {'binding': 'question_evidence_by_step', 'step': 'draft'}}
+    value = {'artifact_dir': str(tmp_path), 'decision': {'recovery_tasks': [task],
+             'issues': {'draft': {'issue': 'Extra data'}}}, 'steps': {},
+             'active_shard_context': {'detail': 'x' * 1100000}}
+    model = json.loads(_operation_receipt(value, model_receipt=True))
+    assert 'provenance.path' in model['repair_actions'][0]['examples'][0]['fix']
+    assert 'count' not in model['repair_actions'][0]['examples'][0]
+    assert 'result_path' in model
+
+
+def test_choice_rejection_explains_zero_and_multiple_matches():
+    import pytest
+    from capabilities.dataset_authoring.route_graph import unique_choice
+
+    choices = {'A': 1, 'B': 2}
+    with pytest.raises(ValueError, match='0 options match.*Add'):
+        unique_choice(choices, lambda value: value > 2)
+    with pytest.raises(ValueError, match='2 options match.*Replace'):
+        unique_choice(choices, lambda value: value <= 2)
+    assert unique_choice(choices, lambda value: value == 1) == {'choice_id': 'A'}

@@ -97,12 +97,55 @@ def _summary(result):
     return summary
 
 
+def _repair_actions(result):
+    """Prioritize examples from the decision that is valid for this turn."""
+    decision = result.get('decision') or {}
+    if not isinstance(decision, dict):
+        return []
+    tasks = decision.get('recovery_tasks', result.get('recovery_tasks', []))
+    actions = []
+    for task in tasks or ():
+        if not isinstance(task, dict) or not task.get('operation'):
+            continue
+        examples = task.get('corrections')
+        step = task.get('step')
+        if not examples:
+            # A saved recovery task can predate correction samples.
+            issues = decision.get('issues') or {}
+            previous = issues.get(step) if isinstance(issues, dict) else None
+            reason = previous.get('issue') if isinstance(previous, dict) else None
+            checks = task.get('checks') or []
+            if not reason or len(checks) != 1:
+                continue
+            from pipelines.benchmark.execution.recovery_tasks import correction_samples
+            examples = correction_samples([{'check': checks[0], 'issue': reason}])
+            if not examples:
+                continue
+            examples[0].pop('count', None)
+            rows = (task.get('scope') or {}).get('rows')
+            if rows:
+                examples[0]['affected_rows'] = rows[:5]
+        action = {'step': step, 'operation': task['operation'], 'examples': examples}
+        completion = task.get('completion') or {}
+        if completion.get('binding'):
+            action['resume'] = completion
+        source = task.get('sources', {}).get('submitted_evidence')
+        if source:
+            action['source'] = source
+        actions.append(action)
+        if len(actions) == SAMPLE_SIZE:
+            break
+    return actions
+
+
 def pipeline_model_receipt(value):
     """Project evidence counts and repair hints from a saved pipeline operation."""
     artifact_dir = value.get('artifact_dir')
     if not artifact_dir:
         return value
     summary = _summary(value)
+    if actions := _repair_actions(value):
+        summary = {'repair_actions': actions, **summary}
     full_path = str(Path(artifact_dir) / 'result.json')
     steps = value.get('steps')
     outputs = value.get('outputs')
@@ -128,7 +171,7 @@ def pipeline_model_receipt(value):
 
 def limited_pipeline_receipt(summary):
     """Keep progress and the first active repair useful when a run has many large step results."""
-    keys = ('operation_id', 'artifact_dir', 'full_receipt_in', 'receipt_detail', 'state', 'stage',
+    keys = ('repair_actions', 'operation_id', 'artifact_dir', 'full_receipt_in', 'receipt_detail', 'state', 'stage',
             'run', 'run_id', 'plan', 'source_plan', 'production_contract', 'preflight_only', 'ready',
             'stage_review', 'review_revision', 'next', 'issue', 'error', 'total_steps',
             'checkpoint', 'due_at', 'failure_code', 'repair_progress', 'executor_active', 'execution_state', 'waiting_for_s2', 'step',

@@ -475,8 +475,12 @@ def project_references(row, references):
     roles = {entry['role'] for entry in projected}
     missing = sorted(set(contract['required_roles']) - roles)
     if missing:
-        raise ValueError('Assessment input contract is missing required target evidence: '
-                         + ', '.join(missing))
+        missing_roles = ', '.join(missing)
+        raise ValueError(
+            f'Assessment input contract is missing required target evidence: {missing_roles}. '
+            'Attach the required public file and set its role in question_spec.observation_inputs. '
+            'Use the zero-based index within media or assets. Put new overlays in question_assets '
+            'after existing assets. Reuse the accepted frame and leave the original media intact.')
     return projected, decisions
 
 

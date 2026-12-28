@@ -18,6 +18,49 @@ _CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_contro
                    'counterfactual_controls', 'missing_counterfactual'}
 
 
+_CORRECTIONS = {
+    'annotation_fields': ('Fill the listed fields on the question row. For supported automatic oracle replay '
+                          'use derive_answer=true, omit answer_selector and bind the frozen observation.'),
+    'annotation_source': ('Use provenance.path for a single JSON answer source and answer_selector for its '
+                          'JSON pointer. Use evidence_row_id to reference the accepted observation separately.'),
+    'derived_annotation': ('Replay the registered oracle on the frozen inputs. Check provenance.derivation '
+                           'against annotation_repair.templates for the indicated template before resubmitting.'),
+    'collection_binding': ('Copy evidence_row_id from exactly one accepted observation in this shard. '
+                           'Inherit the original media sequence and put extra public files in question_assets.'),
+    'template_parameters': 'Use the allocated template schema to correct only the indicated parameters.',
+    'public_observation': ('Align question_spec.observation_inputs with the public media roles in the template. '
+                           'Index media and assets separately from zero.'),
+    'question_and_answer': ('Revalidate the public wording and options against the registered answer program. '
+                            'Preserve the accepted evidence and recompute the answer.'),
+    'native_episode': ('Bind the registered trajectory and ordered observations to their accepted scene revision.'),
+    'counterfactual_control': ('Supply the changed and invariant controls against the same frozen item and rerun review.'),
+}
+
+
+def correction_samples(issues):
+    """Keep actionable examples per failed check without copying entire rejected rows."""
+    samples = {}
+    for issue in issues:
+        check = issue.get('check') or issue.get('reason')
+        message = issue.get('issue') or issue.get('error') or issue.get('reason')
+        if not isinstance(check, str) or not isinstance(message, str):
+            continue
+        key = (check, message)
+        if key in samples:
+            samples[key]['count'] += 1
+            continue
+        if len(samples) >= 3:
+            continue
+        sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id', 'field')
+                  if isinstance(issue.get(field), (str, int))}
+        sample.update(check=check, reason=message[:480], count=1)
+        action = issue.get('next') or _CORRECTIONS.get(check)
+        if isinstance(action, str):
+            sample['fix'] = action[:360]
+        samples[key] = sample
+    return list(samples.values())
+
+
 def _findings(result):
     for field in ('issues', 'rejections', 'quality_findings'):
         for issue in result.get(field) or ():
@@ -64,6 +107,8 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
         ) if isinstance(result.get(name), str)},
         'completion': {'tool': 'benchforge_pipeline_run', 'binding': binding, 'step': target},
     }
+    if samples := correction_samples(issues):
+        task['corrections'] = samples
     if operation == 'collect_evidence':
         task['dispatch'] = {'tool': 'benchforge_prepare', 'action': 'deficits'}
     if operation == 'supply_counterfactuals':

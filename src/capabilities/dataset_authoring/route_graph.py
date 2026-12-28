@@ -19,7 +19,10 @@ def labeled_values(options, field):
 def unique_choice(options, accepts):
     matching = [identifier for identifier, value in labeled_values(options, 'Options') if accepts(value)]
     if len(matching) != 1:
-        raise ValueError('The frozen conditions must determine exactly one option')
+        fix = ('Add one valid option consistent with the public constraints.' if not matching else
+               'Replace the extra valid options with distinct infeasible distractors.')
+        raise ValueError(f'The frozen conditions must determine exactly one option. '
+                         f'{len(matching)} options match. {fix} Replay all options against the same inputs.')
     return {'choice_id': matching[0]}
 
 
@@ -63,7 +66,9 @@ def _graph_route_data(graph, start, goal):
     nodes = graph.get('nodes')
     if not isinstance(nodes, (dict, list)) or not nodes or not all(
             isinstance(node, str) and node.strip() for node in nodes):
-        raise ValueError('parameters.map.nodes must name the public traversability graph nodes')
+        raise ValueError('parameters.map.nodes must name the public traversability graph nodes. '
+                         'Supply a nonempty list of string IDs or an object keyed by those IDs. '
+                         'Use those same IDs for start, goal and the endpoints of each edge.')
     nodes = set(nodes)
     edge_fields = ('edges_directed', 'edges_undirected')
     if not any(field in graph for field in edge_fields):

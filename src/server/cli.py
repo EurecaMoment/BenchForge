@@ -26,6 +26,8 @@ def _operation_receipt(value, *, model_receipt=False):
             'repair_progress', 'executor_active', 'execution_state', 'decision', 'contract_rev', 'state_rev',
             'runner_start', 'checkpoint', 'due_at', 'failure_code', 'step')
     receipt = {key: value[key] for key in keys if key in value}
+    if model_receipt and rendered.get('repair_actions'):
+        receipt = {'repair_actions': rendered['repair_actions'], **receipt}
     receipt['steps'] = {key: {'state': row.get('state')} for key, row in value.get('steps', {}).items()}
     receipt['result_path'] = str(Path(value['artifact_dir']) / 'result.json')
     receipt['result_in_artifact'] = True

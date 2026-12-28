@@ -441,6 +441,14 @@ def composed_candidate(base, design, *, allow_legacy=False):
         undeclared = prompt_fields - types.keys()
         if undeclared:
             problems.append('prompt_template: undeclared public parameters ' + ', '.join(sorted(undeclared)))
+    if missing & {'output_kind', 'output_schema'}:
+        kinds = V3_OUTPUT_FIELDS if v3 else OUTPUT_FIELDS
+        declared = design.get('output_kind')
+        if isinstance(declared, str) and declared in kinds:
+            problems.append(f'Provide output_schema with the result fields {kinds[declared]}')
+        else:
+            problems.append('Choose output_kind matching the program result and supply its output_schema. '
+                            f'Registered kinds and fields: {kinds}')
     if problems:
         raise ValueError('Template proposal: ' + '; '.join(problems))
     if interactive and {entry['name'] for entry in base['parameters']} - types.keys():

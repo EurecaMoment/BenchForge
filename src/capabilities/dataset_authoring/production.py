@@ -530,9 +530,17 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
         def load():
             with open_workspace_source(path) as stream:
                 return json.load(stream)
-        raw = cached_file(path, 'answer_sources', load, capacity=32)
     else:
-        raw = cached_file(path, 'answer_sources', lambda: read(path), capacity=32)
+        def load():
+            return read(path)
+    try:
+        raw = cached_file(path, 'answer_sources', load, capacity=32)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError(
+            f'provenance.path ({path.name}) must contain one UTF-8 JSON answer object. '
+            'Reference a frozen S3 observation using evidence_row_id. For a supported oracle, omit '
+            'answer_selector and the invalid path and use derive_answer=true with the registered inputs. '
+            'For a measured answer select a field from its own JSON document.') from error
     stat = path.stat()
     if (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != source_version:
         raise ValueError('Declared authority source changed while reading')

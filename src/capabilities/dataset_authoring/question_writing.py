@@ -465,7 +465,10 @@ def validate_spec(spec, parameters, media_count, assets=()):
                         or any(observed[:2] != displayed[:2]
                                or not (observed[2] == displayed[2] or observed[2].startswith(displayed[2] + ' '))
                                for observed, displayed in zip(shared, display_order))):
-                    raise ValueError('observation_inputs images must match image_display.evaluation order and labels')
+                    raise ValueError(
+                        'observation_inputs images must match image_display.evaluation order and labels. '
+                        'Use the same source, zero-based index and public label for each primary image. '
+                        'Preserve the accepted order and keep related images out of evaluation.')
                 presentation['image_display']['evaluation'] = [
                     {'source': source, 'index': index, 'label': label} for source, index, label in image_order]
         presentation['observation_inputs'] = entries
