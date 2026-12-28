@@ -8,6 +8,7 @@ import re
 from capabilities.isaac_sim.grpc.receipts import receipt_lock, request_id, submit_frozen_request, retained_observation_timeout
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL, document, TRANSIENT, ObservationWindowExpired
 from storage.files import write_json
+from service_access.request_context import check_cancelled
 
 
 class DurableTasks:
@@ -48,6 +49,7 @@ class DurableTasks:
                 if retained_observation_timeout(document(job)):
                     # The gateway resumes observation of its existing worker
                     # receipt using this exact frozen request identity.
+                    check_cancelled(self.stop, 'retained Isaac Sim observation')
                     job = self.client.submit(payload, identity, **submit_options)
                     if job.job_id != previous['job_id']:
                         raise ValueError('Isaac Sim replaced rather than resumed the retained job')

@@ -1638,9 +1638,12 @@ test('status reads and unrelated submissions cannot exhaust the bound repair bud
   assert.equal(h.sent.length,4);
 });
 
-test('a quiet recovery reaches the reminder cap without closing the session family', t => {
+test('a quiet recovery reconciles once and sends a bounded delayed handoff', t => {
+  let refills=0;
+  const errors=[];
   let closed=0;
   const h=harness(undefined,undefined,{maxStopRecoveries:1,maxStopsWithoutProgress:2,
+    onRecoveryQuiet:()=>refills++,onError:error=>errors.push(error),
     onRecoveryExhausted:()=>{closed++;}});
   const runtime=h.create();
   t.after(()=>runtime.dispose());
@@ -1660,5 +1663,17 @@ test('a quiet recovery reaches the reminder cap without closing the session fami
     if (notice) h.event('user/message',notice);
   }
   assert.equal(h.sent.length,2);
+  assert.equal(closed,0);
+
+  assert.equal(refills,1);
+  const fire=()=>h.timers.splice(0).find(timer=>timer.ms===15000).fn();
+  fire();
+  assert.equal(h.sent.length,3);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  runtime.resumeRecovery(h.agent);
+  fire();
+  assert.equal(h.sent.length,3);
+  assert.equal(errors.length,1);
+  assert.match(errors[0].message,/questions/);
   assert.equal(closed,0);
 });

@@ -28,7 +28,8 @@ from capabilities.task_catalog.allocation import (
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.task_catalog.observation_contracts import minimum_public_views
-from capabilities.dataset_authoring.evidence_contract import open_workspace_source, static_view_indices
+from capabilities.dataset_authoring.evidence_contract import static_view_indices
+from capabilities.dataset_authoring.ledger_input import ledger_text
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
@@ -239,7 +240,7 @@ def _observation_rows(collection, accepted):
     if owner:
         path = workspace_path(path)
     identifiers = defaultdict(list)
-    with (open_workspace_source(path) if owner else path.open('rb')) as stream:
+    with ledger_text(path) as (stream, _):
         if not matches_version(path, expected):
             raise ValueError('The frozen S3 ledger changed before S4')
         for line in stream:
@@ -318,7 +319,7 @@ def _bind_observation_row(record, frozen, base):
 
 
 def require_collected_question_sources(source, collection, *, template_ids=None, group_ids=None, planned=(),
-                                       excluded=None, allow_question_assets=False):
+                                       excluded=None, allow_question_assets=False, expected_version=None):
     """Bind each S4 row to its frozen observations before validating public attachments."""
     accepted = defaultdict(list)
     ledger = Path(collection['evidence']).resolve() if collection.get('evidence') else None
@@ -333,7 +334,7 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
             accepted[_observation_key(alias)].append((assets, tuple(media)))
     records = []
     by_id = None
-    with Path(source).open(encoding='utf-8-sig') as stream:
+    with ledger_text(source, expected=expected_version) as (stream, _):
         for index, line in enumerate(stream, 1):
             if not line.strip():
                 continue

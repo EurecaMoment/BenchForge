@@ -213,6 +213,47 @@ class BoundedSceneQueueTests(TestCase):
         self.assertEqual(statements, [])
 
 
+    def test_protocol_scoped_queue_includes_new_releases_and_legacy_runs(self):
+        with self.engine.begin() as connection:
+            connection.execute(self.runs.insert(), [
+                {'id': 'new', 'state': 'PENDING', 'code_revision': 'candidate',
+                 'plan': {'schema': 'benchforge.pipeline/v1'}},
+                {'id': 'unrelated', 'state': 'PENDING', 'code_revision': 'benchforge-0.2.0',
+                 'plan': {'schema': 'other/v1'}},
+            ])
+        self.add_tasks([{'id': rid, 'run_id': rid, 'unit': {'phase': 'capture', 'revision': 0}}
+                        for rid in ('active', 'new', 'unrelated')])
+        self.assertEqual({row['id'] for row in self.store.runnable_work()}, {'active', 'new'})
+        self.assertEqual(self.store.capture_queue_counts()['waiting'], 2)
+        self.store.reconcile_stage_lifetimes()
+        with self.engine.begin() as connection:
+            connection.execute(self.tasks.update().values(state='SUCCEEDED'))
+        self.store._settle_after = 0
+        self.store.settle_runs()
+        self.assertEqual(self.store.run_state('new'), 'SUCCEEDED')
+        self.assertEqual(self.store.run_state('unrelated'), 'PENDING')
+
+    def test_only_changed_durable_progress_extends_lease_with_total_cap(self):
+        unit = {'phase': 'capture', 'revision': 0}
+        self.store.stage_timeout_seconds = 50
+        self.add_tasks([{'id': 'one', 'unit': unit}])
+        progress = self.store.directory('one', 0) / 'progress.json'
+        with patch('storage.scene_jobs.store.time.time', return_value=100):
+            claimed = self.store.claim_stage('one', 'owner')
+        self.assertEqual(claimed['lease_expires_at'], 150)
+        for now, frames, expected in ((130, 1, 180), (160, 1, 180), (170, 2, 220),
+                                      (210, 3, 260), (250, 4, 300), (290, 5, 340),
+                                      (330, 6, 380), (370, 7, 400), (400, 8, False)):
+            progress.write_text(json.dumps({'stage': 'isaac_sim_capture', 'updated_ns': now * 10**9,
+                                            'frames_done': frames}))
+            with patch('storage.scene_jobs.store.time.time', return_value=now):
+                self.assertEqual(self.store.renew_stage_deadline('one', 'owner'), expected)
+        with patch('storage.scene_jobs.store.time.time', return_value=401):
+            self.store.reconcile_stage_lifetimes()
+        self.store.settle_runs()
+        self.assertEqual(self.store.run_state('active'), 'FAILED_FINAL')
+
+
 class PostgresSettlementConcurrencyTests(TestCase):
     def test_a_locked_terminal_run_retries_without_holding_back_other_runs(self):
         from tests.database_fixtures import use_postgres

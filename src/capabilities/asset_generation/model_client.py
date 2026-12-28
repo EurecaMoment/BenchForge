@@ -348,25 +348,29 @@ class ModelClient(ProviderTransport):
                            'timeout_seconds': self.timeout, 'response_format': 'url'}
                 if 'remesh' in item:
                     payload['remesh'] = item['remesh']
-                try:
-                    deadline = time.monotonic() + self.timeout
-                    delay = 2
-                    while True:
-                        check_cancelled(stop, 'reconstruction')
-                        try:
-                            job_id = self._json('objects/generations', 'POST', payload)['id']
-                            break
-                        except CapacityRejected:
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                raise
-                            time.sleep(min(delay, remaining))
-                            delay = min(10, delay * 2)
-                except (TimeoutError, GatewayUnavailable, URLError, ConnectionError, IncompleteRead) as exc:
-                    detail = (f'FastTrellis2 submission lost its response for {object_id} before a job ID was received. '
-                              'Acceptance is unknown. Reconcile the provider job before resubmitting.')
+                detail = (f'FastTrellis2 submission for {object_id} has no confirmed job ID. '
+                          'Acceptance is unknown. Reconcile the provider job before resubmitting.')
+                deadline = time.monotonic() + self.timeout
+                delay = 2
+                while True:
+                    check_cancelled(stop, 'reconstruction')
+                    # The provider has no idempotency key. Persist intent before
+                    # POST so process loss cannot turn acceptance into a new job.
                     write_json(receipt, {'state': 'submission_unknown', 'detail': detail})
-                    raise RuntimeError(detail) from exc
+                    try:
+                        job_id = self._json('objects/generations', 'POST', payload)['id']
+                        if not job_id:
+                            raise RuntimeError(detail)
+                        break
+                    except CapacityRejected:
+                        write_json(receipt, saved)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise
+                        time.sleep(min(delay, remaining))
+                        delay = min(10, delay * 2)
+                    except (TimeoutError, GatewayUnavailable, URLError, ConnectionError, IncompleteRead) as exc:
+                        raise RuntimeError(detail) from exc
                 write_json(receipt, {'id': job_id, 'input': self._trellis_input_identity(item),
                                      'submitted_at': time.time()})
                 saved = {}

@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 
 from capabilities.dataset_authoring.collection_recovery import candidate_identity
+from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, LEDGER_LINES
 from capabilities.dataset_authoring.stock_object_views import SEMANTIC_PART_TEMPLATES, semantic_part_targets
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
@@ -23,7 +24,6 @@ _VIEW_REQUIREMENTS = {
     'C27-T01': ({'rgb', 'depth'}, None, 0),
     'C29-T01': ({'rgb', 'depth'}, None, 0),
 }
-_LEDGER_LIMIT = 32 * 1024 * 1024
 
 
 def _target_values(receipt, attribute):
@@ -78,12 +78,12 @@ def _candidate_slots(path, templates, scenes):
         return result, 'Candidate estimate requires a ledger in the verified conversation workspace.'
     try:
         source = workspace_path(path)
-        content = read_bytes(Path(access.root_path).resolve(), source, limit=_LEDGER_LIMIT)
+        content = read_bytes(Path(access.root_path).resolve(), source, limit=LEDGER_LIMIT)
     except (OSError, ValueError):
         return result, 'Candidate ledger could not be read inside the verified workspace.'
     lines = content.splitlines()
-    if len(lines) > 20000:
-        return result, 'Candidate estimate supports at most 20000 ledger lines.'
+    if len(lines) > LEDGER_LINES:
+        return result, f'Candidate estimate supports at most {LEDGER_LINES} ledger lines.'
     used = set()
     for line in lines:
         if not line.strip():

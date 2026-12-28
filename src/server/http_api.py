@@ -47,8 +47,15 @@ def _request_document(route, raw):
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Serve bounded concurrent requests and reject overload instead of growing threads."""
     request_queue_size = max(128, _ThreadingHTTPServer.request_queue_size)
-    daemon_threads = True
-    block_on_close = False
+    # Close the listener first, then let accepted writes return their receipts.
+    daemon_threads = False
+    block_on_close = True
+    draining = False
+
+    def service_actions(self):
+        if self.draining:
+            raise KeyboardInterrupt
+
     max_workers = int(os.environ.get('BENCHFORGE_HTTP_MAX_WORKERS', '128'))
 
     def __init__(self, *args, **kwargs):
@@ -56,7 +63,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
         self._worker_slots = threading.BoundedSemaphore(max(1, self.max_workers))
 
     def process_request(self, request, client_address):
-        if not self._worker_slots.acquire(False):
+        if self.draining or not self._worker_slots.acquire(False):
             try:
                 request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\n'
                                 b'Content-Length: 12\r\nRetry-After: 1\r\nConnection: close\r\n\r\nserver busy\n')
@@ -151,6 +158,11 @@ def _request_correction(route, status, detail):
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
     from pipelines.scene_production.service_failures import ServiceRecoveryPending
+    from pipelines.scene_production.stage_control import DATABASE_ERRORS
+    if status == 503 and isinstance(exc, DATABASE_ERRORS):
+        return {'error': type(exc).__name__, 'code': 'database_busy',
+                'detail': 'Database temporarily unavailable. Check the original receipt before resubmission.',
+                'retryable': True, 'retry_after_seconds': 2}
     if isinstance(exc, _scene_requests.RefinementPending):
         return {'error': type(exc).__name__, 'code': 'await_capture', 'retryable': False,
                 'detail': str(exc), 'next_action': 'Wait for the source run to finish and verify capture/evidence.json.'}
@@ -273,8 +285,7 @@ def main():
     apply_runtime_environment(config)
     store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'),
                          default_view_render_mode=capture_settings.get('default_view_render_mode'),
-                         capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config),
-                         stage_timeout_seconds=float(os.environ.get('BENCHFORGE_SCENE_STAGE_TIMEOUT_SECONDS', '3600')))
+                         capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config))
     from capabilities.isaac_sim.retained_views import RetainedViewService
     retained_views = None if review_only else RetainedViewService(store, config)
     stop=threading.Event()
@@ -336,7 +347,11 @@ def main():
                     from capabilities.dataset_authoring.long_horizon import SCHEMAS, STRUCTURED_SCHEMA
                     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
                     from capabilities.task_catalog.composed_templates import V3_SCHEMA
-                    self.reply({'status': 'ready', 'revision': os.environ.get(
+                    pool = store.repo.engine.pool
+                    self.reply({'status': 'draining' if server.draining else 'ready',
+                                'database_pool': {'size': pool.size(), 'checked_out': pool.checkedout(),
+                                                  'overflow': max(0, pool.overflow())},
+                                'revision': os.environ.get(
                         'BENCHFORGE_RELEASE_ID', 'legacy-consolidation-20261222'),
                                 'pid': os.getpid(), 'dispatch_paused': dispatch_paused(),
                                 'configuration_generation': config.get('configuration_generation'),
@@ -591,6 +606,13 @@ def main():
             threading.Thread(target=run_task_code_queue, name='task-code-queue', daemon=True,
                              args=(store.root, capture_settings.get('environment_sources'), store.repo.engine, stop),
                              kwargs={'dispatch_paused': dispatch_paused}).start()
+        if threading.current_thread() is threading.main_thread():
+            # Process shutdown on a poll boundary, outside admission and thread startup.
+            def request_drain(signum, frame):
+                server.draining = True
+
+            signal.signal(signal.SIGTERM, request_drain)
+            signal.signal(signal.SIGINT, request_drain)
         print(f'BenchForge HTTP ready on {address[0]}:{port} pid={os.getpid()}', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:

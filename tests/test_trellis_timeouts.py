@@ -36,6 +36,14 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.assertEqual(self.client._json.call_count, 2)
         self.client._collect_mesh.assert_called_once()
 
+    def test_process_loss_after_post_does_not_allow_second_submission(self):
+        self.client._json = Mock(side_effect=SystemExit)
+        with self.assertRaises(SystemExit):
+            self.client.trellis(self.request, self.work, self.stop)
+        with self.assertRaisesRegex(RuntimeError, 'Acceptance is unknown'):
+            self.client.trellis(self.request, self.work, self.stop)
+        self.client._json.assert_called_once()
+
     def test_surface_repair_uses_the_original_image_and_is_recorded(self):
         self.request['objects'][0]['remesh'] = True
         self.client._json = Mock(return_value={'id': 'repair'})

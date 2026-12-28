@@ -183,6 +183,7 @@ export async function apply(ctx, config) {
       return !dispatchPaused() && !control.isClosedId(id);
     },
     canDrive: agent => !dispatchPaused() && !control.isClosed(agent),
+    onRecoveryQuiet: agent => refill(agent),
     onRecoveryExhausted: agent => {if (autonomous(agent.id)) void control.stop(agent, 'recovery_no_verified_progress');},
     /** Restore the specified Agent via the official session controller, propagating parsing failures to the caller. */
     restoreAgent:async id=>{

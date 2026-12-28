@@ -779,7 +779,12 @@ def produce(args, directory, config=None, *, prepare_controls=None):
     addressed_repairs = set()
     if planned_groups and collection is None:
         raise ValueError('Planned question groups require the completed S3 collection receipt')
-    records = rows(evidence_path) if evidence_path else []
+    if collection:
+        from capabilities.dataset_authoring.ledger_input import ledger_rows
+
+        records = ledger_rows(collection['evidence'], collection['evidence_version'])
+    else:
+        records = rows(evidence_path) if evidence_path else []
     by_template = defaultdict(list)
     for record in records:
         by_template[record['template_id']].append(record)

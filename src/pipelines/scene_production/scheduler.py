@@ -1,5 +1,6 @@
 """Persistent stage scheduler; scene planning remains in the engine facade."""
 import time
+from contextlib import ExitStack
 import traceback
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from storage.scene_jobs.store import uid
 from pipelines.scene_production.service_failures import stage_failure
 from pipelines.scene_production.stage_control import DATABASE_ERRORS, StageControl, recoverable_database_error
 from storage.artifacts import write
+from storage.file_lock import LockBusyError
 
 
 _LOG = logging.getLogger(__name__)
@@ -86,13 +88,27 @@ class _StageStore:
         self._store = store
         self._owner = owner
 
-    # Pass unwrapped storage methods through to the underlying repository.
     def __getattr__(self, name):
+        if name not in {'root', 'repo', 'directory', 'artifact_free_reserve', 'run_state'}:
+            raise AttributeError(name)
         return getattr(self._store, name)
+
+    def _database_call(self, operation, *args, **kwargs):
+        # Retry the read or fenced transition, never the external stage body.
+        for delay in (0.2, 1, None):
+            try:
+                return operation(*args, **kwargs)
+            except DATABASE_ERRORS as exc:
+                if delay is None or not recoverable_database_error(exc):
+                    raise
+                time.sleep(delay)
+
+    def snapshot(self, run_id):
+        return self._database_call(self._store.snapshot, run_id)
 
     # Automatically attach the expected lease owner to state updates, preventing expired executors from modifying tasks.
     def update(self, task_id, **fields):
-        return self._store.update(task_id, expected_owner=self._owner, **fields)
+        return self._database_call(self._store.update, task_id, expected_owner=self._owner, **fields)
 
     def reserve_capture(self, task_id, token, program, *, retained=False):
         return self._store.reserve_capture(task_id, token, program, expected_owner=self._owner,
@@ -152,6 +168,8 @@ def coordinate(
             lease_thread.start()
         try:
             try:
+                if task_stop.detached():
+                    return
                 task = claimed_task
                 phase = task['unit']['phase']
                 if phase == 'capture':
@@ -264,6 +282,10 @@ def coordinate(
                         failure={'waiting_resource': str(exc)},
                     )
             except Exception as exc:
+                if isinstance(exc, DATABASE_ERRORS) and recoverable_database_error(exc):
+                    # Persist an uncertain outcome. Expiry recovery is bounded and
+                    # reuses the same task revision and retained provider receipts.
+                    raise
                 traceback.print_exc()
                 if not task_stop.canceled and not task_stop.detached():
                     unit = claimed_task['unit']
@@ -399,32 +421,42 @@ def coordinate(
                     if len(pending) >= capacity:
                         continue
 
-                    owner = uid('stage')
-                    if callable(getattr(store, 'claim_stage', None)):
-                        try:
-                            claimed = store.claim_stage(task['id'], owner)
-                        except DATABASE_ERRORS as exc:
-                            if not recoverable_database_error(exc):
-                                raise
-                            # Wait for the next round if claim success is unconfirmed; existing leases prevent duplicate execution.
-                            break
-                        if not claimed:
-                            continue
-                        task = claimed
-                    else:
-                        # Compatibility for isolated test stores and older adapters.
-                        try:
-                            store.update(task['id'], state='RUNNING', failure=None)
-                        except TypeError:
-                            continue
-                        task = {**task, 'state': 'RUNNING'}
-                        owner = None
+                    # Keep the task directory exclusive until the actual worker returns,
+                    # including after lease loss while a provider call is still blocking.
+                    with ExitStack() as guard:
+                        if hasattr(type(store), 'stage_lock'):
+                            try:
+                                guard.enter_context(store.stage_lock(task['id']))
+                            except LockBusyError:
+                                continue
+                        owner = uid('stage')
+                        if callable(getattr(store, 'claim_stage', None)):
+                            try:
+                                claimed = store.claim_stage(task['id'], owner)
+                            except DATABASE_ERRORS as exc:
+                                if not recoverable_database_error(exc):
+                                    raise
+                                # Wait for the next round if claim success is unconfirmed; existing leases prevent duplicate execution.
+                                break
+                            if not claimed:
+                                continue
+                            task = claimed
+                        else:
+                            # Compatibility for isolated test stores and older adapters.
+                            try:
+                                store.update(task['id'], state='RUNNING', failure=None)
+                            except TypeError:
+                                continue
+                            task = {**task, 'state': 'RUNNING'}
+                            owner = None
 
-                    executor = (simulation_pool if phase == 'capture' else review_pool if isolated_review
-                                else capture_pool if lightweight else pool)
-                    pending[task['id']] = executor.submit(
-                        execute, task, owner
-                    )
+                        executor = (simulation_pool if phase == 'capture' else review_pool if isolated_review
+                                    else capture_pool if lightweight else pool)
+                        pending[task['id']] = executor.submit(
+                            execute, task, owner
+                        )
+                        release = guard.pop_all()
+                        pending[task['id']].add_done_callback(lambda _, lock=release: lock.close())
                     submissions[task['id']] = (task, owner)
                 try:
                     store.settle_runs()

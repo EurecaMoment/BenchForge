@@ -2,6 +2,7 @@
 from dataclasses import replace
 import json
 import math
+import os
 from pathlib import Path
 from threading import Lock
 import time
@@ -17,6 +18,7 @@ from storage.scene_jobs.metadata import runs
 from storage.scene_jobs.metadata import tasks
 from storage.scene_jobs.active_capture import capture_identity, find_active_capture
 from storage.files import safe_path
+from storage.file_lock import file_lock
 from storage.scene_jobs.storage_capacity import require_artifact_space
 from service_access.request_context import RunCancelled, RunContext
 from service_access.access_scope import current_access
@@ -32,6 +34,14 @@ def uid(prefix): return prefix+'_'+uuid.uuid4().hex[:16]
 
 TERMINAL_STATES = ('CANCELED', 'SUCCEEDED', 'FAILED_FINAL')
 MAX_LEASE_RECOVERIES = 2
+SCENE_SCHEMA = 'benchforge.pipeline/v1'
+
+
+def _scene_runs():
+    # Scope by durable workflow protocol. Pre-schema rows only carried the legacy revision.
+    schema = runs.c.plan['schema'].as_string()
+    return or_(schema == SCENE_SCHEMA,
+               and_(schema.is_(None), runs.c.code_revision == 'benchforge-0.2.0'))
 
 
 class Store:
@@ -59,9 +69,39 @@ class Store:
         with lock:
             self.__dict__.setdefault('_dirty_runs', set()).add(run_id)
 
+    def stage_lock(self, tid):
+        # Survives DB connection loss. Process exit releases the kernel lock.
+        return file_lock(safe_path(self.root, f'{tid}/.stage.lock'), blocking=False)
+
     def _stage_lifetime(self, unit, now):
         return {'phase': unit['phase'], 'revision': unit['revision'],
-                'deadline_at': now + self.stage_timeout_seconds, 'lease_recoveries': 0}
+                'deadline_at': now + self.stage_timeout_seconds, 'lease_recoveries': 0,
+                'started_at': now, 'hard_deadline_at': now + 6 * self.stage_timeout_seconds}
+
+    def _progress_lifetime(self, tid, lifetime, now):
+        if 'hard_deadline_at' not in lifetime:
+            return lifetime
+        path = safe_path(self.root, f"{tid}/revision_{lifetime['revision']}/progress.json")
+        try:
+            progress = json.loads(path.read_bytes())
+        except (ValueError, OSError):
+            return lifetime
+        if not isinstance(progress, dict) or type(progress.get('updated_ns')) is not int:
+            return lifetime
+        stamp = progress['updated_ns'] / 1e9
+        if not lifetime['started_at'] < stamp <= now or not progress.get('stage'):
+            return lifetime
+        if progress['stage'] in ('isaac_sim_waiting_for_worker', 'failed', 'complete'):
+            return lifetime
+        marker = {key: progress[key] for key in ('stage', 'job_id', 'remote_state', 'frames_done',
+                  'object_id', 'attempt', 'operation') if key in progress}
+        if marker == lifetime.get('progress'):
+            return lifetime
+        interval = (lifetime['hard_deadline_at'] - lifetime['started_at']) / 6
+        deadline = min(lifetime['hard_deadline_at'], stamp + interval)
+        if deadline <= lifetime['deadline_at']:
+            return lifetime
+        return {**lifetime, 'deadline_at': deadline, 'progress': marker}
 
     # Validate scenario intent and invocation context, idempotently submitting runs and work items by request key.
     def submit(self,key,intents,workflow='scene',submitted_programs=None,context=None):
@@ -136,7 +176,7 @@ class Store:
             require_artifact_space(self.root, self.artifact_free_reserve)
             rid=uid('sf')
             run_context = external_context.for_run(rid)
-            plan={'schema':'benchforge.pipeline/v1','intents':intents,'workflow':workflow,'created':time.time(),'code_version':'0.3.0'}
+            plan={'schema':SCENE_SCHEMA,'intents':intents,'workflow':workflow,'created':time.time(),'code_version':'0.3.0'}
             if submitted_programs:plan['submitted_programs']=submitted_programs
             plan['context'] = run_context.to_dict()
             scope_fields = {}
@@ -144,7 +184,7 @@ class Store:
                 plan['capture_identity'] = identity
             if access is not None:
                 scope_fields = {'session_id': access.scope.session_id, 'workspace_id': access.scope.workspace_id}
-            c.execute(runs.insert().values(id=rid,state='PENDING',plan=plan,created_at=str(time.time()),code_revision='benchforge-0.2.0',**scope_fields))
+            c.execute(runs.insert().values(id=rid,state='PENDING',plan=plan,created_at=str(time.time()),code_revision=os.environ.get('BENCHFORGE_RELEASE_ID') or 'benchforge-' + plan['code_version'],**scope_fields))
             for i,intent in enumerate(intents):
                 tid=f'{rid}.scene{i}'
                 unit={'intent':intent,'index':i,'workflow':workflow,'phase':workflow if workflow in {'asset','layout','generation'} else 'plan','revision':0}
@@ -200,6 +240,8 @@ class Store:
                 unit = {**old['unit'], **fields['unit']}
                 if any(unit.get(key) != old['unit'].get(key) for key in ('phase', 'revision')):
                     unit['stage_lifetime'] = self._stage_lifetime(unit, time.time())
+                elif 'stage_lifetime' in old['unit']:
+                    unit['stage_lifetime'] = old['unit']['stage_lifetime']
                 fields['unit'] = unit
             if fields.get('state') not in (None, 'RUNNING'):
                 fields.setdefault('lease_owner', None)
@@ -295,6 +337,10 @@ class Store:
 
     # Renew leases only for those still running and not expired for the current owner, returning success status.
     def renew_stage(self, tid, owner, lease_seconds=60):
+        return bool(self.renew_stage_deadline(tid, owner, lease_seconds))
+
+    def renew_stage_deadline(self, tid, owner, lease_seconds=60):
+        # Never extend an expired lease. Only a changed, persisted milestone buys more time.
         now = time.time()
         with self.repo.transaction() as c:
             valid = (tasks.c.id == tid, tasks.c.state == 'RUNNING',
@@ -302,11 +348,20 @@ class Store:
             task = c.execute(select(tasks.c.unit).where(*valid).with_for_update()).scalar_one_or_none()
             if task is None:
                 return False
-            deadline = (task.get('stage_lifetime') or {}).get('deadline_at', now + lease_seconds)
+            lifetime = task.get('stage_lifetime') or {}
+            deadline = lifetime.get('deadline_at', now + lease_seconds)
             if deadline <= now:
                 return False
-            return c.execute(tasks.update().where(*valid).values(
-                lease_expires_at=min(now + lease_seconds, deadline))).rowcount == 1
+            renewed = self._progress_lifetime(tid, lifetime, now)
+            fields = {}
+            if renewed is not lifetime:
+                fields['unit'] = {**task, 'stage_lifetime': renewed}
+                deadline = renewed['deadline_at']
+            now = time.time()
+            if c.execute(tasks.update().where(*valid, tasks.c.lease_expires_at > now).values(
+                    lease_expires_at=min(now + lease_seconds, deadline), **fields)).rowcount == 1:
+                return deadline
+            return False
 
     def _fail_lifetime(self, connection, task, reason):
         failure = {'code': reason, 'phase': task['unit']['phase'], 'retryable': False}
@@ -321,7 +376,7 @@ class Store:
         deadline = tasks.c.unit['stage_lifetime']['deadline_at'].as_float()
         with self.repo.transaction() as connection:
             expired = connection.execute(select(tasks).join(runs, tasks.c.run_id == runs.c.id).where(
-                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(TERMINAL_STATES),
+                _scene_runs(), runs.c.state.notin_(TERMINAL_STATES),
                 work_item_queue_states(tasks.c.state), deadline <= now,
                 tasks.c.unit['stage_lifetime']['phase'].as_string() == work_item_phase(tasks.c.unit),
                 tasks.c.unit['stage_lifetime']['revision'].as_integer() == tasks.c.unit['revision'].as_integer(),
@@ -330,14 +385,14 @@ class Store:
                 self._fail_lifetime(connection, task, 'scene_stage_deadline_exceeded')
             # Adopt pre-upgrade queued work without assuming when the old phase began.
             legacy = connection.execute(select(tasks.c.id, tasks.c.unit).join(runs, tasks.c.run_id == runs.c.id).where(
-                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(TERMINAL_STATES),
+                _scene_runs(), runs.c.state.notin_(TERMINAL_STATES),
                 work_item_queue_states(tasks.c.state), deadline.is_(None),
             ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True))
             for task in legacy:
                 unit = {**task.unit, 'stage_lifetime': self._stage_lifetime(task.unit, now)}
                 connection.execute(tasks.update().where(tasks.c.id == task.id).values(unit=unit))
             abandoned = connection.execute(select(tasks.c.id, tasks.c.run_id).join(runs, tasks.c.run_id == runs.c.id).where(
-                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state == 'CANCELED',
+                _scene_runs(), runs.c.state == 'CANCELED',
                 work_item_queue_states(tasks.c.state),
             ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True))
             for task in abandoned:
@@ -439,7 +494,7 @@ class Store:
 
     # Query all unfinished work items under the current code protocol, optionally reusing the caller's transaction.
     def all_work(self, connection=None):
-        query=select(tasks).join(runs,tasks.c.run_id==runs.c.id).where(runs.c.code_revision=='benchforge-0.2.0',runs.c.state.notin_(['CANCELED','SUCCEEDED','FAILED_FINAL']))
+        query=select(tasks).join(runs,tasks.c.run_id==runs.c.id).where(_scene_runs(),runs.c.state.notin_(['CANCELED','SUCCEEDED','FAILED_FINAL']))
         if connection is not None:
             return [dict(r) for r in connection.execute(query).mappings()]
         with self.repo.engine.connect() as c:
@@ -455,7 +510,7 @@ class Store:
                              and_(tasks.c.state == 'RUNNING',
                                   func.coalesce(tasks.c.lease_expires_at, 0) <= now)))
         base = select(tasks).join(runs, tasks.c.run_id == runs.c.id).where(
-            runs.c.code_revision == 'benchforge-0.2.0',
+            _scene_runs(),
             runs.c.state.notin_(['CANCELED', 'SUCCEEDED', 'FAILED_FINAL']),
             work_item_queue_states(tasks.c.state), available)
         if exclude:
@@ -482,7 +537,7 @@ class Store:
         query = select(func.sum(case((live, 1), else_=0)).label('running'),
                        func.sum(case((ready, 1), else_=0)).label('waiting')).join(
             runs, tasks.c.run_id == runs.c.id).where(
-                runs.c.code_revision == 'benchforge-0.2.0',
+                _scene_runs(),
                 runs.c.state.notin_(['CANCELED', 'SUCCEEDED', 'FAILED_FINAL']),
                 work_item_phase(tasks.c.unit) == 'capture', work_item_queue_states(tasks.c.state))
         if exclude:
@@ -625,7 +680,7 @@ class Store:
             if now >= self._settle_after:
                 with self.repo.engine.connect() as c:
                     changed.update(c.execute(select(runs.c.id).where(
-                        runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(terminal))).scalars())
+                        _scene_runs(), runs.c.state.notin_(terminal))).scalars())
                 self._settle_after = now + 60
             self._settle_changed_runs(changed, terminal)
         except BaseException:
@@ -697,7 +752,7 @@ class Store:
         with self.repo.engine.connect() as connection:
             owned = list(connection.execute(select(runs.c.id).where(
                      tuple_(runs.c.session_id, runs.c.workspace_id).in_(list(family.items())),
-                     runs.c.code_revision == 'benchforge-0.2.0',
+                     _scene_runs(),
                      cast(runs.c.created_at, Float) <= before,
                      runs.c.state.notin_(('SUCCEEDED', 'FAILED_FINAL')),
                      or_(runs.c.state != 'CANCELED', select(tasks.c.id).where(

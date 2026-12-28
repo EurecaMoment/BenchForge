@@ -205,6 +205,7 @@ def _run_task_code(prepared, timeout_seconds, *, artifact_root, on_started=None)
             on_started(process, started)
         except BaseException:
             terminate_process_tree(process)
+            process.wait(timeout=10)
             raise
     try:
         process.wait(timeout=timeout_seconds)
@@ -309,6 +310,8 @@ def _persist_background(path, owner, reply):
     if record['owner'] != _owner_document(owner):
         raise PermissionError('Task-code receipt owner changed')
     if record.get('cancel_requested'):
+        if record['reply']['state'] == 'canceled' or task_jobs.execution_alive(record.get('execution')):
+            return record['reply']
         reply = {**record['reply'], 'state': 'canceled', 'finished_at': time.time(),
                  'error': 'Production cancellation closed the task-code job.'}
     record['reply'] = deepcopy(reply)
@@ -343,6 +346,7 @@ def cancel_background_tasks(artifact_root, family, *, before):
                     family.get(owner['session_id']) != owner['workspace_id']):
                 continue
             record['cancel_requested'] = True
+            record.setdefault('cancel_requested_at', time.time())
             if reply['state'] == 'queued':
                 reply.update(state='canceled', finished_at=time.time())
                 count += 1
@@ -370,10 +374,12 @@ def _finish_background_task(path, record, access, environment_sources, validate_
     def started(process, at):
         with task_jobs.journal(path.parent.parent):
             running = task_jobs.read_record(path)
-            if running is None or running.get('cancel_requested'):
+            if running is None or running['reply']['state'] != 'running':
                 raise TaskCodeCancelled()
             running.update(execution=task_jobs.process_identity(process.pid), execution_started_at=at)
             write_json(path, running)
+            if running.get('cancel_requested'):
+                raise TaskCodeCancelled()
 
     try:
         if validate_access is not None:

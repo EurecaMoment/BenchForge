@@ -276,7 +276,8 @@ def execute_step(step, arguments, directory, environment, client):
             excluded_sources = []
             source_rows = require_collected_question_sources(
                 source, collection, template_ids=counts, group_ids=group_ids,
-                planned=planned, excluded=excluded_sources, allow_question_assets=True)
+                planned=planned, excluded=excluded_sources, allow_question_assets=True,
+                expected_version=environment.get('_question_revision_version'))
             if not question_source and not any(
                     row.get('template_id') in counts and isinstance(row.get('question_spec'), dict)
                     and in_question_group_scope(planned, row, group_ids) for _, row in source_rows):
@@ -1329,9 +1330,11 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             arguments = bound_step_arguments(step, environment)
             environment.pop('_repair_question_collection', None)
             environment.pop('_s4_item_repairs', None)
+            environment.pop('_question_revision_version', None)
             if question_revision:
                 if operation != 'templates.produce' or question_revision['original'] != arguments:
                     raise ValueError('Revised S4 ledger requires the original frozen input selection')
+                environment['_question_revision_version'] = question_revision['version']
                 arguments = {**arguments, 'question_evidence': question_revision['path']}
                 execution_root = execution_root / ('revision-' + uuid4().hex)
                 execution_root.mkdir()

@@ -74,9 +74,10 @@ const productionNotices=new Set(['benchforge/production-resume','benchforge/prod
 /** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
   schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},canDrive=()=>true,canDriveId=()=>true,
-  onRecoveryExhausted=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
+  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
   const retryTimers = new Map();
+  const quietTimers = new Map();
   const lifetime=new AbortController();
   let disposed=false;
   /** Serialize state changes for the same session; both waiting and execution respond to cancellation, and queue occupancy is removed upon completion. */
@@ -470,7 +471,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(attempts && pendingNotice(agent,key+':recovery:'+attempts))return;
     const submitted=state.recoveryRounds?.key===key ? state.recoveryRounds.count : 0;
     const budget=reportOnly || view.state==='completed' ? 1 : Math.min(maxStopRecoveries,maxStopsWithoutProgress);
-    if (work && !reportOnly && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress) return;
+    if (work && !reportOnly && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
+      return reconcileQuiet(agent, view, key, attempts, submitted);
     if(work && !reportOnly ? submitted>=maxStopRecoveries : attempts>=budget) {
       if (work && !reportOnly) onRecoveryExhausted(agent, view);
       if(reportOnly || view.state==='completed' || visible && (repairing || preparingScenes))return;
@@ -531,6 +533,46 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     },0);
     timer?.unref?.();recoveryTimers.set(agent.id,timer);
   }
+  // Give the native queue a chance to deliver settled work. A single delayed
+  // handoff per submission is keyed in the same durable notice stream as reminders.
+  function reconcileQuiet(agent, view, key, attempts, submitted) {
+    const next=key+':recovery:'+(attempts+1);
+    if (reminders.get(agent.id)?.reported===next) return;
+    const prior=quietTimers.get(agent.id);
+    if (prior?.key===key && prior.attempts===attempts) return;
+    if (prior) unschedule(prior.timer);
+    const entry={key,attempts};
+    quietTimers.set(agent.id, entry);
+    onRecoveryQuiet(agent, view);
+    entry.timer=schedule(() => {
+      if (quietTimers.get(agent.id)!==entry) return;
+      quietTimers.delete(agent.id);
+      if (disposed || !canDrive(agent) || agent.status!=='idle' || inbox(agent).length ||
+          table.get(agent.id)?.suspended || hasPendingWait(agent) || waitingForCapture(agent)) return;
+      const state=projection.stateOf(agent.session);
+      const current=state.view;
+      const remaining=actionableRecovery(current);
+      if (!remaining || recoveryKey(agent,current,remaining)!==key ||
+          waitingForScenes(agent,current) || waitingForPreparation(agent,current)) return;
+      const count=state.recoveryRounds?.key===key ? state.recoveryRounds.count : 0;
+      if (count!==submitted) return resumeRecovery(agent);
+      if (pendingNotice(agent,next) || state.notices.includes(next)) return;
+      const last=reminders.get(agent.id);
+      if (attempts>=maxStopsWithoutProgress+submitted+1) {
+        reminders.set(agent.id,{...last,reported:next});
+        onError(new ProductionIncompleteError('No matching recovery submission for '+current.run+
+          ' at revision '+remaining.revision+'. Pending steps: '+remaining.tasks.map(task=>task.step).join(', ')));
+        return;
+      }
+      const task=remaining.tasks[submitted % remaining.tasks.length];
+      reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
+      agent.followup(notice('benchforge/production-continue',next,
+        'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. '+
+        recoveryInstruction({...remaining,tasks:[task]},current,submitted)));
+    },15000);
+    entry.timer?.unref?.();
+  }
+
   function resumeRecovery(agent, {endedSceneWait} = {}) {
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
         table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
@@ -548,7 +590,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
     const submitted=recoveryRounds?.key===key ? recoveryRounds.count : 0;
-    if (work && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress) return;
+    if (work && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
+      return reconcileQuiet(agent, view, key, attempts, submitted);
     if (work ? submitted>=maxStopRecoveries : attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
       if (work) onRecoveryExhausted(agent, view);
       return;
@@ -592,6 +635,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       for(const check of checks.values()){check.detach?.();check.controller.abort(lifetime.signal.reason);}checks.clear();
       for(const timer of [...timers.values(),...recoveryTimers.values()])unschedule(timer);
       for(const {timer} of retryTimers.values())unschedule(timer);
+      for(const {timer} of quietTimers.values())unschedule(timer);
+      quietTimers.clear();
       retryTimers.clear();
       timers.clear();recoveryTimers.clear();await Promise.allSettled([...queues.values()]);},
   };

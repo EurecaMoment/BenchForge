@@ -120,3 +120,81 @@ def test_versioned_frozen_recovery_and_interrupted_commit(tmp_path):
         verify_revision(candidate, {'state': 'completed', 'question_collection': 'receipt.json'}, docs)
     with pytest.raises(ValueError, match='versioned question collection'):
         frozen_repair_bindings(state, stale, docs)
+
+
+def test_s4_submission_and_both_receipts_use_confined_bounded_input(tmp_path, monkeypatch):
+    from capabilities.dataset_authoring import ledger_input
+    from database.access import AccessScope
+    from pipelines.benchmark.execution.s4_revisions import stage_revisions, verify_revision
+    from service_access.access_scope import TrustedAccess, access_context
+
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    access = TrustedAccess(AccessScope('host', 'owner', 'workspace', 'owner', 1, 1), str(root))
+    docs = runner.RunDocuments(root)
+    original = root / 'original.jsonl'
+    revised = root / 'revision.jsonl'
+    line = json.dumps({'template_id': 'T', 'provenance': {'task_id': 'scene', 'revision': 1}})
+    for path in (original, revised):
+        path.write_text(line + '\r\n', encoding='utf-8-sig')
+    request = {'question_evidence': str(original)}
+    docs.save('steps/q/request.json', request)
+    state = {'steps': {'q': {'state': 'failed', 'result': {'question_collection': 'before.json'}}}}
+    saved = {'question_evidence_by_step': {'q': str(original)}, 'item_repairs': {'q': {'A': {}}}}
+
+    def receipt(name, path, submitted):
+        docs.save(name, {'state': 'completed', 'items': 1, 'validation_contract': COLLECTION_VALIDATION,
+                         'evidence': str(path), 'submitted_evidence': str(submitted),
+                         'evidence_version': file_version(path), 'source_versions': {}})
+
+    def stage(path):
+        stage_revisions(state, saved, {'question_evidence_by_step': {'q': str(path)}}, docs)
+
+    receipt('before.json', original, original)
+    receipt('after.json', revised, revised)
+    outside = tmp_path / 'outside.jsonl'
+    outside.write_text(line)
+    link = root / 'link.jsonl'
+    link.symlink_to(original)
+    result = {'state': 'completed', 'question_collection': 'after.json'}
+    with access_context(access):
+        for path in (outside, link):
+            with pytest.raises(PermissionError):
+                stage(path)
+        assert 'pending_question_revisions' not in state
+        stage(revised)
+        candidate = state['pending_question_revisions']['q']
+        verify_revision(candidate, result, docs)
+        with pytest.raises(PermissionError):
+            verify_revision({**candidate, 'path': str(link), 'version': file_version(link)}, result, docs)
+        for name, path, submitted in [('before.json', outside, original), ('after.json', link, revised)]:
+            receipt(name, path, submitted)
+            with pytest.raises(PermissionError):
+                verify_revision(candidate, result, docs)
+            receipt(name, submitted, submitted)
+        monkeypatch.setattr(ledger_input, 'LEDGER_LIMIT', 16)
+        with pytest.raises(ValueError, match='supported size'):
+            stage(revised)
+        with pytest.raises(ValueError, match='supported size'):
+            verify_revision(candidate, result, docs)
+        monkeypatch.setattr(ledger_input, 'LEDGER_LIMIT', 1024)
+        monkeypatch.setattr(ledger_input, 'LEDGER_LINES', 1)
+        revised.write_text(line + '\n\n')
+        with pytest.raises(ValueError, match='at most'):
+            stage(revised)
+
+
+def test_s4_preparation_rechecks_the_staged_version_before_parsing(tmp_path):
+    from pipelines.benchmark.execution.source_collection import require_collected_question_sources
+    from capabilities.dataset_authoring.ledger_input import ledger_text
+
+    path = tmp_path / 'revision.jsonl'
+    path.write_text('{}')
+    frozen = file_version(path)
+    path.write_text('not valid JSON')
+    with pytest.raises(ValueError, match='version changed'):
+        require_collected_question_sources(path, {'collected_observations': []}, expected_version=frozen)
+    with pytest.raises(ValueError, match='changed while being read'):
+        with ledger_text(path) as (stream, _):
+            path.write_text('changed')
+            assert stream.read() == 'not valid JSON'

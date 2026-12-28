@@ -2,8 +2,9 @@
 from pathlib import Path
 
 from capabilities.dataset_authoring.production import COLLECTION_VALIDATION
-from storage.artifacts import rows
-from storage.file_versions import changed_sources, file_version, matches_version
+from capabilities.dataset_authoring.ledger_input import ledger_rows, ledger_text
+from service_access.access_scope import current_access, workspace_path
+from storage.file_versions import changed_sources, matches_version
 
 
 def checked_collection(documents, reference, original):
@@ -54,8 +55,7 @@ def stage_revisions(state, saved, submitted, documents):
             raise ValueError(f'{name}: cannot verify the frozen question ledger')
         receipt = checked_collection(documents, reference, frozen)
         path = Path(ledgers[name])
-        version = file_version(path)
-        with path.open(encoding='utf-8-sig') as stream:
+        with ledger_text(path) as (stream, version):
             count = sum(1 for line in stream if line.strip())
         if count != receipt['items']:
             raise ValueError(f'{name}: submit the complete {receipt["items"]}-row question ledger or '
@@ -70,7 +70,8 @@ def verify_revision(candidate, result, documents):
     if result.get('state') != 'completed' or not result.get('question_collection'):
         raise ValueError('Revised S4 ledger failed validation. Original collection retained. '
                          'Correct the complete ledger against the same S3 observations.')
-    if not matches_version(candidate['path'], candidate['version']):
+    path = workspace_path(candidate['path']) if current_access() else candidate['path']
+    if not matches_version(path, candidate['version']):
         raise ValueError('Revised S4 ledger changed during validation')
     original = checked_collection(documents, candidate['reference'], candidate['original']['question_evidence'])
     revised = checked_collection(documents, result['question_collection'], candidate['path'])
@@ -79,7 +80,7 @@ def verify_revision(candidate, result, documents):
         return [(row['template_id'], row.get('protocol_id'), row.get('evidence_row_id'), row.get('row_id'),
                  row.get('split'), row.get('media'), row.get('provenance', {}).get('native_episode_id'),
                  row['provenance']['task_id'], row['provenance']['revision'], row.get('oracle_version'))
-                for row in rows(Path(receipt['evidence']))]
+                for row in ledger_rows(receipt['evidence'], receipt['evidence_version'])]
 
     if original['items'] != revised['items'] or identities(original) != identities(revised):
         raise ValueError('A full S4 revision must retain the ordered observations, templates, splits and oracle versions')

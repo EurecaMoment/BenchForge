@@ -56,7 +56,12 @@ class StageControl:
             if self.detached():
                 return
             try:
-                owned = self.store.renew_stage(self.task['id'], self.owner, lease_seconds=60)
+                if hasattr(type(self.store), 'renew_stage_deadline'):
+                    owned = self.store.renew_stage_deadline(self.task['id'], self.owner, lease_seconds=60)
+                    if owned:
+                        self.stage_deadline = time.monotonic() + max(0, owned - time.time())
+                else:
+                    owned = self.store.renew_stage(self.task['id'], self.owner, lease_seconds=60)
             except DATABASE_ERRORS as exc:
                 self.renewal_error = exc
                 if not recoverable_database_error(exc):

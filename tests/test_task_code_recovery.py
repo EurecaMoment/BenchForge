@@ -384,3 +384,97 @@ def test_service_queue_wakes_on_submission_and_slot_release(tmp_path, monkeypatc
         wake.set()
         scheduler.join(5)
     assert not scheduler.is_alive()
+
+
+def test_cancel_during_start_registers_child_before_cleanup_and_reaps_it(tmp_path):
+    workspace = tmp_path / 'conversation'
+    workspace.mkdir()
+    private = tmp_path / 'private'
+    created, resume, reaped = Event(), Event(), Event()
+    launch = subprocess.Popen
+    children = []
+
+    def execute(command, **options):
+        child = launch([sys.executable, '-c', 'import time; time.sleep(20)'], **options)
+        children.append(child)
+        created.set()
+        assert resume.wait(5)
+        return child
+
+    def cleanup(process):
+        assert jobs.read_record(path)['execution'] == jobs.process_identity(process.pid)
+        process.terminate()
+        reaped.set()
+
+    with (access_context(access(workspace)), patch('shutil.which', return_value='/usr/bin/bwrap'),
+          patch('server.task_workspace.subprocess.Popen', side_effect=execute),
+          patch('server.task_workspace.terminate_process_tree', side_effect=cleanup)):
+        try:
+            active = task.submit_task_code(private, 'launch', 'pass')
+            path = task._background_record(private, active['job_id'])
+            assert created.wait(3)
+            counts = task.cancel_background_tasks(private, {'original': 'original'}, before=time.time())
+            assert counts == {'task_code_cancelled': 0, 'task_code_pending_cancel': 1}
+            assert jobs.read_record(path)['reply']['state'] == 'running'
+            resume.set()
+            assert reaped.wait(3)
+            assert finished(private, active['job_id'])['state'] == 'canceled'
+            deadline = time.monotonic() + 2
+            while children[0].returncode is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert children[0].returncode is not None
+        finally:
+            resume.set()
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=2)
+
+
+def test_cancel_recovery_keeps_live_execution_pending_and_retries(tmp_path):
+    owner = (access(tmp_path).scope, str(tmp_path), None)
+    path = tmp_path / 'job.json'
+    child = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(20)'], start_new_session=True)
+    try:
+        identity = jobs.process_identity(child.pid)
+        record = {'owner': task._owner_document(owner), 'process': [os.getpid(), 'retired'],
+                  'execution': identity, 'cancel_requested': True, 'reply': {'state': 'running'}}
+        write_json(path, record)
+        with patch('server.task_code_jobs.os.killpg', side_effect=PermissionError):
+            assert task._persist_background(path, owner, {'state': 'failed'})['state'] == 'running'
+            assert jobs.reconcile(path, record)['reply']['state'] == 'running'
+        assert child.poll() is None
+        jobs.reconcile(path, record)
+        assert child.wait(timeout=2) < 0
+        assert jobs.reconcile(path, record)['reply']['state'] == 'canceled'
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=2)
+
+
+def test_cancel_confirms_stubborn_group_member_exit_after_leader_ends():
+    code = """
+import os, signal, time
+if not os.fork():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(os.getpid(), flush=True)
+time.sleep(20)
+"""
+    leader = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        member = jobs.process_identity(int(leader.stdout.readline()))
+        identity = jobs.process_identity(leader.pid)
+        with patch('server.task_code_jobs.os.killpg') as signal_group:
+            assert jobs.stop_process([leader.pid, 'retired', identity[2]])
+            assert jobs.stop_process([leader.pid, identity[1], 'previous boot'])
+            signal_group.assert_not_called()
+        assert leader.poll() is None
+        assert jobs.stop_process(identity)
+        assert leader.wait(timeout=2) < 0
+        assert not jobs.process_alive(member)
+    finally:
+        if leader.poll() is None:
+            leader.kill()
+        leader.wait(timeout=2)
+        leader.stdout.close()
