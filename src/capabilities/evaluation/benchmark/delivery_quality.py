@@ -39,7 +39,7 @@ from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read, rows, select, write
 from storage.confined_files import open_read, open_write, read_bytes
 from storage.file_lock import file_lock
-from storage.operation_outputs import logical_path
+from storage.operation_outputs import logical_path, physical_path
 
 REVIEW_FOLDER = Path('.benchforge/item-quality')
 QUALITY_POLICY = 'benchforge.delivery-quality/batch-v5'
@@ -269,15 +269,24 @@ def _previous_static_review(root, question, omitted, authority, access):
         envelope = json.loads(read_bytes(access.root_path, key, limit=512 * 1024))
     except FileNotFoundError:
         return None
+
+    def binding_path(path):
+        # Validate the conversation path, then read the authoritative file
+        # inside the active run, including an unpublished replay revision.
+        published = logical_path(path)
+        if published == path:
+            return workspace_path(path)
+        return physical_path(workspace_path(published, must_exist=False))
+
     try:
-        checkpoint = read(workspace_path(previous / 'production-binding.json'))
+        checkpoint = read(binding_path(previous / 'production-binding.json'))
         scope = checkpoint['scope']
         if (scope.get('run') != 'pipeline:' + str(logical_path(shard.parent.parent))
                 or scope.get('step') != shard.name or not scope.get('plan')
-                or scope != read(workspace_path(root / 'production-binding.json'))['scope']):
+                or scope != read(binding_path(root / 'production-binding.json'))['scope']):
             return None
-        first = read(workspace_path(previous / 'quality_report.json')).get('item_id_start', 0)
-        old = indexed_item(workspace_path(previous / 'authority.jsonl'), question['item_id'], first)
+        first = read(binding_path(previous / 'quality_report.json')).get('item_id_start', 0)
+        old = indexed_item(binding_path(previous / 'authority.jsonl'), question['item_id'], first)
         if not old or any(old.get(field) != authority.get(field) for field in (
                 'template_id', 'protocol_id', 'oracle_version', 'scorer_id', 'parameters', 'answer',
                 'output_schema', 'scoring_contract', 'tolerance', 'measurement_conditions')):

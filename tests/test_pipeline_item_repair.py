@@ -253,3 +253,43 @@ def test_replay_reuses_only_same_verified_static_packet(tmp_path):
         scope['requirement_revision'] += 1
         (replay / 'production-binding.json').write_text(json.dumps({'scope': scope}))
         assert quality.review_receipt(replay, row, None, auth) is None
+
+
+def test_static_review_survives_private_run_publication(tmp_path):
+    import json
+    from database.access import AccessScope
+
+    from capabilities.evaluation.benchmark import delivery_quality as quality
+    from service_access.access_scope import TrustedAccess, access_context
+    from storage.operation_outputs import logical_path, persistent_outputs
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    run = workspace / 'pipeline_run'
+    access = TrustedAccess(AccessScope('h', 's', 'w', 'o', 1, 1), str(workspace), 'test-key')
+    scope = {'run': 'pipeline:' + str(run), 'step': 'questions', 'plan': 'plan', 'requirement_revision': 1}
+    item = {'item_id': 'question', 'template_id': 'test'}
+    authority = {**item, 'answer': 'A'}
+    config = {'artifacts': str(tmp_path / 'private')}
+    with access_context(access):
+        with persistent_outputs(run, config) as directory:
+            shard = directory / 'steps' / 'questions'
+            previous, replay = shard / 'dataset', shard / 'replay-1' / 'dataset'
+            for folder in (previous, replay):
+                folder.mkdir(parents=True)
+                (folder / 'production-binding.json').write_text(json.dumps({'scope': scope}))
+            (previous / 'quality_report.json').write_text('{}')
+            (previous / 'authority.jsonl').write_text(json.dumps(authority) + '\n')
+            published = logical_path(replay)
+            receipt = workspace / quality.review_key(previous, item, None)
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(json.dumps({'payload': 'test'}))
+
+        assert quality._previous_static_review(published, item, None, authority, access)
+        with persistent_outputs(run, config) as directory:
+            current = quality._previous_static_review(replay, item, None, authority, access)
+            assert current and logical_path(current[1]) == logical_path(previous)
+            assert not quality._previous_static_review(replay, item, 0, authority, access)
+            scope['requirement_revision'] += 1
+            (replay / 'production-binding.json').write_text(json.dumps({'scope': scope}))
+            assert not quality._previous_static_review(replay, item, None, authority, access)
