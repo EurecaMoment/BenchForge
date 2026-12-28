@@ -250,6 +250,34 @@ def test_replay_reuses_only_same_verified_static_packet(tmp_path):
         row['question_presentation']['stem'] = 'Different?'
         assert quality.review_receipt(replay, row, None, auth) is None
         row['question_presentation']['stem'] = 'Which?'
+        repaired = tmp_path / 'steps' / 'package' / 'replay-8' / 'repaired-dataset'
+        repaired.mkdir(parents=True)
+        (repaired / 'x.png').write_text('same')
+        original = {'scope': scope, 'revision': 'source', 'collections': [{'version': 1}], 'item_ids': ['question']}
+        derived = {**original, 'revision': 'repaired', 'derived_from': 'source'}
+        (previous / 'production-binding.json').write_text(json.dumps(original))
+        (repaired / 'production-binding.json').write_text(json.dumps(derived))
+        assert quality.review_receipt(repaired, row, None, auth)['public'] == frozen
+        assert quality.review_receipt(repaired, row, 0, auth) is None
+        assert quality.review_receipt(repaired, row, None, {**auth, 'answer': 'B'}) is None
+        assert quality.review_receipt(repaired, {**row, 'interaction': {}}, None, auth) is None
+        (repaired / 'x.png').write_text('changed')
+        assert quality.review_receipt(repaired, row, None, auth) is None
+        (repaired / 'x.png').write_text('same')
+        row['question_presentation']['stem'] = 'New question'
+        assert quality.review_receipt(repaired, row, None, auth) is None
+        row['question_presentation']['stem'] = 'Which?'
+        for mismatch in ({'derived_from': 'unknown'}, {'collections': []}, {'item_ids': []},
+                         {'scope': {**scope, 'step': '../other'}}, {'scope': {**scope, 'plan': 'changed'}}):
+            (repaired / 'production-binding.json').write_text(json.dumps({**derived, **mismatch}))
+            assert quality.review_receipt(repaired, row, None, auth) is None
+        (replay / 'production-binding.json').write_text(json.dumps({**original, 'revision': 'next'}))
+        (replay / 'quality_report.json').write_text('{}')
+        (replay / 'authority.jsonl').write_text(json.dumps(auth) + '\n')
+        (repaired / 'production-binding.json').write_text(json.dumps({**derived, 'derived_from': 'next'}))
+        assert quality.review_receipt(repaired, row, None, auth)['public'] == frozen
+        (replay / 'authority.jsonl').write_text(json.dumps({**auth, 'answer': 'B'}) + '\n')
+        assert quality.review_receipt(repaired, row, None, auth) is None
         scope['requirement_revision'] += 1
         (replay / 'production-binding.json').write_text(json.dumps({'scope': scope}))
         assert quality.review_receipt(replay, row, None, auth) is None

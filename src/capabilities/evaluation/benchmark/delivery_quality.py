@@ -252,51 +252,88 @@ def review_payload(root, question, omitted, authority=None, *, _signed_text=None
     return payload
 
 
+def _review_binding(path):
+    # A staged run owns its private bindings before they are published.
+    source = path if trusted_output_path(path) else workspace_path(path)
+    return cached_file(source, 'review_bindings', lambda: read(source))
+
+
+def _static_review_lineage(root):
+    """Locate the source by its binding. Package and authoring replay numbers are independent."""
+    parent = root.parent
+    if parent.name.startswith('replay-'):
+        number = parent.name.removeprefix('replay-')
+        if not number.isdecimal() or len(number) > 12 or int(number) < 1:
+            return
+        parent = parent.parent
+    else:
+        number = '0'
+    steps = parent.parent
+    if steps.name != 'steps' or root.name not in ('dataset', 'repaired-dataset'):
+        return
+    binding = _review_binding(root / 'production-binding.json')
+    scope = binding['scope']
+    step = scope['step']
+    if (scope.get('run') != 'pipeline:' + str(logical_path(steps.parent)) or not scope.get('plan')
+            or not isinstance(step, str) or not step or step in ('.', '..') or Path(step).name != step):
+        return
+    shard = steps / step
+    if root.name == 'repaired-dataset':
+        revision = binding.get('derived_from')
+        if not revision or shard.is_symlink():
+            return
+        # Only a service-bound derivative can inherit from the exact original S4 revision.
+        candidates = [shard, *shard.glob('replay-*')]
+        for candidate in candidates:
+            index = '0' if candidate == shard else candidate.name.removeprefix('replay-')
+            if not index.isdecimal() or len(index) > 12 or candidate.is_symlink():
+                continue
+            source = candidate / 'dataset'
+            if not (source / 'production-binding.json').is_file():
+                continue
+            original = _review_binding(source / 'production-binding.json')
+            if original.get('revision') == revision:
+                if any(original[field] != binding[field] for field in ('scope', 'collections', 'item_ids')):
+                    return
+                yield source
+                number = index
+                break
+        else:
+            return
+    elif parent != shard:
+        return
+
+    # Never skip a missing revision, a newer verdict or a change of scope.
+    for index in reversed(range(int(number))):
+        previous = (shard / f'replay-{index}' if index else shard) / 'dataset'
+        if _review_binding(previous / 'production-binding.json')['scope'] != scope:
+            return
+        yield previous
+
+
 def _previous_static_review(root, question, omitted, authority, access):
     """Check a preceding review only within the same static shard and approved requirement."""
     if not authority or 'interaction' in question or authority.get('retained_interaction'):
         return None
-    revision = root.parent.name.removeprefix('replay-')
-    if (root.name != 'dataset' or not root.parent.name.startswith('replay-')
-            or not revision.isdecimal() or len(revision) > 12 or int(revision) < 1):
-        return None
-    shard = root.parent.parent
-    if shard.parent.name != 'steps':
-        return None
-
-    def binding_path(path):
-        # A staged run owns its private bindings before they are published.
-        return path if trusted_output_path(path) else workspace_path(path)
-
-    # The previous revision may itself have inherited the receipt. Follow
-    # contiguous revisions only. Never skip a newer verdict or a change of scope.
     try:
-        scope = read(binding_path(root / 'production-binding.json'))['scope']
-        if (scope.get('run') != 'pipeline:' + str(logical_path(shard.parent.parent))
-                or scope.get('step') != shard.name or not scope.get('plan')):
-            return None
-        for number in reversed(range(int(revision))):
-            previous = (shard / f'replay-{number}' if number else shard) / 'dataset'
+        for previous in _static_review_lineage(root):
             key = review_key(previous, question, omitted)
-            try:
-                raw = read_bytes(access.root_path, key, limit=512 * 1024)
-            except FileNotFoundError:
-                raw = None
-            if scope != read(binding_path(previous / 'production-binding.json'))['scope']:
-                return None
-            first = read(binding_path(previous / 'quality_report.json')).get('item_id_start', 0)
-            old = indexed_item(binding_path(previous / 'authority.jsonl'), question['item_id'], first)
+            first = _review_binding(previous / 'quality_report.json').get('item_id_start', 0)
+            source = previous / 'authority.jsonl'
+            old = indexed_item(source if trusted_output_path(source) else workspace_path(source),
+                               question['item_id'], first)
             if not old or any(old.get(field) != authority.get(field) for field in (
                     'template_id', 'protocol_id', 'oracle_version', 'scorer_id', 'parameters', 'answer',
                     'output_schema', 'scoring_contract', 'tolerance', 'measurement_conditions')):
                 return None
-            if raw is not None:
-                break
-        else:
-            return None
+            try:
+                raw = read_bytes(access.root_path, key, limit=512 * 1024)
+            except FileNotFoundError:
+                continue
+            return json.loads(raw), previous, key
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return json.loads(raw), previous, key
+    return None
 
 
 def review_receipt(root, question, omitted, authority=None):
