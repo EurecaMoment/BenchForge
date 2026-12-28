@@ -27,6 +27,8 @@ TRAJECTORY_REQUIREMENTS = {
     'C76-T02': (2, 'rgb', 2),
     'C76-T03': (2, 'rgb', 2),
     'C15-T01': (2, 'rgb', 2),
+    'C15-T02': (2, 'rgb', 2),
+    'C15-T03': (2, 'rgb', 2),
     'C16-T01': (3, 'rgb', 3),
     'C33-T01': (3, 'rgb', 3),
     'C47-T01': (2, 'rgb', 1),
@@ -67,6 +69,11 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
 
     embodied_sensor = ((template or {}).get('observation_requirements') or {}).get('sensor_mount_contract') == MOUNT_CONTRACT
+    if (require_physical_interaction and adapter in ('C77-T02', 'C77-T03')
+            and 'operator_program' not in (template or {})):
+        raise ValueError(f'{adapter} uses a seeded grid. A registered moving body cannot certify its '
+                         'goal and STOP. Request navigation_preview with this template_id for missing '
+                         'bindings. Physical interaction requires a reviewed compatible controller.')
     if (adapter in INTERACTIVE_PROGRAM_IDS and interaction and not robot_locomotion and not require_registered
             and not require_physical_interaction and not embodied_sensor
             and not (record.get('provenance') or {}).get('native_episode_id')):
@@ -80,13 +87,21 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         if not trace['success']:
             raise ValueError('The executed episode must satisfy its task goal within the budget')
         initial = trace['trajectory'][0].get('observation')
-        return {'id': record['item_id'], 'samples': trace['steps'], 'succeeded': True,
+        identifier = record.get('item_id') or record.get('row_id')
+        if not isinstance(identifier, str) or not identifier:
+            raise ValueError('A replayed interaction requires an item_id or evidence row_id')
+        return {'id': identifier, 'samples': trace['steps'], 'succeeded': True,
                 'decision_instance_key': initial,
                 'action': 'physx_interaction' if adapter in NATIVE_EPISODES else 'symbolic_interaction'}
     identifier = (record.get('provenance') or {}).get('native_episode_id')
     if not (required or require_registered or required_event or require_physical_interaction or embodied_sensor or identifier):
         return
     if not identifier:
+        if template_id in ('C15-T01', 'C15-T02', 'C15-T03'):
+            raise ValueError('Camera motion requires an ordered registered native trajectory. Standalone renders '
+                             'cannot prove motion. Use collect_trajectories and submit episode.id, episode.frames '
+                             'and episode.frame_indices=[0,1] for a time-ordered pair from the same episode, '
+                             'or bind provenance.native_episode_id and both retained_frames.')
         raise ValueError('Set provenance.native_episode_id to the registered episode for this accepted scene revision. '
                          'Use the episode returned by collect_trajectories, or register existing completed job IDs.')
     episode = next((row for row in receipt.get('native_episodes', []) if row['id'] == identifier), None)

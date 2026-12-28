@@ -656,6 +656,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             issues.append({**identity, 'check': 'observation_source', 'issue': str(error)})
             continue
         media_files.update(files)
+        native_points = record.get('native_question') is True and template['id'] == 'C14-T01'
         if 'native_question' in record:
             from capabilities.dataset_authoring.native_questions import draft_native_question
 
@@ -740,7 +741,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                     record, template, receipt, calibration_output.parent / 'public-measurements',
                     published_measurements))
                 media_dependencies.update(publish_certified_rgbd(
-                    record, template, source.parent, receipt, calibration_output, published_calibrations))
+                    record, template, source.parent, receipt, calibration_output, published_calibrations,
+                    native_points=native_points))
                 if not preflight:
                     snapshot_question_assets(record, source.parent, receipt, workspace,
                                              calibration_output.parent, question_asset_copies)

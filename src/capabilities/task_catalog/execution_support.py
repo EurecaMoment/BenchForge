@@ -341,7 +341,7 @@ def _retained_support(adapter, requirements=None):
 
 
 # Report whether templates include built-in procedural generators and evidence binding capabilities, clarifying verification scope.
-NATIVE_QUESTION_TEMPLATES = frozenset({'C01-T01', 'C21-T01', 'C21-T03', 'C27-T03'})
+NATIVE_QUESTION_TEMPLATES = frozenset({'C01-T01', 'C14-T01', 'C21-T01', 'C21-T03', 'C24-T03', 'C27-T03'})
 
 
 def _native_question_hint(template_id):
@@ -351,7 +351,8 @@ def _native_question_hint(template_id):
         'stage': 'S4',
         'request': {'evidence_row_id': '<accepted S3 row ID>', 'native_question': True},
         'instructions': 'Use this minimal row for a new native draft. Preserve allocated seed and slot in '
-                        'question_spec.difficulty when assigned. Submit one accepted RGB frame for center distance '
+                        'question_spec.difficulty when assigned. Use one accepted RGB frame for center distance, '
+                        'point localization or world-axis selection, '
                         'or two ordered RGB frames for camera or matching tasks. All S4 checks still apply.',
     }}
 

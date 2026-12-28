@@ -88,6 +88,21 @@ def _preflight_declared_query(record, template, base, receipt):
                              'Select a compatible revision or capture the missing geometry on an authorized scene.')
         dependencies.update((evidence, geometry))
     base_id = execution_template_id(template)
+    if (base_id in ('C15-T01', 'C15-T02', 'C15-T03') and 'operator_program' not in template
+            and len(record.get('media', ())) == 2 and record['provenance'].get('native_episode_id')):
+        from capabilities.dataset_authoring.fixed_temporal import (
+            Trajectory, camera_motion, camera_turn_label, combined_camera_components,
+        )
+
+        # A two-frame observation fixes the segment even before choices are authored.
+        episode = Trajectory(record, receipt)
+        if base_id == 'C15-T03':
+            combined_camera_components(episode)
+        elif base_id == 'C15-T02':
+            camera_turn_label(episode, {})
+        else:
+            camera_motion(episode, {})
+        dependencies.add(episode.path)
     if (base_id in _NATIVE_SEMANTIC_USD
             and 'operator_program' not in template and receipt.get('source_directory')):
         from capabilities.dataset_authoring.fixed_native import Capture
@@ -116,6 +131,18 @@ def _preflight_declared_query(record, template, base, receipt):
             and 'operator_program' not in template):
         raise ValueError('A category navigation track cannot certify image matching or historical recall. '
                          'Request navigation_preview with this template_id for the missing evidence contract.')
+    if (base_id in ('C77-T02', 'C77-T03') and 'operator_program' not in template
+            and isinstance(recipe, dict) and 'actions' in recipe):
+        from capabilities.dataset_authoring.grid_episodes import validate_grid_views
+        from capabilities.dataset_authoring.pipeline_interaction import interaction_turn
+
+        try:
+            interaction_turn(base_id, parameters, recipe)
+        except (KeyError, TypeError) as error:
+            raise ValueError('Grid navigation needs public parameters, seed, actions and turn') from error
+        if base_id == 'C77-T02':
+            dependencies.update(validate_grid_views(base_id, record, base, receipt, recipe['seed']))
+        return dependencies
     if (base_id == 'C77-T01' and isinstance(recipe, dict) and 'native_navigation' in recipe
             and 'operator_program' not in template):
         from capabilities.dataset_authoring.scene_navigation import validate_native_reference

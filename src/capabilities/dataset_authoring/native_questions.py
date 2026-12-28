@@ -1,6 +1,7 @@
 """Opt-in question drafts for already bound and verified S3 observations."""
 import json
 import math
+import re
 from random import Random
 
 import numpy as np
@@ -55,6 +56,119 @@ def _correspondence(capture, rng):
         'conditions': ['Match by persistent identity. Use C or D once at most, and null for an invisible object.'],
         'response': 'Return a JSON object with key "matches" mapping A and B to destination marker IDs or null.',
     }
+
+
+def _referring_point(capture, rng):
+    from capabilities.dataset_authoring.fixed_geometry import unique_entity_targets
+
+    entities = capture.entities()
+    unique = unique_entity_targets(entities, 'label')
+    visible = sorted(capture.view(0)['objects'], key=lambda row: -row['mask']['area_px'])
+    # A numbered suffix is not a visible distinction between two otherwise
+    # identical objects. Use different descriptions across the marked choices.
+    selected = {}
+    for row in visible:
+        key = row['object_id']
+        if key not in entities or not row['mask']['area_px']:
+            continue
+        label = entities[key]['label']
+        if not isinstance(label, str) or not label.strip() or label not in unique:
+            continue
+        description = re.sub(r'\s+(?:[0-9]+|[A-Za-z])$', '', label.strip()).casefold()
+        selected.setdefault(description, key)
+    candidates = sorted(selected.values(), key=lambda key: entities[key].get('kind') != 'mesh')[:4]
+    if len(candidates) < 3:
+        raise ValueError('Choose a view with at least three distinct visible, uniquely labeled objects')
+    rng.shuffle(candidates)
+    mapping = dict(zip('WXYZ', candidates))
+    bound = bind_instance_markers(capture, {'viewA': {'index': 0, 'marker_entities': mapping}})
+    points = bound['viewA']['markers']
+    label = entities[rng.choice(candidates)]['label']
+    return {'image': 'Figure 1', 'referring': label, 'points': points}, {
+        'stem': f'Which marked point in Figure 1 lies on the object named “{label}”?',
+        'context': ['The marked image uses the same pixels as the original view.'],
+        'conditions': ['Use the center of each ring. Coordinates are zero-based [column, row] from the top left.'],
+        'options': [f'{key}: {point}' for key, point in points.items()],
+        'response': 'Return the selected marker ID.',
+    }
+
+
+def _axis_membership(capture, rng):
+    from PIL import Image
+    from capabilities.dataset_authoring.camera_publication import marker_layout
+    from capabilities.dataset_authoring.fixed_native import camera_point, center
+    from capabilities.dataset_authoring.native_primitives import visible
+
+    if capture.references and capture.references[0]:
+        raise ValueError('World-axis center comparisons require a static accepted view')
+    entities = capture.entities()
+    view = capture.view(0)
+    valid = [key for key in sorted(entities) if visible(view, key) and re.fullmatch(r'[A-Za-z0-9_.-]{1,36}', key)]
+    with Image.open(capture.media[0]) as image:
+        size = image.size
+    positions, pixels = {}, {}
+    for row in center_projections(capture, 0, valid):
+        if row['status'] != 'visible':
+            continue
+        key = row['object_id']
+        pixel = [row['pixel']['column'], row['pixel']['row']]
+        positions[key] = (center(entities, key), camera_point(capture, view, pixel))
+        pixels[key] = pixel
+    # Keep only predicates with the same classification from public depth
+    # and accepted centers, with a margin on both sides of the boundary.
+    epsilon = 0.5
+    axes = ['+X', '-X', '+Y', '-Y', '+Z', '-Z']
+    rng.shuffle(axes)
+    keys = list(positions)
+    rng.shuffle(keys)
+    keys.sort(key=lambda key: entities[key].get('kind') != 'mesh')
+    for signed in axes:
+        axis = 'XYZ'.index(signed[1])
+        sign = 1 if signed[0] == '+' else -1
+        for anchor in keys:
+            groups = [[], []]
+            for key in keys:
+                if key == anchor:
+                    continue
+                margins = [sign * (point[axis] - origin[axis]) - epsilon
+                           for point, origin in zip(positions[key], positions[anchor])]
+                if min(margins) > .05:
+                    groups[1].append(key)
+                elif max(margins) < -.05:
+                    groups[0].append(key)
+            if not all(groups):
+                continue
+            candidates = []
+            # Keep candidates on both sides of the threshold, then add
+            # distractors only while every public ID fits on its own center.
+            for group in groups:
+                for key in group:
+                    trial = sorted([*candidates, key])
+                    if marker_layout(size, {k: pixels[k] for k in [anchor, *trial]}) is not None:
+                        candidates = trial
+                        break
+            if len(candidates) != 2:
+                continue
+            extras = [key for group in groups for key in group if key not in candidates]
+            rng.shuffle(extras)
+            for key in extras:
+                if len(candidates) >= 4:
+                    break
+                trial = sorted([*candidates, key])
+                if marker_layout(size, {k: pixels[k] for k in [anchor, *trial]}) is not None:
+                    candidates = trial
+            relation = {'anchor': anchor, 'signed_axis': signed, 'epsilon_m': epsilon}
+            return {'scene': 'Figure 1', 'relation': relation, 'candidates': candidates}, {
+                'stem': f'Which listed objects have centers more than {epsilon} m from {anchor} '
+                        f'in the signed world direction {signed}?',
+                'context': ['Use the marked centers, calibrated depth and camera rotation for Figure 1.'],
+                'conditions': ['Compare only the signed displacement component along the specified axis. '
+                               'Select all qualifying object IDs.'],
+                'options': candidates,
+                'response': 'Return JSON with the field "ids" containing the selected IDs in any order.',
+            }
+    raise ValueError('Choose a frame with an anchor and two marked objects whose visible depth and '
+                     'native centers support distinct sides of a world-axis threshold')
 
 
 def _distance(capture):
@@ -144,12 +258,16 @@ def draft_native_question(record, template, base, receipt):
         raise ValueError('Observation recipe conflicts with the registered program')
     record['provenance'] = origin
     capture = Capture(record, base, receipt)
-    count = 1 if tid == 'C01-T01' else 2
+    count = 1 if tid in {'C01-T01', 'C14-T01', 'C24-T03'} else 2
     if len(capture.media) != count or len(set(capture.media)) != count:
         raise ValueError(f'{tid} requires exactly {count} distinct accepted RGB slots')
     rng = Random(str(record['evidence_row_id']))
     if tid == 'C27-T03':
         parameters, question = _correspondence(capture, rng)
+    elif tid == 'C14-T01':
+        parameters, question = _referring_point(capture, rng)
+    elif tid == 'C24-T03':
+        parameters, question = _axis_membership(capture, rng)
     elif tid == 'C01-T01':
         parameters, question = _distance(capture)
     else:

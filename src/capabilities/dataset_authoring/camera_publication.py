@@ -168,31 +168,12 @@ def _center_overlay(capture, index, labels):
 def _marker_overlay(capture, index, markers):
     with Image.open(capture.media[index]) as source:
         image = source.convert('RGB')
+    layout = marker_layout(image.size, markers)
+    if layout is None:
+        return None
+    font, placements = layout
     draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default(size=max(13, min(image.size) // 42))
-    occupied = []
-    for x, y in markers.values():
-        if not 5 <= x < image.width - 5 or not 5 <= y < image.height - 5:
-            return None
-        if any(left - 5 <= x <= right + 5 and top - 5 <= y <= bottom + 5
-               for left, top, right, bottom in occupied):
-            return None
-        occupied.append((x - 5, y - 5, x + 5, y + 5))
-    for label, (x, y) in markers.items():
-        _, _, width, height = draw.textbbox((0, 0), label, font=font, anchor='lt')
-        if width >= image.width - 6:
-            return None
-        text_x = min(max(3, x - width // 2), image.width - width - 4)
-        for text_y in (y - height - 10, y + 10):
-            box = (text_x - 3, text_y - 3, text_x + width + 3, text_y + height + 2)
-            if (box[1] < 0 or box[3] >= image.height
-                    or any(box[0] <= r and box[2] >= l and box[1] <= b and box[3] >= t
-                           for l, t, r, b in occupied)):
-                continue
-            break
-        else:
-            return None
-        occupied.append(box)
+    for label, x, y, box, text_x, text_y in placements:
         draw.rectangle(box, fill='black')
         draw.text((text_x, text_y), label, fill='white', font=font, anchor='lt')
         draw.ellipse((x - 5, y - 5, x + 5, y + 5), outline='black', width=3)
@@ -200,7 +181,39 @@ def _marker_overlay(capture, index, markers):
     return image
 
 
-def publish_certified_rgbd(record, template, base, receipt, output, published):
+def marker_layout(size, markers):
+    """Plan the same non-overlapping labels for native selection and publication."""
+    image_width, image_height = size
+    placements = []
+    font = ImageFont.load_default(size=max(13, min(size) // 42))
+    occupied = []
+    for x, y in markers.values():
+        if not 5 <= x < image_width - 5 or not 5 <= y < image_height - 5:
+            return None
+        if any(left - 5 <= x <= right + 5 and top - 5 <= y <= bottom + 5
+               for left, top, right, bottom in occupied):
+            return None
+        occupied.append((x - 5, y - 5, x + 5, y + 5))
+    for label, (x, y) in markers.items():
+        _, _, width, height = font.getbbox(label, anchor='lt')
+        if width >= image_width - 6:
+            return None
+        text_x = min(max(3, x - width // 2), image_width - width - 4)
+        for text_y in (y - height - 10, y + 10):
+            box = (text_x - 3, text_y - 3, text_x + width + 3, text_y + height + 2)
+            if (box[1] < 0 or box[3] >= image_height
+                    or any(box[0] <= r and box[2] >= l and box[1] <= b and box[3] >= t
+                           for l, t, r, b in occupied)):
+                continue
+            break
+        else:
+            return None
+        occupied.append(box)
+        placements.append((label, x, y, box, text_x, text_y))
+    return font, placements
+
+
+def publish_certified_rgbd(record, template, base, receipt, output, published, *, native_points=False):
     """Complete only contracted or explicitly promised RGB-D roles."""
     spec = record.get('question_spec')
     if not isinstance(spec, dict):
@@ -214,7 +227,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
     if policy:
         required = (required | (set(policy['required_roles']) & set(RGBD_ATTACHMENT_ROLES.values()))) & set(policy['allowed_roles'])
     correspondence = (execution_template_id(template) == 'C27-T03' and 'operator_program' not in template)
-    if not required and not correspondence:
+    if not required and not correspondence and not native_points:
         return set()
     if (correspondence and len(media) == 2 and not assets
             and not {'media_labels', 'observation_inputs', 'image_display'}.intersection(spec)):
@@ -302,6 +315,10 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
     if policy and 'marker_image' in policy['required_roles'] and 'marker_image' not in roles.values():
         labels = _center_labels(template['id'], record['parameters'], presentation, spec.get('marker_labels'))
     overlays = {}
+    if native_points:
+        if template['id'] != 'C14-T01' or 0 not in certified:
+            raise ValueError('Point markers require the certified RGB frame')
+        overlays[0] = record['parameters']['points']
     if correspondence and 'marker_image' not in roles.values():
         from capabilities.dataset_authoring.stock_object_views import match_objects
 

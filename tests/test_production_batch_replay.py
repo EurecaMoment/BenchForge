@@ -89,6 +89,77 @@ class ProductionBatchReplayTests(TestCase):
                 registry.register_native_trajectory(None, None, bad)
         self.assertEqual(register.call_count, 2)
 
+    def test_nested_retained_frames_preserve_job_identity_and_verify_media(self):
+        import zipfile
+
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        native = self.root / 'rgb.png'
+        native.write_bytes(b'approved')
+        archive = workspace / 'camera.zip'
+        frame = {'batch_id': 'evidence-test', 'job_id': 'job', 'frame_id': 'view_0', 'zip_path': str(archive)}
+        observation = {'view_index': 0, 'retained_frames': [frame], 'media': [str(archive)]}
+        row = {'provenance': self.ref, 'observation': observation}
+        origin = collection_capture_origin(row)
+        with self.assertRaisesRegex(ValueError, 'Conflicting retained'):
+            collection_capture_origin({**row, 'retained_frame': {**frame, 'job_id': 'other'}})
+        self.assertNotEqual(observation_identity(row, workspace),
+                            observation_identity({'provenance': self.ref, 'view_index': 0}, workspace))
+        cert = {'batch_id': 'evidence-test', 'job_id': 'job', 'view_id': 'view_0',
+                'rgb_path': str(native), 'size': 8, 'sha256': None, 'frame': {}, 'receipt_path': str(native)}
+        receipt = {'retained_frames': [cert]}
+        with access_context(TrustedAccess(AccessScope('host', 'session', 'ws', 'owner', 1, 2), str(workspace))):
+            with self.assertRaisesRegex(ValueError, 'No certified'):
+                capture_observation(row, workspace, {}, origin=origin)
+            for content in (b'approved', b'altered!'):
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr('frame.json', '{}')
+                    bundle.writestr('rgb.png', content)
+                if content == b'approved':
+                    result = capture_observation(row, workspace, receipt, origin=origin)
+                    self.assertEqual(result['media'], [str(native)])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'archive RGB differs'):
+                        capture_observation(row, workspace, receipt, origin=origin)
+
+    def test_camera_pair_requires_two_certified_frames_and_valid_motion(self):
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
+
+        frames = [{'batch_id': 'episode', 'job_id': str(i), 'view_id': 'view_0'} for i in range(2)]
+        poses = [[[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                 [[0, 0, 1, 2], [0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 0, 1]]]
+        path = self.root / 'episode.json'
+        path.write_text(json.dumps({'schema': 'benchforge.registered-native-trajectory/v1',
+            'trajectory': [{'step': i, 'jobs': {'sensor_capture': str(i)}, 'frame': {'camera_world': pose}}
+                           for i, pose in enumerate(poses)]}))
+        episode = {'id': 'episode', 'samples': 2, 'succeeded': True, 'frames': frames,
+                   'first_step': 0, 'last_step': 1, 'dt': .01, 'path': str(path),
+                   'version': [path.stat().st_size, path.stat().st_mtime_ns]}
+        receipt = {'native_episodes': [episode]}
+        record = {'template_id': 'C15-T03', 'media': ['a', 'b'], 'derive_answer': False,
+                  'provenance': {'native_episode_id': 'episode', 'retained_frames': frames}}
+        validate_native_episode(record, receipt, required=True)
+        self.assertIn(path, _preflight_declared_query(record, {'id': 'C15-T03'}, self.root, receipt))
+        with self.assertRaisesRegex(ValueError, 'pure-translation'):
+            _preflight_declared_query(record, {'id': 'C15-T01'}, self.root, receipt)
+        record['provenance']['retained_frames'] = frames[:1]
+        with self.assertRaisesRegex(ValueError, 'requires 2 public'):
+            validate_native_episode(record, receipt, required=True)
+
+    def test_select_registered_frame_pair_by_index(self):
+        identifier = 'trajectory-' + 'c' * 32
+        frames = [{'batch_id': identifier, 'job_id': str(i), 'view_id': 'view_0'} for i in range(4)]
+        episode = {'id': identifier, 'frames': frames, 'frame_indices': [1, 3]}
+        row = {'episode': episode, 'provenance': self.ref}
+        origin = collection_capture_origin(row)
+        self.assertEqual(origin['retained_frames'], [frames[1], frames[3]])
+        self.assertEqual(origin['native_episode_id'], identifier)
+        for invalid in ([3, 3], [1, 4], [-1, 0], [True, 2], []):
+            with self.assertRaisesRegex(ValueError, 'frame_indices'):
+                collection_capture_origin({**row, 'episode': {**episode, 'frame_indices': invalid}})
+        with self.assertRaisesRegex(ValueError, 'complete references'):
+            collection_capture_origin({**row, 'episode': {**episode, 'id': 'other'}})
+
     def test_episode_aliases_conflict_and_sample_shortfall(self):
         episode = 'trajectory-' + 'a'*32
         frame = {'capture_batch': episode, 'capture_job_id': 'job', 'frame_id': 'view_1'}

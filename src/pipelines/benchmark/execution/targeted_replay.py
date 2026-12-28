@@ -93,7 +93,7 @@ def _source_collision_findings(plan, state, members, target, question):
 
 
 def certified_replays(plan, state):
-    """Schedule one repair per shard when S5 proved that its frozen S4 truth is stale."""
+    """Offer one bounded repair of each eligible shard on an unbound production resume."""
     if not plan.get('assessment') or state.get('execution_mode') != 'production':
         return []
     steps = state['steps']
@@ -102,6 +102,10 @@ def certified_replays(plan, state):
              if row.get('automatic') or (set(row['request']) == {'step'} and
                 state.get('replay_step_revisions', {}).get(row['request']['step']) == row['revision'])}
     requests = []
+    if state.get('state') in ('needs_input', 'needs_evidence') and not state.get('release'):
+        from pipelines.benchmark.execution.native_draft import draft_repair_targets
+
+        requests.extend(draft_repair_targets(plan, state))
     for step in plan['steps']:
         if step['uses'] != 'data.package':
             continue
@@ -146,6 +150,8 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 or (current.get('result') or {}).get('question_collection')):
             raise ValueError('Request native drafts only for unfinished S4 annotation work')
         value = write_native_draft(root, documents, members[target], plan, state)
+        if automatic:
+            state.setdefault('native_draft_sources', {})[target] = current['result']['accepted_collection']
         return {'question_evidence_by_step': {target: value}}
     auto_choice = request.get('question_evidence') == 'auto:choice'
     if auto_choice and (operation != 'templates.produce' or 'evidence' in request):

@@ -43,18 +43,36 @@ def collection_capture_origin(row):
         raise ValueError('Native episode references must be a list of IDs')
     episode = row.get('episode') if isinstance(row.get('episode'), dict) else {}
     origin = dict(source)
-    for ref in (row, episode):
+    if 'frame_indices' in episode:
+        frames = episode.get('frames')
+        indices = episode['frame_indices']
+        if (not isinstance(frames, list) or not isinstance(indices, list) or not indices
+                or any(type(i) is not int or not 0 <= i < len(frames) for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise ValueError('episode.frame_indices must select distinct zero-based entries of episode.frames')
+        # Select from collect_trajectories output. S3 still authenticates each tuple and native order.
+        episode = {**episode, 'frames': [frames[i] for i in indices]}
+        if not isinstance(episode.get('id'), str) or not episode['id']:
+            raise ValueError('Selecting episode frames requires its registered id')
+        if origin.get('native_episode_id', episode['id']) != episode['id']:
+            raise ValueError('Conflicting native episode identifiers')
+        origin['native_episode_id'] = episode['id']
+    observation = row.get('observation') if isinstance(row.get('observation'), dict) else {}
+    for ref in (row, episode, observation):
         identifier = ref.get('native_episode_id')
         if identifier is not None:
             if not isinstance(identifier, str) or not identifier or origin.get('native_episode_id', identifier) != identifier:
                 raise ValueError('Conflicting or invalid native episode identifiers')
             origin['native_episode_id'] = identifier
     claims = []
-    for container in (source, row, episode):
+    for container in (source, row, episode, observation):
         if 'retained_frame' in container:
             claims.append([container['retained_frame']])
         if container is not source and 'retained_frames' in container:
             claims.append(container['retained_frames'])
+    if 'retained_frame' in observation or 'retained_frames' in observation:
+        if any(key in observation and observation[key] != source[key] for key in ('task_id', 'revision')):
+            raise ValueError('Conflicting observation scene or revision')
     if 'frames' in episode and (origin.get('native_episode_id') or
             isinstance(episode['frames'], list) and any(isinstance(frame, dict) and
                 ('batch_id' in frame or 'capture_batch' in frame) for frame in episode['frames'])):

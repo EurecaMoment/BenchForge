@@ -254,3 +254,27 @@ def test_status_repairs_obsolete_actions_without_creating_an_execution(tmp_path)
     assert view['recovery_work']['revision'] == 4
     assert view['recovery_tasks'][0]['operation'] == 'revise_question_evidence'
     assert json.loads((tmp_path / 'state.json').read_text()) == state
+
+
+def test_automatic_draft_keeps_partial_success_and_never_loops_on_a_frozen_source():
+    from pipelines.benchmark.execution.targeted_replay import certified_replays
+
+    plan = {'assessment': True, 'steps': [
+        {'id': 'observations', 'uses': 'collection.validate'},
+        {'id': 'q', 'uses': 'templates.produce', 'arguments': {'evidence': '$observations.evidence',
+            'selections': [{'template_ids': ['C01-T01'], 'count': 3}]}}]}
+    result = {'accepted_collection': 'v1', 'items': 0, 'issues': [{'check': 'annotation_fields'}]}
+    source = {'evidence': 'v1'}
+    state = {'execution_mode': 'production', 'state': 'needs_evidence', 'steps': {
+        'observations': {'state': 'completed', 'result': source},
+        'q': {'state': 'needs_evidence', 'result': result}}}
+    assert certified_replays(plan, state) == [{'step': 'q', 'question_evidence': 'auto:native'}]
+    state['native_draft_sources'] = {'q': 'v1'}
+    assert not certified_replays(plan, state)
+    result['accepted_collection'] = source['evidence'] = 'v2'
+    assert certified_replays(plan, state)
+    result['items'] = 1
+    assert not certified_replays(plan, state)
+    state['state'] = 'paused'
+    result['items'] = 0
+    assert not certified_replays(plan, state)

@@ -70,3 +70,26 @@ def write_native_draft(workspace, documents, step, plan, state):
     with open_write(workspace, destination) as stream:
         stream.write(content)
     return str(destination)
+
+
+def draft_repair_targets(plan, state):
+    '''A fresh accepted source may receive one automatic draft before manual repair.'''
+    attempts = state.get('native_draft_sources', {})
+    for step in plan['steps']:
+        if step['uses'] != 'templates.produce':
+            continue
+        name = step['id']
+        entry = state['steps'].get(name, {})
+        result = entry.get('result') or {}
+        if (entry.get('state') not in ('needs_input', 'needs_evidence')
+                or result.get('question_collection') or not result.get('accepted_collection')
+                or not result.get('issues') or result.get('items', 0) > 0):
+            continue
+        allocation = native_allocation(step, plan)
+        if not allocation:
+            continue
+        parent = state['steps'].get(allocation[0], {})
+        source = (parent.get('result') or {}).get('evidence')
+        if (parent.get('state') == 'completed' and source == result['accepted_collection']
+                and attempts.get(name) != source):
+            yield {'step': name, 'question_evidence': 'auto:native'}

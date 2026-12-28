@@ -43,6 +43,8 @@ class Trajectory:
         self.rows = {}
         for index, ref in enumerate(refs):
             if ref is not None and ref['batch_id'] == identifier:
+                if ref['job_id'] not in source:
+                    raise ValueError('Retained capture job is missing from the registered native samples')
                 self.rows[index] = source[ref['job_id']]
         if len(self.rows) < 2:
             raise ValueError('At least two public frames must belong to this episode')
@@ -112,13 +114,18 @@ def camera_turn_label(episode, p):
     return {'label': direction}
 
 
-def combined_camera_motion(episode, p):
+def combined_camera_components(episode):
     direction, poses = _camera_turns(episode.public(), False)
     if direction not in ('turn left', 'turn right'):
         raise ValueError('The combined motion requires yaw')
     start = poses[0]
     delta = start[:3, :3].T @ (poses[-1][:3, 3] - start[:3, 3])
     movement = dominant_direction(delta, (('left', 'right'), ('down', 'up'), ('forward', 'backward')))
+    return {'translation': movement['label'], 'yaw': direction}
+
+
+def combined_camera_motion(episode, p):
+    measured = combined_camera_components(episode)
     options = p['options']
     if not isinstance(options, dict) or len(options) != 4:
         raise ValueError('Declare four candidate IDs with translation and yaw')
@@ -131,7 +138,7 @@ def combined_camera_motion(episode, p):
         pairs.add((option['translation'], option['yaw']))
     if len(pairs) != 4:
         raise ValueError('All four motion alternatives must differ')
-    return unique_choice(options, lambda value: value == {'translation': movement['label'], 'yaw': direction})
+    return unique_choice(options, lambda value: value == measured)
 
 
 def _tracked_positions(rows, objects):

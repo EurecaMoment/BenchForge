@@ -200,6 +200,22 @@ def capture_observation(row, base, receipt, *, origin=None):
     """Use the service frame for a bare index, or verify supplied public media."""
     origin = row['s3_provenance'] if origin is None else origin
     media = row.get('media')
+    observation = row.get('observation')
+    if (isinstance(observation, dict) and 'media' in observation
+            and ('retained_frame' in observation or 'retained_frames' in observation)):
+        nested = observation['media']
+        raw = origin.get('retained_frames', [origin])
+        if (not isinstance(nested, list) or not nested or len(nested) != len(raw)
+                or any(not isinstance(path, str) or not path for path in nested)):
+            raise ValueError('Observation media must align with its retained frames')
+        # Export archives are verified by observation_sources. Display only the certified RGB.
+        archives = [ref.get('frame_source_archive', ref.get('zip_path')) for ref in raw]
+        if any('zip_path' in ref and ref['zip_path'] != archive for ref, archive in zip(raw, archives)):
+            raise ValueError('Conflicting retained frame archives')
+        if nested != archives:
+            if media is not None and media != nested:
+                raise ValueError('Conflicting public media for retained frames')
+            media = nested
     if media is None:
         path = row.get('rgb_path') or row.get('rgb')
         if isinstance(path, str) and path:

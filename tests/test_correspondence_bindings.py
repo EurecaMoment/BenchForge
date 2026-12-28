@@ -157,3 +157,61 @@ class CorrespondenceBindings(TestCase):
             rows[1]['status'] = 'outside_view'
             with self.assertRaisesRegex(ValueError, 'two depth-valid centers'):
                 _distance(Static())
+
+    def test_single_view_drafts_use_native_labels_and_depth_verified_centers(self):
+        from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+        from capabilities.dataset_authoring.fixed_geometry import referring_pixel
+        from capabilities.dataset_authoring.stock_calibrated_views import axis_members, validate_axis_depth_observability
+        from capabilities.task_catalog.benchmark import all_templates
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            capture = root / 'capture'
+            capture.mkdir()
+            image = capture / 'view_3.png'
+            Image.new('RGB', (256, 128), 'gray').save(image)
+            entities = {key: {'id': key, 'label': label, 'prim_path': '/' + key, 'current_center': [x, 0, -2]}
+                        for key, label, x in [('left', 'Cabinet', -1), ('middle', 'Desk', 0), ('right', 'Plant', 1)]}
+            write(capture / 'evidence.json', {'entities': entities})
+            write(capture / 'view_3.json', {
+                'frame_id': 'view_3', 'image': image.name, 'depth_kind': 'optical_axis_z_m',
+                'camera': {'K': [[128, 0, 128.5], [0, 128, 64.5], [0, 0, 1]],
+                           'pixel_center_offset_px': [.5, .5], 'matrix_layout': 'usd_row_vectors',
+                           'T_world_camera_usd': np.eye(4).tolist()},
+                'objects': [{'object_id': key, 'mask': {'area_px': 1024}} for key in entities],
+                'instance_info': {'idToLabels': {str(i): '/' + key for i, key in enumerate(entities, 1)}}})
+            mask = np.zeros((128, 256), np.uint16)
+            for i in range(1, 4):
+                mask[48:80, i * 64 - 16:i * 64 + 16] = i
+            np.save(capture / 'view_3_instance.npy', mask)
+            np.save(capture / 'view_3_valid.npy', np.ones(mask.shape, bool))
+            np.save(capture / 'view_3_depth.npy', np.full(mask.shape, 2., dtype=np.float32))
+            receipt = {'source_directory': folder, 'artifacts': list(capture.iterdir())}
+            request = {'media': [str(image)], 'provenance': {}, 'evidence_row_id': 'row-1', 'native_question': True}
+            templates = {t['id']: t for t in all_templates()}
+            for tid in ('C14-T01', 'C24-T03'):
+                draft = dict(request)
+                draft_native_question(draft, templates[tid], root, receipt)
+                prepare_parameters(templates[tid], draft, authored_options=True)
+                params = draft['parameters']
+                source = Capture(draft, root, receipt)
+                if tid == 'C14-T01':
+                    self.assertIn(params['referring'], draft['question_spec']['stem'])
+                    selected = referring_pixel(source, params)['choice_id']
+                    self.assertIn(selected, params['points'])
+                else:
+                    validate_axis_depth_observability(source, params)
+                    self.assertEqual(len(axis_members(source, params)['ids']), 1)
+                publish_certified_rgbd(draft, templates[tid], root, receipt, root / tid, {}, native_points=tid == 'C14-T01')
+                roles = {ref['role'] for ref in draft['question_spec']['observation_inputs']}
+                self.assertIn('marker_image', roles)
+                if tid == 'C24-T03':
+                    self.assertTrue({'depth', 'calibration'} <= roles)
+            entities['middle']['label'] = entities['left']['label']
+            write(capture / 'evidence.json', {'entities': entities})
+            with self.assertRaisesRegex(ValueError, 'uniquely labeled'):
+                draft_native_question(dict(request), templates['C14-T01'], root, receipt)
+            mask[64, 64] = 0
+            np.save(capture / 'view_3_instance.npy', mask)
+            with self.assertRaisesRegex(ValueError, 'anchor and two'):
+                draft_native_question(dict(request), templates['C24-T03'], root, receipt)

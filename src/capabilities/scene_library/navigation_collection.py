@@ -46,6 +46,41 @@ def _route_geometry(scene, actor_path, category):
     return program, entities, actor, params, grid, initial
 
 
+def _grid_preview(template, query):
+    """Replay only a seeded controller. A proposed route is never a native recording."""
+    from capabilities.dataset_authoring.grid_episodes import START, GridEpisode, turn_answer
+    from capabilities.task_catalog.execution_support import fixed_program
+
+    historical = template == 'C77-T03'
+    fields = {'seed', 'budget'} | ({'history_cue'} if historical else set())
+    if not isinstance(query, dict) or set(query) != fields:
+        raise ValueError(f'grid_preview requires exactly {sorted(fields)}')
+    parameters = {'environment': 'Resettable 5 by 7 grid starting at row 2, column 3 (zero-based)',
+                  'api': ('First recall(region), then ' if historical else '') +
+                         'north, east, south, west and STOP', 'budget': query['budget']}
+    if historical:
+        parameters['history_cue'] = query['history_cue']
+    else:
+        parameters['goal_image'] = 'target_reference.png'
+    try:
+        episode = GridEpisode(template, parameters, query['seed'])
+    except TypeError as error:
+        raise ValueError('history_cue must list previously supplied region names') from error
+    actions = []
+    if historical:
+        actions.append({'action': 'recall', 'region': parameters['history_cue'][-1]})
+    for delta, negative, positive in ((episode.goal[0] - START[0], 'north', 'south'),
+                                      (episode.goal[1] - START[1], 'west', 'east')):
+        actions.extend({'action': negative if delta < 0 else positive} for _ in range(abs(delta)))
+    actions.append({'action': 'STOP'})
+    turn_answer(template, parameters, query['seed'], actions, 0)
+    return {'parameters': parameters, 'derivation': {'schema': 'benchforge.native-derivation/v1',
+            'oracle': fixed_program(template), 'seed': query['seed'], 'actions': actions, 'turn': 0},
+            'scope': 'seeded_grid_only', 'physical_route_certified': False,
+            'requires': ('Previously supplied history_cue, not a record of native visits.' if historical else
+                         'Accepted initial RGB and target_reference.png matching seeded landmark pixels exactly.')}
+
+
 def navigation_preview(store, request):
     """Plan against an authorized source. Execution still requires an imported world and measured commands."""
     from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
@@ -54,11 +89,15 @@ def navigation_preview(store, request):
     if isinstance(request, dict) and request.get('template_id') in ('C77-T02', 'C77-T03'):
         template = request['template_id']
         image_goal = template == 'C77-T02'
-        return {'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
+        preview = {}
+        if 'grid_preview' in request:
+            preview['grid_preview'] = _grid_preview(template, request['grid_preview'])
+        return {**preview, 'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
                 'template_id': template, 'code': 'native_controller_binding_required',
                 'missing': (['registered_target_reference_rgb', 'image_goal_stop_replay'] if image_goal else
                             ['registered_prior_visits', 'recall_action_receipt', 'history_goal_stop_replay']),
                 'supported_contract': 'seeded_grid_replay',
+                'grid_preview_fields': ['seed', 'budget'] + ([] if image_goal else ['history_cue']),
                 'required_inputs': (['seed', 'actions', 'turn', 'accepted_initial_rgb', 'target_reference.png']
                                     if image_goal else ['seed', 'history_cue', 'recall', 'actions', 'turn']),
                 'next': ('Use the frozen grid controller only if authorized by the plan. '
