@@ -518,6 +518,12 @@ def validate_reference_payload(reference, data, *, template_id=None):
             pixel_center_offset(data)
             size = data.get('image_size')
             valid = isinstance(size, list) and len(size) == 2 and all(type(v) is int and v > 0 for v in size)
+    elif (template_id == 'C72-T01' and role == 'identity_card' and isinstance(data, dict)
+          and data.get('schema') == SCHEMA):
+        from capabilities.dataset_authoring.history_sequence import card_locations
+
+        valid = (set(data) == {'schema', 'role', 'object_id', 'positions'} and data.get('role') == role
+                 and bool(card_locations(data)))
     elif role == 'detection_vocabulary':
         classes = data.get('allowed_classes') if isinstance(data, dict) else None
         valid = (isinstance(classes, list) and classes

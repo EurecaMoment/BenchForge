@@ -263,33 +263,40 @@ def _previous_static_review(root, question, omitted, authority, access):
     shard = root.parent.parent
     if shard.parent.name != 'steps':
         return None
-    previous = shard / 'dataset' if int(revision) == 1 else shard / f'replay-{int(revision)-1}' / 'dataset'
-    key = review_key(previous, question, omitted)
-    try:
-        envelope = json.loads(read_bytes(access.root_path, key, limit=512 * 1024))
-    except FileNotFoundError:
-        return None
 
     def binding_path(path):
         # A staged run owns its private bindings before they are published.
         return path if trusted_output_path(path) else workspace_path(path)
 
+    # The previous revision may itself have inherited the receipt. Follow
+    # contiguous revisions only. Never skip a newer verdict or a change of scope.
     try:
-        checkpoint = read(binding_path(previous / 'production-binding.json'))
-        scope = checkpoint['scope']
+        scope = read(binding_path(root / 'production-binding.json'))['scope']
         if (scope.get('run') != 'pipeline:' + str(logical_path(shard.parent.parent))
-                or scope.get('step') != shard.name or not scope.get('plan')
-                or scope != read(binding_path(root / 'production-binding.json'))['scope']):
+                or scope.get('step') != shard.name or not scope.get('plan')):
             return None
-        first = read(binding_path(previous / 'quality_report.json')).get('item_id_start', 0)
-        old = indexed_item(binding_path(previous / 'authority.jsonl'), question['item_id'], first)
-        if not old or any(old.get(field) != authority.get(field) for field in (
-                'template_id', 'protocol_id', 'oracle_version', 'scorer_id', 'parameters', 'answer',
-                'output_schema', 'scoring_contract', 'tolerance', 'measurement_conditions')):
+        for number in reversed(range(int(revision))):
+            previous = (shard / f'replay-{number}' if number else shard) / 'dataset'
+            key = review_key(previous, question, omitted)
+            try:
+                raw = read_bytes(access.root_path, key, limit=512 * 1024)
+            except FileNotFoundError:
+                raw = None
+            if scope != read(binding_path(previous / 'production-binding.json'))['scope']:
+                return None
+            first = read(binding_path(previous / 'quality_report.json')).get('item_id_start', 0)
+            old = indexed_item(binding_path(previous / 'authority.jsonl'), question['item_id'], first)
+            if not old or any(old.get(field) != authority.get(field) for field in (
+                    'template_id', 'protocol_id', 'oracle_version', 'scorer_id', 'parameters', 'answer',
+                    'output_schema', 'scoring_contract', 'tolerance', 'measurement_conditions')):
+                return None
+            if raw is not None:
+                break
+        else:
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return envelope, previous, key
+    return json.loads(raw), previous, key
 
 
 def review_receipt(root, question, omitted, authority=None):

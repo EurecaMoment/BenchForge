@@ -258,7 +258,12 @@ def prepare_parameters(template, row, *, authored_options=False):
         _bind_annotated_points(merged, row)
     if authored_options and 'operator_program' not in template:
         template_id = execution_template_id(template)
-        if template_id == 'C11-T01':
+        if (template_id == 'C72-T01' and row.get('derive_answer') is True
+                and not (row.get('provenance') or {}).get('native_episode_id')):
+            from capabilities.dataset_authoring.history_sequence import bind_location_query
+
+            bind_location_query(merged, spec)
+        elif template_id == 'C11-T01':
             _bind_counting_population(merged, spec)
             _bind_count_radius(merged, spec)
         elif template_id in ('C53-T01', 'C53-T03'):

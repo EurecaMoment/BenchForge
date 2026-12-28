@@ -6,7 +6,7 @@ import math
 
 from capabilities.dataset_authoring.fixed_programs import positive
 from capabilities.dataset_authoring.discrete_rules import apply_rules
-from capabilities.dataset_authoring.history_sequence import container_history
+from capabilities.dataset_authoring.history_sequence import container_history, history_location
 from capabilities.dataset_authoring.stock_scene_variants import target_history
 from capabilities.dataset_authoring.stock_plan_variants import budget_path, minimum_plan, safe_plan, waypoint_path
 from capabilities.dataset_authoring.legacy_answers import canonical_parameter
@@ -366,13 +366,6 @@ def camera_turn(p):
     if error in (0, -180):
         raise ValueError('There is no unique left/right turn')
     return {'label': 'right' if error > 0 else 'left'}
-
-
-def history_location(p):
-    matches = [frame[p['object']] for frame in p['history'] if frame['time'] == p['time']]
-    if len(matches) != 1:
-        raise ValueError('History must contain exactly one matching timestamp and object')
-    return {'location': matches[0]}
 
 
 def grid_piece(p):

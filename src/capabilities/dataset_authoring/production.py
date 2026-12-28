@@ -615,6 +615,16 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
     validate_observation_sensor_assets(row.get('question_spec'), len(media), assets, certified_sensors,
                                        requirements=template.get('observation_requirements'),
                                        sensor_episode=sensor_episode, source=source)
+    if template.get('id') == 'C72-T01' and not native_episode_id and 'operator_program' not in template:
+        from capabilities.dataset_authoring.history_sequence import check_position_card, has_position_card, location_query
+
+        public = {'template_id': template['id'], 'question_presentation': row.get('question_spec') or {},
+                  'media': media, 'assets': assets}
+        if has_position_card(public['question_presentation']):
+            for ref, _, data, _ in observation_bundles(public, Path, lambda file, **_: file.read_bytes()):
+                if ref.get('role') == 'identity_card' and isinstance(data, dict):
+                    if 'positions' in data or public['question_presentation'].get('stem') == location_query(row['parameters'])['stem']:
+                        check_position_card(row['parameters'], data)
     return {'parameters': row['parameters'], 'media': media, 'assets': assets, 'source': raw, 'oracle': answer,
             'provided_information': row['provided_information'], 'oracle_version': row['oracle_version'],
             'reference_frame': row['reference_frame'], 'source_provenance': {**source, 'path': str(path.resolve()), 'answer_selector': answer_selector, 'admission_selector': selector},

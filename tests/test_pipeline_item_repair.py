@@ -287,6 +287,22 @@ def test_static_review_survives_private_run_publication(tmp_path):
             receipt.write_text(json.dumps({'payload': 'test'}))
 
         assert quality._previous_static_review(published, item, None, authority, access)
+        with persistent_outputs(run, config):
+            later = shard / 'replay-2' / 'dataset'
+            later.mkdir(parents=True)
+            (later / 'production-binding.json').write_text(json.dumps({'scope': scope}))
+            (replay / 'quality_report.json').write_text('{}')
+            write_indexed(replay / 'authority.jsonl', [authority])
+            inherited = quality._previous_static_review(later, item, None, authority, access)
+            assert inherited and inherited[1] == previous
+            write_indexed(replay / 'authority.jsonl', [{**authority, 'answer': 'B'}])
+            assert not quality._previous_static_review(later, item, None, authority, access)
+            write_indexed(replay / 'authority.jsonl', [authority])
+            newer = workspace / quality.review_key(replay, item, None)
+            newer.write_text(json.dumps({'payload': 'newer'}))
+            picked = quality._previous_static_review(later, item, None, authority, access)
+            assert picked[0]['payload'] == 'newer'
+
         with persistent_outputs(run, config) as directory:
             current = quality._previous_static_review(replay, item, None, authority, access)
             assert current and logical_path(current[1]) == logical_path(previous)

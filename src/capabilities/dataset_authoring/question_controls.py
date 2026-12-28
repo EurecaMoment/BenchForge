@@ -68,6 +68,14 @@ def public_control_inputs(original, template):
 
         for routes in route_candidate_trials(original):
             yield 'changed', 'routes', routes
+    elif tid == 'C72-T01':
+        from capabilities.dataset_authoring.history_sequence import location_log
+
+        for time in location_log(original):
+            if time != original['time']:
+                yield 'changed', 'time', time
+                yield 'invariant', 'time', time
+        yield 'invariant', 'history', list(reversed(original['history']))
     elif tid == 'C74-T01':
         history = original['history']
         if not history:
@@ -250,7 +258,12 @@ def projected_controls(gold, template, replay_trial=None, receipt_for=None):
                 role = 'invariant' if score(gold, answer, template)['success'] else 'changed'
                 yield role, field, value
     yield from invariant_inputs({**record, 'parameters': gold['parameters']}, template)
-    if tid not in {'C26-T01', 'C74-T01', ROUTE_CONTROL_TEMPLATE, *CONTROL_TRIALS} or 'operator_program' in template:
+    if tid == 'C72-T01':
+        from capabilities.dataset_authoring.history_sequence import has_position_card
+
+        if record['provenance'].get('native_episode_id') or not has_position_card(record.get('question_spec') or {}):
+            return
+    if tid not in {'C26-T01', 'C72-T01', 'C74-T01', ROUTE_CONTROL_TEMPLATE, *CONTROL_TRIALS} or 'operator_program' in template:
         return
     original = gold['parameters']
     program = PUBLIC_PROGRAMS.get(tid) or PROGRAMS[tid]
@@ -308,6 +321,10 @@ def apply_public_control(record, template, projection, *, receipt=None):
             from capabilities.dataset_authoring.label_domains import order_instruction
 
             spec['conditions'].append(order_instruction(parameters))
+    elif tid == 'C72-T01':
+        from capabilities.dataset_authoring.history_sequence import location_query
+
+        spec.update(location_query(parameters))
     elif tid in ('C74-T01', 'C74-T03'):
         from capabilities.task_catalog.composed_templates import render_prompt
 
