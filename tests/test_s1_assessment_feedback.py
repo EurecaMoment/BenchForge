@@ -16,6 +16,35 @@ class AssessmentFeedbackTests(TestCase):
         self.draft = assessment('C12-T01', 3)
         self.selections = [{'template_ids': ['C12-T01'], 'count': 3}]
 
+    def test_bad_scene_reference_returns_indexed_feedback(self):
+        for selected in (['sceneA'], [None], [{'id': [], 'revision': 1}], [{'id': 'sceneA', 'revision': True}]):
+            with self.subTest(selected=selected):
+                with self.assertRaisesRegex(AssessmentValidationError, r'inputs.scene_selection.selected\[0\]'):
+                    validate_assessment(self.draft, self.selections, {'scene_selection': {'selected': selected}})
+
+    def test_scene_shorthand_only_resolves_in_matching_saved_selection(self):
+        import json
+        from types import SimpleNamespace
+        from pipelines.benchmark.design.plan_input import complete_scene_selection
+
+        saved = {'schema': 'benchforge.scene-selection/v1', 'version': 3, 'session_id': 'owner',
+                 'selected': [{'id': 'sceneA', 'revision': 7}]}
+        inputs = {'scene_selection': {'version': 3, 'schema': saved['schema'], 'selected': ['sceneA'],
+                  'selection_path': '/work/scene-library/selections/owner.json'}}
+        access = SimpleNamespace(scope=SimpleNamespace(session_id='owner'))
+        with patch('service_access.access_scope.current_access', return_value=access), patch(
+                'service_access.resource_files.read_owned_resource', return_value=(json.dumps(saved).encode(), None)):
+            complete_scene_selection(inputs, '/work', 'other')
+            self.assertEqual(inputs['scene_selection']['selected'], ['sceneA'])
+            complete_scene_selection(inputs, '/work', 'owner')
+            self.assertEqual(inputs['scene_selection']['selected'], saved['selected'])
+            inputs['scene_selection']['selected'] = ['sceneB']
+            with self.assertRaisesRegex(ValueError, 'exact saved scene'):
+                complete_scene_selection(inputs, '/work', 'owner')
+            inputs['scene_selection'].update(version=2, selected=['sceneA'])
+            with self.assertRaisesRegex(ValueError, 'Refresh'):
+                complete_scene_selection(inputs, '/work', 'owner')
+
     def test_public_preview_preserves_text_and_source(self):
         text = 'Which side of the table is the lamp on?'
         self.draft['questions']['example'] = text

@@ -86,6 +86,41 @@ class OptionalParentComposition(TestCase):
         self.assertEqual(response['template_id'], 'C01-X-trial_1')
         self.assertEqual(response['candidate_design'], value)
 
+    def test_reasoning_note_is_preserved_without_changing_compiled_evidence(self):
+        value = proposal({'task_id': 'C01'})
+        original = design_for(value, builtin_templates())
+        value['reasoning_contract']['required_reasoning_note'] = 'Compare the two camera positions.'
+        request = {'candidate_key': 'noted', 'design': value}
+        result = review_design(request)
+        self.assertEqual(result['state'], 'design_ready')
+        self.assertEqual(result['candidate_design'], value)
+        compiled = design_for(value, builtin_templates())
+        self.assertEqual(compiled['reasoning_contract'], original['reasoning_contract'])
+        self.assertEqual(compiled['reasoning_profile'], original['reasoning_profile'])
+        value['reasoning_contract']['critical_steps'] = ['resolve_source_identity']
+        issue = review_design(request)['issues'][0]
+        self.assertIn('baseline', issue)
+        self.assertIn('multiview', issue)
+        value['reasoning_contract']['critical_steps'] = ['baseline']
+        value['reasoning_contract']['shortcuts'] = []
+        self.assertIn('omission check', review_design(request)['issues'][0])
+
+    def test_reasoning_contract_names_missing_unknown_and_invalid_declarations(self):
+        value = proposal({'task_id': 'C01'})
+        contract = value['reasoning_contract']
+        guide = design_guide()['reasoning_contract']
+        self.assertEqual(set(guide['fields']), set(contract))
+        self.assertIn('required_reasoning_note', guide['optional_fields'])
+        contract['schema'] = 'unknown'
+        contract['shortcut'] = contract.pop('shortcuts')
+        contract['required_reasoning_note'] = {'override': True}
+        response = review_design({'candidate_key': 'bad', 'design': value})
+        self.assertEqual(response['state'], 'needs_template_revision')
+        self.assertNotIn('template_id', response)
+        for detail in ('missing fields: shortcuts', 'unknown fields: shortcut',
+                       'required_reasoning_note must be explanatory text', guide['schema']):
+            self.assertIn(detail, response['issues'][0])
+
     def test_guide_separates_parameter_types_and_answer_types(self):
         guide = design_guide()
         self.assertIn('output_schema', guide['static_required_fields'])

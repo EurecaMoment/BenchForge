@@ -30,7 +30,8 @@ def design_for(value):
 
 def design_guide():
     from capabilities.task_catalog.composed_templates import (
-        FIELDS, PARAMETER_TYPES, SCHEMA, V3_FIELDS, V3_OPTIONAL, V3_OUTPUT_FIELDS, V3_SCHEMA,
+        FIELDS, PARAMETER_TYPES, REASONING_FIELDS, REASONING_SCHEMA, SCHEMA,
+        V3_FIELDS, V3_OPTIONAL, V3_OUTPUT_FIELDS, V3_SCHEMA,
     )
     from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS
     from capabilities.task_catalog.template_program import operator_catalog, PROGRAM_SCHEMA, ROLE_PROGRAM_SCHEMA
@@ -57,13 +58,15 @@ def design_guide():
         },
         'composition': 'Choose one catalog task or capability. Supply controller_id for interactive tasks. An existing base_template_id is optional lineage.',
         'reasoning_contract': {
-            'schema': 'benchforge.reasoning-contract/v1',
-            'fields': ['critical_steps', 'required_reasoning', 'shortcuts'],
+            'schema': REASONING_SCHEMA,
+            'fields': sorted(REASONING_FIELDS),
+            'optional_fields': {'required_reasoning_note': 'Explanatory text only. It cannot supply reasoning or evidence.'},
             'critical_steps': 'Array of distinct step ID strings that contribute reasoning to the result.',
             'required_reasoning': 'Array of reasoning_tags from the selected critical operators.',
             'shortcuts': 'Array of {id, omits: [step ID], description, program}. Recompute the same answer '
                          'fields using fewer reasoning operations, omitting the named steps.',
-            'requirement': 'one executable shortcut program per critical answer step',
+            'requirement': 'One executable shortcut program per critical answer step. Replace only that operation, '
+                           'preserve downstream answer logic and retain live inputs. A fixed answer is insufficient.',
             'closed_loop_omission': 'Use provenance.derivation.shortcut_actions for deterministic replay or shortcut_executions for retained native receipt IDs, keyed by shortcut ID. Each must complete the base goal, fail the composed goal and satisfy the reduced goal.',
             'profile': ['operator_step_count', 'dependency_depth', 'critical_step_count',
                         'critical_dependency_depth', 'required_reasoning', 'structural_band'],

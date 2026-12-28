@@ -49,7 +49,11 @@ def inherit_revision_inputs(args, previous):
 def complete_scene_selection(inputs, workspace, session):
     """Save workbench-provided selection identity even if the model omits its metadata."""
     selection = inputs.get('scene_selection')
-    if not session or not isinstance(selection, dict) or {'schema', 'version'} <= selection.keys():
+    if not session or not isinstance(selection, dict):
+        return
+    refs = selection.get('selected')
+    shorthand = isinstance(refs, list) and any(isinstance(item, str) for item in refs)
+    if not shorthand and {'schema', 'version'} <= selection.keys():
         return
     from service_access.access_scope import current_access
     from service_access.resource_files import read_owned_resource
@@ -64,6 +68,21 @@ def complete_scene_selection(inputs, workspace, session):
     saved = json.loads(raw.decode('utf-8-sig'))
     if saved.get('session_id') != session or saved.get('schema') != 'benchforge.scene-selection/v1':
         raise ValueError('The workbench selection does not identify this production session')
+    if shorthand:
+        if any(key in selection and selection[key] != saved[key] for key in ('schema', 'version')):
+            raise ValueError('Refresh the workbench scene selection before resolving scene IDs')
+        versions = {}
+        for ref in saved['selected']:
+            versions.setdefault(ref['id'], []).append(ref)
+        resolved = []
+        for index, ref in enumerate(refs):
+            if isinstance(ref, str):
+                matches = versions.get(ref, [])
+                if len(matches) != 1:
+                    raise ValueError(f'inputs.scene_selection.selected[{index}] needs an exact saved scene ID and revision')
+                ref = dict(matches[0])
+            resolved.append(ref)
+        selection['selected'] = resolved
     for key in ('schema', 'version'):
         selection.setdefault(key, saved[key])
 

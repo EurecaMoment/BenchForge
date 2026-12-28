@@ -203,19 +203,33 @@ def _validate_reduced_program(expressions, program, original, original_outputs, 
 
 def _validate_reasoning_contract(contract, program, types, result_fields, *, interactive, prompt_fields,
                                  strict=True, evidence_roles=None):
-    if not isinstance(contract, dict) or set(contract) != REASONING_FIELDS:
-        raise ValueError('reasoning_contract requires schema, critical_steps, required_reasoning and shortcuts')
-    if contract['schema'] != REASONING_SCHEMA:
-        raise ValueError('Use the registered reasoning-contract schema')
+    if not isinstance(contract, dict):
+        raise ValueError(f'reasoning_contract must be an object with fields {sorted(REASONING_FIELDS)}')
+    problems = []
+    missing = REASONING_FIELDS - contract.keys()
+    unknown = contract.keys() - REASONING_FIELDS - {'required_reasoning_note'}
+    if missing:
+        problems.append('missing fields: ' + ', '.join(sorted(missing)))
+    if unknown:
+        problems.append('unknown fields: ' + ', '.join(sorted(unknown)))
+    if contract.get('schema') != REASONING_SCHEMA:
+        problems.append(f'set schema to "{REASONING_SCHEMA}"')
+    if 'required_reasoning_note' in contract and not isinstance(contract['required_reasoning_note'], str):
+        problems.append('required_reasoning_note must be explanatory text')
+    if problems:
+        raise ValueError('reasoning_contract: ' + '; '.join(problems))
     profile = program_profile(program)
     critical_steps = contract['critical_steps']
     if (not isinstance(critical_steps, list) or not critical_steps
             or any(not isinstance(value, str) for value in critical_steps)
             or len(set(critical_steps)) != len(critical_steps)
             or not set(critical_steps) <= set(profile['reasoning_steps'])):
+        available = {step['id']: sorted(REASONING_TAGS[step['op']]) for step in program['steps']
+                     if step['id'] in profile['reasoning_steps']}
         raise ValueError('Critical steps must be unique answer-contributing reasoning operators. '
-                         'Set reasoning_contract.critical_steps to a nonempty array of step ID strings '
-                         f'from {profile["reasoning_steps"]}. Available reasoning tags: {profile["reasoning_tags"]}')
+                         'Set reasoning_contract.critical_steps to a nonempty array of exact program step ID strings. '
+                         f'Available step IDs and reasoning tags: {available}. '
+                         'Use the same IDs in shortcuts[].omits, one omission per reduced program.')
     if strict:
         expressions = _Expressions()
         original, original_outputs, effective = expressions.program(program)
@@ -254,7 +268,9 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
         for tag in REASONING_TAGS.get(step['op'], ())
     }
     if not set(required_reasoning) <= critical_tags:
-        raise ValueError('Each required reasoning dimension must be bound to a critical answer step')
+        raise ValueError('Each required reasoning dimension must be bound to a critical answer step. '
+                         f'Unbound tags: {sorted(set(required_reasoning) - critical_tags)}. '
+                         f'Tags on selected steps: {sorted(critical_tags)}')
     shortcuts = contract['shortcuts']
     if not isinstance(shortcuts, list) or len(shortcuts) < len(critical_steps):
         raise ValueError('Each critical reasoning step needs an executable omission check')
@@ -483,7 +499,10 @@ def composed_candidate(base, design, *, allow_legacy=False):
         if requirements:
             template['observation_requirements'] = requirements
     if profile is not None:
-        template['reasoning_contract'] = design['reasoning_contract']
+        # Preserve author annotations in candidate_design only. Runtime and replay
+        # consume the same four executable fields as previously admitted versions.
+        template['reasoning_contract'] = {key: value for key, value in design['reasoning_contract'].items()
+                                          if key in REASONING_FIELDS}
         template['reasoning_profile'] = profile
     return template
 

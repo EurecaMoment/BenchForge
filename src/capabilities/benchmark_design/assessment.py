@@ -399,9 +399,26 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             type(scenes['target_scene_count']) is not int or scenes['target_scene_count'] <= 0):
         issue('assessment.scenes.target_scene_count', 'must be a positive integer or null')
     selection = inputs.get('scene_selection')
-    if selection and ready('assessment.scenes.selected_scenes') and ready('assessment.scenes.allow_new_scenes'):
-        allowed = selection.get('selected', selection.get('selected_scenes', selection.get('sources', [])))
-        allowed_ids = {(row.get('task_id', row.get('id')), row.get('revision')) for row in allowed}
+    if selection is not None and not isinstance(selection, dict):
+        issue('inputs.scene_selection', 'must be a saved scene selection object')
+    elif selection and ready('assessment.scenes.selected_scenes') and ready('assessment.scenes.allow_new_scenes'):
+        field = next((key for key in ('selected', 'selected_scenes', 'sources') if key in selection), 'selected')
+        allowed = selection.get(field, [])
+        allowed_ids = set()
+        if not isinstance(allowed, list):
+            issue(f'inputs.scene_selection.{field}', 'must be a list of saved scene references')
+            allowed = []
+        for index, row in enumerate(allowed):
+            path = f'inputs.scene_selection.{field}[{index}]'
+            if not isinstance(row, dict):
+                issue(path, 'must include the saved scene id and revision, e.g. {"id":"<task_id>","revision":0}')
+                continue
+            identifier, revision = row.get('task_id', row.get('id')), row.get('revision')
+            if (not isinstance(identifier, str) or not identifier.strip() or isinstance(revision, bool)
+                    or not isinstance(revision, (int, str, type(None)))):
+                issue(path, 'must identify a saved scene and revision')
+                continue
+            allowed_ids.add((identifier, revision))
         chosen_ids = set()
         for index, row in enumerate(scenes['selected_scenes']):
             path = f'assessment.scenes.selected_scenes[{index}]'
@@ -409,7 +426,8 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
                 issue(path, 'must be a scene reference object')
                 continue
             identifier, revision = row.get('task_id', row.get('id')), row.get('revision')
-            if not isinstance(identifier, str) or not identifier.strip() or not isinstance(revision, (int, str, type(None))):
+            if (not isinstance(identifier, str) or not identifier.strip() or isinstance(revision, bool)
+                    or not isinstance(revision, (int, str, type(None)))):
                 issue(path, 'must identify a saved scene and revision')
                 continue
             chosen_ids.add((identifier, revision))
