@@ -79,6 +79,47 @@ async function submit(path,args,exec){
 }
 const requestKey={type:'string',description:'Optional key to reuse the same request across separate tool calls. Omit to use this session and tool-call identity.'};
 const layoutInput={type:'object',additionalProperties:false,properties:{mode:{type:'string',enum:['generate','edit','reference','assemble'],required:true},theme_id:{type:'string',description:'Scene theme for CPU assembly, inferred from a single planned S1 theme when omitted.'},template_ids:{type:'array',items:{type:'string'},description:'Ordered template IDs to screen. Defaults to all templates declared in the workspace theme.'},templates:{type:'array',items:{type:'object',additionalProperties:true},description:'Optional inline named SceneProgram templates with constraints and trajectories. Mesh objects can declare asset_role.'},candidate_count:{type:'integer',description:'Number of distinct feasible CPU layouts to retain.'},asset_bindings:{type:'array',items:{type:'object',additionalProperties:false,properties:{role:{type:'string',required:true},asset_id:{type:'string',required:true}}},description:'Registered mesh to place for each template asset_role.'},prompt:{type:'string',description:'Visual description for generate/edit.'},capability_targets:{type:'array',description:'Optional target spatial abilities and evidence requirements for generated layouts. Use natural language to specify objects, relations, camera and movement trajectories.',items:{type:'string'}},source_image:{type:'string'},reference_images:{type:'array',description:'Supplemental appearance, same-layout, floor plan or object detail images. Object detail binds the exact primary object_id.',items:{type:'object',additionalProperties:true,properties:{source_image:{type:'string',required:true},role:{type:'string',enum:['appearance','same_layout','floor_plan','object_detail'],required:true},object_id:{type:'string'}}}},source_view:{type:'integer'},seed:{type:'integer'},design_task_id:{type:'string',description:'For mode=reference only: completed benchforge_layout task ID. Reuses its reference image and layout estimate.'},first_build_review_id:{type:'string',description:'Code-first final capture or preflight: review_id returned by benchforge_first_build_review for this design_task_id.'},assembly_candidate:{type:'string',description:'With a completed CPU assembly design_task_id, choose the template ID submitted for Isaac capture.'},defer_instance_analysis:{type:'boolean',description:'Set true for Qwen code-first scenes. It saves the diffusion reference only and postpones SAM3, DA3 and reconstruction until Qwen has rendered a complete first SceneProgram.'},objects:{type:'array',description:'Optional object hints for explicit reference analysis. Omit in code-first mode so no reconstruction begins before Qwen renders the first complete scene. The selected vision model identifies the actual visible instances on the image. Ordinary standalone objects default to FastTrellis. Set requires_articulation only when the requested task requires the object itself to articulate, actuate a gripper or locomote. Ordinary props that fall, slide or are grasped use TRELLIS rigid bodies. Static robot, drone and vehicle shells remain TRELLIS objects.',items:{type:'object',additionalProperties:true,properties:{object_id:{type:'string',required:true},label:{type:'string',required:true},segmentation_prompt:{type:'string'},count:{type:'integer',description:'Expected visible instance count, default 1.'},representation:{type:'string',enum:['auto','trellis','native'],description:'Legacy hint. Ordinary objects still default to FastTrellis; fixed architecture and explicitly articulated bodies are classified by the backend.'},requires_articulation:{type:'boolean',description:'True only when this object must perform articulated or controlled motion.'},seed:{type:'integer'},trellis_profile:{type:'string',enum:['detail','standard','native1024','smd1024','background'],description:'Select the configured object-generation profile. native1024, standard and background request native 1024 geometry with dual 2048-square PBR maps; explicit detail requests dual 4096-square maps. smd1024 is a historical alias in the current scene profile table.'}}}},camera:{type:'object',description:'Optional scene camera used to project predicted depth. When provided, position and target are required. Omission records an explicit virtual-camera assumption.',additionalProperties:false,properties:{position:{type:'array',required:true,items:{type:'number'}},target:{type:'array',required:true,items:{type:'number'}},up:{type:'array',items:{type:'number'}},focal_length_mm:{type:'number'},horizontal_aperture_mm:{type:'number'}}}}};
+// Catch incompatible action fields before opening a service request.
+const readFields = {
+  project: ['task_id','revision','views','object_ids'],
+  screen: ['evidence','run','plan','offset','limit'],
+  status: ['job_id'],
+  artifacts: ['call_id','cursor','limit'],
+};
+
+function taskCodeArguments(args) {
+  const fields = Object.hasOwn(readFields, args.action) && readFields[args.action];
+  if (!fields) {
+    if (args.code != null && args.script_path != null)
+      throw Error('Use either inline code or a workspace script_path. Remove the other field.');
+    return args;
+  }
+  const {request_key, ...request} = args;
+  const extra = Object.keys(request).filter(k => k !== 'action' && !fields.includes(k));
+  if (extra.length)
+    throw Error('Remove ' + extra.join(', ') + ' from ' + args.action + '. Allowed fields are ' + fields.join(', '));
+  if (args.action === 'screen') {
+    if (!args.evidence || (args.run != null && args.plan != null))
+      throw Error('Screen a saved JSONL evidence file. Supply at most one of run and plan.');
+  }
+  if (args.action === 'project') {
+    const {task_id, revision, views, object_ids} = request;
+    if (!task_id || !Number.isInteger(revision) || revision < 0)
+      throw Error('Copy task_id and integer revision from the same accepted scene receipt.');
+    if (!Array.isArray(views) || !views.length || views.length > 16 || new Set(views).size !== views.length ||
+        views.some(view => !Number.isInteger(view) || view < 0 || view >= 10000))
+      throw Error('List benchforge_scene_evidence with task_id and revision only. Choose 1..16 distinct view_indices as views.');
+    if (!Array.isArray(object_ids) || !object_ids.length || object_ids.length > 128 ||
+        new Set(object_ids).size !== object_ids.length ||
+        object_ids.some(id => typeof id !== 'string' || !/^[\p{L}\p{N}_.-]{1,160}$/u.test(id))) {
+      const lookup = {task_id, revision, file:'capture/view_' + views[0] + '.json', json_pointer:'/objects'};
+      throw Error('Read benchforge_scene_evidence ' + JSON.stringify(lookup) +
+        ' and copy 1..128 distinct object_id values into object_ids before projecting.');
+    }
+  }
+  return request;
+}
+
 const programInput={type:'string',description:'Complete SceneProgram JSON in the task workspace, written with standard file tools or task_code; the initial pass uses this snapshot directly.'};
   const visuals=createDeliveryVisuals({api,/** Generate image blocks only for the current model if it supports image input, saving each as a host attachment. */ images:async(paths,agent,signal)=>{
     const routed=agent.session.requestHeader()?.config;
@@ -198,6 +239,7 @@ const programInput={type:'string',description:'Complete SceneProgram JSON in the
       source_path===`${value.workspace_path}/${artifact.file}` ? artifact : {...artifact,source_path}),
     ...(value.workspace_path && value.call_id ? {artifact_path_base:value.workspace_path,receipt_path:`${value.workspace_path}/${value.call_id}.receipt.json`} : {})
   })}]},/** Execute the /task-code operation via the unified service entry point, passing the cancellation signal for the current invocation. */ execute:(args,exec)=>{
+    args = taskCodeArguments(args);
     if (args.action === 'submit') args = {...args, request_key:requestKeyFor(args,exec)};
     if (!['status','artifacts','screen','project'].includes(args.action) && args.workspace_id === undefined && currentAccessScope()?.scene_assignment)
       args = {...args, workspace_id: 'scene-preview'};

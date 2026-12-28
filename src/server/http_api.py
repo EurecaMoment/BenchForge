@@ -425,7 +425,7 @@ def main():
                 raw=self.rfile.read(length)
                 if len(raw)!=length:raise ValueError('incomplete request body')
                 value = _request_document(self.path, raw)
-                value = authorize_request(store, self.path, value)
+                value = authorize_request(store, self.path, value, read_grants=acceptance_read_grants)
                 if production_dispatch_route(self.path, value) and dispatch_paused():
                     self.reply({'error': 'BenchForge production dispatch is paused',
                                 'code': 'BENCHFORGE_DISPATCH_PAUSED'}, 503)

@@ -142,7 +142,12 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None, *, approve
     public_sensor = registered_public_sensor_asset(store, task_id, revision, folder, file)
     if not isinstance(file,str) or not (_allowed(file) or file in stage_files or public_sensor):raise ValueError('only listed evidence and public export files may be read; authority answers, training answers and code are excluded')
     if approved is not None and file not in approved and not public_sensor:
-        raise PermissionError('Only certified artifacts of the accepted scene revision can be read')
+        views = sorted(int(match[1]) for name in approved
+                       if (match := re.fullmatch(r'capture/view_([0-9]{1,4})[.]json', name))
+                       and f'capture/view_{match[1]}.png' in approved)
+        raise PermissionError('Only certified artifacts of the accepted scene revision can be read. '
+                              f'Certified view indices for revision {revision}: {views[:64]}. '
+                              'Omit file and workspace_id to list all approved files.')
     source=(base/file if file.startswith('layout/') else folder/file).resolve()
     if approved is not None and source != folder / file:
         raise PermissionError('Accepted scene artifact path changed')

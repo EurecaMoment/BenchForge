@@ -24,7 +24,7 @@ from capabilities.dataset_authoring.adapters import BUILTINS
 from capabilities.dataset_authoring.adapters import generate
 from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.dataset_authoring.question_writing import contract
-from capabilities.dataset_authoring.question_writing import question_text
+from capabilities.dataset_authoring.question_writing import normalize_authored_options, question_text
 from capabilities.dataset_authoring.question_writing import validate_difficulty, validate_spec, requires_wording_review, validate_public_metadata
 from capabilities.dataset_authoring.collection_recovery import (
     bind_frozen_public_query, candidate_identity, prepare_parameters, record_identity,
@@ -701,6 +701,9 @@ def normalize_item_repair(change):
     if not isinstance(change, dict) or not change or set(change) - ITEM_REPAIR_FIELDS:
         raise ValueError('Item repair accepts only question presentation fields: '
                          + ', '.join(sorted(ITEM_REPAIR_FIELDS)))
+    if 'options' in change:
+        change = dict(change)
+        normalize_authored_options(change)
     return change
 
 

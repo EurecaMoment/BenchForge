@@ -59,7 +59,7 @@ def creates_run(route):
 
 
 # Validate runs, queries, and input references before domain processors read files, injecting context and idempotency keys via host identity.
-def authorize_request(store, route, value):
+def authorize_request(store, route, value, *, read_grants=None):
     access = current_access()
     if access is None:
         if route == '/task-code':
@@ -78,6 +78,9 @@ def authorize_request(store, route, value):
             raise PermissionError('A scene worker uses capture and refine for its assigned S2 scene')
         if route == '/refine' and (not value.get('scene_program_path') or value.get('target_items') is not None):
             raise ValueError('A scene worker refines its capture with a complete SceneProgram')
+    if route == '/task-code' and value.get('action') in ('project', 'screen', 'status', 'artifacts'):
+        # Older hosts attach an execution idempotency key to read-only operations.
+        value = {key: field for key, field in value.items() if key != 'request_key'}
     approved_artifacts = None
     for key in ("run_id", "task_id", "parent_task_id"):
         # The projection handler verifies the exact accepted revision and its
@@ -94,19 +97,28 @@ def authorize_request(store, route, value):
             from capabilities.scene_library.acceptance import accepted_scene_source
 
             if route == '/evidence' and value.get('revision') is None:
-                # Only use the current revision of an explicitly delegated child task.
-                # The full production receipt and assignment checks still run below.
+                from capabilities.scene_library.acceptance import selected_revisions
+
                 task_id = value[key]
                 if not isinstance(task_id, str) or '.scene' not in task_id:
                     raise ValueError('Use the complete task_id including .sceneN and the revision from scene progress')
-                snapshot = store.snapshot(task_id.split('.', 1)[0])
-                task = next((row for row in snapshot['tasks'] if row['id'] == task_id), None)
-                unit = task['unit'] if task else {}
-                assignment = unit.get('scene_assignment') or {}
-                if assignment.get('parent_session_id') != access.scope.session_id:
-                    raise PermissionError('Use an authorized scene receipt with its exact task_id and revision')
-                value = {**value, 'revision': unit['revision']}
-            scene, _, _ = accepted_scene_source(store, value[key], value.get('revision'))
+                revisions = selected_revisions(access, task_id)
+                if len(revisions) > 1:
+                    raise ValueError('Multiple revisions selected. Supply the exact revision from the plan.')
+                if revisions:
+                    revision, = revisions
+                else:
+                    # A parent can also read its own delegated worker's accepted scene.
+                    snapshot = store.snapshot(task_id.split('.', 1)[0])
+                    task = next((row for row in snapshot['tasks'] if row['id'] == task_id), None)
+                    unit = task['unit'] if task else {}
+                    assignment = unit.get('scene_assignment') or {}
+                    if assignment.get('parent_session_id') != access.scope.session_id:
+                        raise PermissionError('Use an authorized scene receipt with its exact task_id and revision')
+                    revision = unit['revision']
+                value = {**value, 'revision': revision}
+            grants = {'read_grants': read_grants} if route == '/evidence' and read_grants else {}
+            scene, _, _ = accepted_scene_source(store, value[key], value.get('revision'), **grants)
             if route == '/evidence':
                 approved_artifacts = scene['artifacts']
     if route.startswith("/session-search/"):

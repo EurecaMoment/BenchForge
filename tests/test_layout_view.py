@@ -91,9 +91,9 @@ def test_capture_refinement_preserves_partition_and_scope(tmp_path, split):
         assert store.submit.call_count == 1
 
 
-def test_delegated_read_resolves_revision_only_after_receipt_check():
+def test_delegated_read_resolves_revision_only_after_receipt_check(tmp_path):
     from server import access_requests
-    access = Mock(scene_assignment=None)
+    access = Mock(scene_assignment=None, root_path=str(tmp_path))
     access.scope.session_id = 'parent'
     store = Mock()
     task = {'id': 'sf_abc.scene0', 'unit': {'revision': 3,
@@ -124,3 +124,37 @@ def test_refinement_wait_is_distinct_from_invalid_request():
     assert request_error_status('POST', scene_requests.RefinementPending('in flight')) == 400
     reply = request_error_payload(scene_requests.RefinementPending('source run in flight'), 400)
     assert reply['code'] == 'await_capture' and reply['retryable'] is False
+
+
+def test_evidence_uses_unique_selected_revision_and_validates_explicit_read(tmp_path):
+    from server import access_requests
+    access = Mock(scene_assignment=None, root_path=str(tmp_path))
+    access.scope.session_id = 'child'
+    entry = {'id': 'sf_abc.scene0', 'revision': 0}
+    selection = {'session_id': 'child', 'selected': [entry]}
+    store = Mock()
+    args = {'task_id': entry['id']}
+    with (patch.object(access_requests, 'current_access', return_value=access),
+          patch.object(access_requests, 'require_run', side_effect=PermissionError),
+          patch('capabilities.scene_library.acceptance.read_owned_resource') as read,
+          patch('capabilities.scene_library.acceptance.accepted_scene_source') as verify):
+        read.return_value = json.dumps(selection), None
+        verify.return_value = ({'artifacts': ['certified']}, {}, None)
+        result = access_requests.authorize_request(store, '/evidence', args)
+        assert result['revision'] == 0
+        verify.assert_called_once_with(store, entry['id'], 0)
+        assert 'revision' not in args
+        selection['selected'].append(dict(entry, revision=1))
+        read.return_value = json.dumps(selection), None
+        with pytest.raises(ValueError, match='Multiple revisions'):
+            access_requests.authorize_request(store, '/evidence', args)
+        grants = {'test': True}
+        result = access_requests.authorize_request(store, '/evidence', dict(args, revision=1), read_grants=grants)
+        verify.assert_called_with(store, entry['id'], 1, read_grants=grants)
+        assert result['_approved_scene_artifacts'] == ['certified']
+        verify.side_effect = PermissionError('revoked')
+        with pytest.raises(PermissionError, match='revoked'):
+            access_requests.authorize_request(store, '/evidence', dict(args, revision=2))
+        for route in ('/observe', '/inspect', '/wait', '/cancel'):
+            with pytest.raises(PermissionError):
+                access_requests.authorize_request(store, route, {'run_id':'sf_abc'})

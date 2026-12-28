@@ -251,3 +251,21 @@ test('candidate screening crosses the tool boundary without execution arguments'
   assert.deepEqual(requests.at(-1), {route:'/task-code',body:args});
   assert.equal(result.state, 'screened');
 });
+
+test('read operations ignore a transport key and reject incompatible requests locally', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const task = tools.get('benchforge_task_code');
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'scene-reader'}}, callId:'projection'};
+  const args = {action:'project', task_id:'sf_x.scene0', revision:0, views:[3], object_ids:['box-1']};
+  const calls = requests.length;
+  await assert.rejects(async () => task.execute({...args, object_ids:['*']}, exec), /view_3.json/);
+  await assert.rejects(async () => task.execute({...args, views:[]}, exec), /view_indices/);
+  await assert.rejects(async () => task.execute({action:'screen', evidence:'a', code:'x'}, exec), /Remove code/);
+  assert.equal(requests.length, calls);
+  state.reply = {views:[]};
+  await task.execute({...args,request_key:'read-only'},exec);
+  assert.deepEqual(requests.at(-1).body, args);
+  const screen = {action:'screen', evidence:'candidates.jsonl'};
+  await task.execute({...screen, request_key:'screen-key'},exec);
+  assert.deepEqual(requests.at(-1).body,screen);
+});

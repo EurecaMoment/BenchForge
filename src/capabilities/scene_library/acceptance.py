@@ -152,6 +152,23 @@ def scene_acceptance_read_grants(rows):
     return grants
 
 
+def selected_revisions(caller, task_id):
+    """Look up exact pins in the reader's own selection. Acceptance still verifies ownership."""
+    path = Path(caller.root_path) / 'scene-library' / 'selections' / (caller.scope.session_id + '.json')
+    try:
+        raw, _ = read_owned_resource(path, limit=2 * 1024 * 1024)
+        selection = json.loads(raw)
+    except FileNotFoundError:
+        return set()
+    if not isinstance(selection, dict) or selection.get('session_id') != caller.scope.session_id:
+        return set()
+    pins = selection.get('selected')
+    if not isinstance(pins, list):
+        return set()
+    return {row['revision'] for row in pins if isinstance(row, dict) and row.get('id') == task_id
+            and type(row.get('revision')) is int and row['revision'] >= 0}
+
+
 def _declaration_owner(store, task, receipt, read_grants):
     caller = current_access()
     if caller is None:
@@ -175,15 +192,7 @@ def _declaration_owner(store, task, receipt, read_grants):
         check_assignment(worker, plan_path, brief.get('id'))
         return owner
     if task_session and task_session != caller.scope.session_id:
-        path = Path(caller.root_path) / 'scene-library' / 'selections' / (caller.scope.session_id + '.json')
-        try:
-            raw, _ = read_owned_resource(path, limit=2 * 1024 * 1024)
-            selection = json.loads(raw)
-        except FileNotFoundError:
-            selection = {}
-        if (selection.get('session_id') != caller.scope.session_id or not any(
-                row.get('id') == task['id'] and row.get('revision') == unit['revision']
-                for row in selection.get('selected', []))):
+        if unit['revision'] not in selected_revisions(caller, task['id']):
             raise PermissionError('Scene is unavailable in this conversation: select its accepted revision in the shared library')
         with access_context(None):
             producer = task_access(store.repo.engine, task['id'])

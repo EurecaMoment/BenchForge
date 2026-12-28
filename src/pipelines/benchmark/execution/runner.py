@@ -37,6 +37,7 @@ from service_access.scene_service import SceneAcceptanceAccessError, service_cal
 from service_access.configuration import SceneReviewConfigurationError
 from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from pipelines.benchmark.execution.documents import RunDocuments
+from pipelines.benchmark.execution.s4_revisions import frozen_repair_bindings, stage_revisions, verify_revision
 from pipelines.benchmark.design.production_steps import validate_production_steps
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, STAGES, stage_of
 from capabilities.task_catalog.allocation import counts_for
@@ -103,7 +104,8 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents):
             file = workspace_path(name) if current_access() else (root / name).resolve()
             if not file.is_relative_to(root) or not file.is_file():
                 raise ValueError(f'{step}: ledger must be an existing file in this workspace')
-            if state['steps'].get(step, {}).get('state') == 'completed':
+            prior = state['steps'].get(step, {})
+            if prior.get('state') == 'completed':
                 request = documents.load('steps/' + step + '/request.json') or {}
                 field_name = 'evidence' if field == 'evidence_by_step' else 'question_evidence'
                 frozen = request.get(field_name) or previous.get(step)
@@ -349,6 +351,7 @@ def execute_step(step, arguments, directory, environment, client):
             documents.save(name, prepared_collection)
             product = {**product, 'question_collection': name}
             if product.get('state') == 'needs_evidence':
+                repairing = environment.get('_s4_item_repairs')
                 binding = f'bindings.question_evidence_by_step.{step["id"]}'
                 product.update(
                     state='needs_input', stage='S4', wait_for='input_revision',
@@ -358,6 +361,16 @@ def execute_step(step, arguments, directory, environment, client):
                          f'Submit the revised JSONL as {binding}. Keep the accepted S3 observations and '
                          'update the ledger when changing its referenced attachments.',
                 )
+                if (repairing and not any(row.get('check') == 'option_identifier_shortcut'
+                                          for row in product.get('rejections', []))
+                        and any(row.get('reason') == 'question_evidence_rejected' and row.get('item_id')
+                                for row in product.get('rejections', []))):
+                    product.update(
+                        recovery={'step': step['id'], 'binding': 'item_repairs'},
+                        next=f'Revise only the rejected presentations via bindings.item_repairs.{step["id"]} '
+                             'keyed by item ID. Preserve every original option identifier and its full text. '
+                             'Keep the frozen question ledger and S3 observations.',
+                    )
         if environment.get('_bind_production_items') and product.get('state') == 'completed':
             if collection is None:
                 raise ValueError('A formal S4 production binding requires certified S3 observations')
@@ -679,6 +692,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     bindings['scene_sources'] = [*bindings['scene_sources'], {'task_id': key[0], 'revision': key[1]}]
                     submitted.add(key)
     saved_bindings = production_bindings(state.get('bindings'), plan)
+    saved_bindings = frozen_repair_bindings(state, saved_bindings, documents)
     bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents))
     # S5 control repairs are independently scoped by item, just like shard
     # evidence. Submitting a new pair must not erase accepted sibling pairs.
@@ -692,6 +706,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                for key in ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
                            'question_evidence_by_step')):
             raise ValueError('Submit item repairs with the existing frozen scene and question inputs')
+    stage_revisions(state, saved_bindings, bindings, documents)
+    if 'item_repairs' in bindings:
         bindings['item_repairs'] = check_item_repairs(plan, state, bindings['item_repairs'],
                                                     saved_bindings.get('item_repairs', {}))
     state['bindings'] = {**saved_bindings, **bindings}
@@ -1303,6 +1319,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             state['active_shard_context_ref'] = context_ref
             documents.save('state.json', state)
         step_root = run_root/'steps'/step['id']
+        question_revision = state.get('pending_question_revisions', {}).get(step['id'])
         try:
             step_root.mkdir(parents=True, exist_ok=True)
             unpublished_steps.add(step_root)
@@ -1312,10 +1329,16 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             arguments = bound_step_arguments(step, environment)
             environment.pop('_repair_question_collection', None)
             environment.pop('_s4_item_repairs', None)
-            if operation == 'templates.produce' and step['id'] in item_repairs:
+            if question_revision:
+                if operation != 'templates.produce' or question_revision['original'] != arguments:
+                    raise ValueError('Revised S4 ledger requires the original frozen input selection')
+                arguments = {**arguments, 'question_evidence': question_revision['path']}
+                execution_root = execution_root / ('revision-' + uuid4().hex)
+                execution_root.mkdir()
+            elif operation == 'templates.produce' and step['id'] in item_repairs:
                 environment['_s4_item_repairs'] = item_repairs[step['id']]
                 previous_request = documents.load('steps/' + step['id'] + '/request.json')
-                if previous_request and previous_request != arguments:
+                if previous_request != arguments:
                     raise ValueError('S4 item repair requires its previous request and frozen input selection')
                 reference = ((prior or {}).get('result') or {}).get('question_collection')
                 if reference:
@@ -1350,7 +1373,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             request_name = 'steps/' + step['id'] + '/request.json'
             if step['id'] in recovering_packages and documents.load(request_name) != arguments:
                 raise ValueError('S5 delivery recovery requires the original approved S4 request')
-            documents.save(request_name, arguments)
+            if not question_revision:
+                documents.save(request_name, arguments)
             if operation == 'data.package' and not precomputed:
                 dispatch_ready_package_shards(
                     step_index, step, arguments, execution_root, context_ref)
@@ -1422,6 +1446,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 except ValueError as error:
                     result = {**result, 'state': 'needs_input', 'issue': str(error),
                               'next': 'Replace the duplicate question using an independent accepted observation; retain completed sibling shards.'}
+            if question_revision:
+                verify_revision(question_revision, result, documents)
             if environment.get('_bind_production_items') and (recovery := step_tasks(step, result, plan=plan)):
                 result = {**result, 'recovery_tasks': recovery,
                           'next': recovery_guidance(recovery) + (result.get('next') or '')}
@@ -1500,7 +1526,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 documents.save('state.json', state)
                 return {'run': str(run_root.resolve()), **state}
             environment[step['id']] = result
-            if operation == 'templates.produce' and step['id'] in item_repairs:
+            if not question_revision and operation == 'templates.produce' and step['id'] in item_repairs:
                 s4_applied_repairs[step['id']] = item_repairs[step['id']]
             remember_collection(step)
             artifact_ids[step['id']] = artifact['artifact_id']
@@ -1508,7 +1534,13 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             active_context = update_shard_context(active_context, result=result)
             documents.save(context_ref, active_context)
             finish_queue_step(step['id'], 'completed', result_state='completed')
+            if question_revision:
+                documents.save(request_name, arguments)
+                state['bindings']['question_evidence_by_step'][step['id']] = question_revision['path']
+                previous_repairs = item_repairs.pop(step['id'])
+                state['pending_question_revisions'].pop(step['id'])
             documents.save('state.json', state)
+            question_revision = None
             pending = checkpoint()
             if pending:
                 return pending
@@ -1543,9 +1575,14 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             return {'run': str(run_root.resolve()), **state,
                     'active_shard_context': active_context}
         except Exception as error:
+            if question_revision:
+                if not state['pending_question_revisions'].pop(step['id'], None):
+                    item_repairs[step['id']] = previous_repairs
+                    state['bindings']['question_evidence_by_step'][step['id']] = question_revision['original']['question_evidence']
+                    documents.save(request_name, question_revision['original'])
             failure = _infrastructure_failure(error)
             retryable = failure == 'transient'
-            if failure and stage_of(step) in ('S3', 'S4', 'S5') and (grouped or requirement):
+            if failure and not question_revision and stage_of(step) in ('S3', 'S4', 'S5') and (grouped or requirement):
                 issue = str(error) or type(error).__name__
                 result = {'state': 'waiting', 'stage': stage_of(step), 'issue': issue,
                           'next': 'Resolve the reported I/O or service issue, then resume this shard from its saved request.',

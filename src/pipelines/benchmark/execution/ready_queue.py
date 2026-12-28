@@ -95,6 +95,9 @@ def _input_version(step, plan, state, dependencies, plan_path, workspace):
     compiled = 'requirement_contract' in plan
     bound_inputs = {**plan.get('inputs', {}), **state.get('bindings', {})} if compiled else state.get('bindings', {})
     bindings = _scoped_bindings(step, bound_inputs, state.get('steps', {}))
+    revision = state.get('pending_question_revisions', {}).get(step_id)
+    if revision:
+        bindings['question_evidence_by_step'] = revision['path']
     # Outputs produced by an attempt cannot count as new inputs to that attempt.
     prior_result = None if compiled else (state.get('steps', {}).get(step_id) or {}).get('result')
     dependency_versions = []

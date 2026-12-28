@@ -45,12 +45,28 @@ _CORRECTIONS = {
 }
 
 
+# Only public presentation diagnostics may replace a generic rejection code.
+# Other detail strings may contain verifier-only evidence or expected answers.
+_PRESENTATION_DETAILS = {
+    'Item repair may only reorder existing choices with their original identifiers':
+        'Submit every frozen option exactly once with its original identifier and full text. '
+        'Only the order may change. Use the item ID in bindings.item_repairs.',
+    'Select existing observation inputs and preserve their calibration metadata':
+        'Reuse the original observation input entries. Change only their public labels.',
+}
+
+
 def correction_samples(issues):
     """Keep actionable examples per failed check without copying entire rejected rows."""
     samples = {}
     for issue in issues:
         check = issue.get('check') or issue.get('reason')
         message = issue.get('issue') or issue.get('error') or issue.get('reason')
+        if check == 'option_identifier_shortcut':
+            message = 'Correct option IDs are predictable across the batch. Revise the source-bound question ledger.'
+        detail = issue.get('detail')
+        if check == 'question_evidence_rejected' and isinstance(detail, str) and detail in _PRESENTATION_DETAILS:
+            message = detail
         if not isinstance(check, str) or not isinstance(message, str):
             continue
         key = (check, message)
@@ -62,7 +78,7 @@ def correction_samples(issues):
         sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id', 'field')
                   if isinstance(issue.get(field), (str, int))}
         sample.update(check=check, reason=message[:480], count=1)
-        action = issue.get('next') or _CORRECTIONS.get(
+        action = issue.get('next') or _PRESENTATION_DETAILS.get(message) or _CORRECTIONS.get(
             check, 'Use the listed check and the saved receipt to revise the affected input. '
                    'Resume the same step with its stated binding after the input changes.')
         if isinstance(action, str):
@@ -164,7 +180,8 @@ def step_tasks(step, result, *, plan=None):
             return []
         return [_task(step, 'collect_evidence', result, findings, binding='evidence_by_step')]
     if operation == 'templates.produce':
-        if not (result.get('accepted_collection') or result.get('authoring_required')):
+        if ((result.get('recovery') or {}).get('binding') == 'item_repairs'
+                or not (result.get('accepted_collection') or result.get('authoring_required'))):
             rejected = [row for row in result.get('rejections') or ()
                         if isinstance(row, dict) and row.get('reason') == 'question_evidence_rejected'
                         and row.get('item_id')]
