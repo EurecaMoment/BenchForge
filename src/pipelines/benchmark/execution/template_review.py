@@ -846,6 +846,54 @@ def validate_retained_episode_controls(template, truth, cases, controls, config)
         raise ValueError('Retained controls must preserve the actions across cases and reorder only the wrong-order trace')
 
 
+def check_review_request(request):
+    """Point a rejected review back to the original approved S4 dataset."""
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from storage.plan_versions import current
+    from capabilities.dataset_authoring.item_index import indexed_item
+
+    item = request.get('item_id')
+    if not isinstance(item, str) or not item.strip():
+        raise ValueError('Quality review requires item_id from the S4 receipt.')
+    dataset = request.get('dataset')
+    if isinstance(dataset, str) and dataset:
+        try:
+            root = workspace_path(dataset)
+            workspace_path(root / 'quality_report.json')
+            return
+        except FileNotFoundError:
+            pass
+    hint = 'Provide dataset from the completed S4 step containing this item. Keep item_id and retry.'
+    caller = current_access()
+    if not caller or not caller.template_key:
+        raise PermissionError('Independent item review requires the managed review host')
+    active = current(caller.root_path, caller.scope.session_id)
+    if active and active.get('plan') and not active.get('pending'):
+        try:
+            run = workspace_path(Path(active['plan']).parent / 'pipeline_run')
+            documents = RunDocuments(run, project=False)
+            plan = documents.load('plan.json', {})
+            state = documents.load('state.json', {})
+        except FileNotFoundError:
+            state = {}
+        for definition in plan.get('steps', []) if state else ():
+            if definition.get('uses') != 'templates.produce':
+                continue
+            step = state['steps'].get(definition['id'], {})
+            result = step.get('result') or {}
+            if step.get('state') != 'completed' or not result.get('dataset'):
+                continue
+            try:
+                root = workspace_path(result['dataset'])
+                report = json.loads(workspace_path(root / 'quality_report.json').read_text(encoding='utf-8'))
+                if indexed_item(workspace_path(root / 'questions.jsonl'), item, report.get('item_id_start', 0)):
+                    hint = f'For {item}, retry with dataset={root} from the completed S4 receipt.'
+                    break
+            except FileNotFoundError:
+                continue
+    raise ValueError(hint)
+
+
 def main():
     from database.engine import engine_for
     from service_access.access_scope import cli_access
@@ -878,6 +926,10 @@ def main():
         elif args.action in ('quality_item', 'quality_seal'):
             from capabilities.evaluation.benchmark.delivery_quality import ReviewFormatError, item_review
 
+            try:
+                check_review_request(request)
+            except (ValueError, PermissionError) as error:
+                raise SystemExit(str(error)) from None
             service = load_service_client_config(environment_value('BENCHFORGE_SERVICE_CONFIG'))
             try:
                 result = item_review(request, seal=args.action == 'quality_seal', config=service)
