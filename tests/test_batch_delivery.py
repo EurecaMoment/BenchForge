@@ -94,6 +94,21 @@ class BatchDeliveryTests(TestCase):
                 sample = production.bind_record(template, row, root, {'artifacts': [str(external)]})
                 self.assertEqual(sample['assets'], [local, external])
 
+    def test_selector_errors_distinguish_syntax_from_missing_source_fields(self):
+        template = next(row for row in all_templates() if row['id'] == 'C10-T01')
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            write(base / 'answer.json', {'value': 1})
+            record = {'provenance': {'kind': 'program', 'path': 'answer.json'}, 'parameters': {},
+                      'provided_information': [], 'reference_frame': 'world', 'oracle_version': 'fixture/v1'}
+            for pointer in ({'pointer': '/value', 'source': 'measured_answer_json'}, 'value', '/~2'):
+                with self.subTest(pointer=pointer), self.assertRaisesRegex(ValueError, 'answer_selector=""'):
+                    production.bind_record(template, {**record, 'answer_selector': pointer}, base)
+            with self.assertRaisesRegex(ValueError, 'absent in provenance.path'):
+                production.bind_record(template, {**record, 'answer_selector': '/missing'}, base)
+            bound = production.bind_record(template, {**record, 'answer_selector': ''}, base)
+            self.assertEqual(bound['source_provenance']['answer_selector'], '')
+
     def test_legacy_one_operation_has_no_random_multi_step_requirement(self):
         from capabilities.dataset_authoring.question_writing import AUTHORING_SCHEMA, validate_difficulty
         from capabilities.task_catalog.execution_support import fixed_program

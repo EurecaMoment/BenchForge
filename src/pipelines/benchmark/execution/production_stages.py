@@ -227,7 +227,8 @@ def annotation_repair_contract(template_ids):
                                  'observations. Supply parameters and accepted source bindings. '
                                  'BenchForge computes and freezes the answer.',
                 'provenance.path': 'A JSON file in this conversation workspace containing a separately supplied measured answer. BenchForge fills the source path for derived annotations from the accepted receipt.',
-                'answer_selector': 'Pointer in that workspace file, usually /answer. Store the exact template output object.',
+                'answer_selector': 'JSON Pointer string. Use "" for the complete answer object at the file root '
+                                   'or "/answer" for an object wrapped under the answer key.',
                 'provenance.derivation.inputs': 'On the JSONL record, bind the oracle inputs to accepted capture files and their JSON pointers. Native files need no template or admission fields.'},
             'templates': {tid: supports(tid).get('native_derivation') for tid in sorted(template_ids)},
             'unbound': 'Select a template with a registered answer program. A source authenticity receipt alone does not provide answer replay.',

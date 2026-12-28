@@ -549,7 +549,14 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
         pointer = row[field]
         try:
             return select(raw, pointer)
-        except (KeyError, IndexError, TypeError, ValueError) as error:
+        except ValueError as error:
+            hint = ('Use answer_selector="" when the entire file is the required answer object, '
+                    'or "/answer" when the object is stored under the answer key.'
+                    if field == 'answer_selector' else
+                    'Use a pointer such as "/admission" to the registered admission object.')
+            raise ValueError(f'{field} must be an RFC 6901 JSON Pointer string. {hint} '
+                             f'Keep the file path in provenance.path. {error}') from error
+        except (KeyError, IndexError, TypeError) as error:
             keys = ', '.join(str(key) for key in list(raw)[:18]) if isinstance(raw, dict) else type(raw).__name__
             raise ValueError(f"{field}={pointer!r} is absent in provenance.path ({path.name}); root fields: {keys}. "
                              "The answer pointer selects the measured answer from that source. Only "
