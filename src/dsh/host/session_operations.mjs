@@ -428,6 +428,7 @@ export async function apply(ctx, config) {
               else parent.followup(message);
             }
           }
+          const endedSceneWait = sceneWaiting.get(parent.id);
           if (runKey && automatic && pending && !automatic.complete) sceneWaiting.set(parent.id, runKey);
           else sceneWaiting.delete(parent.id);
           if (!runKey || current.view.plan !== state.plan || current.view.run !== state.run ||
@@ -462,6 +463,8 @@ export async function apply(ctx, config) {
             }
           }
           checkedSceneRuns.set(parent.id, {runKey, batchKey: automatic?.batchKey});
+          if (endedSceneWait === runKey && !pending && !preparationPending)
+            production.resumeRecovery(parent, {endedSceneWait});
         })
         .catch(error => {
           if (preparationLifetime.signal.aborted || control.isClosed(parent)) return;

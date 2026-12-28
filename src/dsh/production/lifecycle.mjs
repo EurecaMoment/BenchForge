@@ -515,25 +515,31 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     },0);
     timer?.unref?.();recoveryTimers.set(agent.id,timer);
   }
-  function resumeRecovery(agent) {
+  function resumeRecovery(agent, {endedSceneWait} = {}) {
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
         table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
-    const {view,notices}=projection.stateOf(agent.session);
+    const {view,notices,receiptProgressSeq}=projection.stateOf(agent.session);
     const work=actionableRecovery(view);
-    if (!work || waitingForCapture(agent) || waitingForScenes(agent,view) || waitingForPreparation(agent,view))
+    const settled = endedSceneWait && view.active && view.stage==='S2' && view.state==='needs_evidence' &&
+      view.plan && view.run && endedSceneWait===JSON.stringify([view.plan,view.run]) &&
+      !view.serviceBlock && !view.pendingCaptures?.length && !exhaustedCapture(agent,view) &&
+      !['paused','waiting_user','needs_input','check_failed','superseded'].includes(view.review?.state);
+    if ((!work && !settled) || waitingForCapture(agent) || waitingForScenes(agent,view) || waitingForPreparation(agent,view))
       return;
-    const key=recoveryKey(agent,view,work);
+    const key=work ? recoveryKey(agent,view,work) :
+      JSON.stringify(['benchforge/scene-wait-ended',agent.id,view.plan,view.run,receiptProgressSeq || 0,view.sceneProgress?.accepted || 0]);
     const last=reminders.get(agent.id);
     const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
     if (attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
-      onRecoveryExhausted(agent, view);
+      if (work) onRecoveryExhausted(agent, view);
       return;
     }
     const next=key+':recovery:'+(attempts+1);
     if (pendingNotice(agent,next)) return;
     reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
-    agent.followup(notice('benchforge/production-continue',next,recoveryInstruction(work)));
+    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(work) :
+      'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.'));
   }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */
   async function resume(agent) {

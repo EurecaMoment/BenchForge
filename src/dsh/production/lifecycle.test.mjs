@@ -1556,3 +1556,23 @@ test('a restored production summary omits cleared optional fields and retains ex
   assert.equal(Object.hasOwn(view, 'decision'), false);
   assert.ok(Object.hasOwn(saved.view, 'decision'));
 });
+
+test('a drained S2 scene wait wakes only the idle owner of the same run and stays bounded', async () => {
+  const h=harness(), runtime=h.create();
+  h.event('turn/start',{turn:1});
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S2',plan:'/workspace/plan.json',run:'/workspace/run'});
+  const endedSceneWait=JSON.stringify(['/workspace/plan.json','/workspace/run']);
+  runtime.resumeRecovery(h.agent,{endedSceneWait});
+  h.agent.status='idle';
+  runtime.resumeRecovery(h.agent,{endedSceneWait:'old'});
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,0);
+  for (let index=0;index<3;index++) {
+    runtime.resumeRecovery(h.agent,{endedSceneWait});
+    runtime.resumeRecovery(h.agent,{endedSceneWait});
+    assert.equal(h.sent.length,Math.min(index+1,2));
+    const message=h.agent.inbox.nextTurn.shift();
+    if (message) h.event('user/message',message);
+  }
+  await runtime.dispose();
+});
