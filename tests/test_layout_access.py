@@ -36,6 +36,7 @@ class LayoutAccessTests(unittest.TestCase):
         self.store = object.__new__(Store)
         self.store.root = self.root
         self.store.artifact_free_reserve = 0
+        self.store.stage_timeout_seconds = 3600
         self.store.default_view_render_mode = None
         self.store.lifecycle = MagicMock()
         self.store.repo = MagicMock()

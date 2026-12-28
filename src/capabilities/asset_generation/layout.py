@@ -257,6 +257,7 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
     if task_layout_file.is_file():
         task_layout = json.loads(task_layout_file.read_text(encoding='utf-8'))
     if not receipt.exists():
+        selection = {}
         if stop.is_set():raise RuntimeError('layout generation canceled')
         if spec['mode']=='reference':
             with Image.open(source) as source_image:
@@ -269,13 +270,10 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
             request = {**defaults, 'prompt': prompt, 'output': str(image), 'seed': spec.get('seed', defaults['seed'])}
             if source:
                 request['image']=str(source)
-            elif spec['mode'] == 'generate' and spec.get('defer_instance_analysis'):
-                # The saved S1 design is the visual brief. Qwen authors the geometry after seeing FLUX.
-                if scene_design:
-                    visible_brief = {key: scene_design[key] for key in
-                                     ('summary', 'object_roles', 'relations', 'cameras', 'hard_requirements')
-                                     if scene_design.get(key)}
-                    request['prompt'] += '\nScene design: ' + json.dumps(visible_brief, ensure_ascii=False)
+            elif spec.get('defer_instance_analysis'):
+                from capabilities.asset_generation.layout_view import photographic_brief
+
+                request['prompt'] = photographic_brief(spec['prompt'], scene_design)
             elif spec['mode'] == 'generate':
                 model = sketch_review_model(_model_registry(), context)
                 size = (defaults.get('width', 1024), defaults.get('height', 1024))
@@ -302,14 +300,20 @@ def prepare_layout(tools,intent,directory,stop,parent_directory=None,design_dire
                                           json.dumps({key: scene_design[key] for key in
                                                       ('object_roles', 'relations', 'cameras', 'spatial_reference')},
                                                      ensure_ascii=False))
-            generated=tools.execute('diffusion',request,work/'diffusion',stop)
-            tool=generated['model']
+            if spec['mode'] == 'generate' and spec.get('defer_instance_analysis'):
+                from capabilities.asset_generation.layout_view import generate_view
+
+                model = sketch_review_model(_model_registry(), context)
+                tool, selection = generate_view(tools, request, work, stop, model=model, context=context)
+            else:
+                generated = tools.execute('diffusion', request, work / 'diffusion', stop)
+                tool = generated['model']
         with Image.open(image) as result:
             size = list(result.size)
         if task_layout and size != task_layout['selected']['calibration']['image_size']:
             raise ValueError('FLUX edit changed the fixed-camera reference canvas size')
         write_json(receipt,{'schema':'benchforge_backend.layout-reference/v1','mode':spec['mode'],'tool':tool,'image':'layout_reference.png',
-                           'source':contract['source'],'size':size,'seed':spec.get('seed',42),
+                           'source': contract['source'], 'size': size, 'seed': spec.get('seed', 42), **selection,
                            'role':'design_reference_only','metric_layout_verified':False,'gt_source':False,
                            **({'task_layout': {'file': 'task_layout.json', 'preview_file': 'task_layout_preview.png',
                                               'candidate_count': len(task_layout['candidates']),

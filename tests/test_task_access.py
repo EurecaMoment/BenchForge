@@ -73,6 +73,7 @@ class TaskAccessTests(unittest.TestCase):
     def store(self):
         from storage.scene_jobs.store import Store
         store = object.__new__(Store)
+        store.stage_timeout_seconds = 3600
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         store.root = Path(directory.name)

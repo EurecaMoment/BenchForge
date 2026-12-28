@@ -148,7 +148,7 @@ def register_trajectory_request(store, config, value):
 
 
 # Validate required fields, allowed fields, quantity conventions, and program references for individual scenario intents.
-def scene_intent(intent):
+def scene_intent(intent, *, capture_only=False):
     required = {"name", "description", "split"}
     allowed = required | {
         "target_items",
@@ -168,9 +168,11 @@ def scene_intent(intent):
         raise ValueError("scene_program_path must be a task JSON source_path")
     if "layout" in intent:
         validate_layout(intent["layout"])
+    supported_splits = ("train", "dev", "test", "sealed") if capture_only else ("train", "dev")
+    if intent["split"] not in supported_splits:
+        raise ValueError("Scene generation requires train or dev. Use capture for test or sealed scenes.")
     if (
-        intent["split"] not in {"train", "dev"}
-        or not isinstance(intent["description"], str)
+        not isinstance(intent["description"], str)
         or not 1 <= len(intent["description"]) <= 12000
     ):
         raise ValueError("invalid scene intent")
@@ -332,6 +334,10 @@ def start_capture_request(
     }
 
 
+class RefinementPending(ValueError):
+    """The capture must reach a terminal state before its revision can be refined."""
+
+
 def captured_refinement_source(store, value):
     """Resolve the same captured parent for preflight and refinement."""
     parent = value["parent_task_id"]
@@ -345,7 +351,7 @@ def captured_refinement_source(store, value):
         snapshot["state"] not in {"SUCCEEDED", "FAILED_FINAL", "CANCELED"}
         or task["state"] not in {"SUCCEEDED", "FAILED_FINAL", "CANCELED"}
     ):
-        raise ValueError("source run is still active; wait for its terminal state before refining")
+        raise RefinementPending("source run is still active; wait for its terminal state before refining")
     source_revision = value.get("source_revision", task["unit"]["revision"])
     if type(source_revision) is not int or not 0 <= source_revision <= task["unit"]["revision"]:
         raise ValueError("source_revision must identify an existing revision")
@@ -377,6 +383,9 @@ def refine_scene_request(
         ),
         "root": store.root,
     }
+    capture_only = bool(parent_intent.get("capture_only")) and "target_items" not in value
+    if "split" in value and value["split"] != parent_intent["split"]:
+        raise ValueError("Refinement must preserve the original scene split")
     intent = scene_intent(
         {
             "name": value["name"],
@@ -387,10 +396,11 @@ def refine_scene_request(
             ),
             "quantity_contract": merged_request["quantity_contract"],
             "execution_mode": resolve_execution_mode(merged_request["execution_mode"]),
-        }
+        },
+        capture_only=capture_only,
     )
     policy_for(store.root, intent["execution_mode"])
-    if parent_intent.get("capture_only") and "target_items" not in value:
+    if capture_only:
         intent.pop("target_items")
         intent["capture_only"] = True
     if "layout" in value:
@@ -405,6 +415,8 @@ def refine_scene_request(
         submission = submission_reader(store.root, value["scene_program_path"], execution_mode=intent["execution_mode"],
                           **({"capture_options": options} if options is not None else {}),
                           **asset_reference_options(store, intent.get("layout"), prior=directory))
+        if submission.get("plan_split") and submission["plan_split"] != intent["split"]:
+            raise ValueError("Refinement must match the frozen plan split")
         if options is not None:
             capture_scope(submission["program"], options)
         intent["scene_program_path"] = value["scene_program_path"]

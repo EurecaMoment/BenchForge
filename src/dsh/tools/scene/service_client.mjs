@@ -209,6 +209,13 @@ export function createServiceClient({serviceUrl, operatorToken}) {
         throw new ScenePreflightRejected(value, response.status);
       if (response.status === 400 && budgetRejection(value))
         throw new HarnessError(JSON.stringify(value), captureBudgetCode);
+      if (response.status === 400 || response.status === 403) {
+        const code = value.code ?? (response.status === 403 ? 'scope_denied' : 'invalid_request');
+        const diagnostic = {...value, code, retryable:false};
+        throw Object.assign(new Error(JSON.stringify(diagnostic)), {
+          status:response.status, code, retryable:false, response:diagnostic,
+        });
+      }
       throw Object.assign(new Error(JSON.stringify(value)), {status:response.status, response:value});
     }
     return value;

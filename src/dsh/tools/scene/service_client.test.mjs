@@ -34,3 +34,21 @@ for (const fixture of cases) {
     }
   });
 }
+
+test('service client preserves correction instructions and never retries rejected scene calls', async t => {
+  const {createServiceClient} = await import('./service_client.mjs');
+  const request = createServiceClient({serviceUrl:'http://localhost', operatorToken:'fixture'});
+  for (const [status, code] of [[400, 'await_capture'], [403, 'scope_denied']]) {
+    const value = status === 400 ? {code, next_action:'Wait for capture'} : {detail:'Scope denied'};
+    const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(value, {status}));
+    await assert.rejects(request('/refine', {}), error => {
+      assert.equal(error.status, status);
+      assert.equal(error.code, code);
+      assert.equal(error.retryable, false);
+      assert.equal(error.response.next_action, value.next_action);
+      return true;
+    });
+    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.restore();
+  }
+});

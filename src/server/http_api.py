@@ -116,6 +116,9 @@ def gallery_path(run_id):
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
     from pipelines.scene_production.service_failures import ServiceRecoveryPending
+    if isinstance(exc, _scene_requests.RefinementPending):
+        return {'error': type(exc).__name__, 'code': 'await_capture', 'retryable': False,
+                'detail': str(exc), 'next_action': 'Wait for the source run to finish and verify capture/evidence.json.'}
     if isinstance(exc, ServiceRecoveryPending):
         return {'error': type(exc).__name__, 'code': exc.code, 'detail': str(exc), 'retryable': True}
     from capabilities.isaac_sim.retained_views import RetainedViewFailure
@@ -261,7 +264,16 @@ def main():
                     getattr(self, 'request_task_id', None),
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
-            self.reply(request_error_payload(exc, status), status)
+            payload = request_error_payload(exc, status)
+            if status in (400, 403) and self.command == 'POST' and 'code' not in payload:
+                payload.update(retryable=False, code='scope_denied' if status == 403 else 'invalid_request')
+                if status == 403:
+                    payload['next_action'] = (
+                        'Use the assigned workspace or an approved artifact. For child scenes read scene '
+                        'progress and the accepted task_id and revision instead of polling another run.')
+                else:
+                    payload['next_action'] = 'Correct the reported fields or missing artifacts before resubmitting.'
+            self.reply(payload, status)
 
         def reply(self,value,status=200):
             data = json.dumps(value, ensure_ascii=False, default=str, allow_nan=False).encode()

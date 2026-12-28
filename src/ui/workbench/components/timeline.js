@@ -35,6 +35,19 @@ export function productionTree(tree, stages, states, t) {
     const title = stage ? task.title.replace(new RegExp(String.raw`^S[1-5][\s·${historic.colon}:]+`, 'i'), '') || task.title : task.title;
     return {...task, title, parent: ids.has(task.parent) ? task.parent : stage ? '@' + stage : '@other'};
   });
+  // A waiting receipt can coexist with work already dispatched to a child.
+  const parents = new Map(branches.map(task => [task.id, task.parent]));
+  for (const task of branches) {
+    if (task.status !== 'active') continue;
+    let id = task.parent;
+    const seen = new Set();
+    while (parents.has(id) && !seen.has(id)) {
+      seen.add(id);
+      id = parents.get(id);
+    }
+    const stage = stageRows.find(row => row.id === id);
+    if (stage?.status === 'pending') stage.status = 'active';
+  }
   if (branches.some(task => task.parent === '@other')) {
     stageRows.push({id:'@other',parent:null,title:t('timelineOtherTasks'),
       status:'pending',done:[0,1],timeShare:1,mode:'serial'});
@@ -108,7 +121,7 @@ export function createProductionTimelineComponents({React, Workbench, SceneLibra
       const id = '@' + stage.id;
       if (states[stage.id] && states[stage.id] !== 'unknown') {
         const measure = measures.get(id);
-        const status = stageStatus[states[stage.id]] || 'pending';
+        const status = tree.tasks.find(task => task.id === id)?.status ?? measure.status;
         if (status === measure.status) continue;
         const terminal = status === 'done' || measure.status === 'done';
         const progress = status === 'done' ? 1 : terminal ? 0 : measure.progress;
