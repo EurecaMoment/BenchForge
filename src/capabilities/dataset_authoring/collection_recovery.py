@@ -159,6 +159,10 @@ def bind_frozen_public_query(template, parameters, spec):
         from capabilities.dataset_authoring.stock_object_views import bind_view_count_population
 
         bind_view_count_population(parameters, spec)
+    elif template_id == 'C27-T03':
+        from capabilities.dataset_authoring.stock_object_views import bind_match_markers
+
+        bind_match_markers(parameters, spec)
     elif template_id in {'C71-T01', 'C71-T02', 'C71-T03'}:
         from capabilities.dataset_authoring.stock_plan_variants import GRID_ROUTE_CONTEXT, grid_route_context
 

@@ -84,3 +84,68 @@ def verify_revision(candidate, result, documents):
 
     if original['items'] != revised['items'] or identities(original) != identities(revised):
         raise ValueError('A full S4 revision must retain the ordered observations, templates, splits and oracle versions')
+
+
+def presentation_delta(state, step, dataset, replacement, findings):
+    """Route a provably wording-only resubmission through normal per-item repair."""
+    from storage.artifacts import rows
+    from storage.operation_outputs import physical_path
+
+    queue = state.get('ready_queue', {}).get('items', {}).get(step, {})
+    version = queue.get('input_version') or {}
+    if not dataset or not isinstance(version, dict) or state.get('bindings', {}).get('item_repairs', {}).get(step):
+        return None
+    bindings = version.get('bindings', {})
+    original = bindings.get('question_evidence_by_step') or bindings.get('question_evidence')
+    if not isinstance(original, str) or Path(original).parent != Path(replacement).parent:
+        return None
+    stamp = next((stamp for path, stamp in version.get('sources', ()) if path == original), None)
+    if not isinstance(stamp, list) or len(stamp) != 6 or stamp[0] != 'file':
+        return None
+    eligible = {row.get('item_id') for row in findings if row.get('check') in
+                ('review_finding', 'blind_answer_disagreement', 'evidence_necessity_review')}
+    if not eligible:
+        return None
+    before = ledger_rows(original, stamp[1:])
+    after = ledger_rows(replacement, None)
+    if len(before) != len(after):
+        return None
+    edits = {}
+    seen = set()
+    for old, new in zip(before, after):
+        if isinstance(old, dict) and old.get('question_id'):
+            if old['question_id'] in seen:
+                return None
+            seen.add(old['question_id'])
+        if old == new:
+            continue
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return None
+        fields = ('question', 'question_spec')
+        if {k: v for k, v in old.items() if k not in fields} != {k: v for k, v in new.items() if k not in fields}:
+            return None
+        prior, proposed = old.get('question_spec'), new.get('question_spec')
+        if not isinstance(prior, dict) or not isinstance(proposed, dict) or prior.keys() != proposed.keys():
+            return None
+        delta = {k: v for k, v in proposed.items() if v != prior[k]}
+        identity = old.get('question_id')
+        if (not delta or delta.keys() - {'stem', 'context', 'conditions', 'response'}
+                or not isinstance(identity, str) or not identity or identity in edits):
+            return None
+        edits[identity] = delta
+    if not edits:
+        return None
+    # Input and output orders can differ after selection. Resolve by the frozen record.
+    repairs = {}
+    matched = set()
+    for entry in rows(physical_path(dataset) / 'authority.jsonl'):
+        record = entry.get('quality_input', {}).get('record', {})
+        identity = record.get('question_id')
+        if identity in edits:
+            if entry['item_id'] not in eligible or identity in matched:
+                return None
+            matched.add(identity)
+            repairs[entry['item_id']] = edits[identity]
+    if len(matched) == len(edits) and len(repairs) == len(edits):
+        return repairs
+    return None

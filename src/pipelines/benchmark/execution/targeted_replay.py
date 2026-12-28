@@ -131,7 +131,7 @@ def certified_replays(plan, state):
     return requests
 
 
-def prepare_replay(plan, state, request, workspace, documents, *, automatic=False):
+def prepare_replay(plan, state, request, workspace, documents, *, automatic=False, allow_item_delta=False):
     """Return isolated input changes and record the prior receipts before invalidation."""
     if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
         raise ValueError('Replay requires step and optional evidence or question_evidence JSONL')
@@ -267,7 +267,18 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
             from pipelines.benchmark.execution.choice_revision import write_choice_revision
 
             path = write_choice_revision(root, documents, current.get('result') or {}, findings)
-        changes['question_evidence_by_step'] = {question: validate_path(path)}
+        replacement = validate_path(path)
+        if allow_item_delta and operation == 'templates.produce' and not auto_choice:
+            from pipelines.benchmark.execution.s4_revisions import presentation_delta
+
+            try:
+                delta = presentation_delta(state, question, current['result'].get('dataset'), replacement, findings)
+            except (OSError, ValueError, TypeError, KeyError):
+                # Missing history or an unpinned input needs the full admission path.
+                delta = None
+            if delta:
+                return {'item_repairs': {question: delta}}
+        changes['question_evidence_by_step'] = {question: replacement}
     elif operation == 'templates.produce' and (old := documents.load(
             f'steps/{question}/request.json', {}).get('question_evidence')):
         changes['question_evidence_by_step'] = {question: str(logical_path(old))}

@@ -667,7 +667,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         for replay_request in requested:
             try:
                 updates = prepare_replay(plan, state, replay_request, args['_workspace'], documents,
-                                         automatic=automatic_replay)
+                                         automatic=automatic_replay,
+                                         allow_item_delta=len(requested) == 1 and not bindings and not rebind)
             except ValueError:
                 if not automatic_replay:
                     raise

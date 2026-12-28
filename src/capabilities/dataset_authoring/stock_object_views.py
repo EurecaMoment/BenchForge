@@ -176,6 +176,50 @@ def corresponding_part(capture, p):
     return unique_choice(target['markers'], lambda point: _pixel(second, point))
 
 
+_MARKER_ROSTER = re.compile(
+    r'(?P<role>source|destination|target|view [ab])\s+marker(?:s| IDs?)?\s*:\s*'
+    r'(?P<labels>[\w-]+(?:\s*,\s*[\w-]+)*)\.?', re.I)
+
+
+def bind_match_markers(parameters, spec):
+    """Resolve explicit public rosters against the same labels used to draw each view."""
+    views = {}
+    for key in ('viewA', 'viewB'):
+        view = parameters.get(key)
+        if not isinstance(view, dict):
+            return
+        markers = view.get('markers', view.get('marker_entities'))
+        if not isinstance(markers, dict) or not markers:
+            return
+        if not all(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,36}', name) for name in markers):
+            return
+        views[key] = sorted(markers)
+
+    for field in ('context', 'conditions'):
+        entries = spec.get(field)
+        if not isinstance(entries, list):
+            continue
+        updated = list(entries)
+        for index, line in enumerate(entries):
+            match = isinstance(line, str) and _MARKER_ROSTER.fullmatch(line.strip())
+            if not match:
+                continue
+            key = 'viewA' if match['role'].lower() in ('source', 'view a') else 'viewB'
+            listed = [value.strip() for value in match['labels'].split(',')]
+            if sorted(listed) != views[key]:
+                updated[index] = match['role'] + ' markers: ' + ', '.join(views[key]) + '.'
+        if updated != entries:
+            spec[field] = updated
+
+    # A bare marker menu is a roster. Descriptive choices may carry other semantics.
+    options = spec.get('options')
+    if options and isinstance(options, list) and all(isinstance(text, str) for text in options):
+        labels = [re.fullmatch(r'Marker\s+([A-Za-z0-9_.-]+)', text, re.I) for text in options]
+        if all(labels) and sorted(label[1] for label in labels) != views['viewB']:
+            raise ValueError('Marker options must cover viewB.markers exactly once. Use the destination '
+                             'marker IDs ' + ', '.join(views['viewB']) + ' or omit the marker menu.')
+
+
 def bind_instance_markers(capture, parameters):
     """Resolve explicit author bindings before freezing public pixels."""
     bound = dict(parameters)

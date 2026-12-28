@@ -15,6 +15,26 @@ from storage.artifacts import write
 
 
 class CorrespondenceBindings(TestCase):
+    def test_view_rosters_follow_their_own_marker_maps_on_creation_and_repair(self):
+        from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query
+
+        template = {'id': 'variant', 'base_template_id': 'C27-T03'}
+        parameters = {'viewA': {'marker_entities': {'K': 'private1', 'Y': 'private2'}},
+                      'viewB': {'markers': {'P': [22, 7], 'T': [80, 5]}}}
+        spec = {'context': ['Source markers: Y, K.', 'Destination markers: P, K.', 'Keep the route.'],
+                'conditions': ['View A markers: Q.', 'Use the same physical object.'],
+                'options': ['Marker T', 'Marker P']}
+        for _ in range(2):
+            bind_frozen_public_query(template, parameters, spec)
+            self.assertEqual(spec['context'], ['Source markers: Y, K.', 'Destination markers: P, T.', 'Keep the route.'])
+            self.assertEqual(spec['conditions'], ['View A markers: K, Y.', 'Use the same physical object.'])
+            self.assertEqual(spec['options'], ['Marker T', 'Marker P'])
+        spec['options'][0] = 'Marker K'
+        with self.assertRaisesRegex(ValueError, 'viewB.markers'):
+            bind_frozen_public_query(template, parameters, spec)
+        bind_frozen_public_query({**template, 'operator_program': {}}, parameters, spec)
+        bind_frozen_public_query({'id': 'C27-T02'}, parameters, spec)
+
     def test_bind_and_publish_only_verified_instance_pixels(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

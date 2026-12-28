@@ -198,3 +198,33 @@ def test_s4_preparation_rechecks_the_staged_version_before_parsing(tmp_path):
         with ledger_text(path) as (stream, _):
             path.write_text('changed')
             assert stream.read() == 'not valid JSON'
+
+
+def test_wording_only_ledger_routes_by_frozen_question_id_and_keeps_source_edits_on_full_replay(tmp_path):
+    from pipelines.benchmark.execution.s4_revisions import presentation_delta
+
+    original = tmp_path / 'questions.jsonl'
+    replacement = tmp_path / 'revised.jsonl'
+    rows = [{'question_id': key, 'question_spec': {'context': ['old']}, 'evidence_row_id': key}
+            for key in ('left', 'right')]
+    original.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    version = {'bindings': {'question_evidence_by_step': str(original)},
+               'sources': [[str(original), ['file', *file_version(original)]]]}
+    state = {'ready_queue': {'items': {'q': {'input_version': version}}}}
+    authority = [{'item_id': str(i), 'quality_input': {'record': row}} for i, row in enumerate(reversed(rows))]
+    (tmp_path / 'authority.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in authority))
+    issues = [{'item_id': '1', 'check': 'review_finding'}]
+    changed = {**rows[0], 'question_spec': {'context': ['new']}}
+
+    def route(first, second):
+        replacement.write_text(json.dumps(first) + '\n' + json.dumps(second) + '\n')
+        return presentation_delta(state, 'q', str(tmp_path), str(replacement), issues)
+
+    assert route(changed, rows[1]) == {'1': {'context': ['new']}}
+    assert route({**changed, 'parameters': {'value': 8}}, rows[1]) is None
+    assert route(changed, {**rows[1], 'evidence_row_id': 'other'}) is None
+    assert route(changed, {**rows[1], 'question_spec': {'context': ['outside']}}) is None
+    assert route(rows[1], changed) is None
+    assert route(rows[0], rows[1]) is None
+    state['bindings'] = {'item_repairs': {'q': {'1': {'stem': 'prior'}}}}
+    assert route(changed, rows[1]) is None
