@@ -19,6 +19,14 @@ _CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_contro
 
 
 _CORRECTIONS = {
+    'duplicate_observation': ('Keep the accepted row. Select a different accepted view or sequence for '
+                              'the duplicate slot, preserving the template and split.'),
+    'collected_observation': ('Check provenance against the accepted scene receipt. Use its task_id and '
+                              'revision with the actual source kind and retained frame references.'),
+    'evidence_partition': 'Select an accepted source whose recorded split matches the frozen plan.',
+    'public_view_binding': 'Match the ordered camera views to the accepted capture and its retained frame IDs.',
+    'query_truth_feasibility': 'Choose a query computable from accepted observations with the registered oracle.',
+    'jsonl_syntax': 'Write one JSON object per line. Correct the indicated line and validate the file again.',
     'annotation_fields': ('Fill the listed fields on the question row. For supported automatic oracle replay '
                           'use derive_answer=true, omit answer_selector and bind the frozen observation.'),
     'annotation_source': ('Use provenance.path for a single JSON answer source and answer_selector for its '
@@ -54,7 +62,9 @@ def correction_samples(issues):
         sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id', 'field')
                   if isinstance(issue.get(field), (str, int))}
         sample.update(check=check, reason=message[:480], count=1)
-        action = issue.get('next') or _CORRECTIONS.get(check)
+        action = issue.get('next') or _CORRECTIONS.get(
+            check, 'Use the listed check and the saved receipt to revise the affected input. '
+                   'Resume the same step with its stated binding after the input changes.')
         if isinstance(action, str):
             sample['fix'] = action[:360]
         samples[key] = sample

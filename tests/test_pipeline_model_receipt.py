@@ -148,3 +148,16 @@ def test_actionable_failures_precede_shortfalls_in_parallel_receipt(tmp_path):
     assert actions[0]['step'] == 'items'
     assert actions[1]['missing'] == {'T': 2}
     assert 'deficits' in actions[1]['fix']
+
+
+def test_collection_corrections_distinguish_duplicate_rows_and_source_binding():
+    from pipelines.benchmark.execution.recovery_tasks import correction_samples
+
+    samples = correction_samples([
+        {'check': 'duplicate_observation', 'issue': 'Duplicate', 'record': 3},
+        {'check': 'collected_observation', 'issue': 'Missing source', 'record': 4},
+        {'check': 'new_check', 'issue': 'Unrecognized condition', 'record': 5},
+    ])
+    assert 'different accepted view' in samples[0]['fix']
+    assert 'task_id' in samples[1]['fix']
+    assert 'same step' in samples[2]['fix']

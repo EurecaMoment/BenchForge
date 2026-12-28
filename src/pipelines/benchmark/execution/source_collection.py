@@ -490,7 +490,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if (origin['task_id'], origin['revision']) not in allowed:
                 raise ValueError('Observation references a scene outside the accepted S2 revisions')
             if origin.get('kind', 'simulation') not in ('program', 'simulation', 'official'):
-                raise ValueError('Observation provenance has an unsupported source kind')
+                raise ValueError(
+                    'Observation provenance has an unsupported source kind. Use provenance.kind from '
+                    'the accepted receipt: simulation, program or official. Keep its task_id and revision.')
             origins[index] = origin
         except ValueError as error:
             rejected[index] = str(error)
@@ -591,7 +593,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             check = 'collected_observation'
             tag = validate_question_group_member(planned, record, receipt)
             if identity in identities:
-                message = 'Duplicate observation cannot fill another collection slot'
+                message = ('Duplicate observation cannot fill another collection slot. '
+                           'Keep the first admitted row. Replace this duplicate with an independent accepted '
+                           'view or episode under the same template and split. Row IDs do not establish independence.')
                 if tag or candidate_pool:
                     raise ValueError(message)
                 redundant_observations.append({'record': index, 'template_id': template['id'],
