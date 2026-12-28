@@ -39,7 +39,7 @@ from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read, rows, select, write
 from storage.confined_files import open_read, open_write, read_bytes
 from storage.file_lock import file_lock
-from storage.operation_outputs import logical_path, physical_path
+from storage.operation_outputs import logical_path, trusted_output_path
 
 REVIEW_FOLDER = Path('.benchforge/item-quality')
 QUALITY_POLICY = 'benchforge.delivery-quality/batch-v5'
@@ -271,12 +271,8 @@ def _previous_static_review(root, question, omitted, authority, access):
         return None
 
     def binding_path(path):
-        # Validate the conversation path, then read the authoritative file
-        # inside the active run, including an unpublished replay revision.
-        published = logical_path(path)
-        if published == path:
-            return workspace_path(path)
-        return physical_path(workspace_path(published, must_exist=False))
+        # A staged run owns its private bindings before they are published.
+        return path if trusted_output_path(path) else workspace_path(path)
 
     try:
         checkpoint = read(binding_path(previous / 'production-binding.json'))

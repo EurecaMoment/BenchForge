@@ -48,12 +48,13 @@ def indexed_item(path, item_id, first_id=0):
     offsets = path.with_suffix('.offsets')
     if offsets.is_file() and isinstance(item_id, str) and item_id.startswith('item_'):
         from service_access.access_scope import current_access, workspace_path
+        from storage.operation_outputs import trusted_output_path
         try:
             local = int(item_id.removeprefix('item_')) - first_id
         except ValueError:
             local = -1
         if 0 <= local < offsets.stat().st_size // _OFFSET.size:
-            if current_access():
+            if current_access() and not trusted_output_path(offsets):
                 offsets = workspace_path(offsets)
             with offsets.open('rb') as stream:
                 stream.seek(local * _OFFSET.size)

@@ -258,6 +258,7 @@ def test_replay_reuses_only_same_verified_static_packet(tmp_path):
 def test_static_review_survives_private_run_publication(tmp_path):
     import json
     from database.access import AccessScope
+    from capabilities.dataset_authoring.item_index import write_indexed
 
     from capabilities.evaluation.benchmark import delivery_quality as quality
     from service_access.access_scope import TrustedAccess, access_context
@@ -268,7 +269,7 @@ def test_static_review_survives_private_run_publication(tmp_path):
     run = workspace / 'pipeline_run'
     access = TrustedAccess(AccessScope('h', 's', 'w', 'o', 1, 1), str(workspace), 'test-key')
     scope = {'run': 'pipeline:' + str(run), 'step': 'questions', 'plan': 'plan', 'requirement_revision': 1}
-    item = {'item_id': 'question', 'template_id': 'test'}
+    item = {'item_id': 'item_00000000', 'template_id': 'test'}
     authority = {**item, 'answer': 'A'}
     config = {'artifacts': str(tmp_path / 'private')}
     with access_context(access):
@@ -279,7 +280,7 @@ def test_static_review_survives_private_run_publication(tmp_path):
                 folder.mkdir(parents=True)
                 (folder / 'production-binding.json').write_text(json.dumps({'scope': scope}))
             (previous / 'quality_report.json').write_text('{}')
-            (previous / 'authority.jsonl').write_text(json.dumps(authority) + '\n')
+            write_indexed(previous / 'authority.jsonl', [authority])
             published = logical_path(replay)
             receipt = workspace / quality.review_key(previous, item, None)
             receipt.parent.mkdir(parents=True, exist_ok=True)
