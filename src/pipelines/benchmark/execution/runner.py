@@ -45,7 +45,9 @@ from pipelines.benchmark.design.production_allocation import step_allocations
 from storage.operation_outputs import operation_workspace, logical_path, physical_path, logical_value, publish_current, persistent_outputs
 from pipelines.benchmark.execution.delivery_contract import (InvalidPackageShards, package_drift, verify_delivery,
     scene_allocation_issues, streaming_template_ids, verify_streaming_shard_uniqueness)
-from pipelines.benchmark.execution.run_identity import run_root as resolve_run_root, validate_rebinding
+from pipelines.benchmark.execution.run_identity import (
+    resolve_assessment_request, run_root as resolve_run_root, validate_rebinding,
+)
 from pipelines.benchmark.execution.targeted_replay import (
     certified_replays, prepare_replay, review_requires_evidence_repair, stage_identity, selected_sources,
 )
@@ -491,6 +493,11 @@ def _infrastructure_failure(error):
 def run(args, directory, config=None, client=service_call):
     """Advance one run under a lock; status readers need not acquire it."""
     deadline = monotonic() + _execution_controls(args)
+    session = args.get('_dsh_context', {}).get('session_id')
+    if session and not args.get('_review_nested') and args.get('plan') and args.get('_workspace'):
+        submitted = read(Path(args['plan']).resolve())
+        if submitted.get('schema') == 'benchforge.assessment/v1':
+            args = resolve_assessment_request(args, active_plan(args['_workspace'], session))
     run_root = resolve_run_root(args, directory)
     args = {**args, 'run': str(run_root), '_soft_deadline': deadline}
     from service_access.access_scope import current_access

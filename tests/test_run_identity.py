@@ -9,6 +9,28 @@ from storage.artifacts import write
 
 
 class RunIdentityTests(TestCase):
+    def test_exact_assessment_alias_requires_an_active_compiled_plan(self):
+        from pipelines.benchmark.execution.run_identity import resolve_assessment_request
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / 'assessment.json'
+            compiled = root / 'operations' / 'production' / 'plan.json'
+            original = {'schema': 'benchforge.assessment/v1', 'count': 1}
+            write(source, original)
+            write(compiled, {'schema': 'benchforge.pipeline/v1', 'stage_review_key': str(compiled),
+                             'production_contract': 'benchforge.production-stages/v1', 'assessment': original})
+            active = {'plan': str(compiled), 'pending': False}
+            args = {'plan': str(source), '_workspace': str(root), 'run': 'existing'}
+            self.assertEqual(resolve_assessment_request(args, active), {**args, 'plan': str(compiled)})
+            for unavailable in (None, dict(active, pending=True), dict(active, plan=str(root.parent / 'other'))):
+                with self.assertRaises(ValueError):
+                    resolve_assessment_request(args, unavailable)
+            for changed in (True, 2):
+                write(source, dict(original, count=changed))
+                with self.assertRaisesRegex(ValueError, 'differs'):
+                    resolve_assessment_request(args, active)
+
     # Verify that repeated executions and source renames share the same review run, avoiding reliance on latest directory guesses.
     def test_review_identity_selects_one_run_across_tool_calls(self):
         with TemporaryDirectory() as temporary:

@@ -1,4 +1,5 @@
 """Stable run placement and conservative rebinding of equivalent plan revisions."""
+import json
 from pathlib import Path
 
 from pipelines.benchmark.design.plan_review import revision_review
@@ -6,6 +7,25 @@ from storage.artifacts import read
 from storage.operation_outputs import logical_value
 from service_access.access_scope import current_access
 from storage.pipeline_queries import latest_production_execution
+
+
+def resolve_assessment_request(args, active):
+    """Map an exact S1 document back to its active, compiled production plan."""
+    workspace = Path(args['_workspace']).resolve()
+    if not active or active.get('pending') or not active.get('plan'):
+        raise ValueError('No approved pipeline plan is active. Reconcile S1 before continuing this run.')
+    path = Path(active['plan']).resolve()
+    if not path.is_relative_to(workspace):
+        raise ValueError('The active plan must belong to this conversation workspace')
+    plan = read(path)
+    request = read(Path(args['plan']).resolve())
+    if (plan.get('schema') != 'benchforge.pipeline/v1' or not plan.get('stage_review_key')
+            or plan.get('production_contract') != 'benchforge.production-stages/v1'
+            or json.dumps(plan.get('assessment'), sort_keys=True, allow_nan=False)
+            != json.dumps(request, sort_keys=True, allow_nan=False)):
+        raise ValueError('This assessment differs from the approved version. Use the active pipeline plan '
+                         'for continuation or submit intentional requirement changes through S1 review.')
+    return {**args, 'plan': str(path)}
 
 
 # Default run ownership for audited plans belongs to the original review plan directory; repeated calls do not create new runs per tool call.
