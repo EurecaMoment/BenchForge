@@ -1,5 +1,6 @@
 """Keep user-installed sandbox discovery separate from the task environment."""
 import os
+import sys
 from pathlib import Path
 import json
 import shutil
@@ -168,6 +169,29 @@ assert issues[0]['field'] == '/portals/0/size'
             self.assertEqual(list(outside.iterdir()), [])
             self.assertEqual(result['stdout'], 'pinned output')
             self.assertTrue((workspace / 'tasks/sample/original' / (result['call_id'] + '.receipt.json')).is_file())
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('bwrap'), 'Linux task runtime required')
+    def test_native_workers_and_nested_scripts_share_the_sandbox_cpu_budget(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
+            before = os.sched_getaffinity(0)
+            code = '''
+import os, subprocess, sys
+pool = os.sched_getaffinity(0)
+assert len(pool) == int(os.environ['OMP_NUM_THREADS'])
+assert int(os.environ['OPENBLAS_NUM_THREADS']) <= min(len(pool), 2)
+child = 'import os; print(sorted(os.sched_getaffinity(0)))'
+assert subprocess.check_output([sys.executable, '-I', '-c', child], text=True).strip() == str(sorted(pool))
+print(len(pool))
+'''
+            with access_context(access):
+                result = run_task_code(root, 'worker-budget', code)
+            self.assertEqual(result['returncode'], 0, result['stderr'])
+            self.assertEqual(int(result['stdout']), min(12, len(before)))
+            self.assertEqual(os.sched_getaffinity(0), before)
 
     # Verify real isolated runs can still import NumPy while rejecting reads of service-private files.
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')

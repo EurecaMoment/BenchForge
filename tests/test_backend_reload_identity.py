@@ -138,6 +138,7 @@ class BackendReloadIdentityTests(TestCase):
                 ('successor_configuration', Mock(return_value=({'service_host': '127.0.0.1', 'port': 3333}, {}))),
                 ('wait_successor', wait), ('_commit_pidfile', Mock(side_effect=lambda *_: timeline.append('commit'))),
                 ('send_pidfd_signal', Mock(side_effect=lambda *_: timeline.append('retire_old'))),
+                ('wait_retired', Mock(side_effect=lambda *_: timeline.append('exit_confirmed'))),
             ):
                 stack.enter_context(patch.object(rollout, name, value))
             stack.enter_context(patch.object(rollout.pwd, 'getpwuid', return_value=owner))
@@ -156,7 +157,7 @@ class BackendReloadIdentityTests(TestCase):
                 successor.terminate.assert_called_once()
             else:
                 rollout.reload(pidfile, fixture.server, 1)
-                self.assertEqual(timeline, ['ready', 'commit', 'retire_old'])
+                self.assertEqual(timeline, ['ready', 'commit', 'retire_old', 'exit_confirmed'])
                 successor.terminate.assert_not_called()
             self.assertEqual(spawn.call_args.args[0][4], str(server))
 
@@ -165,3 +166,15 @@ class BackendReloadIdentityTests(TestCase):
 
     def test_successor_is_verified_before_pid_commit_and_old_process_retirement(self):
         self.exercise_reload()
+
+    def test_retirement_requires_a_pidfd_exit_event(self):
+        with patch.object(rollout.select, 'poll') as factory:
+            poller = factory.return_value
+            for events in ([], [(42, rollout.select.POLLNVAL)]):
+                poller.poll.return_value = events
+                with self.assertRaisesRegex(RuntimeError, 'no exit confirmation'):
+                    rollout.wait_retired(42, 101, 2)
+            poller.poll.return_value = [(42, rollout.select.POLLIN)]
+            rollout.wait_retired(42, 101, 2)
+            poller.register.assert_called_with(42, rollout.select.POLLIN)
+            poller.poll.assert_called_with(2000)

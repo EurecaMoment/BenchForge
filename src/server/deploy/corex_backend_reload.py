@@ -12,6 +12,7 @@ import os
 import platform
 from pathlib import Path
 import pwd
+import select
 import signal
 import socket
 import subprocess
@@ -150,6 +151,15 @@ def send_pidfd_signal(pidfd, signal_number):
     return result
 
 
+def wait_retired(pidfd, pid, timeout):
+    """Check exit on the original process handle, even if its numeric PID is recycled."""
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    events = poller.poll(max(1, int(timeout * 1000)))
+    if not events or not (events[0][1] & select.POLLIN):
+        raise RuntimeError(f'Backend handoff incomplete. Previous process {pid} has no exit confirmation')
+
+
 def reload(pidfile, config, timeout):
     target_config = resolve_service_config_file(config)
     pid = int(pidfile.read_text().strip())
@@ -208,7 +218,11 @@ def reload(pidfile, config, timeout):
             except BaseException:
                 _stop_successor(successor)
                 raise
+            # After the PID commit, retain the successor even if retirement times out.
             send_pidfd_signal(pidfd, signal.SIGINT)
+            wait_retired(pidfd, pid, timeout)
+            if successor.poll() is not None:
+                raise RuntimeError('Successor exited while the old backend retired')
             print(f'BenchForge ready: {pid} -> {successor.pid}', flush=True)
     finally:
         os.close(pidfd)
