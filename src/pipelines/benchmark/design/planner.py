@@ -24,7 +24,7 @@ from pipelines.benchmark.design.plan_input import inherit_revision_inputs
 from pipelines.benchmark.design.plan_input import FIELDS
 from pipelines.benchmark.design.plan_review import revision_review
 from pipelines.benchmark.design.continuity import execution_repair_receipt
-from pipelines.benchmark.design.production_steps import complete_production_steps, validate_production_steps
+from pipelines.benchmark.design.production_steps import bind_production_steps, complete_production_steps, validate_production_steps
 from storage.execution_lock import exclusive_run, RunBusyError
 from pipelines.reviews.service import gate, review as review_status
 from service_access.tool_names import qualify
@@ -484,7 +484,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             else:
                 if coverage:
                     raise ValueError('Instance quotas require the standard data.capability recipe')
-                validate_production_steps(value['steps'])
+                value['steps'] = bind_production_steps(value['steps'])
             validate_production_steps(value['steps'], inputs['selections'])
             if groups:
                 from pipelines.benchmark.design.production_allocation import step_allocations

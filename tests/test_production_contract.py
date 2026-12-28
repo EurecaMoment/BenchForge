@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from capabilities.scene_library.acceptance import accepted_scenes
 from capabilities.dataset_authoring.quality import validate_choice
-from pipelines.benchmark.design.production_steps import complete_production_steps, validate_production_steps
+from pipelines.benchmark.design.production_steps import bind_production_steps, complete_production_steps, validate_production_steps
 from pipelines.benchmark.execution.review_steps import review_scope
 from pipelines.benchmark.execution.runner import run
 from service_access.production_receipts import SceneReceipts
@@ -21,6 +21,42 @@ from pipelines.benchmark.design.planner import plan
 from pipelines.benchmark.design.plan_versions import current
 from pipelines.benchmark.execution.stage_review import call as stage_review
 from capabilities.scene_authoring.contracts.requirements import scene_requirements, validate_asset_requirements
+
+
+class ProductionBindingTests(unittest.TestCase):
+    def test_compile_incomplete_authoring_graph_without_editing_draft(self):
+        draft = [
+            {'id': 'obs', 'uses': 'collection.validate'},
+            {'id': 'items', 'uses': 'templates.produce',
+             'arguments': {'evidence': '$inputs.evidence', 'selections': '$inputs.selections'}},
+            {'id': 'release', 'uses': 'data.package'},
+        ]
+        original = deepcopy(draft)
+        steps = bind_production_steps(draft)
+        self.assertEqual(draft, original)
+        self.assertEqual(steps[1]['arguments']['scene_sources'], '$accepted_scenes.scene_sources')
+        self.assertEqual(steps[1]['arguments']['evidence'], '$inputs.evidence')
+        self.assertEqual(steps[2]['arguments']['evidence'], '$obs.evidence')
+        self.assertEqual(steps[3]['arguments']['dataset'], '$items.dataset')
+        self.assertEqual(bind_production_steps(steps), steps)
+        with self.assertRaisesRegex(ValueError, 'S3'):
+            validate_production_steps(draft)
+
+    def test_compilation_respects_explicit_upstream_and_rejects_ambiguous_edges(self):
+        scenes = [{'id': name, 'uses': 'scene.acceptance'} for name in ('room', 'yard')]
+        obs = {'id': 'obs', 'uses': 'collection.validate'}
+        with self.assertRaisesRegex(ValueError, r'\$room.scene_sources.*\$yard.scene_sources'):
+            bind_production_steps([*scenes, obs])
+        obs['arguments'] = {'scene_sources': ['$room.scene_sources']}
+        with self.assertRaisesRegex(ValueError, 'arguments.scene_sources'):
+            bind_production_steps([scenes[0], obs])
+        obs['arguments'] = {'scene_sources': '$room.scene_sources', 'evidence': 'other.jsonl'}
+        items = {'id': 'items', 'uses': 'templates.produce', 'arguments': {'evidence': '$inputs.evidence'}}
+        with self.assertRaisesRegex(ValueError, r'\$obs.evidence'):
+            bind_production_steps([*scenes, obs, items])
+        items['arguments'] = {'evidence': '$obs.evidence'}
+        package = {'id': 'out', 'uses': 'data.package', 'arguments': {'dataset': '$items.dataset'}}
+        self.assertEqual(bind_production_steps([*scenes, obs, items, package]), [*scenes, obs, items, package])
 
 
 class ProductionContractTests(unittest.TestCase):

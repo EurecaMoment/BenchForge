@@ -3,6 +3,11 @@ from copy import deepcopy
 from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OPERATIONS
 
 
+def _scene_acceptance():
+    return {'id': 'accepted_scenes', 'uses': 'scene.acceptance', 'artifact_type': 'scene.acceptance',
+            'arguments': {'scene_sources': '$inputs.scene_sources'}}
+
+
 # Add scenario acceptance and collection validation steps before template production; respect reserved step number constraints.
 def complete_production_steps(steps, selections=None, *, groups=(), coupled_templates=(), shared_supply=False):
     steps = deepcopy(steps)
@@ -12,8 +17,7 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
     if {'accepted_scenes', 'collection', 'annotations'} & {step['id'] for step in steps}:
         raise ValueError('accepted_scenes, collection and legacy annotations are reserved production step IDs')
     steps[index:index] = [
-        {'id': 'accepted_scenes', 'uses': 'scene.acceptance', 'artifact_type': 'scene.acceptance',
-         'arguments': {'scene_sources': '$inputs.scene_sources'}},
+        _scene_acceptance(),
         {'id': 'collection', 'uses': 'collection.validate', 'artifact_type': 'scene.collection',
          'arguments': {'evidence': '$inputs.evidence', 'scene_sources': '$accepted_scenes.scene_sources'}},
     ]
@@ -64,6 +68,65 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
     return steps
 
 
+def bind_production_steps(draft):
+    """Compile unambiguous edges in an authored plan before the S1 review."""
+    steps = deepcopy(draft)
+    operations = {step.get('uses') for step in steps}
+    if COLLECTION_OPERATIONS & operations and 'scene.acceptance' not in operations:
+        index = next(i for i, step in enumerate(steps) if step['uses'] in COLLECTION_OPERATIONS)
+        steps.insert(index, _scene_acceptance())
+
+    # Only references to the unique upstream output can be inferred. A different
+    # step, artifact or allocation must be resolved by the author and reviewed.
+    producers = {'scene_sources': [], 'evidence': [], 'dataset': []}
+    for step in steps:
+        operation = step.get('uses')
+        if operation == 'scene.acceptance':
+            producers['scene_sources'].append(step)
+            continue
+        if operation in COLLECTION_OPERATIONS:
+            required = 'scene_sources'
+            producers['evidence'].append(step)
+        elif operation == 'templates.produce':
+            required = 'evidence'
+            producers['dataset'].append(step)
+        elif operation == 'data.package':
+            required = 'dataset'
+        else:
+            continue
+
+        args = step.setdefault('arguments', {})
+        if not isinstance(args, dict):
+            raise ValueError(f"Step {step.get('id')} requires an arguments object")
+        if operation in COLLECTION_OPERATIONS:
+            args.setdefault('evidence', '$inputs.evidence')
+        candidates = producers[required]
+        if len(candidates) != 1:
+            continue
+        parent = candidates[0]
+        source = parent.get('id')
+        dependencies = step.get('depends_on')
+        if dependencies and dependencies not in (source, [source]):
+            continue
+        reference = args.get(required)
+        if reference is None or reference == f'${source}':
+            args[required] = f'${source}.{required}'
+        elif (required == 'evidence' and reference == '$inputs.evidence'
+              and parent['arguments'].get('evidence') == reference):
+            args[required] = f'${source}.evidence'
+    validate_production_steps(steps)
+    return steps
+
+
+def _require_output(step, field, sources, stage, upstream):
+    choices = sorted(f'${name}.{field}' for name in sources)
+    value = step.get('arguments', {}).get(field)
+    if value in choices:
+        return
+    expected = ' or '.join(choices) if choices else f'add a prior {upstream} step'
+    raise ValueError(f"{stage} step {step['id']} requires {upstream} output in arguments.{field}: {expected}")
+
+
 # Validate production stage order and dependencies by operation semantics, prohibiting bypassing real artifact requirements via display stage labels.
 def validate_production_steps(steps, selections=None):
     """Only semantic operations establish stages; review_stage cannot relabel them."""
@@ -77,20 +140,18 @@ def validate_production_steps(steps, selections=None):
         if not isinstance(key, str) or not key or key in seen:
             raise ValueError('Executable step IDs must be unique nonempty strings')
         seen.add(key)
-        args = step.get('arguments', {})
+        if not isinstance(step.get('arguments', {}), dict):
+            raise ValueError(f'Step {key} requires an arguments object')
         if operation == 'scene.acceptance':
             accepted.add(key)
         elif operation in COLLECTION_OPERATIONS:
-            if args.get('scene_sources') not in {'$' + name + '.scene_sources' for name in accepted}:
-                raise ValueError('S3 collection, including annotations, must depend on a prior S2 scene.acceptance receipt')
+            _require_output(step, 'scene_sources', accepted, 'S3', 'S2 scene.acceptance')
             collected.add(key)
         elif operation == 'templates.produce':
-            if args.get('evidence') not in {'$' + name + '.evidence' for name in collected}:
-                raise ValueError('S4 questions require prior S2 acceptance and S3 collection.validate; prose is not an execution plan')
+            _require_output(step, 'evidence', collected, 'S4', 'S3 collection.validate')
             datasets.add(key)
         elif operation == 'data.package':
-            if args.get('dataset') not in {'$' + name + '.dataset' for name in datasets}:
-                raise ValueError('S5 packaging must depend on the validated S4 dataset')
+            _require_output(step, 'dataset', datasets, 'S5', 'S4 templates.produce')
             packaged = True
         elif operation == 'pipeline':
             # Scene/asset subrecipes keep their established queue and review owner.
