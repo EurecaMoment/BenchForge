@@ -500,6 +500,13 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     slots, supply = [], []
     priorities = {}
     task_identities, public_identities, difficulty_slots = set(), set(), set()
+
+    def slot_issue(slot):
+        end = slot_start + counts[slot[0]]
+        reason = 'already assigned' if slot in difficulty_slots else 'outside the allocation'
+        return (f'Difficulty slot must be unique and inside the saved allocation. Slot {slot[1]} is {reason}. '
+                f'Use one row per slot in [{slot_start}, {end - 1}] for {slot[0]}. Remove surplus rows.')
+
     instance_candidates, instance_cache = {}, {}
     index_checks = {}
     bound_index = set()
@@ -647,7 +654,18 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         if not missing and eligible:
             try:
                 changed = prepare_parameters(template, record, authored_options=True)
-            except ValueError as error:
+                if execution_template_id(template) == 'C27-T03' and 'operator_program' not in template:
+                    from capabilities.dataset_authoring.fixed_native import Capture
+                    from capabilities.dataset_authoring.stock_object_views import bind_instance_markers
+
+                    capture = Capture(record, source.parent, receipt)
+                    bound = bind_instance_markers(capture, record['parameters'])
+                    if bound != record['parameters']:
+                        changed.extend(key for key in bound if bound[key] != record['parameters'][key])
+                        record['parameters'] = bound
+                        record['question_spec']['parameter_bindings'] = dict(bound)
+                        media_dependencies.update(capture.dependencies)
+            except (ValueError, KeyError, TypeError, IndexError, OSError) as error:
                 issues.append({**identity, 'check': 'template_parameters', 'issue': str(error)})
                 continue
             try:
@@ -818,15 +836,20 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 slot = (template['id'], difficulty['slot']) if difficulty is not None else None
                 if slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
                                          or slot in difficulty_slots):
-                    raise ValueError('Difficulty slot must be unique and inside the saved allocation')
+                    raise ValueError(slot_issue(slot))
                 task_identity, public_identity = record_identity(template, record, source.parent, presentation)
                 if task_identity in task_identities or public_identity in public_identities:
                     raise ValueError('Duplicate question/evidence binding within the collection')
             except ValueError as error:
+                issue = str(error)
+                if ('missing required target evidence: marker_image' in issue
+                        and execution_template_id(template) == 'C01-T01' and 'operator_program' not in template):
+                    issue += (' For automatic markers, bind marker_labels to both entities and select a view '
+                              'where each projected center hits its own depth-valid visible instance with room for labels.')
                 if auto_static:
-                    index_checks[index] = str(error)
+                    index_checks[index] = issue
                 else:
-                    issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error)})
+                    issues.append({**identity, 'check': 'question_and_answer', 'issue': issue})
                 continue
             row_versions = {}
             try:
@@ -861,7 +884,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             invalid_slot = (slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
                                                   or slot in difficulty_slots))
             if candidate_duplicate or invalid_slot or final_duplicate:
-                issue = ('Difficulty slot must be unique and inside the saved allocation'
+                issue = (slot_issue(slot)
                          if invalid_slot and not candidate_duplicate
                          else 'Duplicate question/evidence binding within the collection')
                 if auto_static:

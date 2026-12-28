@@ -72,7 +72,11 @@ def _matrix_choice(options, expected, count=None):
         if np.allclose(expected, matrix, rtol=0, atol=1e-6):
             matching.append(key)
     if len(matching) != 1:
-        raise ValueError('Select one matching relative pose')
+        formula = ('R_B @ R_A.T, using the upper 3x3 blocks of the two USD row-vector camera-to-world '
+                   'matrices (camera coordinates, not world-axis yaw)' if expected.shape == (3, 3)
+                   else 'solve(T_B.T, T_A.T) using the two USD row-vector camera-to-world matrices')
+        raise ValueError(f'Select one matching relative pose: {len(matching)} matches. Supply exactly one '
+                         f'A-to-B column-vector candidate within 1e-6 per entry of {formula}.')
     return {'choice_id': matching[0]}
 
 

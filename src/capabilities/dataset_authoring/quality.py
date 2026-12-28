@@ -169,9 +169,10 @@ def constant_choice_shortcuts(questions, answers):
     return shortcuts
 
 
-def choice_shortcut_issues(questions, answers):
+def choice_shortcut_issues(questions, answers, *, shortcuts=None):
     """Return the same repairable findings during production and delivery."""
-    shortcuts = constant_choice_shortcuts(questions, answers)
+    if shortcuts is None:
+        shortcuts = constant_choice_shortcuts(questions, answers)
     issues = {}
     for question in questions:
         if question.get('output_kind') != 'choice':

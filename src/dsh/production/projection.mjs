@@ -26,6 +26,7 @@ export const ProductionView = z.object({
     recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
       tasks:z.array(z.object({id:z.string(),operation:z.string(),step:z.string(),target_step:z.string(),
         scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
+        corrections:z.array(z.object({check:z.string(),reason:z.string(),fix:z.string().optional()}).passthrough()).optional(),
         completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
     }).optional()}).optional(),
   serviceBlock:z.object({tool:z.string(),reason:z.string()}).nullable().optional(),
@@ -41,30 +42,53 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
     quantity_contract:z.enum(['exact','minimum','best_effort'])}).optional(),
   completedSeq:z.number().int().optional(),
-  recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number()}).optional(),
+  recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number(),
+    attempts:z.record(z.string(),z.number()).optional(),seen:z.array(z.string()).optional()}).optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
-  calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number()}))});
+  calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
-// Only a submission to the current run and a requested binding consumes a
-// recovery round. Several calls between two reminders count as one round.
-function recordSubmission(state, name, raw) {
-  const rounds = state.recoveryRounds;
-  const {view} = state;
+// Carry a small binding identity across the call/result boundary. Failed
+// transport, status reads and replay for a different shard cost no repair round.
+function submission(state, name, raw) {
+  const {view, recoveryRounds:rounds} = state;
   const work = view.decision?.recovery_work;
-  if (!rounds || rounds.submitted || !work || name !== 'benchforge_pipeline_run') return state;
+  if (!rounds || !work || name !== 'benchforge_pipeline_run') return;
   const args = typeof raw === 'string' ? parse(raw) : raw;
   if (!args?.bindings || args.preflight_only || args.validate_only ||
       (args.run && !sameWorkspacePath(view.workspace, args.run, view.run)) ||
-      (args.plan && !sameWorkspacePath(view.workspace, args.plan, view.plan))) return state;
+      (args.plan && !sameWorkspacePath(view.workspace, args.plan, view.plan))) return;
   const [, , run, revision] = parse(rounds.key) || [];
-  if (view.run !== run || revision !== work.revision) return state;
-  const bound = work.tasks.some(({completion}) => {
-    const value = args.bindings[completion.binding];
-    if (!value || completion.tool !== name) return false;
-    if (completion.binding.endsWith('_by_step')) return Boolean(value[completion.step]);
-    return typeof value !== 'object' || Object.keys(value).length > 0;
-  });
-  return bound ? {...state, recoveryRounds:{...rounds, submitted:true, count:rounds.count+1}} : state;
+  if (view.run !== run || revision !== work.revision) return;
+  const ids = work.tasks.filter(({completion,scope}) => {
+    const {binding,step} = completion;
+    if (completion.tool !== name) return false;
+    const value = args.bindings[binding];
+    if (binding === 'replay_deficient_step') {
+      const batch = args.bindings.replay_deficient_steps;
+      return value?.step === step || Array.isArray(batch) && batch.some(row => row?.step === step);
+    }
+    if (!value || typeof value !== 'object') return false;
+    if (binding === 'question_quality_controls' && scope.items?.length)
+      return scope.items.some(item => Object.hasOwn(value,item));
+    return Object.hasOwn(value,step) && Boolean(value[step]);
+  }).map(task=>task.id);
+  if (ids.length) return {key:rounds.key, ids};
+}
+
+function settleSubmission(state, match, message) {
+  const rounds = state.recoveryRounds;
+  if (!match || rounds?.key !== match.key || message?.isError) return state;
+  const work = state.view.decision?.recovery_work;
+  if (!work?.tasks.length) return state;
+  const attempts = {...rounds.attempts};
+  const seen = new Set(rounds.seen);
+  for (const id of match.ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    attempts[id] = (attempts[id] || 0) + 1;
+  }
+  const count = Math.min(...work.tasks.map(task=>attempts[task.id] || 0));
+  return {...state, recoveryRounds:{key:match.key, submitted:true, count, attempts, seen:[...seen]}};
 }
 
 export const productionProjection = {
@@ -135,8 +159,9 @@ export const productionProjection = {
         const key = notice.replace(/:recovery:\d+$/, '');
         const parts = parse(key);
         if (Array.isArray(parts) && parts[2] === view.run && parts[3] === view.decision?.recovery_work?.revision) {
-          const count = state.recoveryRounds?.key === key ? state.recoveryRounds.count : 0;
-          state = {...state, recoveryRounds:{key, submitted:false, count}};
+          const previous = state.recoveryRounds?.key === key ? state.recoveryRounds : null;
+          state = {...state, recoveryRounds:{key, submitted:false, count:previous?.count || 0,
+            attempts:previous?.attempts || {}, seen:[]}};
         }
       }
       const progress = event.data.source.sceneProgress;
@@ -186,8 +211,8 @@ export const productionProjection = {
       const {callId} = event.data, name = canonicalToolName(event.data.name), args = parse(event.data.arguments) || {};
       // A helper can be waiting for its parent without having a production view of its own.
       if(!name.startsWith('benchforge_') && !view.active && !state.subagent)return state;
-      state = recordSubmission(state, name, args);
-      const next = {...state,calls:{...state.calls,[callId]:{name,workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
+      const recovery = submission(state, name, args);
+      const next = {...state,calls:{...state.calls,[callId]:{name,...(recovery ? {recovery} : {}),workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
       if (!view.active && !name.startsWith('benchforge_')) return next;
       const workflow=['benchforge_pipeline_plan','benchforge_pipeline_run'].includes(name);
       return patch(next,event,{...(workflow?{active:true,workflowTurn:view.turn,...(!view.active?{state:'planning',stage:'S1'}:{})}:{}),
@@ -196,8 +221,15 @@ export const productionProjection = {
     }
     if (event.type !== 'tool/result') return state;
     const resolved = event.data.meta?.benchforgeInvocation?.resolved;
-    if (resolved) state = recordSubmission(state, resolved.name, resolved.arguments);
-    return projectToolResult(state, event);
+    const message = event.data.message;
+    const call = state.calls[message?.source?.callId || message?.toolCallId];
+    const match = resolved ? submission(state, resolved.name, resolved.arguments) : call?.recovery;
+    const projected = projectToolResult(state, event);
+    if (!call || !match || projected.view.run !== state.view.run ||
+        projected.view.decision?.state_rev <= state.view.decision?.state_rev ||
+        projected.view.decision?.recovery_work?.revision !== state.view.decision?.recovery_work?.revision)
+      return projected;
+    return settleSubmission(projected, match, message);
   },
   wire: {
     viewSchema: ProductionView,

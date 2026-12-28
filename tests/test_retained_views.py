@@ -255,6 +255,28 @@ class RetainedViewTests(unittest.TestCase):
             self.capture(self.body(1))
         self.assertFalse(self.backend.payloads)
 
+    def test_s3_capture_candidates_preserve_order_and_validate_before_dispatch(self):
+        cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
+        spec = {'template_id': 'C27-T01', 'split': 'dev', 'views_per_item': 2}
+        request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}
+        output = self.root / 'operation'
+        output.mkdir()
+        with access_context(self.owner):
+            for invalid in ({**spec, 'views_per_item': 3}, {**spec, 'views_per_item': True},
+                            {**spec, 'split': 'bad'}, {**spec, 'answer': 'a'}):
+                with self.assertRaises(ValueError):
+                    self.service.publish_views({**request, 's3_collection': invalid}, 'bad', output)
+            self.assertFalse(self.backend.payloads)
+            result = self.service.publish_views({**request, 's3_collection': spec}, 'capture-pair', output)
+            ledger = Path(result['s3_collection']['evidence'])
+            row = json.loads(ledger.read_text())
+            self.assertEqual(row['template_id'], 'C27-T01')
+            self.assertEqual([r['view_id'] for r in row['provenance']['retained_frames']],
+                             [view['view_id'] for view in result['views']])
+            self.assertEqual(self.service.publish_views({**request, 's3_collection': spec},
+                                                        'capture-pair', output), result)
+            self.assertEqual(len(self.backend.payloads), 1)
+
     def test_workspace_operation_publishes_the_list_once_and_retries_exact_archives(self):
         from server.operations import isaac_sim
         cameras = [dict(self.body(i)['camera'], id=name) for i, name in [(7, 'right'), (2, 'left')]]

@@ -13,6 +13,7 @@ from service_access.access_scope import current_access
 from service_access.configuration import ISAAC_PROVIDER, isaac_config, isaac_endpoint, isaac_unified_settings, retained_capture_route
 from service_access.task_access import task_access
 from storage.file_lock import file_lock
+from storage.json_io import write_jsonl
 from storage.files import safe_path, write_json
 
 
@@ -109,6 +110,48 @@ def _source(store, task_id, revision, endpoint):
                   scope.policy_epoch, scope.root_generation]}
 
 
+def _collection_request(value, count):
+    if 's3_collection' not in value:
+        return None
+    request = value['s3_collection']
+    if (not isinstance(request, dict) or not {'template_id', 'split'} <= request.keys()
+            or request.keys() - {'template_id', 'split', 'views_per_item'}
+            or request['split'] not in ('train', 'dev', 'test', 'sealed')):
+        raise ValueError('s3_collection requires template_id, split and optional views_per_item')
+    _identifier(request['template_id'], 'collection template ID')
+    width = request.get('views_per_item', 1)
+    if type(width) is not int or width < 1 or count % width:
+        raise ValueError('views_per_item must divide the ordered camera list into complete observations')
+    return request
+
+
+def _publish_collection(directory, request, views):
+    """Index native identities only. S3 obtains the actual RGB from each authorized receipt."""
+    width = request.get('views_per_item', 1)
+    rows = []
+    used = set()
+    for start in range(0, len(views), width):
+        origins = [view['s3_provenance'] for view in views[start:start+width]]
+        first = origins[0]
+        frames = []
+        for origin in origins:
+            if (origin['task_id'], origin['revision']) != (first['task_id'], first['revision']):
+                raise ValueError('A retained observation must use a single source revision')
+            frame, = origin['retained_frames']
+            frames.append({key: frame[key] for key in ('batch_id', 'job_id', 'view_id')})
+        keys = {(ref['batch_id'], ref['job_id'], ref['view_id']) for ref in frames}
+        if len(keys) != width or keys & used:
+            continue
+        used.update(keys)
+        rows.append({'template_id': request['template_id'], 'split': request['split'],
+                     'provenance': {**first, 'retained_frames': frames}})
+    path = directory / 's3-candidates.jsonl'
+    write_jsonl(path, rows)
+    return {'evidence': str(path), 'candidates': len(rows), 'skipped_duplicate_groups': len(views)//width - len(rows),
+            'next': 'Submit this ledger to S3 preflight for the matching shard. Keep previous accepted rows. '
+                    'Only S3 verifies eligibility and independence across batches.'}
+
+
 class RetainedViewService:
     """One request returns one ZIP; an explicit cohort runs one durable native capture."""
     def __init__(self, store, config, *, client_factory=A100Client, assembly_timeout=30.):
@@ -148,7 +191,7 @@ class RetainedViewService:
     def publish_views(self, value, batch_id, directory, *, defer=False):
         """Publish one ZIP per camera to the operation's private output staging area."""
         if not isinstance(value, dict) or set(value) - {'task_id', 'revision', 'cameras', 'size', 'spp',
-                                                        'render_mode', 'question_group_ids', 'channels'}:
+                                                        'render_mode', 'question_group_ids', 'channels', 's3_collection'}:
             raise ValueError('Unexpected retained camera list fields')
         if 'channels' in value:
             channels = value['channels']
@@ -161,6 +204,7 @@ class RetainedViewService:
         cameras = value.get('cameras')
         if not isinstance(cameras, list) or not 1 <= len(cameras) <= 32:
             raise ValueError('Provide between 1 and 32 cameras')
+        collection = _collection_request(value, len(cameras))
         members = []
         for i, camera in enumerate(cameras):
             if not isinstance(camera, dict):
@@ -207,16 +251,20 @@ class RetainedViewService:
                              'view_id': frame['view_id'], 'reused': assignment['reused']})
         jobs = list(dict.fromkeys(row['job_id'] for row in captures))
         batches = list(dict.fromkeys(row['batch_id'] for row in captures))
-        return {'state': 'completed', 'batch_id': batches[0] if len(batches) == 1 else batch_id,
+        result = {'state': 'completed', 'batch_id': batches[0] if len(batches) == 1 else batch_id,
                 'requested_batch_id': batch_id, 'source_task_id': identity['source_task_id'],
                 'source_revision': identity['source_revision'], 'job_id': jobs[0], 'job_ids': jobs,
                 'capture_requests': captures,
-                'views': views, 's3_usage': 'Use the exact exported rgb.png as media and s3_provenance for its frame. '
+                'views': views, 's3_usage': 'For S3 use template_id, split and provenance from s3_provenance. Omit media to resolve certified RGB. Never use the ZIP as an image. For S4: '
                 'Add the annotation provenance.path, answer_selector and admission_selector. In supported native '
                 'derivations, use {media_index, artifact, selector} for frame.json or labels.json JSON pointers, '
                 'or annotations.npz /channel/row/column[/component]. Each reference binds the corresponding media slot. '
                 'For C07-T01 use derivation={schema:"benchforge.native-derivation/v1",oracle:"native-mesh-axis/v1",'
                 'entity_id:"accepted entity ID"} with parameters.object set to its native ID or label, axis x/y/z and unit m/cm.'}
+
+        if collection:
+            result['s3_collection'] = _publish_collection(directory, collection, views)
+        return result
 
     def _group(self, value, batch_id, count, explicit):
         task_id = _identifier(value.get('task_id'), 'task_id')

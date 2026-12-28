@@ -14,8 +14,15 @@ export function actionableRecovery(view, review=view?.review) {
   return work;
 }
 
+function prioritizeOutstanding(work, rounds, key) {
+  const attempts = rounds?.key === key && rounds.attempts;
+  if (!attempts) return work;
+  const tasks = work.tasks.filter(task => (attempts[task.id] || 0) <= rounds.count);
+  return tasks.length ? {...work,tasks} : work;
+}
+
 export function recoveryInstruction(work, view, submitted) {
-  const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks}) => {
+  const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks, corrections}) => {
     const missing = Object.entries(scope?.missing || {}).slice(0, 6)
       .map(([template, count]) => template+' x '+count).join(', ');
     const affected = ['items','rows','groups','evidence_rows'].flatMap(field =>
@@ -23,14 +30,21 @@ export function recoveryInstruction(work, view, submitted) {
     const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
     const target = completion.binding.endsWith('_by_step')
       ? 'bindings.'+completion.binding+'['+completion.step+']' : completion.binding+' for '+completion.step;
-    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target;
+    const sample = corrections?.[0];
+    const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
+    const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+
+      (sample?.fix ? ' Repair: '+sample.fix.slice(0,280) : '') : '';
+    const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
+    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance;
   });
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
     (view?.run ? 'Resume run '+view.run+'. ' : '')+
     (submitted === 0 ? 'No matching submission recorded for this recovery revision. ' :
       'Change the failing input using the saved findings. ')+
-    'Choose a feasible task and execute it now. For collection, use a different approved view or collect new evidence within the approved scope. '+
+    'Use the formal findings as diagnostic data. Choose a feasible task. Test a representative row before regenerating a whole shard. '+
+    'When reusing observations, follow the registered evidence contract. If the available source cannot support the query, '+
+    'use an authorized alternative or propose a compatible execution repair preserving the original objectives. '+
     'For a rejected question, repair only affected rows. Keep accepted rows, split, quota and permissions. '+
     'Submit the revised evidence through the indicated binding. Status checks alone cannot fill a gap. '+
     'If one path is blocked, try another authorized task. If all are blocked, report the concrete unmet prerequisite for each.';
@@ -485,7 +499,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       ? 'Certified ' + view.decision.certified + ', authored ' + view.decision.authored +
         ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
         'Reuse verified work and address the remaining requirements in the receipt. ' : '';
-    const action=work?recoveryInstruction(work,view,submitted):preparingScenes?
+    const action=work?recoveryInstruction(prioritizeOutstanding(work,state.recoveryRounds,key),view,submitted):preparingScenes?
       'Coordinate the scenario queue along the original S2 job. The host assigns one formal child session per scenario; child sessions complete production, submission, and formal acceptance. The parent session only coordinates slots, retains specific blockers, and aggregates formal receipts using the original runner. Continue other scenarios if a single scenario is blocked.':
       repairing?(repairActions[view.stage] || collectionRepair):waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
       !view.plan?'Save the plan draft using the read contract and call benchforge_pipeline_plan.':
@@ -564,7 +578,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           ' at revision '+remaining.revision+'. Pending steps: '+remaining.tasks.map(task=>task.step).join(', ')));
         return;
       }
-      const task=remaining.tasks[submitted % remaining.tasks.length];
+      const outstanding=prioritizeOutstanding(remaining,state.recoveryRounds,key);
+      const task=outstanding.tasks[attempts % outstanding.tasks.length];
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
       agent.followup(notice('benchforge/production-continue',next,
         'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. '+
@@ -599,7 +614,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const next=key+':recovery:'+(attempts+1);
     if (pendingNotice(agent,next)) return;
     reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
-    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(work,view,submitted) :
+    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(prioritizeOutstanding(work,recoveryRounds,key),view,submitted) :
       'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.'));
   }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */

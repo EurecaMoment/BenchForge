@@ -52,7 +52,7 @@ def certified_grid(capture, parameters, actor_path, position, *, measured_route=
     category = parameters['category']
     if not isinstance(category, str) or not category.strip():
         raise ValueError('A specific certified target category is required')
-    rooms = [room for room in program['rooms'] if _contains(room['bounds'], position)]
+    rooms = [room for room in program.get('rooms', ()) if _contains(room['bounds'], position)]
     if len(rooms) != 1:
         raise ValueError('Locate the initial navigation state in one accepted room')
     room = rooms[0]
@@ -202,22 +202,27 @@ class SceneNavigationEpisode:
         self.steps = 0
         self.done = self.success = False
         self.trace = []
-        self.shortest_path = self._shortest_path()
+        self.reference_moves = self._shortest_moves()
+        self.shortest_path = len(self.reference_moves)
         if self.shortest_path + 1 > self.budget:
             raise ValueError('The category goal cannot be reached within the frozen action budget')
 
-    def _shortest_path(self):
-        queue = deque([(self.position, 0)])
-        seen = {self.position}
+    def _shortest_moves(self):
+        queue = deque([self.position])
+        previous = {self.position: None}
         while queue:
-            cell, distance = queue.popleft()
+            cell = queue.popleft()
             if cell in self.goals:
-                return distance
-            for delta in MOVES.values():
+                path = []
+                while cell != self.position:
+                    cell, action = previous[cell]
+                    path.append(action)
+                return path[::-1]
+            for action, delta in MOVES.items():
                 adjacent = tuple(a+b for a, b in zip(cell, delta))
-                if frozenset((cell, adjacent)) in self.links and adjacent not in seen:
-                    queue.append((adjacent, distance + 1))
-                    seen.add(adjacent)
+                if frozenset((cell, adjacent)) in self.links and adjacent not in previous:
+                    previous[adjacent] = (cell, action)
+                    queue.append(adjacent)
         raise ValueError('The certified initial navigation cell cannot reach the target category')
 
     def observe(self):

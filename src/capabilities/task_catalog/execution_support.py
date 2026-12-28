@@ -127,7 +127,10 @@ NATIVE_PROGRAM_INPUTS = {
                 'Use an actual accepted semantic relationship suffix for part.name, with object ID and pixel '
                 '[column,row]. viewB.markers maps public choice IDs to [column,row] pixels. '
                 'Use C27-T03 for matching whole objects.'),
-    'C27-T03': 'Each view has index and markers mapping public IDs to [column,row]. objects lists two to five source markers.',
+    'C27-T03': ('Each view has a zero-based media index and markers mapping public IDs to [column,row]. '
+                'S4 may supply marker_entities mapping public IDs to accepted visible entity IDs instead of markers '
+                'to generate instance pixels. Include every visible source object in viewB. objects lists two to five '
+                'public source marker IDs. Supply labeled RGB slots to generate both marker images.'),
     'C12-T01': 'One target of the accepted geometry kind; candidate ID to AABB [min,max], metres; IoU >= 0.5.',
     'C13-T01': 'Exact unique accepted object label and candidate ID to AABB [min,max], metres.',
     'C14-T01': 'First public image; exact unique object label; candidate ID to [column,row].',

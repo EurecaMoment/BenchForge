@@ -714,6 +714,10 @@ def normalize_item_repair(change):
     return change
 
 
+class ChangedChoiceBindings(ValueError):
+    """A different set of scored candidates requires re-authoring on the same S3 inputs."""
+
+
 def repaired_question_spec(spec, repair, *, projection_version=None):
     """Apply presentation changes without changing the frozen question source."""
     repair = normalize_item_repair(repair)
@@ -722,7 +726,7 @@ def repaired_question_spec(spec, repair, *, projection_version=None):
     if 'options' in repair and (not isinstance(repair['options'], list)
             or any(not isinstance(option, str) for option in repair['options'])
             or Counter(repair['options']) != Counter(spec.get('options', ()))):
-        raise ValueError('Item repair may only reorder existing choices with their original identifiers')
+        raise ChangedChoiceBindings('Item repair may only reorder existing choices with their original identifiers')
     if 'observation_inputs' in repair:
         entries = repair['observation_inputs']
         original = spec.get('observation_inputs') or []
@@ -1210,8 +1214,12 @@ def produce(args, directory, config=None, *, prepare_controls=None):
               'state': 'completed' if complete else 'needs_input' if choice_issues else 'needs_evidence'}
     if choice_issues:
         report['issue'] = next(iter(choice_issues.values()))['issue']
-        report['next'] = ('Use the affected item IDs in rejections to repair option ordering, or revise the '
-                          'affected question evidence so correct IDs vary. Reuse the accepted observations.')
+        if any(issue['check'] == 'option_identifier_shortcut' for issue in choice_issues.values()):
+            report['next'] = ('Submit a complete revised question JSONL under question_evidence_by_step. '
+                              'Vary source-bound candidate IDs and display positions together, preserve the '
+                              'observations and recompute answers. Reordering alone leaves IDs unchanged.')
+        else:
+            report['next'] = 'Reorder the frozen options via item_repairs, preserving each ID and its full text.'
     if report['shortfall'] and not complete:
         specification = root/'production_spec.json'
         _write_production_spec(specification, templates, counts, usage, preserve=preserve, split=split,
@@ -1413,7 +1421,9 @@ def prepare_item_repair(root, directory, args, repairs):
                     gold['wording_review_required'] = requires_wording_review(template, revised, gold['parameters'])
             except ValueError as error:
                 rejected.append({'item_id': key, 'template_id': template['id'],
-                                 'check': 'item_presentation_rejected', 'issue': str(error)})
+                                 'check': 'item_presentation_rejected', 'issue': str(error),
+                                 **({'recovery': 'revise_question_evidence'}
+                                    if isinstance(error, ChangedChoiceBindings) else {})})
                 continue
         task, public = record_identity(template, quality['record'], quality['base'], row['question_presentation'])
         duplicate = identities.get(task) or rendered.get(public)

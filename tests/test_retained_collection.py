@@ -111,6 +111,22 @@ class RetainedCollectionTests(unittest.TestCase):
             return validate_collection({'evidence': str(evidence), 'scene_sources': [self.scene_ref]},
                                        self.root / 'run', self.environment, service)
 
+    def test_camera_ledger_resolves_native_receipts_and_rejects_forged_view(self):
+        from capabilities.isaac_sim.retained_views import _publish_collection
+
+        request = {'template_id': self.record['template_id'], 'split': 'dev'}
+        view = {'s3_provenance': {**self.scene_ref, 'kind': 'simulation',
+                                  'retained_frames': [{**self.claim, 'zip_path': 'staging/camera.zip'}]}}
+        result = _publish_collection(self.workspace, request, [view, view])
+        self.assertEqual((result['candidates'], result['skipped_duplicate_groups']), (1, 1))
+        row = json.loads(Path(result['evidence']).read_text())
+        self.assertNotIn('media', row)
+        self.assertEqual(row['provenance']['retained_frames'], [self.claim])
+        collected = self.collect([row])
+        self.assertEqual(collected['items'], 1, collected)
+        row['provenance']['retained_frames'][0]['view_id'] = 'view_45'
+        self.assertEqual(self.collect([row])['items'], 0)
+
     def test_observation_collection_isolates_invalid_siblings_and_keeps_source_frozen(self):
         good = deepcopy(self.record)
         del good['question_spec']

@@ -118,13 +118,20 @@ def _semantic_part(capture, identifier, name):
 
 
 def _mask(capture, view, path):
+    return np.isin(_instance_pixels(capture, view), _instance_ids(view, path))
+
+
+def _instance_ids(view, path):
     labels = view['instance_info']['idToLabels']
-    ids = [int(index) for index, prim in labels.items()
-           if isinstance(prim, str) and (prim == path or prim.startswith(path + '/'))]
+    return [int(index) for index, prim in labels.items()
+            if isinstance(prim, str) and (prim == path or prim.startswith(path + '/'))]
+
+
+def _instance_pixels(capture, view):
     instance = capture.array(view, 'instance')
     if instance.ndim != 2 or not np.issubdtype(instance.dtype, np.integer):
         raise ValueError('Expected an integer instance mask')
-    return np.isin(instance, ids)
+    return instance
 
 
 def _pixel(mask, point):
@@ -169,19 +176,57 @@ def corresponding_part(capture, p):
     return unique_choice(target['markers'], lambda point: _pixel(second, point))
 
 
+def bind_instance_markers(capture, parameters):
+    """Resolve explicit author bindings before freezing public pixels."""
+    bound = dict(parameters)
+    for name in ('viewA', 'viewB'):
+        desc = parameters.get(name)
+        if not isinstance(desc, dict) or 'marker_entities' not in desc:
+            continue
+        mapping = desc['marker_entities']
+        if (set(desc) != {'index', 'marker_entities'} or not isinstance(mapping, dict)
+                or any(not isinstance(label, str) or not label.strip() for label in mapping)
+                or any(not isinstance(key, str) or not key for key in mapping.values())
+                or len(set(mapping.values())) != len(mapping)):
+            raise ValueError(f'{name} needs index and marker_entities mapping public labels to distinct entity IDs, '
+                             'without simultaneous pixel markers')
+        view = capture.view(desc['index'])
+        markers = {}
+        for label, key in mapping.items():
+            if key not in capture.entities() or not visible(view, key):
+                raise ValueError(f'{name} marker {label} requires a visible accepted entity in this image')
+            mask = _mask(capture, view, capture.entities()[key]['prim_path'])
+            rows, cols = np.nonzero(mask)
+            if not rows.size:
+                raise ValueError(f'{name} marker {label} has no native instance pixels')
+            # The centroid itself can fall in a hole or behind an occluder.
+            nearest = np.argmin((rows - rows.mean()) ** 2 + (cols - cols.mean()) ** 2)
+            markers[label] = [int(cols[nearest]), int(rows[nearest])]
+        bound[name] = {'index': desc['index'], 'markers': markers}
+    return bound
+
+
 def _marked_objects(capture, description):
     view = capture.view(description['index'])
     markers = description['markers']
     if not isinstance(markers, dict) or not all(isinstance(k, str) and k.strip() for k in markers):
         raise ValueError('Declare a map of marker IDs to public pixels')
+    # For sparse marker queries sample only the addressed pixels. Mask absence
+    # still requires a full scan in match_objects.
+    pixels = _instance_pixels(capture, view)
+    for point in markers.values():
+        _pixel(pixels, point)
+    samples = np.asarray([pixels[y, x] for x, y in markers.values()], dtype=pixels.dtype)
     matched = {}
     for key, row in capture.entities().items():
         if not visible(view, key):
             continue
-        mask = _mask(capture, view, row['prim_path'])
-        hits = [marker for marker, point in markers.items() if _pixel(mask, point)]
+        path = row['prim_path']
+        ids = _instance_ids(view, path)
+        hits = [marker for marker, hit in zip(markers, np.isin(samples, ids)) if hit]
         if len(hits) > 1:
-            raise ValueError('Use a single marker per entity')
+            raise ValueError(f'Use a single marker per entity in media[{description["index"]}]: '
+                             f'{hits} overlap one instance. Use marker_entities instead of projected centers.')
         if hits:
             matched[key] = hits[0]
     if len(matched) != len(markers) or set(matched.values()) != set(markers):
@@ -197,13 +242,16 @@ def match_objects(capture, p):
     objects = p['objects']
     if (not isinstance(objects, list) or not 2 <= len(objects) <= 5 or len(objects) != len(source)
             or set(objects) != set(source.values())):
-        raise ValueError('Use two to five distinct source markers')
+        raise ValueError('Use two to five distinct source markers. Set objects to the public viewA.markers '
+                         'keys, not scene IDs: ' + str(list(p['viewA']['markers'])))
     matches = {}
     for key, marker in source.items():
         if key not in target:
             path = capture.entities()[key]['prim_path']
             if visible(view, key) or _mask(capture, view, path).any():
-                raise ValueError('Missing destination markers cannot imply invisibility')
+                raise ValueError('Missing destination markers cannot imply invisibility. Cover every visible source '
+                                 'entity in viewB.markers, or use viewB.marker_entities mapping public marker IDs '
+                                 'to accepted visible entity IDs. Null requires verified absence in the instance mask.')
         matches[marker] = target.get(key)
     return {'matches': matches}
 

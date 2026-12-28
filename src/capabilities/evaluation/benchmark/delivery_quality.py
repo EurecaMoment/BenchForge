@@ -960,7 +960,8 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         if findings:
             raise QualityWorkRequired('review_finding', [], ' | '.join(
                 f"{issue['contract']} at {issue['target']}: {issue['evidence']} ({issue['impact']})" for issue in findings),
-                findings=findings)
+                findings=findings, recovery=('revise_question_evidence' if any(
+                    finding['contract'] == 'duplicate_options' for finding in findings) else None))
         if full is None or any(proof is None for proof in omissions):
             required = ['full'] if full is None else []
             required.extend(index for index, proof in enumerate(omissions) if proof is None)
@@ -1440,9 +1441,10 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 raise
             prefetch_failed = True
     collection_ledgers = frozen_collection_ledgers(args.get('_validated_collections', ()), answers.values())
-    position_shortcuts = args.get('_batch_positions')
-    if position_shortcuts is None or args.get('_repaired_items'):
-        shortcut_issues = choice_shortcut_issues(questions, answers)
+    # An empty batch result is authoritative. A repaired shard has new
+    # positions and must be checked again before the final union audit.
+    batch = None if args.get('_repaired_items') else args.get('_batch_positions')
+    shortcut_issues = choice_shortcut_issues(questions, answers, shortcuts=batch)
     path = Path(directory) / 'item_quality.json'
     cache_path = Path(directory) / '.item-quality-resume.jsonl'
     previous = {}

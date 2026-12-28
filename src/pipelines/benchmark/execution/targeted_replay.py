@@ -4,7 +4,7 @@ import json
 
 from capabilities import legacy_input as historic
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, stage_of, STAGES
-from pipelines.benchmark.execution.artifact_graph import binding_roots
+from pipelines.benchmark.execution.bindings import binding_roots
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read
 from storage.operation_outputs import logical_path, physical_path
@@ -31,6 +31,22 @@ def review_requires_evidence_repair(issue):
     # "contract at target: evidence (impact)". Preserve recovery for those receipts.
     return any(part.startswith(tuple(contract + ' at ' for contract in REVIEW_EVIDENCE_CONTRACTS))
                for part in str(issue.get('issue', '')).split(' | '))
+
+
+def choice_requires_question_revision(issue):
+    """A candidate edit must revalidate S4 truth and may never replace S3 observations."""
+    check = issue.get('check')
+    if check == 'option_identifier_shortcut':
+        return True
+    if check == 'item_presentation_rejected':
+        return (issue.get('recovery') == 'revise_question_evidence' or
+                issue.get('issue') == 'Item repair may only reorder existing choices with their original identifiers')
+    if check != 'review_finding':
+        return False
+    return any(isinstance(finding, dict) and finding.get('contract') == 'duplicate_options'
+               and all(isinstance(finding.get(key), str) and finding[key].strip()
+                       for key in ('target', 'evidence', 'impact'))
+               for finding in issue.get('findings') or ())
 
 
 def _episode_rows(path, origin_field):
@@ -190,7 +206,9 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                     if issue.get('check') in eligible or
                     supplied_review_repair and (
                         review_requires_evidence_repair(issue)
-                        or operation == 'templates.produce' and issue.get('check') == 'blind_answer_disagreement')]
+                        or operation == 'templates.produce' and (
+                            issue.get('check') == 'blind_answer_disagreement'
+                            or choice_requires_question_revision(issue)))]
         if not findings:
             if operation in COLLECTION_OPERATIONS and any(
                     issue.get('check') == 'blind_answer_disagreement' for issue in issues):

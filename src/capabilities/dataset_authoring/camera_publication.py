@@ -161,19 +161,24 @@ def _center_overlay(capture, index, labels):
     rows = center_projections(capture, index, list(label_by_id))
     if any(row['status'] != 'visible' for row in rows):
         return None
+    markers = {label_by_id[row['object_id']]: (row['pixel']['column'], row['pixel']['row']) for row in rows}
+    return _marker_overlay(capture, index, markers)
+
+
+def _marker_overlay(capture, index, markers):
     with Image.open(capture.media[index]) as source:
         image = source.convert('RGB')
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=max(13, min(image.size) // 42))
     occupied = []
-    for row in rows:
-        x, y = row['pixel']['column'], row['pixel']['row']
+    for x, y in markers.values():
         if not 5 <= x < image.width - 5 or not 5 <= y < image.height - 5:
             return None
+        if any(left - 5 <= x <= right + 5 and top - 5 <= y <= bottom + 5
+               for left, top, right, bottom in occupied):
+            return None
         occupied.append((x - 5, y - 5, x + 5, y + 5))
-    for row in rows:
-        label = label_by_id[row['object_id']]
-        x, y = row['pixel']['column'], row['pixel']['row']
+    for label, (x, y) in markers.items():
         _, _, width, height = draw.textbbox((0, 0), label, font=font, anchor='lt')
         if width >= image.width - 6:
             return None
@@ -208,8 +213,13 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
     required = {RGBD_ATTACHMENT_ROLES[role] for role in required_rgbd_roles(claims, record.get('provided_information'))}
     if policy:
         required = (required | (set(policy['required_roles']) & set(RGBD_ATTACHMENT_ROLES.values()))) & set(policy['allowed_roles'])
-    if not required:
+    correspondence = (execution_template_id(template) == 'C27-T03' and 'operator_program' not in template)
+    if not required and not correspondence:
         return set()
+    if (correspondence and len(media) == 2 and not assets
+            and not {'media_labels', 'observation_inputs', 'image_display'}.intersection(spec)):
+        spec = {**spec, 'media_labels': ['Figure 1', 'Figure 2']}
+        record['question_spec'] = spec
 
     try:
         presentation = validate_spec(spec, record['parameters'], len(media), assets)
@@ -291,7 +301,21 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
     labels = ()
     if policy and 'marker_image' in policy['required_roles'] and 'marker_image' not in roles.values():
         labels = _center_labels(template['id'], record['parameters'], presentation, spec.get('marker_labels'))
-    if not missing and not labels:
+    overlays = {}
+    if correspondence and 'marker_image' not in roles.values():
+        from capabilities.dataset_authoring.stock_object_views import match_objects
+
+        parameters = record['parameters']
+        match_objects(capture, parameters)
+        for name in ('viewA', 'viewB'):
+            view = parameters[name]
+            index = view['index']
+            if index not in certified:
+                raise ValueError(f'{name}.index must identify a certified RGB slot in observation_inputs')
+            if any(not re.fullmatch(r'[A-Za-z0-9_.-]{1,36}', key) for key in view['markers']):
+                raise InvalidQuestionPresentation('Use short alphanumeric marker IDs or provide labeled marker images')
+            overlays[index] = view['markers']
+    if not missing and not labels and not overlays:
         return capture.dependencies
     if missing and not certified:
         raise ValueError('Public ' + ', '.join(sorted(missing)) +
@@ -300,10 +324,22 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
     additions = []
     for index, ref in certified.items():
         image_path = capture.media[index]
-        if labels:
-            overlay = _center_overlay(capture, index, labels)
-            if overlay is not None:
+        if labels or index in overlays:
+            if index in overlays:
+                overlay = _marker_overlay(capture, index, overlays[index])
+                key = (image_path, 'instance_markers', tuple(
+                    (label, tuple(point)) for label, point in overlays[index].items()))
+                prefix = 'Instance markers for '
+                if overlay is None:
+                    raise InvalidQuestionPresentation(
+                        f'Markers in media[{index}] are too close to an edge or each other. '
+                        'Select separated visible pixels or supply a legible annotated image.')
+            else:
+                overlay = _center_overlay(capture, index, labels)
                 key = (image_path, 'center_markers', labels)
+                prefix = 'Projected center markers for '
+
+            if overlay is not None:
                 path = published.get(key)
                 if path is None:
                     output.mkdir(parents=True, exist_ok=True)
@@ -311,7 +347,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
                     overlay.save(path)
                     published[key] = path
                 additions.append({'source': 'assets', 'index': len(assets), 'representation': 'image',
-                                  'label': 'Projected center markers for ' + ref['label'], 'role': 'marker_image'})
+                                  'label': prefix + ref['label'], 'role': 'marker_image'})
                 assets.append(str(path.resolve()))
         if not missing:
             continue

@@ -131,7 +131,12 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
     if required_event:
         validate_event_evidence(record, episode, required_event)
     if interaction and episode['action'] == 'record_trajectory':
-        raise ValueError('Camera recording alone does not establish an executed object or robot interaction')
+        message = 'Camera recording alone does not establish an executed object or robot interaction'
+        if adapter == 'C77-T01' and not robot_locomotion:
+            message += ('. For native category navigation, use collect_trajectories with navigation, a dynamic '
+                        'body_path, a moving camera_path and physics.contacts=true. See category_navigation '
+                        'in the Isaac Sim guide. Preflight with plan_path and validate_only=true before launch.')
+        raise ValueError(message)
     if require_physical_interaction:
         action = episode.get('action')
         moved = action == 'physx_interaction' and bool(episode.get('executed_body_motion'))

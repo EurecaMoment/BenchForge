@@ -130,6 +130,52 @@ class RegistrationEntryTests(unittest.TestCase):
         self.assertEqual(_compatible_request(*args[:2], changed, *args[3:]), ('another-group', changed))
         self.assertEqual(_compatible_request(*args[:4], 'another-owner', endpoint), ('another-group', plan))
 
+    def test_navigation_preview_derives_route_and_checks_camera_before_native_import(self):
+        from capabilities.scene_library import trajectory_collection as collection
+        from storage.files import write_json
+
+        actor, camera = '/World/Scene/Objects/cart', '/World/Scene/Cameras/View0'
+        task = {'task_id': self.body['task_id'], 'revision': 0}
+        request = {'validate_only': True, 'navigation_preview': {**task, 'body_path': actor, 'category': 'post'}}
+        program = self.root / 'program.json'
+        evidence = self.root / 'capture/evidence.json'
+        write_json(program, {'scene_id': 'hall', 'rooms': [
+            {'id': 'room', 'bounds': {'center': [2, 0, 1.5], 'size': [10, 5, 3]}}]})
+        write_json(evidence, {'entities': {
+            'cart': {'id': 'cart', 'dynamic': True, 'size': [.2, .2, .5],
+                     'world_transform': [[0, 0, .25, 1]],
+                     'world_aabb': {'min': [-.1, -.1, 0], 'max': [.1, .1, .5]}},
+            'post': {'id': 'post', 'dynamic': False, 'label': 'post', 'current_center': [4.3, 0, .25],
+                     'world_aabb': {'min': [4.25, -.05, 0], 'max': [4.35, .05, .5]}}}})
+        scene = {'source_directory': str(self.root), 'artifacts': [str(program), str(evidence)]}
+        with (access_context(self.owner), patch.object(collection, 'A100Client') as client,
+              patch('capabilities.scene_library.acceptance.accepted_scene_source',
+                    return_value=(scene, None, None)) as source):
+            preview = collection.collect_trajectories(self.store, self.config, request, None)
+            source.assert_called_once_with(self.store, task['task_id'], 0)
+            self.assertFalse(preview['physical_route_certified'])
+            self.assertEqual(preview['navigation']['actions'], ['east'] * 8 + ['STOP'])
+            self.assertEqual(preview['samples_total'], 10)
+            plan = {**task, 'navigation': preview['navigation'], 'physics': preview['physics'],
+                    'tracks': [{'camera_path': camera, 'body_path': actor}],
+                    'samples': [[{'path': camera, 'translation': [i * .5, 0, 1]}] for i in range(10)],
+                    'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                    'clearance': {'parked_paths': [], 'camera_radius_m': .05, 'margin_m': .05}}
+            saved = self.root / 'route.json'
+            write_json(saved, plan)
+            check = {'validate_only': True, 'plan_path': saved.name}
+            audit = collection.collect_trajectories(self.store, self.config, check, None)
+            self.assertEqual(audit['navigation_shortest_path'], 8)
+            self.assertFalse(audit['physical_route_certified'])
+            plan['samples'][-1][0]['translation'] = [4.3, 0, .25]
+            write_json(saved, plan)
+            with self.assertRaisesRegex(ValueError, 'intersects'):
+                collection.collect_trajectories(self.store, self.config, check, None)
+            source.side_effect = PermissionError('unavailable')
+            with self.assertRaises(PermissionError):
+                collection.collect_trajectories(self.store, self.config, request, None)
+            client.assert_not_called()
+
     def test_trajectory_preflight_requires_no_native_import_and_reports_all_nearby_conflicts(self):
         from capabilities.scene_library import trajectory_collection as collection
 

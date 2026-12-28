@@ -296,13 +296,26 @@ def collect_trajectories(store, config, value, key):
     access = current_access()
     if access is None:
         raise PermissionError('Trajectory collection requires a verified original conversation')
+    if isinstance(value, dict) and set(value) == {'navigation_preview', 'validate_only'} and value['validate_only'] is True:
+        from capabilities.scene_library.navigation_collection import navigation_preview
+
+        return navigation_preview(store, value['navigation_preview'])
     if isinstance(value, dict) and set(value) == {'plan_path', 'validate_only'} and value['validate_only'] is True:
         plan = json.loads(read_bytes(access.root_path, value['plan_path'], limit=2 * 1024 * 1024))
         cameras, bodies = _plan(plan, validate_only=True)
+        preview = {'clearance_authority': 'authored_plan_only'}
+        if plan.get('camera_observation_sequence'):
+            preview.update(clearance_authority='authored_observation_envelope_only', physical_route_certified=False)
+        elif 'navigation' in plan:
+            from capabilities.scene_library.acceptance import accepted_scene_source
+            from capabilities.scene_library.navigation_collection import certified_clearance
+
+            scene, _, _ = accepted_scene_source(store, plan['task_id'], plan['revision'])
+            route = certified_clearance(scene, plan)
+            preview.update(clearance_authority='accepted_navigation_geometry', physical_route_certified=False,
+                           navigation_shortest_path=route['shortest_path'])
         return {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
-                'preflight_only': True, 'clearance_authority': ('authored_observation_envelope_only'
-                    if plan.get('camera_observation_sequence') else 'authored_plan_only'),
-                **({'physical_route_certified': False} if plan.get('camera_observation_sequence') else {}),
+                'preflight_only': True, **preview,
                 'samples_total': len(plan['samples']), 'tracks': len(plan['tracks']), 'tracked_bodies': len(bodies)}
     if not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}', key):
         raise ValueError('Provide a stable request_id for this trajectory plan')

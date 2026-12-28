@@ -130,6 +130,26 @@ def _bind_ordered_views(parameters, media, spec):
         spec['conditions'] = [*conditions, line]
 
 
+def _bind_route_inputs(template_id, parameters, spec):
+    """Expose the given graph or route on newly authored items without disclosing a solution."""
+    context = spec.get('context', [])
+    if not isinstance(context, list) or not all(isinstance(line, str) for line in context):
+        return
+    if template_id == 'C53-T01':
+        graph = parameters['map']
+        if not isinstance(graph, dict) or 'obstacles' in graph or 'room_bounds_xy' in graph:
+            return
+        # Geometric feasibility must still be inferred from the scene. Only
+        # explicitly authored adjacency belongs in this text projection.
+        facts = {key: graph[key] for key in ('edges_directed', 'edges_undirected') if key in graph}
+        prefix = 'Public graph (only listed passages are allowed): '
+    else:
+        facts = {key: parameters[key] for key in ('position', 'heading', 'route')}
+        prefix = 'Given route ([x, y], +x east, +y north, numeric headings counterclockwise from east): '
+    line = prefix + json.dumps(facts, ensure_ascii=False)
+    spec['context'] = [entry for entry in context if not entry.startswith(prefix)] + [line]
+
+
 def bind_frozen_public_query(template, parameters, spec):
     """Reapply executable public inputs after authoring or presentation-only edits."""
     if 'operator_program' in template:
@@ -237,6 +257,8 @@ def prepare_parameters(template, row, *, authored_options=False):
         if template_id == 'C11-T01':
             _bind_counting_population(merged, spec)
             _bind_count_radius(merged, spec)
+        elif template_id in ('C53-T01', 'C53-T03'):
+            _bind_route_inputs(template_id, merged, spec)
         elif template_id == 'C24-T03':
             from capabilities.dataset_authoring.stock_calibrated_views import bind_axis_candidates
 

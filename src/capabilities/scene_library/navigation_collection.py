@@ -31,24 +31,54 @@ def validate_plan_shape(plan):
     return navigation
 
 
-def certified_clearance(scene, plan):
-    """Audit the authored camera route and exact scene-derived body route."""
-    validate_plan_shape(plan)
+def _route_geometry(scene, actor_path, category):
     capture = Capture({}, scene['source_directory'], scene)
     entities = capture.entities()
     program = read(capture.file('program.json'))
-    track = plan['tracks'][0]
-    actor_path = track['body_path']
     actor = next((item for item in entities.values()
                   if actor_path.endswith('/Objects/' + item['id'])), None)
     if not actor or not actor['dynamic']:
-        raise ValueError('The physical navigation actor must exist in the accepted scene')
+        raise ValueError('The physical navigation actor must exist in the accepted scene and be dynamic')
     initial = actor['world_transform'][-1][:3]
-    nav = plan['navigation']
-    params = {'environment': program['scene_id'], 'category': nav['category'],
-              'api': 'north/east/south/west/STOP', 'budget': nav['budget']}
+    params = {'environment': program['scene_id'], 'category': category,
+              'api': 'north/east/south/west/STOP'}
     grid = certified_grid(capture, params, actor_path, initial)
-    result = replay_navigation(params, grid, [{'action': action} for action in nav['actions']])
+    return program, entities, actor, params, grid, initial
+
+
+def navigation_preview(store, request):
+    """Plan against an authorized source. Execution still requires an imported world and measured commands."""
+    from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
+    from capabilities.scene_library.acceptance import accepted_scene_source
+
+    if (not isinstance(request, dict) or set(request) != {'task_id', 'revision', 'body_path', 'category'}
+            or not isinstance(request['body_path'], str) or not request['body_path'].startswith('/World/')):
+        raise ValueError('navigation_preview requires task_id, revision, dynamic body_path and category')
+    scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
+    _, _, _, params, grid, _ = _route_geometry(scene, request['body_path'], request['category'])
+    episode = SceneNavigationEpisode({**params, 'budget': 64}, grid)
+    if not 8 <= episode.shortest_path <= 62:
+        raise ValueError('Select another actor or category: shortest path has '
+                         f'{episode.shortest_path} moves, native navigation needs 8..62 plus STOP')
+    count = episode.shortest_path + 2
+    return {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
+            'preflight_only': True, 'physical_route_certified': False,
+            'task_id': request['task_id'], 'revision': request['revision'], 'body_path': request['body_path'],
+            'navigation': {'category': params['category'], 'actions': [*episode.reference_moves, 'STOP'],
+                           'budget': count},
+            'samples_total': count, 'physics': {'steps': 60, 'dt': .02, 'contacts': True},
+            'next': 'Use the returned navigation and physics with this body and one authored camera. '
+                    'Provide an initial camera pose and a new camera pose per action including STOP. '
+                    'Check the saved plan with plan_path and validate_only=true before opening a native world.'}
+
+
+def certified_clearance(scene, plan):
+    """Audit the authored camera route and exact scene-derived body route."""
+    nav = validate_plan_shape(plan)
+    actor_path = plan['tracks'][0]['body_path']
+    program, entities, actor, params, grid, initial = _route_geometry(scene, actor_path, nav['category'])
+    result = replay_navigation({**params, 'budget': nav['budget']}, grid,
+                               [{'action': action} for action in nav['actions']])
     if (not result['success'] or result['steps'] != result['shortest_path']+1
             or nav['budget'] != result['shortest_path']+2):
         raise ValueError('Actuated route must be a shortest certified C77 reference within budget')

@@ -222,7 +222,20 @@ export function projectToolResult(state, event) {
     const reason=String(receipt.error || receipt.next || 'Production service unavailable').slice(0,700);
     Object.assign(changes,{serviceBlock:{tool:call.name,reason},error:reason,review:null});
   }
-  if(receipt.decision?.schema==='benchforge.decision/v2')changes.decision=receipt.decision;
+  if(receipt.decision?.schema==='benchforge.decision/v2') {
+    const work=receipt.decision.recovery_work;
+    changes.decision=receipt.decision;
+    // Recovery identity only depends on scope. Refresh the corrective instructions
+    // from the latest formal receipt, even when the same shard is still deficient.
+    if (work?.tasks?.length && Array.isArray(receipt.repair_actions)) {
+      const tasks=work.tasks.map(task=>{
+        const action=receipt.repair_actions.find(row=>row.step===task.step && row.operation===task.operation);
+        const examples=action?.examples?.filter(row=>typeof row?.reason==='string' && typeof row.check==='string');
+        return examples?.length ? {...task,corrections:examples.slice(0,3)} : task;
+      });
+      changes.decision={...receipt.decision,recovery_work:{...work,tasks}};
+    }
+  }
   else if(receipt.plan && receipt.plan!==view.plan)changes.decision=undefined;
   if(call.name==='benchforge_pipeline_run') changes.repairProgress=String(receipt.repair_progress || '');
   if(call.name==='benchforge_stage_review' && receipt.recovery_state==='needs_evidence')

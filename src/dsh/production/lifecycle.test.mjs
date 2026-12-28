@@ -1617,10 +1617,12 @@ test('status reads and unrelated submissions cannot exhaust the bound repair bud
     assert.match(notice.content[0].text,/bindings.evidence_by_step\[collection_a\]/);
     h.event('user/message',notice);
   }
+  let revision=receipt.decision.state_rev;
   function submit(id,run,shard) {
     h.event('tool/call',{name:'benchforge_pipeline_run',callId:id,
       arguments:JSON.stringify({run,bindings:{evidence_by_step:{[shard]:'rows.jsonl'}}})});
-    h.event('tool/result',{message:{source:{callId:id},isError:true,content:[{type:'text',text:'Rejected rows'}]}});
+    const rejected={...receipt, decision:{...receipt.decision,state_rev:++revision}};
+    h.event('tool/result',{message:{source:{callId:id},content:[{type:'text',text:JSON.stringify(rejected)}]}});
   }
   remind();
   h.receipt('timeline_read',{});
@@ -1676,4 +1678,45 @@ test('a quiet recovery reconciles once and sends a bounded delayed handoff', t =
   assert.equal(errors.length,1);
   assert.match(errors[0].message,/questions/);
   assert.equal(closed,0);
+});
+
+test('a rejected or unrelated replay cannot exhaust a different repair target', t => {
+  const h=harness(), runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status='idle';
+  const run='/workspace/run';
+  const tasks=['left','right'].map(step=>({
+    id:step+'/revise',operation:'revise_question_evidence',step,target_step:step,
+    scope:{rows:[1]},checks:['public_binding'],corrections:[{check:'public_binding',reason:'Wrong source',fix:'Rebind retained view'}],
+    completion:{tool:'benchforge_pipeline_run',binding:'replay_deficient_step',step}
+  }));
+  const receipt=state_rev=>({state:'needs_input',stage:'S5',run,
+    decision:{schema:'benchforge.decision/v2',state_rev,next_action:'repair',due_at:null,
+      certified:2,authored:2,delivered:0,target:2,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:1,progress:[2,2,0],tasks}}});
+  h.receipt('benchforge_pipeline_run',receipt(1));
+  function notice() {
+    runtime.resumeRecovery(h.agent);
+    const result=h.agent.inbox.nextTurn.shift();
+    assert.ok(result);
+    h.event('user/message',result);
+    return result.content[0].text;
+  }
+  function submit(step,seq,isError=false) {
+    const callId='call-'+seq;
+    const args={run,bindings:{replay_deficient_step:{step}}};
+    h.event('tool/call',{name:'benchforge_pipeline_run',callId,arguments:JSON.stringify(args)});
+    h.event('tool/result',{message:{source:{callId},isError,content:[{type:'text',text:isError?'unavailable':JSON.stringify(receipt(seq))}]}});
+  }
+  assert.match(notice(),/Rebind retained view/);
+  submit('left',2,true);
+  submit('other',3);
+  assert.match(notice(),/at left/);
+  submit('left',4);
+  const next=notice();
+  assert.match(next,/at right/);
+  assert.doesNotMatch(next,/at left/);
+  submit('left',5);
+  assert.match(notice(),/at right/);
 });

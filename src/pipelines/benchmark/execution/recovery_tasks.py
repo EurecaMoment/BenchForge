@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
 from pipelines.benchmark.execution.bindings import binding_roots
+from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision, review_requires_evidence_repair
 
 
 _QUESTION_CHECKS = {
@@ -12,13 +13,19 @@ _QUESTION_CHECKS = {
 }
 _PRESENTATION_CHECKS = {
     'answer_instructions', 'blind_answer_disagreement', 'evidence_necessity_review',
-    'option_identifier_shortcut', 'option_position_shortcut', 'review_finding', 'item_presentation_rejected',
+    'option_position_shortcut', 'review_finding', 'item_presentation_rejected',
 }
 _CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_control',
                    'counterfactual_controls', 'missing_counterfactual'}
 
 
 _CORRECTIONS = {
+    'option_identifier_shortcut': (
+        'Submit the complete revised JSONL at a new path. Keep S3 evidence_row_id and row order. '
+        'Vary the candidate ID mapping and display order independently across rows. Update parameters, '
+        'question_spec.parameter_bindings and options together. Recompute truth with the registered oracle.'),
+    'option_position_shortcut': (
+        'Change display order across the affected items, keeping every original option ID and full text.'),
     'duplicate_observation': ('Keep the accepted row. Select a different accepted view or sequence for '
                               'the duplicate slot, preserving the template and split.'),
     'collected_observation': ('Check provenance against the accepted scene receipt. Use its task_id and '
@@ -64,6 +71,10 @@ def correction_samples(issues):
         message = issue.get('issue') or issue.get('error') or issue.get('reason')
         if check == 'option_identifier_shortcut':
             message = 'Correct option IDs are predictable across the batch. Revise the source-bound question ledger.'
+        elif check == 'item_presentation_rejected' and choice_requires_question_revision(issue):
+            message = 'The proposed options change frozen candidate bindings.'
+        elif check == 'review_finding' and issue.get('recovery') == 'revise_question_evidence':
+            message = 'A sealed review requires a revised question ledger on the accepted observations.'
         detail = issue.get('detail')
         if check == 'question_evidence_rejected' and isinstance(detail, str) and detail in _PRESENTATION_DETAILS:
             message = detail
@@ -92,6 +103,30 @@ def _findings(result):
         for issue in result.get(field) or ():
             if isinstance(issue, dict):
                 yield issue
+
+
+def _restore_choice_actions(result, findings):
+    """Old compact receipts omitted the distinction between reorder and candidate edits."""
+    report = result.get('item_quality')
+    pending = {(row.get('item_id'), row.get('check')) for row in findings
+               if row.get('check') in ('item_presentation_rejected', 'review_finding')
+               and not row.get('recovery') and not row.get('issue')}
+    if not pending or not isinstance(report, str):
+        return findings
+    from storage.artifacts import read
+    from storage.operation_outputs import physical_path
+
+    try:
+        audit = read(physical_path(report))
+    except (ValueError, OSError):
+        return findings
+    if not isinstance(audit, dict) or not isinstance(audit.get('issues'), list):
+        return findings
+    changes = {(row.get('item_id'), row.get('check')) for row in audit['issues']
+               if isinstance(row, dict) and choice_requires_question_revision(row)}
+    changed = pending & changes
+    return [{**row, 'recovery': 'revise_question_evidence'}
+            if (row.get('item_id'), row.get('check')) in changed else row for row in findings]
 
 
 def _shortfalls(result):
@@ -133,6 +168,10 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
         ) if isinstance(result.get(name), str)},
         'completion': {'tool': 'benchforge_pipeline_run', 'binding': binding, 'step': target},
     }
+    if operation == 'revise_question_evidence':
+        task['completion']['value'] = (
+            'Use the original S4 step and a new complete question_evidence JSONL. Keep accepted S3 rows, '
+            'update candidate bindings and public facts together, then rerun the oracle and independent review.')
     if samples := correction_samples(issues):
         task['corrections'] = samples
     if operation == 'collect_evidence':
@@ -180,6 +219,8 @@ def step_tasks(step, result, *, plan=None):
             return []
         return [_task(step, 'collect_evidence', result, findings, binding='evidence_by_step')]
     if operation == 'templates.produce':
+        if any(choice_requires_question_revision(row) for row in findings):
+            return [_task(step, 'repair_questions', result, findings, binding='question_evidence_by_step')]
         if ((result.get('recovery') or {}).get('binding') == 'item_repairs'
                 or not (result.get('accepted_collection') or result.get('authoring_required'))):
             rejected = [row for row in result.get('rejections') or ()
@@ -208,11 +249,12 @@ def step_tasks(step, result, *, plan=None):
         return []
     source_step = next(iter(roots))
     classified = defaultdict(list)
-    for row in findings:
+    for row in _restore_choice_actions(result, findings):
         check = row.get('check')
         if row.get('recovery') == 'replay_certified_s4':
             classified['replay_questions', 'replay_deficient_step'].append(row)
-        elif row.get('recovery') == 'revise_question_evidence':
+        elif (row.get('recovery') == 'revise_question_evidence' or choice_requires_question_revision(row)
+              or review_requires_evidence_repair(row)):
             classified['revise_question_evidence', 'replay_deficient_step'].append(row)
         elif check in ('program_check', 'public_binding') and result.get('item_quality'):
             classified['revise_question_evidence', 'replay_deficient_step'].append(row)
@@ -222,6 +264,14 @@ def step_tasks(step, result, *, plan=None):
             classified['supply_counterfactuals', 'question_quality_controls'].append(row)
         elif check in _PRESENTATION_CHECKS and row.get('item_id'):
             classified['repair_item_presentation', 'item_repairs'].append(row)
+    # Source revalidation supersedes presentation-only edits for the same item.
+    revision = ('revise_question_evidence', 'replay_deficient_step')
+    presentation = ('repair_item_presentation', 'item_repairs')
+    if revision in classified and presentation in classified:
+        revised_items = {row.get('item_id') for row in classified[revision]}
+        retained = [row for row in classified.pop(presentation) if row.get('item_id') not in revised_items]
+        if retained:
+            classified[presentation] = retained
     tasks = []
     for (kind, binding), issues in sorted(classified.items()):
         target = source_step

@@ -62,7 +62,9 @@ class Capture:
         if type(index) is not int or index < 0:
             raise ValueError('Select a zero-based index of a public image')
         if index >= len(self.media):
-            raise EvidenceDependencyError('Select a zero-based index of a public image',
+            raise EvidenceDependencyError(f'Select a zero-based index of a public image. Got {index} for '
+                                          f'{len(self.media)} media slots. Use the position in media, '
+                                          'independent of the original capture frame number.',
                                           'public_view_binding', index=index, available=len(self.media))
         if index in self.views:
             return self.views[index]
