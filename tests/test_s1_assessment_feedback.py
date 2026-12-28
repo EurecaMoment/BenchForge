@@ -45,6 +45,29 @@ class AssessmentFeedbackTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'Refresh'):
                 complete_scene_selection(inputs, '/work', 'owner')
 
+    def test_custom_steps_compile_the_explicit_allocation(self):
+        request = {'objective': 'Compare the two views', 'assessment': self.draft,
+                   'selections': self.selections, 'steps': [{'id': 'draft', 'uses': 'blueprint'}],
+                   'validate_only': True, 'target_items': 3}
+        with TemporaryDirectory() as root:
+            directory = Path(root) / 'operations' / 'draft'
+            directory.mkdir(parents=True)
+            result = plan(request, directory)
+        self.assertEqual(result['state'], 'needs_plan_revision')
+        self.assertTrue(result['issues'])
+
+    def test_nested_assessment_file_is_loaded_once_and_conflicts_are_rejected(self):
+        from pipelines.benchmark.design.plan_input import resolve_request
+        with TemporaryDirectory() as root:
+            (Path(root) / 'draft.json').write_text('{}')
+            args = {'inputs': {'assessment_path': 'draft.json'}}
+            request, _ = resolve_request(args, root)
+            self.assertEqual(request['assessment'], {})
+            self.assertNotIn('assessment_path', request['inputs'])
+            self.assertIn('assessment_path', args['inputs'])
+            with self.assertRaisesRegex(ValueError, 'Conflicting assessment_path'):
+                resolve_request({**args, 'assessment_path': 'other.json'}, root)
+
     def test_public_preview_preserves_text_and_source(self):
         text = 'Which side of the table is the lamp on?'
         self.draft['questions']['example'] = text

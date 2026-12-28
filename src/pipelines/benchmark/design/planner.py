@@ -406,6 +406,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         value['template_contracts'].append(contract)
     if args.get('assessment') is not None:
         try:
+            # Explicit steps need the same allocation as the generated production graph.
+            if 'selections' in inputs and inputs['selections'] != selections:
+                raise ValueError('inputs.selections conflicts with the top-level template allocations')
+            inputs['selections'] = selections
             value['assessment'] = validate_assessment(args['assessment'], selections, inputs)
             # Materialize the optional brief default for readers from earlier releases.
             for design in value['assessment']['scenes'].get('designs', []):
@@ -458,7 +462,6 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             validate_asset_requirements(value['assessment'].get('scenes', {}),
                 robot_locomotion=value['assessment'].get('annotations', {}).get('require_robot_locomotion', False))
             inputs.setdefault('scene_sources', [])
-            inputs.setdefault('selections', selections)
             groups = []
             if 'question_groups' in inputs:
                 from capabilities.dataset_authoring.question_group_receipts import planned_question_groups

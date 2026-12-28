@@ -129,6 +129,12 @@ def resolve_request(args, workspace):
                 raise ValueError(key + ' must be a boolean')
         # Call-level validation switches take precedence over file defaults; original plan content must still originate from a single source.
         request = {**value, **request}
+    inputs = request.get('inputs')
+    if isinstance(inputs, dict) and 'assessment_path' in inputs:
+        path = inputs.pop('assessment_path')
+        if 'assessment_path' in request and request['assessment_path'] != path:
+            raise ValueError('Conflicting assessment_path and inputs.assessment_path')
+        request['assessment_path'] = path
     if 'assessment_path' in request:
         if 'assessment' in request:
             raise ValueError('Use assessment_path or assessment, not both')
