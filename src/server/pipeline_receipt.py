@@ -103,7 +103,7 @@ def _repair_actions(result):
     if not isinstance(decision, dict):
         return []
     tasks = decision.get('recovery_tasks', result.get('recovery_tasks', []))
-    actions = []
+    actions, deficits = [], []
     for task in tasks or ():
         if not isinstance(task, dict) or not task.get('operation'):
             continue
@@ -115,10 +115,19 @@ def _repair_actions(result):
             previous = issues.get(step) if isinstance(issues, dict) else None
             reason = previous.get('issue') if isinstance(previous, dict) else None
             checks = task.get('checks') or []
-            if not reason or len(checks) != 1:
+            if not reason:
+                missing = (task.get('scope') or {}).get('missing')
+                if missing and task['operation'] in ('author_questions', 'repair_questions', 'collect_evidence'):
+                    fix = ('Use benchforge_prepare action=deficits for the missing accepted observations.'
+                           if task['operation'] == 'collect_evidence' else
+                           'Complete the missing questions using the accepted observation rows. '
+                           'Retain validated rows in the corrected shard.')
+                    deficits.append({'step': step, 'operation': task['operation'], 'missing': missing,
+                                     'fix': fix, 'resume': task.get('completion')})
                 continue
             from pipelines.benchmark.execution.recovery_tasks import correction_samples
-            examples = correction_samples([{'check': checks[0], 'issue': reason}])
+            check = checks[0] if len(checks) == 1 else 'validation'
+            examples = correction_samples([{'check': check, 'issue': reason}])
             if not examples:
                 continue
             examples[0].pop('count', None)
@@ -135,7 +144,7 @@ def _repair_actions(result):
         actions.append(action)
         if len(actions) == SAMPLE_SIZE:
             break
-    return actions
+    return (actions + deficits)[:SAMPLE_SIZE]
 
 
 def pipeline_model_receipt(value):

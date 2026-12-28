@@ -135,3 +135,16 @@ def test_choice_rejection_explains_zero_and_multiple_matches():
     with pytest.raises(ValueError, match='2 options match.*Replace'):
         unique_choice(choices, lambda value: value <= 2)
     assert unique_choice(choices, lambda value: value == 1) == {'choice_id': 'A'}
+
+
+def test_actionable_failures_precede_shortfalls_in_parallel_receipt(tmp_path):
+    tasks = [{'operation': 'collect_evidence', 'scope': {'missing': {'T': 2}}, 'step': str(i)}
+             for i in range(3)]
+    tasks.append({'operation': 'repair_questions', 'step': 'items'})
+    receipt = {'artifact_dir': str(tmp_path), 'decision': {'recovery_tasks': tasks,
+               'issues': {'items': {'issue': 'Missing binding'}}}}
+    actions = json.loads(_operation_receipt(receipt, model_receipt=True))['repair_actions']
+    assert len(actions) == 3
+    assert actions[0]['step'] == 'items'
+    assert actions[1]['missing'] == {'T': 2}
+    assert 'deficits' in actions[1]['fix']

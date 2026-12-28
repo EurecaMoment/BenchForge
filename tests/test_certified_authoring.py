@@ -395,6 +395,9 @@ class CertifiedAuthoringTests(TestCase):
                     'parameter_bindings': {}, 'image_display': {'evaluation': [view]},
                     'observation_inputs': [{**view, 'representation': 'image'}, reading]}
         result = validate_spec(authored, {}, 1, ['sensor.json'])
+        bad = {**authored, 'image_display': {'evaluation': [{**view, 'index': 1}]}}
+        with self.assertRaisesRegex(ValueError, r'image_display.evaluation\[0\].index.*0 to 0 within media'):
+            validate_spec(bad, {}, 1, ['sensor.json'])
         public = 'Figure 1: scene view'
         self.assertEqual(result['media_labels'], [public])
         self.assertEqual(result['image_display']['evaluation'][0]['label'], public)

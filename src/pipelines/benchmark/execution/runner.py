@@ -1900,7 +1900,10 @@ def status(args, directory=None, config=None):
     documents = RunDocuments(args['run'])
     state = documents.load('state.json')
     if state is None:
-        raise ValueError('No trusted pipeline state exists for this run')
+        raise ValueError(
+            'No trusted pipeline state exists for this run. Use the run directory returned by '
+            'benchforge_pipeline_run in this workspace. If only S1 is approved, start the approved '
+            'plan first and use the resulting run value for benchforge_pipeline_status.')
     if state['state'] == 'completed' and not state.get('source_plan'):
         frozen = documents.load('plan.json') or {}
         revision = frozen.get('review_revision') or {}

@@ -415,13 +415,21 @@ def validate_spec(spec, parameters, media_count, assets=()):
         for group in normalized:
             if not isinstance(display.get(group, []), list):
                 raise ValueError(f'question_spec.image_display.{group} must be a list')
-            for entry in display.get(group, []):
+            for position, entry in enumerate(display.get(group, [])):
+                field = f'question_spec.image_display.{group}[{position}]'
                 if not isinstance(entry, dict) or set(entry) != {'source', 'index', 'label'}:
-                    raise ValueError('Each image_display entry requires source, index and label')
+                    raise ValueError(f'{field} requires exactly source, index and label')
                 source, index, label = entry['source'], entry['index'], entry['label']
-                if (source not in ('media', 'assets') or type(index) is not int or not 0 <= index < counts[source]
-                        or not isinstance(label, str) or not label.strip()):
-                    raise ValueError('Invalid image_display public file reference or label')
+                if source not in ('media', 'assets'):
+                    raise ValueError(f'{field}.source must be media or assets')
+                if not counts[source]:
+                    raise ValueError(f'{field} references empty {source}. Attach the public file first '
+                                     'or refer to its position in the correct list.')
+                if type(index) is not int or not 0 <= index < counts[source]:
+                    raise ValueError(f'{field}.index must be a zero-based integer from 0 to '
+                                     f'{counts[source] - 1} within {source}, received {str(index)[:48]!r}')
+                if not isinstance(label, str) or not label.strip():
+                    raise ValueError(f'{field}.label needs a nonempty public caption')
                 identity = (source, index)
                 ref = {**entry, 'label': public_caption(label)}
                 if identity in seen:
