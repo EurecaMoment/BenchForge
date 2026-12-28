@@ -8,7 +8,7 @@ import {executeHandoff, handoffParameters} from '../../host/subagent_handoff.mjs
 import {objectOutput, preflightOutput, renderPreflight, renderEvidence, runOutput, taskRunOutput, observationOutput, taskOutput, cancellationOutput} from './contracts.mjs';
 import {createDeliveryReview, createCaptureReviewStep, productionReviewApplies} from './capture/quality_review.mjs';
 import {createDeliveryVisuals} from './capture/review_images.mjs';
-import {compactCaptureObservation, captureRunId} from './capture/capture_watch.mjs';
+import {compactCaptureObservation, observationRunId} from './capture/capture_watch.mjs';
 import {assignedLayoutPlan, requestKeyFor, sceneReviewContext} from './request_identity.mjs';
 import {currentAccessScope} from '../../access/context.mjs';
 import {trackCaptureSubmission} from './capture/submission.mjs';
@@ -65,7 +65,7 @@ const tracking=ctx.benchforgeCapture.continuation;
 /** Normalize collection run identifiers and read status; return only a concise observation summary if details are not requested. */
 async function observation(path,args,signal){
   const {cursor:ignored,...request}=args;
-  request.run_id=captureRunId(request.run_id);
+  request.run_id=observationRunId(request.run_id);
   const {cursor,...value}=await api(path,request,signal);
   return args.detail === true ? value : compactCaptureObservation(value, {artifacts:cfg.artifacts});
 }
@@ -205,7 +205,7 @@ const programInput={type:'string',description:'Complete SceneProgram JSON in the
   }}));
   ctx.tools.register(defineTool({name:'benchforge_refine',description:"Revise a captured scene from feedback or a complete SceneProgram. Can change layout, objects, materials, lights, cameras and actions. A capture-only parent stays capture-only unless target_items is explicitly supplied; otherwise the parent data target is inherited. source_revision optionally selects an earlier capture; preserves the source and train/dev family.",parameters:{request_key:requestKey,parent_task_id:{type:'string',required:true},source_revision:{type:'integer',description:'Optional captured revision to refine; use evidence to choose an earlier capture when the latest planning attempt failed.'},name:{type:'string',required:true},description:{type:'string',required:true},target_items:{type:'integer',description:'Number of dataset questions to export; this is not the scene entity count.'},layout:layoutInput,scene_program_path:programInput,capture_options:captureOptions},output:taskRunOutput,/** Execute the /refine operation via the unified service entry point, passing the cancellation signal for the current invocation. */ execute:(args,exec)=>submit('/refine',args,exec)}));
   ctx.tools.register(defineTool({name:'benchforge_cancel',description:"Cancel this run, preserving its artifacts and shared services.",parameters:{run_id:{type:'string',required:true}},output:cancellationOutput,/** Return the managed job corresponding to the actual cancellation request. */ execute:async(args,exec)=>{
-    const run_id = captureRunId(args.run_id);
+    const run_id = observationRunId(args.run_id);
     return {...await api('/cancel',{run_id},exec.signal),run_id};
   }}));
 }

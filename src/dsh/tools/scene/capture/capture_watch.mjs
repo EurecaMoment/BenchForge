@@ -5,6 +5,20 @@ export function captureRunId(value) {
   return typeof value==='string' ? (/^(sf_[A-Za-z0-9_-]+)\.scene\d+$/.exec(value)?.[1] || value) : value;
 }
 
+// The simulator returns both session and job IDs as opaque hex strings.
+// Keep this check at the tool boundary so historical receipts remain readable.
+export function observationRunId(value) {
+  const run = captureRunId(value);
+  if (typeof run === 'string' && /^[0-9a-f]{32}$/i.test(run.trim())) {
+    throw Object.assign(new Error(
+      'Expected a BenchForge run_id (sf_…) from a scene, layout or asset receipt. ' +
+      'For Isaac Sim use benchforge_isaac_sim with the returned session_id for session operations ' +
+      'or action=wait with the job_id from a submission. Do not retry this ID as a run.'
+    ), {code: 'invalid_run_id', retryable: false});
+  }
+  return run;
+}
+
 export function pendingRunObservation(value) {
   return /^sf_[A-Za-z0-9_-]+$/.test(value?.run_id || '') && Array.isArray(value.tasks) &&
     value.terminal !== true && ['PENDING','READY','RUNNING'].includes(value.state);
