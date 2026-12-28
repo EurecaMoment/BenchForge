@@ -7,7 +7,7 @@ import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
 import {sameWorkspacePath} from '../production/receipts.mjs';
 import {productionProjection} from '../production/projection.mjs';
-import {createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
+import {actionableRecovery, createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
 import {autonomousSessions, autonomousToolDecision, dispatchIsPaused, isQuestionTool} from './production_autonomy.mjs';
 import {createStageReviewReader,reviewReadConfig} from '../production/reviews.mjs';
 import {createStageReviewClient} from './stage_reviews.mjs';
@@ -21,6 +21,14 @@ import {createProductionControl} from './production_control.mjs';
 import {isProductionRequest} from '../production/request.mjs';
 
 export const name = 'benchforge-session-operations';
+
+/** A worker waiting only for messages cannot complete the parent's formal repair task. */
+export function waitingOnlyForMessages(child, state) {
+  if (child.inbox?.nextTurn?.length || child.inbox?.nextStep?.length ||
+      state.view.pendingCaptures?.length || state.view.decision?.in_flight?.length) return false;
+  const pending = Object.values(state.calls);
+  return pending.length > 0 && pending.every(call => call.name === 'wait_agent');
+}
 export const inject = ['storageDomain', 'sessionProjections', 'sessionController', 'agents', 'subprocess'];
 export const Config = Schema.object({
   ...reviewReadConfig,
@@ -50,10 +58,13 @@ const notices = defineDomain({name:'benchforge_production',version:1,tables:{ses
 
 const stageTools = new Set(['benchforge_pipeline_plan', 'benchforge_pipeline_run', 'benchforge_stage_review',
   'benchforge_scene', 'benchforge_isaac_sim']);
-export function permitsProductionRecovery(saved,view) {
+export function permitsProductionRecovery(saved,view,reason) {
   if (view?.serviceBlock) return false;
   if (['paused','waiting_user','needs_input','superseded'].includes(saved?.review?.state)) return false;
-  if (['paused','interrupted','completed','needs_plan_revision'].includes(view?.state)) return false;
+  if (['paused','interrupted','completed'].includes(view?.state)) return false;
+  if (view?.state==='needs_plan_revision' &&
+      (reason!=='host-reload' || !view.active || view.stage!=='S1' || saved?.suspended ||
+       ['paused','waiting_user','needs_input','superseded'].includes(view.review?.state))) return false;
   if (view?.state === 'needs_input' && !recoverableStageWork(view, saved?.review)) return false;
   if (!saved?.suspended) return true;
   return !saved.suspensionReason && (saved.waitState==='evidence' ||
@@ -84,19 +95,19 @@ export async function apply(ctx, config) {
   const outputProjection=await ctx.sessionProjections.register(outputLimitProjection);
   const outputRecovery=createOutputLimitRecovery({projection:outputProjection,createMessage:createUserMessage,
     maxRecoveries:config.maxStopRecoveries,
-    canRecover:agent=> {
+    canRecover:(agent, reason)=> {
       if (dispatchPaused() || control.isClosed(agent)) return false;
       const parent = agent.session.header.parentSession || agent.id;
       const saved = table.get(parent);
       const parentAgent=ctx.agents.get(parent);
       const view=parentAgent && projection.stateOf(parentAgent.session).view;
-      return permitsProductionRecovery(saved,view);
+      return permitsProductionRecovery(saved,view,reason);
     },
-    canRecoverTransport:agent=>{
+    canRecoverTransport:(agent, reason)=>{
       if (dispatchPaused() || control.isClosed(agent)) return false;
       const {view}=projection.stateOf(agent.session);
       const review=table.get(agent.id);
-      return permitsProductionRecovery(review,view)
+      return permitsProductionRecovery(review,view,reason)
         && !['paused','waiting_user','completed'].includes(view.state)
         && !ctx.get('benchforgeCapture')?.continuation.hasPendingWait?.(agent);
     }});
@@ -356,9 +367,14 @@ export async function apply(ctx, config) {
     if (!['S2','S3','S4'].includes(view.stage) ||
         !['needs_evidence','running','interrupted'].includes(view.state)) return false;
     if (preparationWaiting.get(parent.id) === JSON.stringify([view.plan, view.run])) return true;
-    return ctx.agents.list().some(child=>child.session?.header?.parentSession===parent.id &&
-      child.session.header.origin==='subagent' &&
-      (child.status==='running' || child.inbox?.nextTurn?.length || child.inbox?.nextStep?.length));
+    const recovery = actionableRecovery(view);
+    return ctx.agents.list().some(child => {
+      if (child.session?.header?.parentSession !== parent.id || child.session.header.origin !== 'subagent') return false;
+      if (child.inbox?.nextTurn?.length || child.inbox?.nextStep?.length) return true;
+      if (child.status !== 'running') return false;
+      if (!recovery || ctx.get('benchforgeCapture')?.continuation.pendingOwner?.(child.id)) return true;
+      return !waitingOnlyForMessages(child, projection.stateOf(child.session));
+    });
   }
   const canDispatch = (agent, state) => state.active && state.stage === 'S2' && state.plan &&
     !['paused', 'interrupted', 'completed', 'needs_input', 'needs_plan_revision', 'waiting', 'waiting_user'].includes(state.state) &&
@@ -556,7 +572,14 @@ export async function apply(ctx, config) {
   },{prepend:true});
   ctx.on('session/event',(session,event)=>{
     const agent = ctx.agents.get(session.header.id);
-    if (!agent || session.header.origin==='subagent') return;
+    if (!agent) return;
+    if (session.header.origin==='subagent') {
+      if (event.type==='tool/call' && event.data.name==='wait_agent' && !dispatchPaused()) {
+        const parent = ctx.agents.get(session.header.parentSession);
+        if (parent?.status==='idle' && actionableRecovery(projection.stateOf(parent.session).view)) recoverTurn(parent);
+      }
+      return;
+    }
     if (event.type==='turn/end' && event.data.reason?.kind==='aborted' &&
         event.data.reason.reason?.kind==='user' && (autonomous(agent.id) || productionSession(session,agent))) {
       void control.stop(agent, 'user_cancelled');

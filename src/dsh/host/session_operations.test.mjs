@@ -67,3 +67,38 @@ test('S5 review work stays eligible while streaming production awaits other shar
   assert.equal(operations.qualityRunTarget({...view,serviceBlock:{tool:'pipeline_run'}}),null);
   assert.equal(operations.qualityRunTarget(view,{stage:'S5',state:'waiting_user'}),null);
 });
+
+
+test('a helper waiting only for messages can yield to parent recovery, including after replay', async () => {
+  const {productionProjection} = await import('../production/projection.mjs');
+  const child = {inbox:{nextTurn:[],nextStep:[]}};
+  let state = productionProjection.init({origin:'subagent',cwd:'/workspace'});
+  let seq = 0;
+  const event = (type,data) => {
+    state = productionProjection.apply(state,{type,data,seq:++seq,time:seq});
+    state = productionProjection.stateSchema.parse(state);
+  };
+  const waiting = () => operations.waitingOnlyForMessages(child,state);
+  assert.equal(waiting(),false);
+  event('tool/call',{callId:'w',name:'wait_agent',arguments:'{}'});
+  assert.equal(waiting(),true);
+  assert.equal(operations.waitingOnlyForMessages(child,{...state,view:{pendingCaptures:[{run:'active'}]}}),false);
+  child.inbox.nextTurn.push({text:'work'});
+  assert.equal(waiting(),false);
+  child.inbox.nextTurn.pop();
+  event('tool/call',{callId:'b',name:'bash',arguments:'{}'});
+  assert.equal(waiting(),false);
+  event('tool/result',{message:{toolCallId:'b',content:[]}});
+  assert.equal(waiting(),true);
+  event('tool/result',{message:{toolCallId:'w',content:[]}});
+  assert.equal(waiting(),false);
+});
+
+
+test('S1 recovery after Host replacement preserves explicit stops and review gates', () => {
+  const view={active:true,stage:'S1',state:'needs_plan_revision'};
+  assert.equal(operations.permitsProductionRecovery({},view),false);
+  assert.equal(operations.permitsProductionRecovery({},view,'host-reload'),true);
+  assert.equal(operations.permitsProductionRecovery({suspended:true},view,'host-reload'),false);
+  assert.equal(operations.permitsProductionRecovery({}, {...view,review:{state:'paused'}},'host-reload'),false);
+});

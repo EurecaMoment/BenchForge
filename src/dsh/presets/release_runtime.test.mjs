@@ -116,7 +116,7 @@ function liveStep(options = {}) {
     state.lastStepBoundary = {kind, seq: state.lastStepBoundary.seq + 1};
     handlers['session/event'](session, {type: 'step/' + kind});
   };
-  return {boundary, preStep, call, step};
+  return {boundary, preStep, call, step, session};
 }
 
 test('a model already generating when observer mounts executes its original tool before retirement',
@@ -213,4 +213,36 @@ test('a UI-only update waits for tools while the inference roster remains leased
   running.resolve();
   await Promise.all([first, publishing, following]);
   assert.deepEqual(events, ['ui', 'next']);
+});
+
+
+test('continuous turns drain together while current tools can finish', async () => {
+  const {boundary, call, step, preStep} = liveStep({timeoutMs: 2000});
+  const order = [];
+  const released = boundary(() => order.push('publish'), {sessionOnly:true});
+  await call(() => order.push('existing tool'));
+  step('end');
+  const next = preStep(() => { order.push('old middleware'); return {kind:'enter'}; })
+    .then(() => order.push('next step'));
+  await Promise.all([released, next]);
+  assert.deepEqual(order, ['existing tool','old middleware','publish','next step']);
+});
+
+
+test('only session operations may switch during an isolated native inbox wait', async () => {
+  const {boundary, session} = liveStep({timeoutMs:0});
+  const content = [{type:'tool-call',name:'wait_agent',id:'w'}];
+  const events = [
+    {type:'assistant/message',data:{message:{content}}},
+    {type:'tool/call',data:{name:'wait_agent',callId:'w'}},
+  ];
+  session.seq = 5;
+  session.eventAt = i => events[i - 3];
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  assert.equal(await boundary(() => 'ok', {sessionOnly:true}), 'ok');
+  content.push({type:'tool-call',name:'benchforge_pipeline_run',id:'run'});
+  await assert.rejects(boundary(assert.fail, {sessionOnly:true}), /deferred/);
+  content.pop();
+  events[1].data.callId = 'mismatch';
+  await assert.rejects(boundary(assert.fail, {sessionOnly:true}), /deferred/);
 });

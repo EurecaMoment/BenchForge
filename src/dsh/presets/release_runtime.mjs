@@ -7,15 +7,27 @@ function benchForgeAgent(agent) {
     agent?.ctx?.get?.('agentPresets')?.composedPreset(agent.ctx) === 'benchforge';
 }
 
+// The native inbox tool lives outside the BenchForge Host. Only a sole, already
+// dispatched wait can survive a session-operations update with no calls left to issue.
+function nativeInboxWait(session, start) {
+  if (!session.eventAt || session.seq < start + 3) return false;
+  const call = session.eventAt(session.seq - 1);
+  if (call?.type !== 'tool/call' || call.data.name !== 'wait_agent') return false;
+  const response = session.eventAt(session.seq - 2);
+  if (response?.type !== 'assistant/message') return false;
+  const tools = response.data.message.content.filter(block => block.type === 'tool-call');
+  return tools.length === 1 && tools[0].name === 'wait_agent' && tools[0].id === call.data.callId;
+}
+
 /** Wait for the model's tool roster to expire before replacing shared Host services. */
 export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = activeBackendProcesses} = {}) {
   const inherited = new AsyncLocalStorage();
   const admitting = new WeakSet();
-  let active = 0, gate, pending = false;
+  let active = 0, gate, nextSteps, pending = false;
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
 
-  function openSteps() {
+  function openSteps(sessionOnly) {
     // A newly mounted observer missed step/start for models already generating.
     const agents = ctx.get('agents');
     return agents.list().some(agent => {
@@ -23,7 +35,8 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
       if (admitting.has(agent.session)) return true;
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       return openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
-        lastStepBoundary.seq > openTurnStartSeq;
+        lastStepBoundary.seq > openTurnStartSeq &&
+        !(sessionOnly && nativeInboxWait(agent.session, lastStepBoundary.seq));
     });
   }
 
@@ -41,7 +54,20 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     admitting.add(session);
     let entered = false;
     try {
+      // Finish the captured middleware chain before parking. Calling next() after
+      // adoption would invoke session hooks whose service context has been disposed.
       const decision = await next();
+      if (nextSteps && decision.kind === 'enter') {
+        const {openTurnStartSeq, lastStepBoundary} = ctx.get('agents').turnBoundaryOf(agent.session);
+        if (openTurnStartSeq != null && lastStepBoundary?.kind === 'end' &&
+            lastStepBoundary.seq > openTurnStartSeq) {
+          admitting.delete(session);
+          await nextSteps;
+          lifetime.signal.throwIfAborted();
+          signal.throwIfAborted();
+          admitting.add(session);
+        }
+      }
       entered = decision.kind === 'enter' && !signal.aborted;
       return decision;
     } finally {
@@ -56,7 +82,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     try { return await inherited.run(true, next); }
     finally { active--; }
   }, {prepend: true});
-  return async (operation, {changesToolRoster = true} = {}) => {
+  return async (operation, {changesToolRoster = true, sessionOnly = false} = {}) => {
     if (pending) throw new Error('Another BenchForge release is being applied');
     pending = true;
     const deadline = Date.now() + timeoutMs;
@@ -64,19 +90,26 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
       if (Date.now() >= deadline) throw new Error('BenchForge release deferred: ' + reason);
       await delay(50, undefined, {signal: lifetime.signal});
     };
-    let resume;
+    let resume, releaseSteps;
     try {
-      // Do not gate tools or child admissions while an earlier step may need them.
-      while (changesToolRoster && openSteps()) await wait('model steps are still open');
+      // Under continuous load independent turns rarely finish at the same instant.
+      // Keep in-flight tools admitted and bound the wait for the next step.
+      while (changesToolRoster && openSteps(sessionOnly)) {
+        if (sessionOnly && !nextSteps && deadline - Date.now() <= 12000)
+          nextSteps = new Promise(resolve => { releaseSteps = resolve; });
+        await wait('model steps are still open');
+      }
       gate = new Promise(resolve => { resume = resolve; });
       while (active || await backendActive()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
-      if (changesToolRoster && openSteps()) throw new Error('BenchForge release deferred: a model step started during drain');
+      if (changesToolRoster && openSteps(sessionOnly)) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
     } finally {
       pending = false;
       gate = undefined;
+      nextSteps = undefined;
       resume?.();
+      releaseSteps?.();
     }
   };
 }

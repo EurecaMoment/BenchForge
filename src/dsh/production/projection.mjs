@@ -33,7 +33,7 @@ export const ProductionView = z.object({
   pendingCaptures:z.array(z.object({run:z.string(),name:z.string()})), stopReason:z.string(),
   capture_budget:z.record(z.string(),z.unknown()).nullable().optional(),
 });
-const State = z.object({...ProgressState.shape,view:ProductionView, planReview:ReviewSnapshot.nullable(), errorTool:z.string(), errorCallSeq:z.number(), notices:z.array(z.string()), interruption:z.string(), interruptionSeq:z.number(),
+const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),view:ProductionView, planReview:ReviewSnapshot.nullable(), errorTool:z.string(), errorCallSeq:z.number(), notices:z.array(z.string()), interruption:z.string(), interruptionSeq:z.number(),
   progressNotice:z.object({fingerprint:z.string(),textSeq:z.number(),at:z.number()}).nullable(),
   retainedProgress:z.record(z.string(),z.string()),
   trajectoryCheckpoints:z.record(z.string(), z.object({samples:z.number(),episodes:z.number()})),
@@ -45,9 +45,9 @@ const State = z.object({...ProgressState.shape,view:ProductionView, planReview:R
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:36, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:37, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
-  init:header => ({calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
+  init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
     error:'',pendingCaptures:[],stopReason:'',review:null,completed:0,total:0,delivered:false}}),
   /** Reduce native turns, tool, and notification events to production state; batch tool dispatch follows standard call and result handling. */
@@ -152,8 +152,10 @@ export const productionProjection = {
     }
     if(event.type === 'tool/call') {
       const {callId} = event.data, name = canonicalToolName(event.data.name), args = parse(event.data.arguments) || {};
-      if(!name.startsWith('benchforge_')&&!view.active)return state;
+      // A helper can be waiting for its parent without having a production view of its own.
+      if(!name.startsWith('benchforge_') && !view.active && !state.subagent)return state;
       const next = {...state,calls:{...state.calls,[callId]:{name,workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
+      if (!view.active && !name.startsWith('benchforge_')) return next;
       const workflow=['benchforge_pipeline_plan','benchforge_pipeline_run'].includes(name);
       return patch(next,event,{...(workflow?{active:true,workflowTurn:view.turn,...(!view.active?{state:'planning',stage:'S1'}:{})}:{}),
         lastTool:name,tools:view.tools+1,shells:view.shells+(name==='bash'?1:0),

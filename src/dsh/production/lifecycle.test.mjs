@@ -212,6 +212,21 @@ test('automatic runner start becomes the first projected execution stage', ()=>{
     assert.equal(h.view().run,expectedStage==='S3'?run:'');
     assert.equal(h.view().lastTool,expectedStage==='S3'?'benchforge_pipeline_run':'benchforge_pipeline_plan');
     assert.equal(h.view().state,expectedStage==='S3'?'needs_evidence':'planned');
+    if (expectedStage!=='S3') continue;
+    h.receipt('benchforge_stage_review',{review_id:2,stage:'S2',artifact:run+'/reviews/S2.json',
+      state:'elapsed',deadline:500,continuation_mode:'automatic'});
+    assert.equal(h.view().stage,'S3');
+    assert.equal(h.view().state,'needs_evidence');
+    h.receipt('benchforge_pipeline_plan',executionRepair());
+    assert.equal(h.view().plan,'/workspace/repaired-plan.json');
+    assert.equal(h.view().run,run);
+    h.receipt('benchforge_pipeline_plan',executionRepair({
+      plan:'/workspace/revision-2.json',
+      review_revision:{kind:'execution_repair',review_reused:true,base_plan:'/workspace/repaired-plan.json'},
+    }));
+    assert.equal(h.view().plan,'/workspace/revision-2.json');
+    assert.equal(h.view().stage,'S3');
+    assert.equal(h.view().run,run);
   }
 });
 
@@ -600,7 +615,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,36);
+    assert.equal(productionProjection.stateVersion,37);
   }
 });
 

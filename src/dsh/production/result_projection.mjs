@@ -100,6 +100,10 @@ export function projectToolResult(state, event) {
   if(call.name==='benchforge_stage_review' && executionStages.has(view.stage) &&
       snapshot?.stage==='S1' && snapshot.review_id===state.planReview?.review_id &&
       ['elapsed','continued'].includes(snapshot.state)) return {...next,planReview:snapshot};
+  // Reading a released upstream review must not rewind an active execution or hide its repair work.
+  if(call.name==='benchforge_stage_review' && executionStages.has(view.stage) &&
+      executionStages.has(snapshot?.stage) && snapshot.stage < view.stage &&
+      releasedReviewStates.has(snapshot.state)) return next;
   // Review lookups cannot reactivate completed production.
   if(call.name==='benchforge_stage_review' && view.state==='completed' &&
       snapshot && ['elapsed','continued'].includes(snapshot.state)) return next;
@@ -251,6 +255,8 @@ export function projectToolResult(state, event) {
         sameWorkspacePath(call.workspace, started.resume?.plan, receipt.plan) &&
         sameWorkspacePath(call.workspace, started.resume?.run, started.run) &&
         snapshot?.state === 'elapsed' && snapshot?.continuation_mode === 'automatic') {
+      // The runner may advance past S1 in this same event. Keep its approval for plan repairs.
+      next.planReview=snapshot;
       const nextReview = reviewSnapshot(started.stage_review, null);
       Object.assign(changes,{run:started.run,stage:started.stage,state:started.state,
         lastTool:'benchforge_pipeline_run',

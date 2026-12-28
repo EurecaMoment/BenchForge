@@ -16,7 +16,7 @@ const State = z.object({
 /** Persistently record output truncation status and auto-resume counts for all DSH sessions. */
 export const outputLimitProjection = {
   key: 'dshOutputLimitRecovery',
-  stateVersion: 7,
+  stateVersion: 8,
   stateSchema: State,
   init: () => ({turn: 0, stopReason: '', stopSeq: 0, recoveryCount: 0, queuedStopSeq: 0}),
   apply(state, event) {
@@ -32,7 +32,9 @@ export const outputLimitProjection = {
       if (reason?.kind === 'error' && (error?.code === 'TIMEOUT' ||
           (error?.code === 'PI_AI_ERROR' && /malformed server-sent event JSON/i.test(error.message || ''))))
         stopReason = 'model-transport';
-      if (reason?.kind === 'error' && /^domain 'benchforge_production' is closed$/.test(error?.message || ''))
+      if (reason?.kind === 'error' && (
+          error?.message === "domain 'benchforge_production' is closed" ||
+          error?.message === 'cannot get required service "agents" in inactive context'))
         stopReason = 'host-reload';
       return {...state, turn: event.data.turn ?? state.turn, stopReason, stopSeq: event.seq, stopError: error?.code || ''};
     }
@@ -56,8 +58,9 @@ export function createOutputLimitRecovery({projection, createMessage, maxRecover
   const queued = new WeakMap();
 
   function recover(agent) {
-    if (agent.status !== 'idle' || !canRecover(agent)) return false;
+    if (agent.status !== 'idle') return false;
     const state = projection.stateOf(agent.session);
+    if (!canRecover(agent, state.stopReason)) return false;
     const transport = state.stopReason === 'model-transport';
     const hostReload = state.stopReason === 'host-reload';
     // A next-step message cannot start an idle driver after its middleware failed.
@@ -65,7 +68,7 @@ export function createOutputLimitRecovery({projection, createMessage, maxRecover
     if (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length && !hostReload && !transport) return false;
     const stopError = state.stopError || state.stopReason;
     const same = (state.stoppedAtProgress || 0)===(state.progressSeq || 0) && state.recoveredReason===stopError;
-    if ((transport || hostReload ? !canRecoverTransport(agent) : state.stopReason !== 'max-tokens') || !state.stopSeq ||
+    if ((transport || hostReload ? !canRecoverTransport(agent, state.stopReason) : state.stopReason !== 'max-tokens') || !state.stopSeq ||
         state.queuedStopSeq === state.stopSeq || same && state.recoveryCount >= maxRecoveries) return false;
 
     if (queued.get(agent.session) === state.stopSeq) return false;

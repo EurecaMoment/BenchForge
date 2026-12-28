@@ -142,3 +142,16 @@ test('transport recovery wakes retained next-step results and preserves explicit
   assert.equal(sent.length,1);
   assert.equal(recovery.recover(agent),false);
 });
+
+
+test('a stale Host service context resumes only the original interrupted step', () => {
+  const h=sessionHarness(),sent=[];
+  const agent={id:h.session.id,session:h.session,status:'idle',followup:message=>sent.push(message)};
+  const recovery=createOutputLimitRecovery({projection:h.projection,createMessage:value=>value,
+    canRecover:(_agent, reason)=>reason==='host-reload'});
+  h.apply('turn/end',{turn:1,reason:{kind:'error',error:{code:'UNKNOWN',
+    message:'cannot get required service "agents" in inactive context'}}});
+  assert.equal(recovery.recover(agent),true);
+  assert.equal(recovery.recover(agent),false);
+  assert.equal(sent.length,1);
+});
