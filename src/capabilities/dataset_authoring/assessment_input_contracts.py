@@ -277,6 +277,9 @@ def contract_for_template(template_id):
         version = _registered_version(template_id)
         return _version_policy(version) if version else None
     target, allowed, required, target_roles, forbidden = policy
+    fields = _CALIBRATION_FIELDS.get(policy_template)
+    if template_id == 'C21-T01':
+        fields = {'K', 'camera_matrix', 'camera_rotation_to_world_3x3', 'image_size', 'pixel_center_offset_px'}
     unclassified_answers = sorted((_ANSWER_BEARING_ROLES & set(allowed)) - set(target_roles))
     if unclassified_answers:
         raise ValueError(
@@ -290,8 +293,7 @@ def contract_for_template(template_id):
         'required_roles': sorted(required),
         'target_roles': sorted(target_roles),
         'forbidden_json_fields': list(forbidden),
-        'calibration_fields': sorted(_CALIBRATION_FIELDS[policy_template])
-                              if policy_template in _CALIBRATION_FIELDS else None,
+        'calibration_fields': sorted(fields) if fields else None,
         'feedback_fields': list(INTERACTION_FEEDBACK_FIELDS.get(template_id, INTERACTION_FEEDBACK_FIELDS.get(policy_template, ()))),
     }
 
@@ -305,11 +307,45 @@ def _presentation_policy(template_id, supplied, *, generated=False):
     policy = contract_for_template(template_id)
     if template_id in _ORTHOGRAPHIC_TEMPLATES and (
             generated or isinstance(supplied, dict) and supplied.get('profile') == ORTHOGRAPHIC_PROFILE):
-        return {**policy, 'profile': ORTHOGRAPHIC_PROFILE,
-                'target_capability': 'metric_orthographic_geometry',
-                'allowed_roles': ['rgb'], 'required_roles': ['rgb'], 'target_roles': ['rgb'],
-                'calibration_fields': None}
+        policy = {**policy, 'profile': ORTHOGRAPHIC_PROFILE,
+                  'target_capability': 'metric_orthographic_geometry',
+                  'allowed_roles': ['rgb'], 'required_roles': ['rgb'], 'target_roles': ['rgb'],
+                  'calibration_fields': None}
+    if supplied is not None and supplied != policy:
+        # A historic full-transform contract may be tightened to the rotation-only projection.
+        if template_id != 'C21-T01' or supplied != {**policy, 'calibration_fields': None}:
+            raise ValueError('Question input contract differs from its frozen template policy')
     return policy
+
+
+def _forward_axis_presentation(presentation):
+    """Describe the measured directions without exposing camera centers or inline poses."""
+    result = dict(presentation)
+    if 'observation_inputs' in result:
+        if not isinstance(result['observation_inputs'], list) or any(
+                not isinstance(ref, dict) for ref in result['observation_inputs']):
+            raise ValueError('Declare the calibrated views as an ordered observation list')
+        result['observation_inputs'] = [
+            {key: value for key, value in ref.items() if key != 'camera_pose'}
+            for ref in result['observation_inputs']]
+    if 'stem' in result:
+        result['stem'] = re.sub(
+            r'\bforward axes of (?:the )?(?:two )?camera orientations\b',
+            'viewing directions', result['stem'], flags=re.I)
+    if re.fullmatch(r'\s*(?:submit|return|provide)(?: your answer)?(?: as JSON)?\s*:?\s*'
+                    r'\{\s*"value"\s*:\s*<number>\s*,\s*"unit"\s*:\s*"degrees"\s*\}\s*\.?\s*',
+                    result.get('response', ''), re.I):
+        result['response'] = 'Return a JSON object with the numeric field "degrees".'
+    pose_terms = _role_terms()['camera_pose']
+    for name in ('context', 'conditions'):
+        if name in result:
+            result[name] = [line for line in result[name] if not pose_terms.search(line)]
+    if 'conditions' in result:
+        convention = ('Use the third column of each supplied camera_rotation_to_world_3x3 as the '
+                      'viewing direction in the common world frame. Measure the smaller angle in degrees.')
+        if convention not in result['conditions']:
+            result['conditions'] = [*result['conditions'], convention]
+    return result
 
 
 def bind_presentation(presentation, template_id, *, generated=False):
@@ -319,8 +355,8 @@ def bind_presentation(presentation, template_id, *, generated=False):
         if supplied is not None or contract_required(template_id):
             raise ValueError(f'No registered assessment input policy for {template_id}')
         return presentation
-    if supplied is not None and supplied != expected:
-        raise ValueError('Question input contract differs from its frozen template policy')
+    if template_id == 'C21-T01':
+        presentation = _forward_axis_presentation(presentation)
     return {**presentation, 'assessment_input_contract': expected}
 
 
@@ -329,8 +365,6 @@ def contract_for_row(row):
     supplied = presentation.get('assessment_input_contract')
     template_id = row.get('template_id') or (supplied or {}).get('template_id')
     expected = _presentation_policy(template_id, supplied)
-    if supplied is not None and supplied != expected:
-        raise ValueError('Question input contract differs from its frozen template policy')
     if expected is not None:
         if expected.get('profile') == ORTHOGRAPHIC_PROFILE:
             # Only the program generator issues this profile. A native frame
@@ -481,6 +515,9 @@ def project_references(row, references):
             'Attach the required public file and set its role in question_spec.observation_inputs. '
             'Use the zero-based index within media or assets. Put new overlays in question_assets '
             'after existing assets. Reuse the accepted frame and leave the original media intact.')
+    if contract['template_id'] == 'C21-T01' and len({
+            (entry['source'], entry['index']) for entry in projected if entry['role'] == 'calibration'}) < 2:
+        raise ValueError('Supply a distinct calibration for each of the two viewing directions')
     return projected, decisions
 
 
@@ -569,13 +606,28 @@ def project_public_json(value, role, contract):
         if 'camera_rotation_to_world_3x3' in allowed:
             rotation = None
             if isinstance(projected.get('camera_to_world_4x4'), list):
-                rotation = [row[:3] for row in projected['camera_to_world_4x4'][:3]]
+                matrix = projected['camera_to_world_4x4']
+                if len(matrix) != 4 or any(not isinstance(row, list) or len(row) != 4 for row in matrix):
+                    raise ValueError('Expected a 4 by 4 camera-to-world calibration matrix')
+                rotation = [row[:3] for row in matrix[:3]]
             elif isinstance(projected.get('T_world_camera_usd'), list):
                 from capabilities.dataset_authoring.fixed_native import optical_rotation
 
                 rotation = optical_rotation({'matrix_layout': 'usd_row_vectors', **projected}).tolist()
             if rotation is not None:
                 projected['camera_rotation_to_world_3x3'] = rotation
+        if contract.get('template_id') == 'C21-T01':
+            import numpy as np
+
+            try:
+                rotation = np.asarray(projected.get('camera_rotation_to_world_3x3'), dtype=float)
+            except (ValueError, TypeError) as error:
+                raise ValueError('Each viewing direction requires a calibrated rotation') from error
+            if (rotation.shape != (3, 3) or not np.isfinite(rotation).all()
+                    or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-6, rtol=0)
+                    or np.linalg.det(rotation) <= 0):
+                raise ValueError('Each viewing direction requires a proper calibrated rotation')
+            projected['camera_rotation_to_world_3x3'] = rotation.tolist()
         projected = {key: child for key, child in projected.items() if key in allowed}
         removed.extend(_forbidden_json_fields(
             value, set((contract or {}).get('forbidden_json_fields', ()))))

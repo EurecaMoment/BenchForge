@@ -81,6 +81,41 @@ class AssessmentInputContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'detection_vocabulary'):
             validate_reference_payload(vocab, {**data, 'boxes': []})
 
+    def test_forward_axis_views_publish_only_optical_rotation_and_degrees(self):
+        tid = 'C21-T01'
+        contract = contract_for_template(tid)
+        calibration = {'T_world_camera_usd': [[1, 0, 0, 0], [0, 1, 0, 0],
+                                               [0, 0, 1, 0], [1, 2, 3, 1]],
+                       'position_world_m': [1, 2, 3], 'hidden_pose': [3, 2, 1]}
+        public, _ = project_public_json(calibration, 'calibration', contract)
+        self.assertEqual(public, {'camera_rotation_to_world_3x3': [[1, 0, 0], [0, -1, 0], [0, 0, -1]]})
+        with self.assertRaisesRegex(ValueError, 'rotation'):
+            project_public_json({'K': []}, 'calibration', contract)
+        historical = {**contract, 'calibration_fields': None}
+        refs = [{'source': 'media', 'index': 0, 'label': 'View', 'role': 'rgb', 'representation': 'image',
+                 'camera_pose': {'position_world_m': [1, 2, 3]}}]
+        refs.extend({'source': 'assets', 'index': index, 'role': 'calibration',
+                     'label': f'View {index}', 'representation': 'public_json'} for index in range(2))
+        presentation = {'stem': 'Estimate the angle between the forward axes of two camera orientations.',
+                        'conditions': ['Use camera forward directions.'], 'context': ['Camera position is given.'],
+                        'response': 'Submit your answer as JSON: {"value": <number>, "unit": "degrees"}.',
+                        'options': [], 'assessment_input_contract': historical, 'observation_inputs': refs}
+        row = {'template_id': tid, 'media': ['view_0.png'], 'assets': ['calibration_1.json', 'calibration_2.json']}
+        projected, _ = project_presentation(presentation, tid, row)
+        self.assertEqual(projected['assessment_input_contract'], contract)
+        self.assertIn('viewing directions', projected['stem'])
+        self.assertIn('"degrees"', projected['response'])
+        self.assertNotIn('"value"', projected['response'])
+        self.assertNotIn('camera_pose', projected['observation_inputs'][0])
+        self.assertIn('camera_pose', refs[0])
+        self.assertEqual(projected, project_presentation(projected, tid, row)[0])
+        with self.assertRaisesRegex(ValueError, 'distinct calibration'):
+            project_presentation({**presentation, 'observation_inputs': refs[:-1]}, tid, row)
+        with self.assertRaisesRegex(ValueError, 'excluded evidence roles'):
+            project_presentation({**presentation, 'stem': 'Use camera position [1,2,3].'}, tid, row)
+        with self.assertRaisesRegex(ValueError, 'frozen template policy'):
+            bind_presentation({'assessment_input_contract': {**historical, 'allowed_roles': ['camera_pose']}}, tid)
+
     def test_world_rotation_is_optical_and_excludes_translation(self):
         pose = [[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 1, 0], [2, 3, 4, 1]]
         contract = contract_for_template('C24-T01')

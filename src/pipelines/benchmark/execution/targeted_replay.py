@@ -155,12 +155,13 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         if not source:
             raise ValueError('Refresh the certified observation receipt or repair remaining rows manually')
         try:
-            value = write_native_draft(root, documents, members[target], plan, state)
+            value = write_native_draft(root, members[target], plan, state)
         except (OSError, ValueError) as error:
             if automatic:
                 state.setdefault('native_draft_sources', {})[target] = source
                 state.setdefault('native_draft_outcomes', {})[target] = {
-                    'source': source, 'state': 'preparation_failed', 'issue': str(error)}
+                    'source': source, 'state': 'preparation_failed', 'receipt_binding': 'committed_step',
+                    'issue': str(error)}
             raise ValueError(str(error)) from error
         state.setdefault('native_draft_sources', {})[target] = source
         state.setdefault('native_draft_outcomes', {})[target] = {

@@ -191,6 +191,7 @@ def test_surplus_observations_do_not_renew_other_templates_recovery_budget():
 
 
 def test_optional_native_replay_requires_the_same_certified_collection(tmp_path):
+    from copy import deepcopy
     from unittest.mock import Mock
 
     import pytest
@@ -204,7 +205,7 @@ def test_optional_native_replay_requires_the_same_certified_collection(tmp_path)
     receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
                'evidence': str(source), 'evidence_version': file_version(source)}
     documents = Mock()
-    documents.load.return_value = receipt
+    documents.load.side_effect = AssertionError("S3 result.json is a projection, not a database document")
     plan = {'assessment': True, 'inputs': {'seed': 12, 'selections': [
         {'template_ids': ['C01-T01'], 'count': 1}]}, 'steps': [
             {'id': 'obs', 'uses': 'collection.validate'},
@@ -213,15 +214,23 @@ def test_optional_native_replay_requires_the_same_certified_collection(tmp_path)
     state = {'steps': {'obs': {'state': 'completed', 'result': receipt},
                        'items': {'state': 'needs_input', 'result': {
                            'state': 'needs_input', 'authoring_required': True}}}}
+    state['native_draft_sources'] = {'items': str(source)}
+    state['native_draft_outcomes'] = {'items': {'source': str(source), 'state': 'preparation_failed'}}
     task, = readiness_tasks(plan, state)
     request = task['completion']['automatic_bindings']['replay_deficient_step']
-    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    stale = deepcopy(state)
+    changes = prepare_replay(plan, state, request, tmp_path, documents, automatic=True)
+    assert state['native_draft_outcomes']['items']['state'] == 'prepared'
+    assert 'automatic_bindings' not in readiness_tasks(plan, state)[0]['completion']
     with open(changes['question_evidence_by_step']['items']) as stream:
         assert json.load(stream) == {'evidence_row_id': 'r', 'native_question': True,
                                      'question_spec': {'difficulty': {'seed': 12, 'slot': 0}}}
     source.write_text('{}\n')
     with pytest.raises(ValueError, match='Refresh'):
-        prepare_replay(plan, state, request, tmp_path, documents)
+        prepare_replay(plan, stale, request, tmp_path, documents, automatic=True)
+    assert stale['native_draft_outcomes']['items']['state'] == 'preparation_failed'
+    assert 'automatic_bindings' not in readiness_tasks(plan, stale)[0]['completion']
+    documents.load.assert_not_called()
     state['steps']['items']['state'] = 'completed'
     with pytest.raises(ValueError, match='unfinished'):
         prepare_replay(plan, state, request, tmp_path, documents)

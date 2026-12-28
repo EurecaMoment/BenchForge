@@ -846,11 +846,16 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             try:
                 presentation = validate_spec(sample.get('question_spec'), sample['parameters'], len(sample['media']), sample['assets'])
                 if environment.get('_validate_assessment_inputs'):
-                    from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
-                    from capabilities.dataset_authoring.observation_inputs import references
+                    from capabilities.dataset_authoring.production import (
+                        project_assessment_packet, validate_visible_input_claims,
+                    )
 
-                    references({'template_id': template['id'], 'media': sample['media'], 'assets': sample['assets'],
-                                'question_presentation': bind_presentation(presentation, template['id'])})
+                    packet = {'template_id': template['id'], 'media': sample['media'], 'assets': sample['assets'],
+                              'provided_information': sample['provided_information'],
+                              'question_presentation': presentation}
+                    packet, _, _ = project_assessment_packet(packet, template['id'], Path)
+                    validate_visible_input_claims(packet, Path)
+                    presentation = packet['question_presentation']
                 validate_answer(template, sample['oracle'])
                 validate_choice(template, sample['oracle'], presentation, parameters=sample['parameters'])
                 if template.get('reasoning_contract'):
@@ -876,7 +881,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 task_identity, public_identity = record_identity(template, record, source.parent, presentation)
                 if task_identity in task_identities or public_identity in public_identities:
                     raise ValueError('Duplicate question/evidence binding within the collection')
-            except ValueError as error:
+            except (ValueError, OSError) as error:
                 issue = str(error)
                 if ('missing required target evidence: marker_image' in issue
                         and execution_template_id(template) == 'C01-T01' and 'operator_program' not in template):

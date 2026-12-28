@@ -90,7 +90,10 @@ def draft_attempted(state, name, source, result):
         return False
     outcome = state.get('native_draft_outcomes', {}).get(name, {})
     if outcome.get('source') == source:
-        return True
+        # Earlier preparers queried a projection that was never committed as a
+        # standalone document. Retry failed preparation once with the step receipt.
+        return not (outcome.get('state') == 'preparation_failed' and not outcome.get('ledger')
+                    and 'receipt_binding' not in outcome)
     # Older runs recorded the source even on preparation failure. Allow
     # one migration only for a versioned, rejected non-native submission.
     submitted = result.get('submitted_evidence')
@@ -99,17 +102,18 @@ def draft_attempted(state, name, source, result):
                 and not Path(submitted).name.startswith('native-draft-'))
 
 
-def write_native_draft(workspace, documents, step, plan, state):
+def write_native_draft(workspace, step, plan, state):
     allocation = native_allocation(step, plan)
     if not allocation:
         raise ValueError('Use an authored ledger for grouped, shared, or unsupported question sources')
     source, tid, count = allocation
     parent = state['steps'].get(source, {})
-    receipt = documents.load(f'steps/{source}/result.json')
+    # RunDocuments hydrates committed step receipts when loading state. The
+    # adjacent result.json is a projection, not a separate database document.
+    receipt = parent.get('result')
     if (parent.get('state') != 'completed' or not receipt or receipt.get('state') != 'completed'
             or receipt.get('validation_contract') != 'benchforge.observation-collection/v1'
-            or not receipt.get('evidence_version')
-            or receipt.get('evidence') != (parent.get('result') or {}).get('evidence')
+            or not receipt.get('evidence') or not receipt.get('evidence_version')
             or changed_sources(receipt)):
         raise ValueError('Refresh the frozen observation receipt before requesting a native draft')
     result = state['steps'][step['id']].get('result') or {}

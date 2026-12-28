@@ -256,6 +256,17 @@ class CollectionStageSeparationTests(TestCase):
         self.assertIn('Conflicting public parameter bindings', result['issue'])
         produce.assert_not_called()
 
+    def test_s4_projection_failure_is_reported_before_freezing_the_question_collection(self):
+        fixture = self.fixture
+        collection = fixture.collect([self.observation()])
+        source = fixture.workspace / 'questions.jsonl'
+        jsonl(source, [fixture.record])
+        with patch('capabilities.dataset_authoring.production.project_assessment_packet',
+                   side_effect=ValueError('Excluded evidence in model packet')):
+            result, produce, _ = self.execute_questions(collection, source)
+        self.assertIn('Excluded evidence in model packet', result['issue'])
+        produce.assert_not_called()
+
     def test_s4_publishes_certified_calibration_in_the_scoped_collection(self):
         fixture = self.fixture
         matrix = [[14, 0, 2], [0, 14, 2], [0, 0, 1]]
