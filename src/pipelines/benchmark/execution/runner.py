@@ -522,10 +522,26 @@ def _run_locked(args, directory, config, client):
     shard_parallelism = min(configured_parallelism, 16)
     with ThreadPoolExecutor(max_workers=shard_parallelism,
                             thread_name_prefix='benchforge-shard') as workers:
-        return _run_locked_impl(args, directory, config, client, workers, shard_parallelism)
+        result = _run_locked_impl(args, directory, config, client, workers, shard_parallelism)
+        # The authored ledger gets its own ordinary receipt first. If rejected,
+        # allow a single continuation through the same plan and budget gates.
+        bindings = production_bindings(args.get('bindings'), {'assessment': True})
+        if (set(bindings) != {'question_evidence_by_step'} or args.get('_review_nested')
+                or result.get('state') not in ('needs_input', 'needs_evidence')
+                or monotonic() >= args['_soft_deadline']):
+            return result
+        from pipelines.benchmark.execution.native_draft import rejected_draft_steps
+
+        plan = RunDocuments(args['run']).load('plan.json') or {}
+        targets = rejected_draft_steps(plan, result, bindings['question_evidence_by_step'], args['_workspace'])
+        if (not targets or monotonic() >= args['_soft_deadline']
+                or logical_value(read(Path(args['plan']))) != logical_value(plan)):
+            return result
+        return _run_locked_impl({**args, 'bindings': {}}, directory, config, client, workers,
+                                shard_parallelism, native_targets=targets)
 
 
-def _run_locked_impl(args, directory, config, client, workers, shard_parallelism):
+def _run_locked_impl(args, directory, config, client, workers, shard_parallelism, *, native_targets=None):
     plan_path = Path(args['plan']).resolve()
     plan = read(plan_path)
     from pipelines.benchmark.execution.decision_policy import dispatch_reason, initialize_budget, ordered_collections
@@ -642,6 +658,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 'item_repairs', 'service_config',
             })):
         requested_repairs = certified_replays(plan, state)
+        if native_targets is not None:
+            requested_repairs = [request for request in requested_repairs
+                                 if request.get('question_evidence') == 'auto:native'
+                                 and request['step'] in native_targets]
         if isolated_submission:
             # An explicit ledger owns its step. Other independently certified
             # sources may still need the first draft offered by their receipts.

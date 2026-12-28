@@ -373,7 +373,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         tid = value.get('template_id') if isinstance(value, dict) else None
         tid = tid if evidence_template and isinstance(tid, str) else None
         indexed.setdefault(tid, []).append((index, value))
-    excluded_sources = environment.get('_excluded_question_sources', ())
+    excluded_sources = list(environment.get('_excluded_question_sources', ()))
     submitted_rows = len(parsed) + len(excluded_sources)
     issues.extend(syntax)
     records = deepcopy(indexed.get(None, []))
@@ -503,6 +503,16 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     slots, supply = [], []
     priorities = {}
     task_identities, public_identities, difficulty_slots = set(), set(), set()
+
+    def reject_slot(slot, identity):
+        # S4 accepts a candidate pool. An extra slot can be excluded only
+        # when the other rows ultimately satisfy all frozen requirements.
+        template_id, number = slot
+        end = slot_start + counts[template_id]
+        extra = (checked_rows is not None and template_id not in grouped_templates
+                 and number >= end and not identity.get('item_id'))
+        rejected = excluded_sources if extra else issues
+        rejected.append({**identity, 'check': 'question_and_answer', 'issue': slot_issue(slot)})
 
     def slot_issue(slot):
         end = slot_start + counts[slot[0]]
@@ -657,6 +667,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             continue
         media_files.update(files)
         native_points = record.get('native_question') is True and template['id'] == 'C14-T01'
+        if record.get('native_question') is False:
+            record.pop('native_question')
         if 'native_question' in record:
             from capabilities.dataset_authoring.native_questions import draft_native_question
 
@@ -856,7 +868,11 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 slot = (template['id'], difficulty['slot']) if difficulty is not None else None
                 if slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
                                          or slot in difficulty_slots):
-                    raise ValueError(slot_issue(slot))
+                    if auto_static:
+                        index_checks[index] = slot_issue(slot)
+                    else:
+                        reject_slot(slot, identity)
+                    continue
                 task_identity, public_identity = record_identity(template, record, source.parent, presentation)
                 if task_identity in task_identities or public_identity in public_identities:
                     raise ValueError('Duplicate question/evidence binding within the collection')
@@ -903,6 +919,9 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             final_duplicate = task_identity in task_identities or public_identity in public_identities
             invalid_slot = (slot is not None and (not slot_start <= slot[1] < slot_start + counts[template['id']]
                                                   or slot in difficulty_slots))
+            if invalid_slot and not candidate_duplicate and not auto_static:
+                reject_slot(slot, identity)
+                continue
             if candidate_duplicate or invalid_slot or final_duplicate:
                 issue = (slot_issue(slot)
                          if invalid_slot and not candidate_duplicate

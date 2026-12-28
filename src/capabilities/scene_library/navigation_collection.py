@@ -48,11 +48,16 @@ def _route_geometry(scene, actor_path, category):
 
 def _grid_preview(template, query):
     """Replay only a seeded controller. A proposed route is never a native recording."""
-    from capabilities.dataset_authoring.grid_episodes import START, GridEpisode, turn_answer
+    from capabilities.dataset_authoring.grid_episodes import REGIONS, START, GridEpisode, distance, turn_answer
     from capabilities.task_catalog.execution_support import fixed_program
 
     historical = template == 'C77-T03'
-    fields = {'seed', 'budget'} | ({'history_cue'} if historical else set())
+    categorical = template == 'C77-T01'
+    fields = {'seed', 'budget'}
+    if historical:
+        fields.add('history_cue')
+    if categorical:
+        fields.add('category')
     if not isinstance(query, dict) or set(query) != fields:
         raise ValueError(f'grid_preview requires exactly {sorted(fields)}')
     parameters = {'environment': 'Resettable 5 by 7 grid starting at row 2, column 3 (zero-based)',
@@ -60,6 +65,8 @@ def _grid_preview(template, query):
                          'north, east, south, west and STOP', 'budget': query['budget']}
     if historical:
         parameters['history_cue'] = query['history_cue']
+    elif categorical:
+        parameters['category'] = query['category']
     else:
         parameters['goal_image'] = 'target_reference.png'
     try:
@@ -69,16 +76,58 @@ def _grid_preview(template, query):
     actions = []
     if historical:
         actions.append({'action': 'recall', 'region': parameters['history_cue'][-1]})
-    for delta, negative, positive in ((episode.goal[0] - START[0], 'north', 'south'),
-                                      (episode.goal[1] - START[1], 'west', 'east')):
+    if categorical:
+        targets = [REGIONS[item['region']] for item in episode.world['objects'].values()
+                   if item['category'] == parameters['category']]
+        goal = min(targets, key=lambda cell: distance(START, cell))
+        requirement = 'Verify that the approved scene and category correspond to the seeded grid.'
+    else:
+        goal = episode.goal
+        requirement = ('Previously supplied history_cue, not a record of native visits.' if historical else
+                       'Accepted initial RGB and target_reference.png matching seeded landmark pixels exactly.')
+    for delta, negative, positive in ((goal[0] - START[0], 'north', 'south'),
+                                      (goal[1] - START[1], 'west', 'east')):
         actions.extend({'action': negative if delta < 0 else positive} for _ in range(abs(delta)))
     actions.append({'action': 'STOP'})
     turn_answer(template, parameters, query['seed'], actions, 0)
     return {'parameters': parameters, 'derivation': {'schema': 'benchforge.native-derivation/v1',
             'oracle': fixed_program(template), 'seed': query['seed'], 'actions': actions, 'turn': 0},
             'scope': 'seeded_grid_only', 'physical_route_certified': False,
-            'requires': ('Previously supplied history_cue, not a record of native visits.' if historical else
-                         'Accepted initial RGB and target_reference.png matching seeded landmark pixels exactly.')}
+            'requires': requirement}
+
+
+def _grid_source_check(scene, seed):
+    from pathlib import Path
+    import re
+    from PIL import Image
+
+    from capabilities.dataset_authoring.grid_episodes import REGIONS, START, matches_grid_projection, world
+    from capabilities.dataset_authoring.grid_views import landmark
+
+    root = Path(scene['source_directory'])
+    initial, target = landmark(START), landmark(REGIONS[world(seed)['target_region']])
+    views, targets, sizes = [], [], set()
+    for name in scene['artifacts']:
+        path = Path(name)
+        match = re.fullmatch(r'view_(0|[1-9][0-9]*)[.]png', path.name)
+        static = match and path.parent == root / 'capture'
+        if not static and path.name != 'target_reference.png':
+            continue
+        expected = initial if static else target
+        with Image.open(path) as image:
+            if static:
+                sizes.add(image.size)
+            if not matches_grid_projection(image, expected):
+                continue
+        if static:
+            views.append(int(match[1]))
+        else:
+            targets.append(name)
+    return {'task_id': scene['task_id'], 'revision': scene['revision'],
+            'required_rgb_size': list(initial.size), 'static_rgb_sizes': [list(size) for size in sorted(sizes)],
+            'matching_view_indices': sorted(views), 'matching_target_assets': targets,
+            'missing': [role for role, values in [('accepted_initial_rgb', views),
+                                                  ('target_reference.png', targets)] if not values]}
 
 
 def navigation_preview(store, request):
@@ -86,12 +135,22 @@ def navigation_preview(store, request):
     from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
     from capabilities.scene_library.acceptance import accepted_scene_source
 
+    if isinstance(request, dict) and request.get('template_id') == 'C77-T01' and 'grid_preview' in request:
+        if set(request) != {'template_id', 'grid_preview'}:
+            raise ValueError('Use a separate physical navigation_preview for scene and body arguments')
+        return {'action': 'collect_trajectories', 'state': 'GRID_REPLAYED', 'preflight_only': True,
+                'template_id': 'C77-T01', 'grid_preview': _grid_preview('C77-T01', request['grid_preview'])}
     if isinstance(request, dict) and request.get('template_id') in ('C77-T02', 'C77-T03'):
         template = request['template_id']
         image_goal = template == 'C77-T02'
         preview = {}
         if 'grid_preview' in request:
             preview['grid_preview'] = _grid_preview(template, request['grid_preview'])
+            if image_goal and request.keys() & {'task_id', 'revision'}:
+                if not {'task_id', 'revision'} <= request.keys():
+                    raise ValueError('Supply both task_id and revision for a target reference check')
+                scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
+                preview['grid_source_check'] = _grid_source_check(scene, request['grid_preview']['seed'])
         return {**preview, 'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
                 'template_id': template, 'code': 'native_controller_binding_required',
                 'missing': (['registered_target_reference_rgb', 'image_goal_stop_replay'] if image_goal else

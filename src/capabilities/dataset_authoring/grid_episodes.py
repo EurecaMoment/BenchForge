@@ -476,6 +476,10 @@ def action_answer(template_id, action):
     return {'action': action['action']}
 
 
+def matches_grid_projection(public, expected):
+    return public.mode == 'RGB' and public.size == expected.size and public.tobytes() == expected.tobytes()
+
+
 def validate_grid_views(template_id, record, base, receipt, seed):
     from pathlib import Path
     from PIL import Image
@@ -495,6 +499,6 @@ def validate_grid_views(template_id, record, base, receipt, seed):
         if str(path) not in receipt['artifacts']:
             raise ValueError('Grid views require accepted capture files')
         with Image.open(path) as public:
-            if public.mode != 'RGB' or public.size != image.size or public.tobytes() != image.tobytes():
+            if not matches_grid_projection(public, image):
                 raise ValueError('Public observation differs from the executed grid projection')
     return set(paths)

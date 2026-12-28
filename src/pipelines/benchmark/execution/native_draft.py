@@ -85,6 +85,20 @@ def _preserved_rows(result, observations, source, count, offset):
     return fixed, used
 
 
+def draft_attempted(state, name, source, result):
+    if state.get('native_draft_sources', {}).get(name) != source:
+        return False
+    outcome = state.get('native_draft_outcomes', {}).get(name, {})
+    if outcome.get('source') == source:
+        return True
+    # Older runs recorded the source even on preparation failure. Allow
+    # one migration only for a versioned, rejected non-native submission.
+    submitted = result.get('submitted_evidence')
+    return not (submitted and submitted == result.get('evidence') and result.get('evidence_version')
+                and result.get('issues') and result.get('shortfall')
+                and not Path(submitted).name.startswith('native-draft-'))
+
+
 def write_native_draft(workspace, documents, step, plan, state):
     allocation = native_allocation(step, plan)
     if not allocation:
@@ -102,7 +116,7 @@ def write_native_draft(workspace, documents, step, plan, state):
     bound = result.get('accepted_collection') or (result.get('evidence') if result.get('authoring_required') else None)
     if bound and bound != receipt['evidence']:
         raise ValueError('Refresh the question receipt against the active collection')
-    if state.get('native_draft_sources', {}).get(step['id']) == receipt['evidence']:
+    if draft_attempted(state, step['id'], receipt['evidence'], result):
         raise ValueError('Native drafting already attempted for this collection. Repair the remaining rows.')
     seed = plan['inputs']['seed']
     offset = step.get('question_group_slot_start', 0)
@@ -153,7 +167,7 @@ def draft_source(step, plan, state):
     source = (parent.get('result') or {}).get('evidence')
     bound = result.get('accepted_collection') or (result.get('evidence') if result.get('authoring_required') else None)
     if (parent.get('state') != 'completed' or not source or bound and bound != source
-            or state.get('native_draft_sources', {}).get(name) == source):
+            or draft_attempted(state, name, source, result)):
         return None
     if not bound and not result.get('authoring_required'):
         return None
@@ -178,3 +192,25 @@ def draft_repair_targets(plan, state):
         if saved and saved != result.get('submitted_evidence'):
             continue
         yield {'step': name, 'question_evidence': 'auto:native'}
+
+
+def rejected_draft_steps(plan, state, submitted, workspace):
+    """Continue only explicit per-shard inputs already rejected by this production run."""
+    if (state.get('execution_mode') != 'production' or not plan.get('assessment')
+            or state.get('state') not in ('needs_evidence', 'needs_input') or state.get('release')
+            or state.get('dispatch_budget', {}).get('reserved')):
+        return set()
+    targets = set()
+    for request in draft_repair_targets(plan, state):
+        name = request['step']
+        result = state['steps'][name]['result']
+        path = submitted.get(name)
+        if (not path or not result.get('issues') or not result.get('shortfall')
+                or not result.get('evidence_version') or not result.get('submitted_evidence')
+                or result.get('stage') != 'S4' or result.get('stage_review')
+                or state.get('ready_queue', {}).get('items', {}).get(name, {}).get('state') != 'waiting'):
+            continue
+        if ((Path(workspace) / path).resolve() == Path(result['submitted_evidence']).resolve()
+                and result['submitted_evidence'] == result.get('evidence') and not changed_sources(result)):
+            targets.add(name)
+    return targets

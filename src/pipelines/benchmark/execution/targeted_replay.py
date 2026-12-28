@@ -159,8 +159,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         except (OSError, ValueError) as error:
             if automatic:
                 state.setdefault('native_draft_sources', {})[target] = source
+                state.setdefault('native_draft_outcomes', {})[target] = {
+                    'source': source, 'state': 'preparation_failed', 'issue': str(error)}
             raise ValueError(str(error)) from error
         state.setdefault('native_draft_sources', {})[target] = source
+        state.setdefault('native_draft_outcomes', {})[target] = {
+            'source': source, 'state': 'prepared', 'ledger': value}
         return {'question_evidence_by_step': {target: value}}
     auto_choice = request.get('question_evidence') == 'auto:choice'
     if auto_choice and (operation != 'templates.produce' or 'evidence' in request):

@@ -43,6 +43,14 @@ def collection_capture_origin(row):
         raise ValueError('Native episode references must be a list of IDs')
     episode = row.get('episode') if isinstance(row.get('episode'), dict) else {}
     origin = dict(source)
+    template = row.get('template_id')
+    if template in ('C77-T01', 'C77-T02', 'C77-T03') and 'derivation' in row:
+        recipe = row['derivation']
+        if 'derivation' in origin and origin['derivation'] != recipe:
+            raise ValueError('Conflicting navigation derivations in row and provenance')
+        if (isinstance(recipe, dict) and recipe.get('schema') == 'benchforge.native-derivation/v1'
+                and recipe.get('oracle') == fixed_program(template)):
+            origin['derivation'] = recipe
     if 'frame_indices' in episode:
         frames = episode.get('frames')
         indices = episode['frame_indices']

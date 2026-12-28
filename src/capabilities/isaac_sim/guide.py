@@ -59,6 +59,14 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                           'margin_m': 0.05, 'body_radius_m': 0., 'camera_radius_m': 0.05,
                                           'parked_paths': [], 'static_obstacles': []}},
             },
+            'symbolic_navigation': {
+                'description': 'For an approved seeded grid, use collect_trajectories with validate_only=true '
+                               'and navigation_preview={template_id,grid_preview:{seed,budget}}. Inside grid_preview '
+                               'add category (marker, vessel or block) for C77-T01 or original history_cue for C77-T03. '
+                               'For C77-T02 add task_id and revision beside template_id to check accepted initial '
+                               'and goal pixels. Verify scene correspondence and bind parameters and provenance.derivation '
+                               'from the preview with the accepted observation. Physical evidence requires native execution.',
+            },
             'category_navigation': {
                 'description': 'For native C77-T01 call collect_trajectories first with request={validate_only:true, '
                                'navigation_preview:{task_id, revision, body_path, category}}. The accepted geometry '

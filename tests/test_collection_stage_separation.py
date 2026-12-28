@@ -107,6 +107,21 @@ class CollectionStageSeparationTests(TestCase):
             result = execute_step(step, arguments, fixture.root / 'run/steps/questions', environment, service)
         return result, produce, save
 
+    def test_false_native_flag_keeps_authored_question_and_checks_its_truth(self):
+        fixture = self.fixture
+        collection = fixture.collect([self.observation()])
+        source = fixture.workspace / 'questions.jsonl'
+        question = {**fixture.record, 'native_question': False}
+        jsonl(source, [question])
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual(result['state'], 'completed', result.get('issues'))
+        self.assertNotIn('native_question', rows(produce.call_args.args[0]['evidence'])[0])
+        question.pop('oracle_version')
+        jsonl(source, [question])
+        invalid, produce, _ = self.execute_questions(collection, source)
+        self.assertNotEqual(invalid['state'], 'completed')
+        produce.assert_not_called()
+
     def test_s4_resumes_from_accepted_collection_and_requires_real_question_and_truth(self):
         fixture = self.fixture
         collection = fixture.collect([self.observation()])

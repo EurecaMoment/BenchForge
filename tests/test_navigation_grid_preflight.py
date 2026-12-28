@@ -58,3 +58,54 @@ class NavigationPreflightTests(unittest.TestCase):
             landmark(START).save(target)
             with self.assertRaisesRegex(ValueError, 'grid projection'):
                 _preflight_declared_query(record, {'id': tid}, tmp, receipt)
+
+    def test_category_replay_preserves_recipe_without_native_claim(self):
+        from pipelines.benchmark.execution.capture_index import collection_capture_origin
+
+        tid = 'C77-T01'
+        for category in ('marker', 'vessel', 'block'):
+            result = navigation_preview(None, {'template_id': tid,
+                'grid_preview': {'seed': 41, 'budget': 12, 'category': category}})
+            self.assertNotIn('navigation_plan', result)
+            preview = result['grid_preview']
+            row = {'template_id': tid, 'row_id': 'example', 'parameters': preview['parameters'],
+                   'derivation': preview['derivation'], 'provenance': {'task_id': 'fixture', 'revision': 0}}
+            row['provenance'] = collection_capture_origin(row)
+            self.assertEqual(validate_native_episode(row, {}, interaction=True)['action'], 'symbolic_interaction')
+            self.assertEqual(_preflight_declared_query(row, {'id': tid}, '.', {}), set())
+            with self.assertRaisesRegex(ValueError, 'Conflicting navigation'):
+                collection_capture_origin({**row, 'derivation': {**row['derivation'], 'turn': 3}})
+            row['provenance']['derivation']['turn'] = -1
+            with self.assertRaisesRegex(ValueError, 'executed decision'):
+                _preflight_declared_query(row, {'id': tid}, '.', {})
+
+    def test_source_probe_requires_authorization_and_exact_accepted_pixels(self):
+        from unittest.mock import patch
+        from PIL import Image
+
+        with TemporaryDirectory() as tmp, patch(
+                'capabilities.scene_library.acceptance.accepted_scene_source') as source:
+            request = {'template_id': 'C77-T02', 'grid_preview': {'seed': 41, 'budget': 12},
+                       'task_id': 'fixture', 'revision': 0}
+            initial = Path(tmp) / 'capture' / 'view_4.png'
+            initial.parent.mkdir()
+            target = initial.with_name('target_reference.png')
+            Image.new('RGB', (1536, 1536)).save(initial)
+            landmark(REGIONS[world(41)['target_region']]).save(target)
+            scene = {'task_id': 'fixture', 'revision': 0, 'source_directory': tmp,
+                     'artifacts': [str(initial)]}
+            source.return_value = (scene, None, None)
+            result = navigation_preview(None, request)
+            self.assertEqual(result['grid_source_check']['missing'], ['accepted_initial_rgb', 'target_reference.png'])
+            self.assertEqual(result['grid_source_check']['static_rgb_sizes'], [[1536, 1536]])
+            scene['artifacts'].append(str(target))
+            landmark(START).save(initial)
+            result = navigation_preview(None, request)
+            self.assertEqual(result['grid_source_check']['matching_view_indices'], [4])
+            self.assertEqual(result['grid_source_check']['missing'], [])
+            self.assertNotIn('s3_collection', result)
+            landmark(START).save(target)
+            self.assertEqual(navigation_preview(None, request)['grid_source_check']['missing'], ['target_reference.png'])
+            source.side_effect = PermissionError('unavailable')
+            with self.assertRaises(PermissionError):
+                navigation_preview(None, request)

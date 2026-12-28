@@ -131,8 +131,8 @@ def _preflight_declared_query(record, template, base, receipt):
             and 'operator_program' not in template):
         raise ValueError('A category navigation track cannot certify image matching or historical recall. '
                          'Request navigation_preview with this template_id for the missing evidence contract.')
-    if (base_id in ('C77-T02', 'C77-T03') and 'operator_program' not in template
-            and isinstance(recipe, dict) and 'actions' in recipe):
+    if (base_id in ('C77-T01', 'C77-T02', 'C77-T03') and 'operator_program' not in template
+            and isinstance(recipe, dict) and 'actions' in recipe and 'native_navigation' not in recipe):
         from capabilities.dataset_authoring.grid_episodes import validate_grid_views
         from capabilities.dataset_authoring.pipeline_interaction import interaction_turn
 

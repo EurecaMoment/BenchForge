@@ -329,3 +329,59 @@ def test_native_recovery_preserves_versioned_rows_slots_and_unconsumed_inputs(tm
     with pytest.raises(ValueError, match='Refresh'):
         prepare_replay(plan, state, request, tmp_path, docs, automatic=True)
     assert not certified_replays(plan, state)
+
+
+def test_native_retry_after_rejected_explicit_shard_and_legacy_preparation_failure(tmp_path):
+    from time import monotonic
+    from unittest.mock import patch
+
+    from pipelines.benchmark.execution import runner
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.targeted_replay import certified_replays, prepare_replay
+    from storage.file_versions import file_version
+
+    source = tmp_path / 's3.jsonl'
+    source.write_text(json.dumps({'row_id': 'a', 'template_id': 'C14-T01'}) + '\n')
+    receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    authored = tmp_path / 'submitted.jsonl'
+    authored.write_text('{}\n')
+    plan = {'assessment': True, 'inputs': {'seed': 12, 'selections': [
+        {'template_ids': ['C14-T01'], 'count': 1}]}, 'steps': [
+            {'id': 'obs', 'uses': 'collection.validate'},
+            {'id': 'items', 'uses': 'templates.produce', 'arguments': {
+                'evidence': '$obs.evidence', 'selections': '$inputs.selections'}}]}
+    docs = RunDocuments(tmp_path)
+    docs.save('plan.json', plan)
+    docs.save('steps/obs/result.json', receipt)
+    result = {'state': 'needs_evidence', 'stage': 'S4', 'accepted_collection': str(source),
+              'evidence': str(authored), 'submitted_evidence': str(authored),
+              'evidence_version': file_version(authored), 'shortfall': {'C14-T01': 1},
+              'issues': [{'record': 1, 'check': 'derived_annotation'}], 'items': 0}
+    bindings = {'question_evidence_by_step': {'items': str(authored)}}
+    state = {'execution_mode': 'production', 'state': 'needs_evidence', 'bindings': bindings,
+             'ready_queue': {'items': {'items': {'state': 'waiting'}}},
+             'native_draft_sources': {'items': str(source)}, 'steps': {
+                 'obs': {'state': 'completed', 'result': receipt},
+                 'items': {'state': 'needs_evidence', 'result': result}}}
+    args = {'plan': str(tmp_path / 'plan.json'), 'run': str(tmp_path), '_workspace': str(tmp_path),
+            '_soft_deadline': monotonic() + 60, 'bindings': bindings}
+    with patch.object(runner, '_run_locked_impl', return_value=state) as execute:
+        runner._run_locked(args, tmp_path, None, None)
+        assert execute.call_count == 2
+        assert execute.call_args_list[0].args[0]['bindings'] == bindings
+        assert execute.call_args_list[1].args[0]['bindings'] == {}
+        assert execute.call_args_list[1].kwargs['native_targets'] == {'items'}
+    request, = certified_replays(plan, state)
+    changes = prepare_replay(plan, state, request, tmp_path, docs, automatic=True)
+    assert state['native_draft_outcomes']['items']['ledger'] == changes['question_evidence_by_step']['items']
+    assert not certified_replays(plan, state)
+    assert authored.read_text() == '{}\n'
+    state.pop('native_draft_outcomes')
+    for updates in ({'issues': []}, {'shortfall': {}}, {'stage_review': {'can_continue': False}},
+                    {'submitted_evidence': str(source)}):
+        rejected = {**state, 'steps': {**state['steps'], 'items': {
+            'state': 'needs_evidence', 'result': {**result, **updates}}}}
+        with patch.object(runner, '_run_locked_impl', return_value=rejected) as execute:
+            runner._run_locked(args, tmp_path, None, None)
+            assert execute.call_count == 1
