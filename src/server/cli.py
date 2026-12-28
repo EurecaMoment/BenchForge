@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import os
 import sys
 import subprocess
 from pathlib import Path
@@ -44,6 +45,10 @@ def main():
     parser.add_argument("--model-receipt", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--input", help="JSON request file; '-' reads stdin")
     args = parser.parse_args()
+    if os.environ.get('BENCHFORGE_MANAGED_SUBPROCESS') == '1' and args.tool.startswith('pipeline_'):
+        # USD initializes its shared worker pool on first use. Simultaneous CLI
+        # processes otherwise each reserve up to the machine's full CPU count.
+        os.environ.setdefault('PXR_WORK_THREAD_LIMIT', '4')
     request = json.load(sys.stdin) if args.input == "-" else read(args.input) if args.input else {}
     runtime = Runtime(args.workspace, load_operation_config(args.config))
     try:
@@ -63,7 +68,11 @@ def main():
         raise SystemExit(1) from error
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         payload = {'error': str(error), 'workspace': str(runtime.root)}
-        if isinstance(error, KeyError):
+        if ('Sdf_CrateFile' in str(error) and 'Resource temporarily unavailable' in str(error)):
+            payload.update(code='NATIVE_GEOMETRY_BUSY', repair_owner='benchforge_service',
+                           retryable=True, next_action='Wait for native workers to free up, then resume the '
+                           'same operation with its saved scene revisions. Keep the requested split and quotas.')
+        elif isinstance(error, KeyError):
             payload.update(error=f'{args.tool} encountered an incomplete internal record: {error}',
                            code='INCOMPLETE_INTERNAL_RECORD', repair_owner='benchforge_service')
         print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
