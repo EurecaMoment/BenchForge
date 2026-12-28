@@ -321,6 +321,7 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                                        excluded=None, allow_question_assets=False):
     """Bind each S4 row to its frozen observations before validating public attachments."""
     accepted = defaultdict(list)
+    ledger = Path(collection['evidence']).resolve() if collection.get('evidence') else None
     identities = set(collection['collected_observations'])
     for identity in identities:
         template, task, revision, media, episode, assets = json.loads(identity)
@@ -377,6 +378,14 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                             message += ('. Set evidence_row_id to the matching certified observation. '
                                         'Additional public images or masks go in question_assets.')
                         raise ValueError(message)
+                    origin = record.get('provenance')
+                    authority = origin.get('path') if isinstance(origin, dict) else None
+                    if ledger and isinstance(authority, str) and (Path(source).parent / authority).resolve() == ledger:
+                        raise ValueError(
+                            'provenance.path points to the S3 observation ledger. Reference the frozen row '
+                            'with evidence_row_id. For an oracle over accepted inputs omit answer_selector '
+                            'and the ledger path and use derive_answer=true. For a measured answer provide '
+                            'a separate JSON source with its answer_selector.')
                     media, = matches
                     if media is not None:
                         record['media'] = list(media)

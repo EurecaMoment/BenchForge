@@ -377,6 +377,21 @@ class GrpcContractTests(unittest.TestCase):
                          self.root / 'operations' / 'status-owner', self.config)
         self.assertEqual(status['job']['job_id'], first['job']['job_id'])
 
+    def test_running_cancel_reports_live_job_and_reuses_wait_identity(self):
+        use_postgres(self)
+        context = {'session_id': 'owner', 'call_id': 'create'}
+        directory = self.root / 'operations'
+        submitted = execute({'action': 'submit', 'request_id': 'capture', 'request': {'snapshot': {}},
+                             '_dsh_context': context}, directory / 'create', self.config)
+        key = submitted['job']['job_id']
+        self.simulator.jobs[key].state = pb.RUNNING
+        result = execute({'action': 'cancel', 'job_id': key, '_dsh_context': context},
+                         directory / 'cancel-running', self.config)
+        self.assertFalse(result['cancelled'])
+        self.assertEqual(result['job']['state'], 'RUNNING')
+        self.assertEqual(result['wait_request'], {'action': 'wait', 'job_id': key, 'timeout_seconds': 60})
+        self.assertEqual(self.simulator.submissions, 1)
+
     # Verify old commits reuse existing remote tasks once receipts are verifiable.
     def test_legacy_submit_reuses_verified_receipt_without_another_submission(self):
         use_postgres(self)

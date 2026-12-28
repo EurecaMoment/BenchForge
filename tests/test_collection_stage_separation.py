@@ -382,6 +382,27 @@ class ObservationGroupScopeTests(TestCase):
             self.assertEqual([row['record'] for row in excluded], [2, 3, 4])
             self.assertIn('distinct nonnegative', excluded[-1]['issue'])
 
+    def test_observation_ledger_cannot_be_its_own_answer_authority(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.source_collection import (
+            observation_identity, require_collected_question_sources,
+        )
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ledger = root / 'observations.jsonl'
+            source = root / 'questions.jsonl'
+            origin = {'task_id': 'scene', 'revision': 0}
+            frozen = {'template_id': 'T', 'media': ['view.png'], 'assets': [], 'provenance': origin}
+            jsonl(ledger, [frozen, frozen])
+            collection = {'evidence': str(ledger), 'collected_observations': [observation_identity(frozen, root)]}
+            jsonl(source, [{**frozen, 'provenance': {**origin, 'path': ledger.name}}, frozen])
+            excluded = []
+            kept = require_collected_question_sources(source, collection, excluded=excluded)
+            self.assertEqual([index for index, _ in kept], [2])
+            self.assertEqual(excluded[0]['record'], 1)
+            self.assertIn('evidence_row_id', excluded[0]['issue'])
+
     def test_ready_group_freezes_and_hands_off_despite_waiting_group_in_shared_ledger(self):
         import json
         from tempfile import TemporaryDirectory

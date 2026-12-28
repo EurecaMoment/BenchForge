@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+import grpc
+
 from capabilities.isaac_sim.grpc import native_pb2 as pb
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
 from capabilities.isaac_sim.grpc.receipts import job_summary
@@ -201,7 +203,15 @@ def execute(args, directory, config, *, capture_store=None):
             observed = client.get(job_id)
             if observed.request_id != request_id:
                 raise PermissionError('Native job request identity changed')
-            job = client.cancel(job_id) if action == 'cancel' else observed
+            job = observed
+            if action == 'cancel':
+                try:
+                    job = client.cancel(job_id)
+                except grpc.RpcError as error:
+                    if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
+                        raise
+                    # The job can leave the queue between get and cancel.
+                    job = client.get(job_id)
             if action == 'wait':
                 timeout = args.get('timeout_seconds', 30)
                 if type(timeout) not in (int, float) or not 0 < timeout <= 60:
@@ -214,6 +224,14 @@ def execute(args, directory, config, *, capture_store=None):
                 raise PermissionError('Native job request identity changed')
             result = {'action': action, 'job': document(job)}
             resources.observe(result['job'])
+            if action == 'cancel':
+                result['cancelled'] = job.state == pb.CANCELLED
+            if job.state in (pb.RUNNING, pb.QUEUED) and action != 'download':
+                result.update(next_action='wait', accepted_is_complete=False,
+                              wait_request={'action': 'wait', 'job_id': job_id, 'timeout_seconds': 60},
+                              recovery_hint='This Isaac job is still active. A wait timeout ends only the '
+                                            'observation. Use the same job_id with benchforge_isaac_sim. '
+                                            'A single view may take multiple waits. Avoid resubmitting the same capture.')
             if (action in ('status', 'wait') and job.state == pb.FAILED
                     and job.operation == 'extension.extended.scene.capture'
                     and job.failure.message == 'a perspective USD camera is required'):
