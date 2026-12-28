@@ -63,14 +63,18 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 'description': 'For native C77-T01 call collect_trajectories first with request={validate_only:true, '
                                'navigation_preview:{task_id, revision, body_path, category}}. The accepted geometry '
                                'provides a candidate shortest route, not a motion receipt. Use its navigation and '
-                               'physics fields in the saved plan. '
+                               'physics fields in the saved plan. Add camera_path, camera_offset_m=[x,y,z] in world metres '
+                               'and optional rotation_deg=[x,y,z] to navigation_preview for a plan_path with checked '
+                               'camera sweeps (last pose 5 cm higher at STOP). Review the draft before launching '
+                               'benchforge.prepare_trajectory_batch. Resume collect_trajectories with the route '
+                               'request_id to retrieve s3_collection after native registration. '
                                'Choose one accepted dynamic body and one camera in the same track. Supply the '
                                'shortest certified cardinal path (at least eight moves), followed by STOP. '
                                'Set budget to path length + 2. Provide one initial sample and one per action. '
                                'Each sample is a list containing one camera transform only, moving the camera '
                                'at least 0.01 m even for STOP. Physics executes the body commands. '
                                'Capture every sample with annotations. Validate the saved plan before launch.',
-                'physics': {'steps': 60, 'dt': 0.02, 'contacts': True},
+                'physics': {'steps': 40, 'dt': 0.02, 'contacts': True},
             },
             'independent_camera_observation_sequence': {
                 'description': 'Only for non-embodied history questions C72, C73 and C76. Set camera_observation_sequence=true in collect_trajectories. Each sample explicitly edits authored, unmounted camera poses and captures the exact native physics tick; optional body_path/reference_body_paths are passive native measurements. Do not use navigation, world/body edits, contact/IMU sensor capture or mounted carriers. The accepted source envelope and native transforms are verified, and the episode is marked physical_route_certified=false. Use this sequence for independent historical observation viewpoints, never to establish collision-free execution or a physical route.',

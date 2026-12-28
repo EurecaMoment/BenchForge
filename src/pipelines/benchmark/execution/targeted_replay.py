@@ -137,6 +137,19 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
     if not plan.get('assessment') or operation not in (*COLLECTION_OPERATIONS, 'templates.produce'):
         raise ValueError('Replay targets an S3 or S4 production shard')
     root = Path(workspace).resolve()
+    if request.get('question_evidence') == 'auto:native':
+        from pipelines.benchmark.execution.native_draft import write_native_draft
+
+        current = state['steps'].get(target, {})
+        if (operation != 'templates.produce' or 'evidence' in request
+                or current.get('state') not in ('needs_input', 'needs_evidence')
+                or (current.get('result') or {}).get('question_collection')):
+            raise ValueError('Request native drafts only for unfinished S4 annotation work')
+        value = write_native_draft(root, documents, members[target], plan, state)
+        return {'question_evidence_by_step': {target: value}}
+    auto_choice = request.get('question_evidence') == 'auto:choice'
+    if auto_choice and (operation != 'templates.produce' or 'evidence' in request):
+        raise ValueError('Automatic choice revision preserves S3 and targets an S4 question step')
     previous = state.get('targeted_replays', [])
     if any(entry['request'] == request and state.get('replay_step_revisions', {}).get(target) == entry['revision']
            for entry in previous):
@@ -146,6 +159,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         if (operation == 'templates.produce' and current.get('state') in {'needs_input', 'needs_evidence'}
                 and set(request) == {'step', 'question_evidence'}):
             value = request['question_evidence']
+            if auto_choice:
+                from pipelines.benchmark.execution.choice_revision import write_choice_revision
+
+                result = current.get('result') or {}
+                value = write_choice_revision(root, documents, result, result.get('rejections', ()))
             # The ordinary binding handler validates the path and invalidates
             # only this unfinished shard when the submitted inputs change.
             return {'question_evidence_by_step': {target: value}}
@@ -208,6 +226,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                         review_requires_evidence_repair(issue)
                         or operation == 'templates.produce' and (
                             issue.get('check') == 'blind_answer_disagreement'
+                            or auto_choice and issue.get('check') == 'option_position_shortcut'
                             or choice_requires_question_revision(issue)))]
         if not findings:
             if operation in COLLECTION_OPERATIONS and any(
@@ -237,7 +256,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 raise ValueError('Replacement must provide enough distinct unused native episode observations')
         changes['evidence_by_step'] = {target: replacement}
     if request.get('question_evidence'):
-        changes['question_evidence_by_step'] = {question: validate_path(request['question_evidence'])}
+        path = request['question_evidence']
+        if auto_choice:
+            from pipelines.benchmark.execution.choice_revision import write_choice_revision
+
+            path = write_choice_revision(root, documents, current.get('result') or {}, findings)
+        changes['question_evidence_by_step'] = {question: validate_path(path)}
     elif operation == 'templates.produce' and (old := documents.load(
             f'steps/{question}/request.json', {}).get('question_evidence')):
         changes['question_evidence_by_step'] = {question: str(logical_path(old))}

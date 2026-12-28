@@ -344,7 +344,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published):
                 if path is None:
                     output.mkdir(parents=True, exist_ok=True)
                     path = output / f'marker_view_{len(published) + 1}.png'
-                    overlay.save(path)
+                    overlay.save(path, compress_level=1)
                     published[key] = path
                 additions.append({'source': 'assets', 'index': len(assets), 'representation': 'image',
                                   'label': prefix + ref['label'], 'role': 'marker_image'})

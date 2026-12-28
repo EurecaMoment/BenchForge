@@ -220,6 +220,8 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
 
 
 def annotation_repair_contract(template_ids):
+    contracts = {tid: supports(tid) for tid in sorted(template_ids)}
+    drafts = {tid: info['native_question'] for tid, info in contracts.items() if 'native_question' in info}
     return {'source_kinds': ['program', 'simulation', 'official'],
             'derivation_field': 'provenance.derivation',
             'workspace_annotation': {
@@ -230,7 +232,8 @@ def annotation_repair_contract(template_ids):
                 'answer_selector': 'JSON Pointer string. Use "" for the complete answer object at the file root '
                                    'or "/answer" for an object wrapped under the answer key.',
                 'provenance.derivation.inputs': 'On the JSONL record, bind the oracle inputs to accepted capture files and their JSON pointers. Native files need no template or admission fields.'},
-            'templates': {tid: supports(tid).get('native_derivation') for tid in sorted(template_ids)},
+            'templates': {tid: info.get('native_derivation') for tid, info in contracts.items()},
+            **({'native_questions': drafts} if drafts else {}),
             'unbound': 'Select a template with a registered answer program. A source authenticity receipt alone does not provide answer replay.',
             'admission': ['protocol_id', 'template_id', 'information_sufficient', 'oracle_executed',
                           'media_consistent', 'no_answer_leakage']}
@@ -600,6 +603,12 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         if 'parameters' in record and not isinstance(record['parameters'], dict):
             fields.append('parameters must be an object')
         origin = record['provenance']
+        if (record.get('native_question') is True and isinstance(origin.get('derivation'), str)
+                and record.get('evidence_row_id')):
+            # S3 observations may carry a legacy descriptive calculation. A new
+            # native draft always obtains its recipe from the registered program.
+            origin = record['provenance'] = dict(origin)
+            del origin['derivation']
         if 'derivation' in origin and not isinstance(origin['derivation'], dict):
             fields.append('provenance.derivation must be an object')
         if fields:
@@ -647,6 +656,15 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             issues.append({**identity, 'check': 'observation_source', 'issue': str(error)})
             continue
         media_files.update(files)
+        if 'native_question' in record:
+            from capabilities.dataset_authoring.native_questions import draft_native_question
+
+            try:
+                media_dependencies.update(draft_native_question(record, template, source.parent, receipt))
+            except (ValueError, KeyError, TypeError, IndexError, OSError) as error:
+                issues.append({**identity, 'check': 'native_question', 'issue': str(error),
+                               **evidence_finding(error)})
+                continue
         missing = [key for key in ('provided_information', 'oracle_version',
                                    'reference_frame', 'question_spec') if key not in record]
         eligible = record.get('production_eligible') is not False and record.get('non_production') is not True

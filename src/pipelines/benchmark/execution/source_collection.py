@@ -112,6 +112,21 @@ def _preflight_declared_query(record, template, base, receipt):
     parameters = record.get('parameters')
     origin = record['provenance']
     recipe = origin.get('derivation')
+    if (base_id in ('C77-T02', 'C77-T03') and isinstance(recipe, dict) and 'native_navigation' in recipe
+            and 'operator_program' not in template):
+        raise ValueError('A category navigation track cannot certify image matching or historical recall. '
+                         'Request navigation_preview with this template_id for the missing evidence contract.')
+    if (base_id == 'C77-T01' and isinstance(recipe, dict) and 'native_navigation' in recipe
+            and 'operator_program' not in template):
+        from capabilities.dataset_authoring.scene_navigation import validate_native_reference
+
+        if not origin.get('native_episode_id'):
+            raise ValueError('Scene navigation requires native registered reference evidence')
+        requirements = template.get('observation_requirements') or {}
+        _, measured = validate_native_reference(
+            record, base, receipt, recipe, requirements=requirements,
+            require_initial_goal=bool(requirements.get('require_physical_interaction')))
+        return dependencies | measured
     if record.get('derive_answer') is not True:
         if record.get('derive_answer') is False or template['protocol']['interaction_required']:
             return dependencies

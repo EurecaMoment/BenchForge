@@ -34,8 +34,10 @@ export function recoveryInstruction(work, view, submitted) {
     const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
     const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+
       (sample?.fix ? ' Repair: '+sample.fix.slice(0,280) : '') : '';
+    const automatic = completion.automatic_bindings
+      ? ' Available verified replay: bindings='+JSON.stringify(completion.automatic_bindings) : '';
     const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
-    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance;
+    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+automatic;
   });
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+

@@ -46,7 +46,13 @@ def isaac_sim(args, directory, config):
     if (args.get('action') == 'collect_trajectories' or
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.collect_trajectories')):
         from capabilities.scene_library.trajectory_collection import collect_trajectories
-        return collect_trajectories(capture_store(), config, args.get('request'), args.get('request_id'))
+        store = capture_store()
+        result = collect_trajectories(store, config, args.get('request'), args.get('request_id'))
+        if 'navigation_plan' in result or 'navigation_source' in result:
+            from capabilities.scene_library.navigation_evidence import publish_navigation
+
+            return publish_navigation(store, directory, result)
+        return result
     if (args.get('action') == 'sync_jobs' or
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.sync_jobs')):
         from capabilities.scene_library.registered_trajectory import sync_native_jobs

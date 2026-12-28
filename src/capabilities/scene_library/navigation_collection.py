@@ -51,25 +51,75 @@ def navigation_preview(store, request):
     from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
     from capabilities.scene_library.acceptance import accepted_scene_source
 
-    if (not isinstance(request, dict) or set(request) != {'task_id', 'revision', 'body_path', 'category'}
+    if isinstance(request, dict) and request.get('template_id') in ('C77-T02', 'C77-T03'):
+        template = request['template_id']
+        image_goal = template == 'C77-T02'
+        return {'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
+                'template_id': template, 'code': 'native_controller_binding_required',
+                'missing': (['registered_target_reference_rgb', 'image_goal_stop_replay'] if image_goal else
+                            ['registered_prior_visits', 'recall_action_receipt', 'history_goal_stop_replay']),
+                'supported_contract': 'seeded_grid_replay',
+                'required_inputs': (['seed', 'actions', 'turn', 'accepted_initial_rgb', 'target_reference.png']
+                                    if image_goal else ['seed', 'history_cue', 'recall', 'actions', 'turn']),
+                'next': ('Use the frozen grid controller only if authorized by the plan. '
+                         'Physical routes require a reviewed matching controller. Preserve the original template.')}
+    required = {'task_id', 'revision', 'body_path', 'category'}
+    optional = {'template_id', 'camera_path', 'camera_offset_m', 'rotation_deg'}
+    if (not isinstance(request, dict) or not required <= request.keys() or request.keys() - required - optional
+            or request.get('template_id', 'C77-T01') != 'C77-T01'
             or not isinstance(request['body_path'], str) or not request['body_path'].startswith('/World/')):
         raise ValueError('navigation_preview requires task_id, revision, dynamic body_path and category')
     scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
-    _, _, _, params, grid, _ = _route_geometry(scene, request['body_path'], request['category'])
+    _, _, _, params, grid, initial = _route_geometry(scene, request['body_path'], request['category'])
     episode = SceneNavigationEpisode({**params, 'budget': 64}, grid)
     if not 8 <= episode.shortest_path <= 62:
         raise ValueError('Select another actor or category: shortest path has '
                          f'{episode.shortest_path} moves, native navigation needs 8..62 plus STOP')
     count = episode.shortest_path + 2
-    return {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
+    result = {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
             'preflight_only': True, 'physical_route_certified': False,
             'task_id': request['task_id'], 'revision': request['revision'], 'body_path': request['body_path'],
             'navigation': {'category': params['category'], 'actions': [*episode.reference_moves, 'STOP'],
                            'budget': count},
-            'samples_total': count, 'physics': {'steps': 60, 'dt': .02, 'contacts': True},
+            'samples_total': count, 'physics': {'steps': 40, 'dt': .02, 'contacts': True},
             'next': 'Use the returned navigation and physics with this body and one authored camera. '
                     'Provide an initial camera pose and a new camera pose per action including STOP. '
                     'Check the saved plan with plan_path and validate_only=true before opening a native world.'}
+    if request.keys() & {'camera_path', 'camera_offset_m', 'rotation_deg'}:
+        result['navigation_plan'] = _draft_plan(scene, request, result, initial)
+    return result
+
+
+def _draft_plan(scene, request, preview, initial):
+    """Propose camera poses for a native controller, never actor transforms."""
+    from capabilities.dataset_authoring.scene_navigation import CELL
+    from capabilities.scene_library.trajectory_samples import _vector
+
+    camera = request.get('camera_path')
+    offset = request.get('camera_offset_m')
+    if not isinstance(camera, str) or not camera.startswith('/World/') or not _vector(offset, 3):
+        raise ValueError('Provide an authored camera_path and finite camera_offset_m in world XYZ metres')
+    position = [a+b for a,b in zip(initial, offset)]
+    samples = []
+    for action in [None, *preview['navigation']['actions']]:
+        if action == 'STOP':
+            # A distinct last exposure observes the same stationary actor from 5 cm higher.
+            position[2] += .05
+        elif action:
+            dr, dc = MOVES[action]
+            position[0] += CELL * dc
+            position[1] -= CELL * dr
+        change = {'path': camera, 'translation': position.copy()}
+        if 'rotation_deg' in request:
+            change['rotation_deg'] = request['rotation_deg']
+        samples.append([change])
+    plan = {'task_id': preview['task_id'], 'revision': preview['revision'],
+            'navigation': preview['navigation'], 'physics': preview['physics'],
+            'tracks': [{'body_path': request['body_path'], 'camera_path': camera}], 'samples': samples,
+            'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+            'clearance': {'parked_paths': [], 'camera_radius_m': .05, 'margin_m': .05}}
+    certified_clearance(scene, plan)
+    return plan
 
 
 def certified_clearance(scene, plan):

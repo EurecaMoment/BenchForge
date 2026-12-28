@@ -81,3 +81,48 @@ def test_given_route_inputs_are_bound_once_during_authoring(tid, parameters, fac
         prepare_parameters(template, row, authored_options=True)
     line, = row['question_spec']['context']
     assert fact in line and 'hidden' not in line and 'choice_id' not in line
+
+
+def test_automatic_route_revision_rebinds_frozen_oracle_without_mutating_source(tmp_path):
+    from capabilities.dataset_authoring.fixed_constraints import grid_route
+    from storage.file_versions import file_version
+
+    params = {'map': {'nodes': ['x', 'y', 'z'], 'edges_directed': [['x', 'y']]},
+              'start': 'x', 'goal': 'y', 'routes': {'one': ['x', 'y'], 'two': ['x', 'z']}}
+    spec = {'stem': 'Choose the traversable route from x to y.', 'context': [],
+            'conditions': ['Use allowed steps.'], 'response': 'Submit a route ID.',
+            'parameter_bindings': params, 'media_labels': ['Scene reference'],
+            'options': ['one: x -> y', 'two: x -> z']}
+    answer = tmp_path / 'answer.json'
+    answer.write_text(json.dumps({'_benchforge_derived_answer': {'choice_id': 'one'}}))
+    source = tmp_path / 'evidence.jsonl'
+    record = {'template_id': 'C53-T01', 'oracle_version': 'c53-t01/v1', 'media': ['frame.png'],
+              'question_spec': spec, 'parameters': params, 'answer_selector': '/_benchforge_derived_answer',
+              'provenance': {'path': str(answer), 'kind': 'program'}, '_collection_admission': {'oracle_executed': True}}
+    source.write_text(''.join(json.dumps(dict(record, evidence_row_id=str(i))) + '\n' for i in range(12)))
+    receipt = {'validation_contract': 'benchforge.collection-validation/v2', 'state': 'completed',
+               'items': 12, 'source_versions': {str(answer): file_version(answer)},
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    documents = Mock()
+    documents.load.return_value = receipt
+    result = {'state': 'needs_evidence', 'question_collection': 'steps/questions/question-collection.json',
+              'rejections': [{'check': 'option_identifier_shortcut', 'template_id': 'C53-T01'}]}
+    task, = step_tasks(WRITE, result)
+    request = task['completion']['automatic_bindings']['replay_deficient_step']
+    state = {'steps': {'questions': {'state': 'needs_evidence', 'result': result}}}
+    plan = {'assessment': {'enabled': True}, 'steps': [WRITE, PACKAGE]}
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    draft = tmp_path / changes['question_evidence_by_step']['questions']
+    rows = list(map(json.loads, draft.read_text().splitlines()))
+    assert [row['evidence_row_id'] for row in rows] == list(map(str, range(12)))
+    assert {grid_route(row['parameters'])['choice_id'] for row in rows} == {'one', 'two'}
+    for row in rows:
+        assert row['parameters']['routes'][grid_route(row['parameters'])['choice_id']] == ['x', 'y']
+        assert row['derive_answer'] and 'answer_selector' not in row and 'path' not in row['provenance']
+        assert row['question_spec']['parameter_bindings'] == row['parameters']
+    assert file_version(source) == receipt['evidence_version']
+    answer.write_text(json.dumps({'_benchforge_derived_answer': {'choice_id': 'two'}}))
+    receipt['source_versions'][str(answer)] = file_version(answer)
+    with pytest.raises(ValueError, match='must agree'):
+        prepare_replay(plan, state, request, tmp_path, documents)
+    assert list(draft.parent.glob('*.jsonl')) == [draft]

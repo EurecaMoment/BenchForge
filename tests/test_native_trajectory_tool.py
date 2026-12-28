@@ -156,6 +156,29 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertFalse(preview['physical_route_certified'])
             self.assertEqual(preview['navigation']['actions'], ['east'] * 8 + ['STOP'])
             self.assertEqual(preview['samples_total'], 10)
+            from storage.operation_outputs import operation_outputs
+            from storage.files import safe_path
+
+            draft = {**request['navigation_preview'], 'camera_path': camera, 'camera_offset_m': [0, 0, 1]}
+            args = {'action': 'collect_trajectories',
+                    'request': {'validate_only': True, 'navigation_preview': draft}}
+            with (patch('pipelines.scene_production.service.create_store', return_value=self.store),
+                  operation_outputs(self.root, 'route-preview', scoped=True) as stage):
+                prepared = isaac_sim(args, stage, self.config)
+            route, = prepared['launch']['request']['routes']
+            self.assertEqual(route['request_id'], prepared['collect']['request_id'])
+            plan_file = safe_path(self.root, route['plan_path'], must_exist=True)
+            generated = json.loads(plan_file.read_bytes())
+            self.assertEqual(generated['navigation'], preview['navigation'])
+            self.assertEqual(len(generated['samples']), 10)
+            self.assertTrue(all(len(row) == 1 and row[0]['path'] == camera for row in generated['samples']))
+            self.assertNotIn('s3_collection', prepared)
+            for tid, reason in [('C77-T02', 'image_goal_stop_replay'), ('C77-T03', 'recall_action_receipt')]:
+                gap = collection.collect_trajectories(self.store, self.config,
+                    {'validate_only': True, 'navigation_preview': {'template_id': tid}}, None)
+                self.assertEqual(gap['state'], 'BLOCKED')
+                self.assertIn(reason, gap['missing'])
+                self.assertNotIn('navigation', gap)
             plan = {**task, 'navigation': preview['navigation'], 'physics': preview['physics'],
                     'tracks': [{'camera_path': camera, 'body_path': actor}],
                     'samples': [[{'path': camera, 'translation': [i * .5, 0, 1]}] for i in range(10)],
@@ -175,6 +198,22 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 collection.collect_trajectories(self.store, self.config, request, None)
             client.assert_not_called()
+
+    def test_navigation_publication_requires_complete_registration_and_verified_owner(self):
+        from capabilities.scene_library.navigation_evidence import publish_navigation
+        from capabilities.scene_library.trajectory_collection import _progress
+
+        plan = {'task_id': self.body['task_id'], 'revision': 0, 'navigation': {'category': 'post', 'budget': 10, 'actions': ['east'] * 8 + ['STOP']}}
+        ledger = {'samples': [], 'episodes': [], 'plan': {'plan': plan}}
+        pending = _progress('route', ledger, 10, 'RUNNING')
+        self.assertNotIn('navigation_source', pending)
+        ledger['episodes'] = [{'id': 'trajectory-' + '1'*32, 'frames': [], 'body_path': '/World/Scene/Objects/cart'}]
+        complete = _progress('route', ledger, 10, 'SUCCEEDED')
+        with patch('capabilities.scene_library.navigation_evidence.accepted_scenes',
+                   side_effect=PermissionError('unavailable')):
+            with self.assertRaises(PermissionError):
+                publish_navigation(self.store, self.root, complete)
+        self.assertFalse((self.root / 'navigation-candidate.jsonl').exists())
 
     def test_trajectory_preflight_requires_no_native_import_and_reports_all_nearby_conflicts(self):
         from capabilities.scene_library import trajectory_collection as collection

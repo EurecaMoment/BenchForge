@@ -68,7 +68,7 @@ export default class LiveBenchForgePreset {
     const lookup = (patches, id) => id === rowId ? presetRow(patches)
       : hostRows.includes(id) ? hostRow(patches, id) : presetPluginRow(patches, id);
     const root = ctx[Context.root];
-    const boundary = createReleaseBoundary(ctx);
+    const boundary = createReleaseBoundary(ctx, {timeoutMs: 180000});
     let queue = Promise.resolve();
     const record = async values => {
       if (!this.receiptPath) return;

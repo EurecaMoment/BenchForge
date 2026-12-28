@@ -66,6 +66,10 @@ def transition(plan, state):
                               'execution_id': entry.get('execution_id'),
                               'attempt': entry.get('attempt', 0),
                               'artifact': (row.get('artifact') or {}).get('artifact_id')}
+    # Spare observations remain available for replacement but cannot fill
+    # another template's open slots or renew its recovery budget.
+    certified_coverage = accepted & expected
+    validated_coverage = validated & expected
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
@@ -73,8 +77,8 @@ def transition(plan, state):
     last_decision = state.get('decision') or {}
     previous = last_decision.get('recovery_work') or {'revision': last_decision.get('recovery_revision', 0)}
     work = recovery_work(
-        recovery_tasks, previous, certified=sum(accepted.values()),
-        validated=sum(validated.values()), packaged=delivered,
+        recovery_tasks, previous, certified=certified_coverage.total(),
+        validated=validated_coverage.total(), packaged=delivered,
     )
     quantity = evaluate_allocation(authored, expected, **contract['quantity'])
     if state.get('release'):
@@ -102,7 +106,9 @@ def transition(plan, state):
     revision = state.get('state_rev', 0) + 1
     view = {'schema': 'benchforge.decision/v2', 'contract_rev': state['contract_rev'],
             'state_rev': revision, 'workflow_state': state.get('state'),
-            'certified': sum(accepted.values()), 'authored': sum(authored.values()),
+            'certified': sum(accepted.values()), 'certified_coverage': certified_coverage.total(),
+            'evidence_shortfall': dict(expected - accepted), 'authored': sum(authored.values()),
+            'validated_coverage': validated_coverage.total(),
              'validated_questions': sum(validated.values()),
             'packaged': delivered, 'delivered': delivered if state.get('release') else 0,
             'target': sum(expected.values()), 'quantity_status': quantity['quantity_status'],

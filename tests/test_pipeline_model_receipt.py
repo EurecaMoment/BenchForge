@@ -161,3 +161,64 @@ def test_collection_corrections_distinguish_duplicate_rows_and_source_binding():
     assert 'different accepted view' in samples[0]['fix']
     assert 'task_id' in samples[1]['fix']
     assert 'same step' in samples[2]['fix']
+
+
+def test_surplus_observations_do_not_renew_other_templates_recovery_budget():
+    from pipelines.benchmark.execution.decision_state import transition
+
+    plan = {'requirement_contract': {'quantity': {'mode': 'minimum'}},
+            'inputs': {'selections': [{'template_ids': ['A', 'B'], 'count': 8}]},
+            'steps': [{'id': 'collect', 'uses': 'collection.validate'}]}
+    result = {'state': 'needs_evidence', 'per_template': {'A': 7, 'B': 1}, 'shortfall': {'B': 3}, 'required_items': 8}
+    state = {'contract_rev': 1, 'steps': {'collect': {'state': 'needs_evidence', 'result': result}},
+             'dispatch_budget': {'reserved': {}, 'spent': 1, 'limits': {}}}
+    before = transition(plan, state)['decision']
+    assert before['certified'] == 8
+    assert before['certified_coverage'] == 5
+    assert before['evidence_shortfall'] == {'B': 3}
+    result['per_template']['A'] += 1
+    after = transition(plan, state)['decision']
+    assert after['certified'] == 9
+    assert after['recovery_revision'] == before['recovery_revision']
+    result['per_template']['B'] += 1
+    result['shortfall']['B'] -= 1
+    final = transition(plan, state)['decision']
+    assert final['certified_coverage'] == 6
+    assert final['recovery_revision'] > before['recovery_revision']
+
+
+def test_optional_native_replay_requires_the_same_certified_collection(tmp_path):
+    from unittest.mock import Mock
+
+    import pytest
+
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+    from storage.file_versions import file_version
+
+    source = tmp_path / 's3.jsonl'
+    source.write_text(json.dumps({'row_id': 'r', 'template_id': 'C01-T01'}) + '\n')
+    receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    documents = Mock()
+    documents.load.return_value = receipt
+    plan = {'assessment': True, 'inputs': {'seed': 12, 'selections': [
+        {'template_ids': ['C01-T01'], 'count': 1}]}, 'steps': [
+            {'id': 'obs', 'uses': 'collection.validate'},
+            {'id': 'items', 'uses': 'templates.produce', 'arguments': {
+                'evidence': '$obs.evidence', 'selections': '$inputs.selections'}}]}
+    state = {'steps': {'obs': {'state': 'completed', 'result': receipt},
+                       'items': {'state': 'needs_input', 'result': {
+                           'state': 'needs_input', 'authoring_required': True}}}}
+    task, = readiness_tasks(plan, state)
+    request = task['completion']['automatic_bindings']['replay_deficient_step']
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    with open(changes['question_evidence_by_step']['items']) as stream:
+        assert json.load(stream) == {'evidence_row_id': 'r', 'native_question': True,
+                                     'question_spec': {'difficulty': {'seed': 12, 'slot': 0}}}
+    source.write_text('{}\n')
+    with pytest.raises(ValueError, match='Refresh'):
+        prepare_replay(plan, state, request, tmp_path, documents)
+    state['steps']['items']['state'] = 'completed'
+    with pytest.raises(ValueError, match='unfinished'):
+        prepare_replay(plan, state, request, tmp_path, documents)

@@ -172,6 +172,15 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
         task['completion']['value'] = (
             'Use the original S4 step and a new complete question_evidence JSONL. Keep accepted S3 rows, '
             'update candidate bindings and public facts together, then rerun the oracle and independent review.')
+    if operation in ('repair_questions', 'revise_question_evidence', 'repair_item_presentation'):
+        from pipelines.benchmark.execution.choice_revision import choice_revision_available
+
+        if choice_revision_available(issues):
+            task['completion']['automatic_bindings'] = {
+                'replay_deficient_step': {'step': target, 'question_evidence': 'auto:choice'}}
+            task['completion']['value'] = (
+                'Run benchforge_pipeline_run with automatic_bindings as bindings to build a verified '
+                'route-choice draft from frozen observations. Use the manual ledger if automatic checks fail.')
     if samples := correction_samples(issues):
         task['corrections'] = samples
     if operation == 'collect_evidence':
@@ -302,7 +311,17 @@ def readiness_tasks(plan, state):
         if str(entry.get('blocked_by', '')).startswith('budget.'):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
-        tasks.extend(step_tasks(step, result, plan=plan))
+        pending = step_tasks(step, result, plan=plan)
+        if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
+            from pipelines.benchmark.execution.native_draft import native_allocation
+
+            allocation = native_allocation(step, plan)
+            if allocation and state['steps'].get(allocation[0], {}).get('state') == 'completed':
+                for task in pending:
+                    if task['operation'] in ('repair_questions', 'resolve_question_evidence', 'author_questions'):
+                        task['completion']['automatic_bindings'] = {
+                            'replay_deficient_step': {'step': step['id'], 'question_evidence': 'auto:native'}}
+        tasks.extend(pending)
     return tasks
 
 

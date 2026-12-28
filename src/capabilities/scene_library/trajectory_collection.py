@@ -299,7 +299,10 @@ def collect_trajectories(store, config, value, key):
     if isinstance(value, dict) and set(value) == {'navigation_preview', 'validate_only'} and value['validate_only'] is True:
         from capabilities.scene_library.navigation_collection import navigation_preview
 
-        return navigation_preview(store, value['navigation_preview'])
+        preview = navigation_preview(store, value['navigation_preview'])
+        if 'navigation_plan' in preview:
+            _plan(preview['navigation_plan'], validate_only=True)
+        return preview
     if isinstance(value, dict) and set(value) == {'plan_path', 'validate_only'} and value['validate_only'] is True:
         plan = json.loads(read_bytes(access.root_path, value['plan_path'], limit=2 * 1024 * 1024))
         cameras, bodies = _plan(plan, validate_only=True)
@@ -745,6 +748,9 @@ def _packaged_dome_failure(failure):
 
 
 def _progress(key, ledger, sample_count, state, **extra):
+    plan = ledger.get('plan', {}).get('plan', {})
+    if state == 'SUCCEEDED' and 'navigation' in plan:
+        extra['navigation_source'] = {field: plan[field] for field in ('task_id', 'revision', 'navigation')}
     return {'action': 'collect_trajectories', 'request_id': key, 'state': state,
             'samples_completed': len(ledger['samples']), 'samples_total': sample_count,
             'pending': ledger.get('pending', {}), 'episodes': ledger['episodes'],

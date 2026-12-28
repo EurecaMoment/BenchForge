@@ -211,7 +211,7 @@ def reconcile_release_observer(pid, module):
         raise RuntimeError('Native release observer reconciliation failed: ' + result.stderr.strip())
 
 
-def rolling_tool_update(profile, overlay, url, components, timeout=60, build_root=None):
+def rolling_tool_update(profile, overlay, url, components, timeout=210, build_root=None):
     """Update built tool bundles and verify adoption by the detached, running Host."""
     declared = {row['id']: row for group in ('host', 'preset')
                 for row in RELEASE_COMPONENTS.get(group, [])}
@@ -369,7 +369,7 @@ def main():
     parser.add_argument("--launcher-overlay", type=Path)
     parser.add_argument("--build-root", type=Path,
                         help="Use build.mjs --release-dir output without rewriting watched Host bundles")
-    parser.add_argument("--drain-timeout", type=float, default=60)
+    parser.add_argument("--drain-timeout", type=float, default=210)
     args = parser.parse_args()
     if args.rolling_tool:
         if args.pull:

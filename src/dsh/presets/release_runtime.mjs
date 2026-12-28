@@ -7,16 +7,24 @@ function benchForgeAgent(agent) {
     agent?.ctx?.get?.('agentPresets')?.composedPreset(agent.ctx) === 'benchforge';
 }
 
-// The native inbox tool lives outside the BenchForge Host. Only a sole, already
-// dispatched wait can survive a session-operations update with no calls left to issue.
-function nativeInboxWait(session, start) {
+// A single already-dispatched harness job is independent of session operations.
+// Match the actual call before allowing its lease to span an update.
+function nativeWait(session, start) {
   if (!session.eventAt || session.seq < start + 3) return false;
-  const call = session.eventAt(session.seq - 1);
-  if (call?.type !== 'tool/call' || call.data.name !== 'wait_agent') return false;
-  const response = session.eventAt(session.seq - 2);
+  let index = session.seq - 1;
+  while (index > start && session.eventAt(index)?.type === 'agent/inbox/spliced') index--;
+  const tail = session.eventAt(index);
+  const job = tail?.type === 'job/registered' ? tail.data : null;
+  const call = job ? session.eventAt(--index) : tail;
+  if (call?.type !== 'tool/call') return false;
+  if (job) {
+    if (job.kind !== 'bash' || call.data.name !== 'bash' ||
+        job.toolCall?.callId !== call.data.callId || job.toolCall.rootCallId !== call.data.callId) return false;
+  } else if (call.data.name !== 'wait_agent') return false;
+  const response = session.eventAt(index - 1);
   if (response?.type !== 'assistant/message') return false;
   const tools = response.data.message.content.filter(block => block.type === 'tool-call');
-  return tools.length === 1 && tools[0].name === 'wait_agent' && tools[0].id === call.data.callId;
+  return tools.length === 1 && tools[0].name === call.data.name && tools[0].id === call.data.callId;
 }
 
 /** Wait for the model's tool roster to expire before replacing shared Host services. */
@@ -32,11 +40,13 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     const agents = ctx.get('agents');
     return agents.list().some(agent => {
       if (!benchForgeAgent(agent)) return false;
+      // Idle agents may retain a step/start from an interrupted turn.
+      if (agent.status === 'idle') return false;
       if (admitting.has(agent.session)) return true;
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       return openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
         lastStepBoundary.seq > openTurnStartSeq &&
-        !(sessionOnly && nativeInboxWait(agent.session, lastStepBoundary.seq));
+        !(sessionOnly && nativeWait(agent.session, lastStepBoundary.seq));
     });
   }
 
@@ -58,15 +68,12 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
       // adoption would invoke session hooks whose service context has been disposed.
       const decision = await next();
       if (nextSteps && decision.kind === 'enter') {
-        const {openTurnStartSeq, lastStepBoundary} = ctx.get('agents').turnBoundaryOf(agent.session);
-        if (openTurnStartSeq != null && lastStepBoundary?.kind === 'end' &&
-            lastStepBoundary.seq > openTurnStartSeq) {
-          admitting.delete(session);
-          await nextSteps;
-          lifetime.signal.throwIfAborted();
-          signal.throwIfAborted();
-          admitting.add(session);
-        }
+        // The first step of a new turn must also wait for a pending publication.
+        admitting.delete(session);
+        await nextSteps;
+        lifetime.signal.throwIfAborted();
+        signal.throwIfAborted();
+        admitting.add(session);
       }
       entered = decision.kind === 'enter' && !signal.aborted;
       return decision;
@@ -95,7 +102,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
       // Under continuous load independent turns rarely finish at the same instant.
       // Keep in-flight tools admitted and bound the wait for the next step.
       while (changesToolRoster && openSteps(sessionOnly)) {
-        if (sessionOnly && !nextSteps && deadline - Date.now() <= 12000)
+        if (sessionOnly && !nextSteps)
           nextSteps = new Promise(resolve => { releaseSteps = resolve; });
         await wait('model steps are still open');
       }

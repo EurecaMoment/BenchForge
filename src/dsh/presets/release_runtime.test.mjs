@@ -116,7 +116,7 @@ function liveStep(options = {}) {
     state.lastStepBoundary = {kind, seq: state.lastStepBoundary.seq + 1};
     handlers['session/event'](session, {type: 'step/' + kind});
   };
-  return {boundary, preStep, call, step, session};
+  return {boundary, preStep, call, step, session, agent, state};
 }
 
 test('a model already generating when observer mounts executes its original tool before retirement',
@@ -245,4 +245,44 @@ test('only session operations may switch during an isolated native inbox wait', 
   content.pop();
   events[1].data.callId = 'mismatch';
   await assert.rejects(boundary(assert.fail, {sessionOnly:true}), /deferred/);
+});
+
+test('an idle interrupted turn cannot indefinitely defer new work', async () => {
+  const {boundary, agent} = liveStep({timeoutMs: 0});
+  agent.status = 'idle';
+  assert.equal(await boundary(() => 'adopt', {sessionOnly: true}), 'adopt');
+  agent.status = 'running';
+  await assert.rejects(boundary(assert.fail, {sessionOnly: true}), /deferred/);
+});
+
+test('a new turn starting during session drain waits for publication', async () => {
+  const {boundary, state, preStep} = liveStep({timeoutMs: 1000});
+  const order = [];
+  const release = boundary(() => order.push('publish'), {sessionOnly: true});
+  state.openTurnStartSeq = 3;
+  const turn = preStep(() => ({kind: 'enter'})).then(() => order.push('start'));
+  await Promise.all([release, turn]);
+  assert.deepEqual(order, ['publish', 'start']);
+});
+
+test('a single registered harness shell job survives a session operations release', async () => {
+  const {boundary, session} = liveStep({timeoutMs: 0});
+  const content = [{type: 'tool-call', name: 'bash', id: 'b'}];
+  const job = {kind: 'bash', toolCall: {callId: 'b', rootCallId: 'b'}};
+  const events = [
+    {type: 'assistant/message', data: {message: {content}}},
+    {type: 'tool/call', data: {name: 'bash', callId: 'b'}},
+    {type: 'job/registered', data: job},
+    {type: 'agent/inbox/spliced'},
+  ];
+  session.seq = 7;
+  session.eventAt = index => events[index - 3];
+  const release = () => boundary(() => 'ok', {sessionOnly: true});
+  assert.equal(await release(), 'ok');
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  job.toolCall.callId = 'wrong';
+  await assert.rejects(release(), /deferred/);
+  job.toolCall.callId = 'b';
+  content.push({type: 'tool-call', name: 'benchforge_pipeline_run', id: 'other'});
+  await assert.rejects(release(), /deferred/);
 });
