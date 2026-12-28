@@ -233,6 +233,49 @@ class BoundedSceneQueueTests(TestCase):
         self.assertEqual(self.store.run_state('new'), 'SUCCEEDED')
         self.assertEqual(self.store.run_state('unrelated'), 'PENDING')
 
+    def test_reclaim_checks_last_progress_without_reviving_expired_owner(self):
+        self.store.stage_timeout_seconds = 50
+        self.add_tasks([{'id': 'one', 'unit': {'phase': 'review', 'revision': 0}}])
+        progress = self.store.directory('one', 0) / 'progress.json'
+        with patch('storage.scene_jobs.store.time.time', return_value=100):
+            self.store.claim_stage('one', 'first')
+        progress.write_text(json.dumps({'stage': 'scene_review', 'updated_ns': 120 * 10**9,
+                                        'generated_characters': 100}))
+        with patch('storage.scene_jobs.store.time.time', return_value=125):
+            self.assertEqual(self.store.renew_stage_deadline('one', 'first'), 170)
+        # The last review chunk arrived after the last successful lease renewal.
+        progress.write_text(json.dumps({'stage': 'scene_review', 'updated_ns': 168 * 10**9,
+                                        'generated_characters': 110}))
+        with patch('storage.scene_jobs.store.time.time', return_value=173):
+            self.assertFalse(self.store.renew_stage_deadline('one', 'first'))
+            recovered = self.store.claim_stage('one', 'second')
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered['unit']['stage_lifetime']['deadline_at'], 218)
+            self.assertEqual(recovered['unit']['stage_lifetime']['lease_recoveries'], 1)
+            self.assertFalse(self.store.renew_stage_deadline('one', 'first'))
+
+    def test_reconcile_uses_only_distinct_progress_written_before_expiry(self):
+        self.store.stage_timeout_seconds = 50
+        stamps = {'recent': 149, 'late': 161, 'stale': 99, 'duplicate': 148}
+        self.add_tasks([{'id': name, 'unit': {'phase': 'layout', 'revision': 0}} for name in stamps])
+        for name, stamp in stamps.items():
+            with patch('storage.scene_jobs.store.time.time', return_value=100):
+                self.store.claim_stage(name, 'original')
+            progress = self.store.directory(name, 0) / 'progress.json'
+            def layer(at, level):
+                progress.write_text(json.dumps({'stage': 'reference_layout', 'phase': 'occlusion_layer',
+                                                'updated_ns': at * 10**9, 'layer': level}))
+            layer(110, 1)
+            with patch('storage.scene_jobs.store.time.time', return_value=115):
+                self.assertEqual(self.store.renew_stage_deadline(name, 'original'), 160)
+            layer(stamp, 1 if name == 'duplicate' else 2)
+        with patch('storage.scene_jobs.store.time.time', return_value=165):
+            self.store.reconcile_stage_lifetimes()
+            self.assertFalse(self.store.renew_stage_deadline('recent', 'original'))
+            self.assertEqual(self.store.claim_stage('recent', 'next')['lease_expires_at'], 199)
+            for name in ('late', 'stale', 'duplicate'):
+                self.assertIsNone(self.store.claim_stage(name, 'next'))
+
     def test_only_changed_durable_progress_extends_lease_with_total_cap(self):
         unit = {'phase': 'capture', 'revision': 0}
         self.store.stage_timeout_seconds = 50

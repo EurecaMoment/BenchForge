@@ -79,7 +79,7 @@ class Store:
                 'started_at': now, 'hard_deadline_at': now + 6 * self.stage_timeout_seconds}
 
     def _progress_lifetime(self, tid, lifetime, now):
-        if 'hard_deadline_at' not in lifetime:
+        if 'hard_deadline_at' not in lifetime or now >= lifetime['hard_deadline_at']:
             return lifetime
         path = safe_path(self.root, f"{tid}/revision_{lifetime['revision']}/progress.json")
         try:
@@ -89,12 +89,13 @@ class Store:
         if not isinstance(progress, dict) or type(progress.get('updated_ns')) is not int:
             return lifetime
         stamp = progress['updated_ns'] / 1e9
-        if not lifetime['started_at'] < stamp <= now or not progress.get('stage'):
+        if not lifetime['started_at'] < stamp <= min(now, lifetime['deadline_at']) or not progress.get('stage'):
             return lifetime
         if progress['stage'] in ('isaac_sim_waiting_for_worker', 'failed', 'complete'):
             return lifetime
-        marker = {key: progress[key] for key in ('stage', 'job_id', 'remote_state', 'frames_done',
-                  'object_id', 'attempt', 'operation') if key in progress}
+        fields = ('stage', 'phase', 'job_id', 'remote_state', 'frames_done', 'object_id',
+                  'attempt', 'operation', 'layer', 'generated_characters', 'layout_reference_ready')
+        marker = {key: progress[key] for key in fields if key in progress}
         if marker == lifetime.get('progress'):
             return lifetime
         interval = (lifetime['hard_deadline_at'] - lifetime['started_at']) / 6
@@ -289,6 +290,10 @@ class Store:
             lifetime = unit.get('stage_lifetime')
             if not lifetime or lifetime['phase'] != unit['phase'] or lifetime['revision'] != unit['revision']:
                 lifetime = self._stage_lifetime(unit, now)
+            # The final milestone may have landed between renewals. Only the
+            # stage deadline can move here. A lost owner still needs a new claim.
+            if now >= lifetime['deadline_at']:
+                lifetime = self._progress_lifetime(tid, lifetime, now)
             reason = None
             if now >= lifetime['deadline_at']:
                 reason = 'scene_stage_deadline_exceeded'
@@ -382,6 +387,11 @@ class Store:
                 tasks.c.unit['stage_lifetime']['revision'].as_integer() == tasks.c.unit['revision'].as_integer(),
             ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True)).mappings()
             for task in expired:
+                lifetime = self._progress_lifetime(task['id'], task['unit']['stage_lifetime'], now)
+                if lifetime['deadline_at'] > now:
+                    unit = {**task['unit'], 'stage_lifetime': lifetime}
+                    connection.execute(tasks.update().where(tasks.c.id == task['id']).values(unit=unit))
+                    continue
                 self._fail_lifetime(connection, task, 'scene_stage_deadline_exceeded')
             # Adopt pre-upgrade queued work without assuming when the old phase began.
             legacy = connection.execute(select(tasks.c.id, tasks.c.unit).join(runs, tasks.c.run_id == runs.c.id).where(
