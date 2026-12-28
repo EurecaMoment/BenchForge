@@ -201,3 +201,16 @@ test('native DSH retains in-use registrations across preset publication', async 
   await unregister();
   await ctx.fiber.dispose();
 });
+
+test('a UI-only update waits for tools while the inference roster remains leased', async () => {
+  const {boundary, call} = liveStep();
+  const running = Promise.withResolvers();
+  const first = call(() => running.promise);
+  const events = [];
+  const publishing = boundary(() => events.push('ui'), {changesToolRoster: false});
+  const following = call(() => events.push('next'));
+  assert.deepEqual(events, []);
+  running.resolve();
+  await Promise.all([first, publishing, following]);
+  assert.deepEqual(events, ['ui', 'next']);
+});

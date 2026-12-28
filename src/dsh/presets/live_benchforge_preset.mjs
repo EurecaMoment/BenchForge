@@ -103,7 +103,10 @@ export default class LiveBenchForgePreset {
             throw error;
           }
         };
-        if (retiredIds.length) await boundary(adopt);
+        // The UI publishes projections and browser assets, with no model tool registrations.
+        // Its Python calls must still drain before the old host component is disposed.
+        const uiOnly = changed.length === 1 && changed[0] === 'benchforge-workbench-ui';
+        if (retiredIds.length) await boundary(adopt, {changesToolRoster: !uiOnly});
         else await adopt();
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins

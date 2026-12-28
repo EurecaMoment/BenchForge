@@ -56,7 +56,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     try { return await inherited.run(true, next); }
     finally { active--; }
   }, {prepend: true});
-  return async operation => {
+  return async (operation, {changesToolRoster = true} = {}) => {
     if (pending) throw new Error('Another BenchForge release is being applied');
     pending = true;
     const deadline = Date.now() + timeoutMs;
@@ -67,11 +67,11 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     let resume;
     try {
       // Do not gate tools or child admissions while an earlier step may need them.
-      while (openSteps()) await wait('model steps are still open');
+      while (changesToolRoster && openSteps()) await wait('model steps are still open');
       gate = new Promise(resolve => { resume = resolve; });
       while (active || await backendActive()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
-      if (openSteps()) throw new Error('BenchForge release deferred: a model step started during drain');
+      if (changesToolRoster && openSteps()) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
     } finally {
       pending = false;
