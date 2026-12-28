@@ -161,5 +161,9 @@ export const productionProjection = {
     }
     return event.type === 'tool/result' ? projectToolResult(state, event) : state;
   },
-  wire:{viewSchema:ProductionView,/** Return the production projection view for interface consumption. */ view:state=>state.view},
+  wire: {
+    viewSchema: ProductionView,
+    // A cleared optional field must be absent in forwarded session summaries, including restored cells.
+    view: state => Object.fromEntries(Object.entries(state.view).filter(([, value]) => value !== undefined)),
+  },
 };

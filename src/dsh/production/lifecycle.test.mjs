@@ -1544,3 +1544,15 @@ test('a checkpoint after a review schedules one same-run retry', async t=>{
   h.timers[0].fn();
   assert.equal(h.sent.length,1);
 });
+
+test('a restored production summary omits cleared optional fields and retains explicit values', () => {
+  const state = productionProjection.init({cwd: '/workspace'});
+  const saved = {...state, view:{...state.view, decision:undefined, repairProgress:undefined,
+    serviceBlock:null, trajectoryProgress:0, pendingCaptures:[]}};
+  const view = productionProjection.wire.viewSchema.parse(productionProjection.wire.view(saved));
+  assert.deepEqual(view, JSON.parse(JSON.stringify(view)));
+  assert.equal(view.serviceBlock, null);
+  assert.equal(view.trajectoryProgress, 0);
+  assert.equal(Object.hasOwn(view, 'decision'), false);
+  assert.ok(Object.hasOwn(saved.view, 'decision'));
+});
