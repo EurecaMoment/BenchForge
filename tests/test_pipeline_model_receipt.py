@@ -110,7 +110,10 @@ def test_compacted_receipt_keeps_action_and_target_without_changing_the_work_key
     counters = {'certified': 200, 'validated': 0, 'packaged': 0}
     previous = recovery_work(tasks, {}, **counters)
     tasks[0].pop('corrections')
-    assert recovery_work(tasks, previous, **counters) == previous
+    assert previous['tasks'][0]['corrections'][0]['count'] == 200
+    updated = recovery_work(tasks, previous, **counters)
+    assert updated['revision'] == previous['revision']
+    assert 'corrections' not in updated['tasks'][0]
 
 
 def test_prior_task_and_oversized_receipt_retain_correction(tmp_path):
@@ -222,3 +225,32 @@ def test_optional_native_replay_requires_the_same_certified_collection(tmp_path)
     state['steps']['items']['state'] = 'completed'
     with pytest.raises(ValueError, match='unfinished'):
         prepare_replay(plan, state, request, tmp_path, documents)
+
+
+def test_status_repairs_obsolete_actions_without_creating_an_execution(tmp_path):
+    from copy import deepcopy
+    from pipelines.benchmark.execution.runner import status
+    from storage.artifacts import write
+
+    report = tmp_path / 'quality.json'
+    finding = {'item_id': 'item_1', 'check': 'item_presentation_rejected'}
+    write(report, {'issues': [{**finding, 'issue':
+                              'Item repair may only reorder existing choices with their original identifiers'}]})
+    result = {'state': 'needs_input', 'item_quality': str(report), 'quality_findings': [finding]}
+    plan = {'assessment': True, 'requirement_contract': {'quantity': {'mode': 'minimum'}},
+            'inputs': {'selections': [{'template_ids': ['A'], 'count': 1}]},
+            'steps': [{'id': 'q', 'uses': 'templates.produce'},
+                      {'id': 'pkg', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}]}
+    old = {'schema': 'benchforge.decision/v2', 'state_rev': 7, 'contract_rev': 1,
+           'next_action': 'dispatch_recovery', 'recovery_revision': 3}
+    state = {'state': 'needs_evidence', 'state_rev': 7, 'contract_rev': 1,
+             'steps': {'pkg': {'state': 'needs_input', 'result': result}},
+             'decision': deepcopy(old), 'dispatch_budget': {'reserved': {}, 'spent': 0, 'limits': {}}}
+    write(tmp_path / 'state.json', state)
+    write(tmp_path / 'plan.json', plan)
+    view = status({'run': str(tmp_path)})['decision']
+    assert view == status({'run': str(tmp_path)})['decision']
+    assert view['state_rev'] == 7
+    assert view['recovery_work']['revision'] == 4
+    assert view['recovery_tasks'][0]['operation'] == 'revise_question_evidence'
+    assert json.loads((tmp_path / 'state.json').read_text()) == state

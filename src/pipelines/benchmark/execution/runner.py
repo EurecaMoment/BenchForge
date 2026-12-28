@@ -1956,6 +1956,10 @@ def status(args, directory=None, config=None):
         revision = frozen.get('review_revision') or {}
         if revision.get('kind') == 'new_task' and not revision.get('base_plan') and frozen.get('stage_review_key'):
             state['source_plan'] = frozen['stage_review_key']
+    if state.get('state') in ('needs_input', 'needs_evidence') and state.get('decision'):
+        from pipelines.benchmark.execution.decision_state import refresh_recovery_view
+
+        state = refresh_recovery_view(documents.load('plan.json') or {}, state)
     # Previously saved needs_evidence receipts can use newly supported oracles
     # immediately, without resubmitting evidence or rewriting the audit ledger.
     for step in state.get('steps', {}).values():

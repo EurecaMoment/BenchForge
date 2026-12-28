@@ -21,9 +21,15 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
             'scope': task['scope'],
             'checks': task['checks'],
             'completion': task['completion'],
+            **({'corrections': task['corrections']} if task.get('corrections') else {}),
         } for task in tasks],
     }
-    unchanged = work == {key: previous.get(key) for key in work}
+    # Diagnostic wording can vary even when the same repair remains outstanding.
+    def scope(tasks):
+        return [{key: value for key, value in task.items() if key != 'corrections'} for task in tasks]
+
+    unchanged = (work['progress'] == previous.get('progress')
+                 and scope(work['tasks']) == scope(previous.get('tasks') or []))
     work['revision'] = previous.get('revision', 0) + int(not unchanged)
     return work
 
@@ -128,3 +134,24 @@ def transition(plan, state):
     state.update(state_rev=revision, decision=view)
     return {'decision': view, 'nodes': receipts, 'created_at': datetime.now(timezone.utc).isoformat(),
             'release': state.get('release')}
+
+
+def refresh_recovery_view(plan, state):
+    '''Project current repair capabilities without issuing a new production receipt.'''
+    previous = state.get('decision') or {}
+    if (previous.get('schema') != 'benchforge.decision/v2'
+            or previous.get('state_rev') != state.get('state_rev')
+            or previous.get('contract_rev') != state.get('contract_rev')
+            or state.get('release') or state.get('state') not in ('needs_input', 'needs_evidence')
+            or not plan.get('assessment') or not state.get('dispatch_budget')):
+        return state
+    snapshot = transition(plan, dict(state))['decision']
+    view = {**previous, 'recovery_tasks': snapshot['recovery_tasks'],
+            'recovery_revision': snapshot['recovery_revision']}
+    for key in ('certified_coverage', 'validated_coverage', 'evidence_shortfall'):
+        view[key] = snapshot[key]
+    if 'recovery_work' in snapshot:
+        view['recovery_work'] = snapshot['recovery_work']
+    else:
+        view.pop('recovery_work', None)
+    return {**state, 'decision': view}
