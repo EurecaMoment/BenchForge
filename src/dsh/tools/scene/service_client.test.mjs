@@ -52,3 +52,25 @@ test('service client preserves correction instructions and never retries rejecte
     fetch.mock.restore();
   }
 });
+
+test('denied capture reads show an authorized scene lookup without inventing identifiers', async t => {
+  const {createServiceClient} = await import('./service_client.mjs');
+  const request = createServiceClient({serviceUrl:'http://localhost',operatorToken:'fixture'});
+  t.mock.method(globalThis,'fetch',async()=>Response.json({code:'scope_denied'},{status:403}));
+  for (const path of ['/inspect','/observe','/wait','/evidence']) {
+    await assert.rejects(request(path,{run_id:'foreign'}), error=>{
+      assert.equal(error.retryable,false);
+      assert.match(error.message,/benchforge_scene_acceptance/);
+      assert.doesNotMatch(error.message,/foreign/);
+      return true;
+    });
+  }
+});
+
+test('evidence correction from the service takes precedence over generic run feedback', async t => {
+  const {createServiceClient} = await import('./service_client.mjs');
+  const request = createServiceClient({serviceUrl:'http://localhost',operatorToken:'fixture'});
+  const next_action='Copy the accepted revision, including revision 0.';
+  t.mock.method(globalThis,'fetch',async()=>Response.json({code:'scope_denied',next_action},{status:403}));
+  await assert.rejects(request('/evidence',{}), error=>error.response.next_action===next_action);
+});

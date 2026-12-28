@@ -65,6 +65,54 @@ class WorkspaceInputContractTests(unittest.TestCase):
             self.assertEqual(read_program_document(self.artifacts, str(scene))['program'], program)
             resolve.assert_called_with(self.artifacts, 'asset_3333333333333333', access=self.access)
 
+    def test_shared_evidence_requires_receipt_and_lists_only_bound_views(self):
+        from capabilities.capture.operator_evidence import evidence
+        from server.http_api import _request_correction, request_error_status
+
+        task = 'sf_selected.scene0'
+        self.store.snapshot.return_value = {'tasks': [
+            {'id': task, 'state': 'SUCCEEDED', 'unit': {'revision': 1}}]}
+        folder = self.artifacts / task / 'revision_0' / 'capture'
+        folder.mkdir(parents=True)
+        for name in ('view_2.json', 'view_2.png', 'view_5.json', 'view_5.png'):
+            (folder / name).write_text('{}')
+        approved = [str(folder / name) for name in ('view_2.json', 'view_2.png', 'view_5.png')]
+        with (
+            access_context(self.access),
+            patch('server.access_requests.require_run', side_effect=PermissionError('producer')),
+            patch('capabilities.scene_library.acceptance.accepted_scene_source',
+                  return_value=({'artifacts': approved}, None, None)) as accepted,
+        ):
+            with self.assertRaises(PermissionError) as omitted:
+                authorize_request(self.store, '/evidence', {'task_id': task})
+            accepted.assert_not_called()
+            self.assertEqual(request_error_status('POST', omitted.exception), 403)
+            self.assertIn('revision', _request_correction('/evidence', 403, str(omitted.exception)))
+            request = {'task_id': task, 'revision': 0}
+            bound = authorize_request(self.store, '/evidence', request)
+            accepted.assert_called_once_with(self.store, task, 0)
+            listing = evidence(self.store, **request, approved_artifacts=bound['_approved_scene_artifacts'])
+            self.assertEqual(listing['view_indices'], [2])
+            self.assertEqual(listing['object_lookup'], {**request, 'file': 'capture/view_2.json',
+                                                        'json_pointer': '/objects'})
+            with self.assertRaises(PermissionError) as denied:
+                evidence(self.store, **request, file='capture/view_5.json', approved_artifacts=approved)
+            self.assertIn('revisions[].files[].file', _request_correction('/evidence', 403, str(denied.exception)))
+
+    def test_rejection_guidance_preserves_project_validation_and_acceptance_scope(self):
+        from server.annotation_projection import project_scene_annotations
+        from server.http_api import _request_correction, request_error_status
+
+        with access_context(self.access), patch('server.annotation_projection.accepted_scene_source') as accepted:
+            for fields in ({}, {'object_ids': []}, {'object_ids': ['*']}):
+                with self.assertRaises(ValueError) as error:
+                    project_scene_annotations(self.store, dict(action='project', task_id='sf_a.scene0',
+                                                               revision=0, views=[0], **fields))
+                self.assertEqual(request_error_status('POST', error.exception), 400)
+                self.assertIn('json_pointer="/objects"', _request_correction('/task-code', 400, str(error.exception)))
+            accepted.assert_not_called()
+        self.assertIn('unavailable', _request_correction('/production/acceptance', 403, 'unowned operator task'))
+
     def test_projection_uses_accepted_revision_access_instead_of_run_ownership(self):
         from server.annotation_projection import project_scene_annotations
 

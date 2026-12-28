@@ -3,7 +3,7 @@ import {historic} from './legacy_input.mjs';
 import {projectToolResult} from './result_projection.mjs';
 import {visible, parse, patch} from './projection_helpers.mjs';
 import {z} from 'zod';
-import {historicalReplacement} from './receipts.mjs';
+import {historicalReplacement, sameWorkspacePath} from './receipts.mjs';
 import {canonicalToolName} from '../tools/invocation/identifiers.mjs';
 import {isProductionRequest, isNewProductionRequest, isAppendProductionRequest, productionRequestSettings} from './request.mjs';
 import {ReviewSnapshot, reviewChanges} from './review_snapshot.mjs';
@@ -41,9 +41,32 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
     quantity_contract:z.enum(['exact','minimum','best_effort'])}).optional(),
   completedSeq:z.number().int().optional(),
+  recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number()}).optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
+// Only a submission to the current run and a requested binding consumes a
+// recovery round. Several calls between two reminders count as one round.
+function recordSubmission(state, name, raw) {
+  const rounds = state.recoveryRounds;
+  const {view} = state;
+  const work = view.decision?.recovery_work;
+  if (!rounds || rounds.submitted || !work || name !== 'benchforge_pipeline_run') return state;
+  const args = typeof raw === 'string' ? parse(raw) : raw;
+  if (!args?.bindings || args.preflight_only || args.validate_only ||
+      (args.run && !sameWorkspacePath(view.workspace, args.run, view.run)) ||
+      (args.plan && !sameWorkspacePath(view.workspace, args.plan, view.plan))) return state;
+  const [, , run, revision] = parse(rounds.key) || [];
+  if (view.run !== run || revision !== work.revision) return state;
+  const bound = work.tasks.some(({completion}) => {
+    const value = args.bindings[completion.binding];
+    if (!value || completion.tool !== name) return false;
+    if (completion.binding.endsWith('_by_step')) return Boolean(value[completion.step]);
+    return typeof value !== 'object' || Object.keys(value).length > 0;
+  });
+  return bound ? {...state, recoveryRounds:{...rounds, submitted:true, count:rounds.count+1}} : state;
+}
+
 export const productionProjection = {
   key:PRODUCTION_PROJECTION, stateVersion:37, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
@@ -107,6 +130,15 @@ export const productionProjection = {
       const keys=[event.data.source.noticeKey,...(event.data.source.noticeKeys || [])]
         .filter(key=>typeof key==='string' && !state.notices.includes(key));
       if(view.state==='completed')return state;
+      const notice = event.data.source.noticeKey;
+      if (keys.includes(notice) && notice?.startsWith('["benchforge/recovery",')) {
+        const key = notice.replace(/:recovery:\d+$/, '');
+        const parts = parse(key);
+        if (Array.isArray(parts) && parts[2] === view.run && parts[3] === view.decision?.recovery_work?.revision) {
+          const count = state.recoveryRounds?.key === key ? state.recoveryRounds.count : 0;
+          state = {...state, recoveryRounds:{key, submitted:false, count}};
+        }
+      }
       const progress = event.data.source.sceneProgress;
       const scoped = event.data.source.kind==='benchforge/s2-receipts' && view.stage==='S2' &&
         progress?.plan===view.plan && progress.run===view.run;
@@ -154,6 +186,7 @@ export const productionProjection = {
       const {callId} = event.data, name = canonicalToolName(event.data.name), args = parse(event.data.arguments) || {};
       // A helper can be waiting for its parent without having a production view of its own.
       if(!name.startsWith('benchforge_') && !view.active && !state.subagent)return state;
+      state = recordSubmission(state, name, args);
       const next = {...state,calls:{...state.calls,[callId]:{name,workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
       if (!view.active && !name.startsWith('benchforge_')) return next;
       const workflow=['benchforge_pipeline_plan','benchforge_pipeline_run'].includes(name);
@@ -161,7 +194,10 @@ export const productionProjection = {
         lastTool:name,tools:view.tools+1,shells:view.shells+(name==='bash'?1:0),
         models:modelTools.has(name)&&!view.models.includes(name)?[...view.models,name]:view.models});
     }
-    return event.type === 'tool/result' ? projectToolResult(state, event) : state;
+    if (event.type !== 'tool/result') return state;
+    const resolved = event.data.meta?.benchforgeInvocation?.resolved;
+    if (resolved) state = recordSubmission(state, resolved.name, resolved.arguments);
+    return projectToolResult(state, event);
   },
   wire: {
     viewSchema: ProductionView,

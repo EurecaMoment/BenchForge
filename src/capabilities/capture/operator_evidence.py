@@ -81,11 +81,26 @@ def evidence(store,task_id,revision=None,file=None,workspace_id=None, *, approve
     if approved is not None and file is None:
         if workspace_id is not None:
             raise ValueError('workspace_id requires a file to copy')
-        return {'task_id': task_id, 'state': 'SUCCEEDED', 'revision': revision,
-                'revisions': [{'revision': revision, 'files': [
-                    {'file': name, 'bytes': (folder / name).stat().st_size}
-                    for name in sorted(approved) if _allowed(name) and (folder / name).is_file()
-                ]}], 'scope': 'accepted revision only'}
+        files = []
+        for name in sorted(approved):
+            source = folder / name
+            if not _allowed(name) or not source.is_file() or source.resolve() != source:
+                continue
+            files.append({'file': name, 'bytes': source.stat().st_size})
+        names = {row['file'] for row in files}
+        views = sorted(int(match[1]) for name in names
+                       if (match := re.fullmatch(r'capture/view_(0|[1-9][0-9]{0,3})[.]json', name))
+                       and f'capture/view_{match[1]}.png' in names)
+        result = {'task_id': task_id, 'state': 'SUCCEEDED', 'revision': revision,
+                  'revisions': [{'revision': revision, 'files': files}], 'scope': 'accepted revision only'}
+        if views:
+            result['view_indices'] = views
+            result['object_lookup'] = {'task_id': task_id, 'revision': revision,
+                                       'file': f'capture/view_{views[0]}.json', 'json_pointer': '/objects'}
+            result['next_action'] = ('Call benchforge_scene_evidence with object_lookup for the first view. '
+                                     'For another view choose its listed JSON file. Use objects[].object_id '
+                                     'with this task_id, revision and corresponding views for task-code project.')
+        return result
     stage_path=folder/'generation_stage.json'
     stage=json.loads(stage_path.read_text()) if approved is None and stage_path.is_file() else {}
     stage_files={row['file'] for row in stage.get('files',[])}

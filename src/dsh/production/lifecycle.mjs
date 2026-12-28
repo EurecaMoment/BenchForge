@@ -14,12 +14,26 @@ export function actionableRecovery(view, review=view?.review) {
   return work;
 }
 
-export function recoveryInstruction(work) {
-  const actions=work.tasks.map(task=>task.operation+' at '+task.step+' via '+task.completion.binding).join(', ');
-  return 'Formal recovery work is ready: '+actions+'. Read the same run receipt for the affected rows and evidence. '+
-    'Try the cheapest compatible certified evidence or view first. Backtrack only the affected dependencies, '+
-    'then submit the result via the task binding and continue from its receipt. Retain approved items and user constraints. '+
-    'If a path requires changed user constraints or additional permissions, skip it and record the verified blocker.';
+export function recoveryInstruction(work, view, submitted) {
+  const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks}) => {
+    const missing = Object.entries(scope?.missing || {}).slice(0, 6)
+      .map(([template, count]) => template+' x '+count).join(', ');
+    const affected = ['items','rows','groups','evidence_rows'].flatMap(field =>
+      scope?.[field]?.length ? [field+'='+scope[field].length] : []);
+    const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
+    const target = completion.binding.endsWith('_by_step')
+      ? 'bindings.'+completion.binding+'['+completion.step+']' : completion.binding+' for '+completion.step;
+    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target;
+  });
+  if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
+  return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
+    (view?.run ? 'Resume run '+view.run+'. ' : '')+
+    (submitted === 0 ? 'No matching submission recorded for this recovery revision. ' :
+      'Change the failing input using the saved findings. ')+
+    'Choose a feasible task and execute it now. For collection, use a different approved view or collect new evidence within the approved scope. '+
+    'For a rejected question, repair only affected rows. Keep accepted rows, split, quota and permissions. '+
+    'Submit the revised evidence through the indicated binding. Status checks alone cannot fill a gap. '+
+    'If one path is blocked, try another authorized task. If all are blocked, report the concrete unmet prerequisite for each.';
 }
 
 const recoveryKey=(agent,view,work)=>JSON.stringify(['benchforge/recovery',agent.id,view.run,work.revision]);
@@ -28,7 +42,7 @@ export function deferRecoveryQuestion(view) {
   const work=actionableRecovery(view);
   const meta={state:'continue_production',...(view?.run ? {run:view.run} : {}),
     ...(work ? {recovery_revision:work.revision} : {})};
-  const instruction=work?recoveryInstruction(work):
+  const instruction=work?recoveryInstruction(work,view):
     'Resolve this question yourself from the user request, saved contract, authorized resources, and formal receipts. '+
     'Choose a compliant implementation, retry a bounded diagnostic or continue an independent shard. '+
     'If every remaining path requires a permission increase or a contract change, record that blocker with the available evidence. '+
@@ -454,8 +468,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       value.startsWith(key+':tools:') && value.includes(':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
     if(attempts && pendingNotice(agent,key+':recovery:'+attempts))return;
+    const submitted=state.recoveryRounds?.key===key ? state.recoveryRounds.count : 0;
     const budget=reportOnly || view.state==='completed' ? 1 : Math.min(maxStopRecoveries,maxStopsWithoutProgress);
-    if(attempts>=budget) {
+    if (work && !reportOnly && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress) return;
+    if(work && !reportOnly ? submitted>=maxStopRecoveries : attempts>=budget) {
       if (work && !reportOnly) onRecoveryExhausted(agent, view);
       if(reportOnly || view.state==='completed' || visible && (repairing || preparingScenes))return;
       throw new ProductionIncompleteError(view.pendingCaptures?.length
@@ -467,7 +483,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       ? 'Certified ' + view.decision.certified + ', authored ' + view.decision.authored +
         ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
         'Reuse verified work and address the remaining requirements in the receipt. ' : '';
-    const action=work?recoveryInstruction(work):preparingScenes?
+    const action=work?recoveryInstruction(work,view,submitted):preparingScenes?
       'Coordinate the scenario queue along the original S2 job. The host assigns one formal child session per scenario; child sessions complete production, submission, and formal acceptance. The parent session only coordinates slots, retains specific blockers, and aggregates formal receipts using the original runner. Continue other scenarios if a single scenario is blocked.':
       repairing?(repairActions[view.stage] || collectionRepair):waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
       !view.plan?'Save the plan draft using the read contract and call benchforge_pipeline_plan.':
@@ -518,7 +534,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   function resumeRecovery(agent, {endedSceneWait} = {}) {
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
         table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
-    const {view,notices,receiptProgressSeq}=projection.stateOf(agent.session);
+    const {view,notices,receiptProgressSeq,recoveryRounds}=projection.stateOf(agent.session);
     const work=actionableRecovery(view);
     const settled = endedSceneWait && view.active && view.stage==='S2' && view.state==='needs_evidence' &&
       view.plan && view.run && endedSceneWait===JSON.stringify([view.plan,view.run]) &&
@@ -531,14 +547,16 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const last=reminders.get(agent.id);
     const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
-    if (attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
+    const submitted=recoveryRounds?.key===key ? recoveryRounds.count : 0;
+    if (work && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress) return;
+    if (work ? submitted>=maxStopRecoveries : attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
       if (work) onRecoveryExhausted(agent, view);
       return;
     }
     const next=key+':recovery:'+(attempts+1);
     if (pendingNotice(agent,next)) return;
     reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
-    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(work) :
+    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(work,view,submitted) :
       'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.'));
   }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */

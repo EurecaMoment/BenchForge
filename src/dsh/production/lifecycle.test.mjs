@@ -22,7 +22,7 @@ test('production projection consumes canonical execution metadata after a misspe
 });
 
 /** Create controllable clocks, event projections, persistence tables, and scheduling queues to drive production review lifecycle tests. */
-function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false) {
+function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false, options={}) {
   let clock=100000,state=productionProjection.init({cwd:'/workspace'}),seq=0,live=true,restored=0;
   const events=[],sent=[],records=new Map(),timers=[];
   const agent={id:'session-test',status:'running',session:{header:{cwd:'/workspace'}},
@@ -43,7 +43,7 @@ function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false) {
       return {...review,state:review.state==='waiting_user'&&clock>=review.deadline*1000?'elapsed':review.state};
     },
     /** Preserve the test message structure to facilitate assertions on actual delivered content. */
-    createMessage:value=>value,/** Return the fixture’s current millisecond clock to prevent tests from depending on real time. */ now:()=>clock,/** Record pending scheduled tasks and delays to allow tests to trigger them on demand. */ schedule:(fn,ms)=>{timers.push({fn,ms});return timers.length;},/** The scheduler’s removal interface is explicitly controlled by test cases, eliminating the need for real timers. */ unschedule:()=>{}});
+    createMessage:value=>value,/** Return the fixture’s current millisecond clock to prevent tests from depending on real time. */ now:()=>clock,/** Record pending scheduled tasks and delays to allow tests to trigger them on demand. */ schedule:(fn,ms)=>{timers.push({fn,ms});return timers.length;},/** The scheduler’s removal interface is explicitly controlled by test cases, eliminating the need for real timers. */ unschedule:()=>{},...options});
   /** Write business receipts via standard tool call and result events to drive real production projections. */
   const receipt=(name,value)=>{
     event('tool/call',{name,callId:'call-'+seq,arguments:'{"workspace":"/workspace"}'});
@@ -1590,4 +1590,75 @@ test('a drained S2 scene wait wakes only the idle owner of the same run and stay
     if (message) h.event('user/message',message);
   }
   await runtime.dispose();
+});
+
+test('status reads and unrelated submissions cannot exhaust the bound repair budget', async t => {
+  let closed=0;
+  const h=harness(undefined,undefined,{maxStopRecoveries:2,maxStopsWithoutProgress:5,
+    onRecoveryExhausted:()=>{closed++;}});
+  const runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status='idle';
+  const step='collection_a';
+  const work={revision:3,progress:[2,0,0],tasks:[{
+    id:'acquire',operation:'collect_evidence',step,target_step:step,scope:{missing:{task:7}},
+    checks:[],completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step},
+  }]};
+  const receipt={state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
+      certified:2,authored:0,delivered:0,target:9,issues:{},quantity_status:'unmet',recovery_work:work}};
+  h.receipt('benchforge_pipeline_run',receipt);
+  function remind() {
+    runtime.resumeRecovery(h.agent);
+    const notice=h.agent.inbox.nextTurn.shift();
+    assert.ok(notice);
+    assert.match(notice.content[0].text,/task x 7/);
+    assert.match(notice.content[0].text,/bindings.evidence_by_step\[collection_a\]/);
+    h.event('user/message',notice);
+  }
+  function submit(id,run,shard) {
+    h.event('tool/call',{name:'benchforge_pipeline_run',callId:id,
+      arguments:JSON.stringify({run,bindings:{evidence_by_step:{[shard]:'rows.jsonl'}}})});
+    h.event('tool/result',{message:{source:{callId:id},isError:true,content:[{type:'text',text:'Rejected rows'}]}});
+  }
+  remind();
+  h.receipt('timeline_read',{});
+  remind();
+  submit('wrong','/workspace/other',step);
+  submit('wrong-step','/workspace/run','other');
+  remind();
+  assert.equal(closed,0);
+  submit('correct','/workspace/run',step);
+  submit('repeated','/workspace/run',step);
+  remind();
+  submit('correct-again','run',step);
+  runtime.resumeRecovery(h.agent);
+  assert.equal(closed,1);
+  assert.equal(h.sent.length,4);
+});
+
+test('a quiet recovery reaches the reminder cap without closing the session family', t => {
+  let closed=0;
+  const h=harness(undefined,undefined,{maxStopRecoveries:1,maxStopsWithoutProgress:2,
+    onRecoveryExhausted:()=>{closed++;}});
+  const runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status='idle';
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S4',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
+      certified:1,authored:0,delivered:0,target:1,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:2,progress:[1,0,0],tasks:[{
+        id:'repair',operation:'repair_questions',step:'questions',target_step:'questions',
+        scope:{rows:[1]},checks:[],completion:{tool:'benchforge_pipeline_run',
+          binding:'question_evidence_by_step',step:'questions'},
+      }]}}});
+  for (let i=0;i<4;i++) {
+    runtime.resumeRecovery(h.agent);
+    const notice=h.agent.inbox.nextTurn.shift();
+    if (notice) h.event('user/message',notice);
+  }
+  assert.equal(h.sent.length,2);
+  assert.equal(closed,0);
 });

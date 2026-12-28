@@ -212,6 +212,14 @@ export function createServiceClient({serviceUrl, operatorToken}) {
       if (response.status === 400 || response.status === 403) {
         const code = value.code ?? (response.status === 403 ? 'scope_denied' : 'invalid_request');
         const diagnostic = {...value, code, retryable:false};
+        if (response.status === 403 && code === 'scope_denied' &&
+            ['/observe','/inspect','/wait','/evidence'].includes(route)) {
+          if (!value.next_action || value.next_action.startsWith('Use the assigned workspace'))
+            diagnostic.next_action = 'Stop polling this run. For an approved library scene, copy task_id and revision '+
+            'from the selected scene receipt and call benchforge_scene_acceptance({task_id, revision}). '+
+            'For a running capture, use a run_id returned to this conversation. If another worker owns it, '+
+            'wait for its handoff or use a different approved source. Keep the current plan and permissions.';
+        }
         throw Object.assign(new Error(JSON.stringify(diagnostic)), {
           status:response.status, code, retryable:false, response:diagnostic,
         });

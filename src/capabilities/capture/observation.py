@@ -1,5 +1,6 @@
 """Small production observations and bounded waits without model polling spam."""
 import json
+import re
 import time
 
 TERMINAL={'SUCCEEDED','FAILED_FINAL','CANCELED'}
@@ -39,6 +40,13 @@ def quality_outcome(folder, complete):
     return result
 
 
+def _view_files(capture, suffix):
+    """Only numbered views are frames. Labels and derived images share their prefix."""
+    for path in capture.glob(f'view_*.{suffix}'):
+        if re.fullmatch(r'view_[0-9]+', path.stem) and path.is_file():
+            yield path
+
+
 # Compress collection results into observable facts, avoiding redundant returns of full asset and material lists.
 def capture_result(folder, result):
     """Expose capture facts without repeating the full asset/material inventory."""
@@ -51,8 +59,10 @@ def capture_result(folder, result):
     summary={key:report[key] for key in ('status','frames','renderable','errors','render_settings','capture_scope','render_qa') if key in report}
     summary.update(source_path=str(source),available=bool(report))
     views=[]
-    for path in sorted((folder/'capture').glob('view_*.json')):
+    for path in sorted(_view_files(folder/'capture', 'json')):
         frame=json.loads(path.read_text(encoding='utf8'))
+        if not isinstance(frame, dict) or frame.get('frame_id') != path.stem:
+            continue
         camera=frame.get('camera',{})
         objects=frame.get('objects',[])
         views.append({'frame_id':frame['frame_id'],'source_path':str(path.with_suffix('.png')),
@@ -103,7 +113,7 @@ def observe(store, run_id):
         row.update(capture_scene_identity(task))
         captured=[]
         for prior in sorted(folder.parent.glob('revision_*'),key=lambda p:int(p.name.split('_')[-1])):
-            views=len(list((prior/'capture').glob('view_*.png')))
+            views=sum(1 for _ in _view_files(prior/'capture', 'png'))
             if views:captured.append({'revision':int(prior.name.split('_')[-1]),'views':views,'action_traces':len(list((prior/'capture').glob('interaction_*_trajectory.json')))})
         row['evidence']={'tool':'benchforge_scene_evidence','captured_revisions':captured,'release_required_for_read':False}
         if unit.get('workflow')=='asset' and task.get('result'):

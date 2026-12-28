@@ -112,6 +112,41 @@ def gallery_path(run_id):
     return '/gallery/' + quote(str(run_id), safe='')
 
 
+def _request_correction(route, status, detail):
+    """Suggest a correction using only the public denial, never another run's state."""
+    if route == '/evidence':
+        if detail.startswith('Use an authorized scene receipt'):
+            return ('Copy both task_id (including .sceneN) and integer revision from the same authorized '
+                    'selection or scene progress receipt. Include revision even when it is 0. '
+                    'Omit file and workspace_id to list readable files.')
+        if detail.startswith(('Only certified artifacts', 'workspace_id requires a file', 'only listed evidence')):
+            return ('List evidence with only the authorized task_id and revision. Copy the exact file '
+                    'from revisions[].files[].file. Supply workspace_id only with that file.')
+        if detail.startswith('large JSON:'):
+            return ('Repeat the same task_id, revision and file with workspace_id to obtain workspace_file. '
+                    'For object IDs, read a listed capture/view_N.json with json_pointer="/objects".')
+    if route == '/production/acceptance' and status == 403:
+        return ('Confirm the exact task_id and revision against your authorized selection. If denied, '
+                'report that scene as unavailable and use only scenes with a successful acceptance receipt.')
+    if route == '/task-code' and status == 400:
+        if detail.startswith(('Project requires', 'Object IDs must', 'Views must')):
+            return ('Use only action=project, task_id, revision, views and object_ids. List evidence with '
+                    'the accepted task_id and revision. Read a listed capture/view_N.json with '
+                    'json_pointer="/objects". Use 1..16 distinct numeric indices N and 1..128 distinct '
+                    'object_id strings from those views. Omit labels, wildcards and workspace_id.')
+        if detail.startswith('Screen accepts'):
+            return ('Save candidate JSONL in this workspace first. Use only action=screen, evidence '
+                    'and optional offset, limit and either run or plan. Execute code in a separate call.')
+        if detail.startswith('Invalid task-code job ID'):
+            return 'Use the exact job_id from a successful task-code submit receipt in this conversation.'
+        if detail.startswith('Provide either inline code'):
+            return 'Provide exactly one of code or script_path. Use the workspace path for a saved script.'
+    if status == 403:
+        return ('Use the assigned workspace or an approved artifact. For child scenes read scene '
+                'progress and the accepted task_id and revision instead of polling another run.')
+    return 'Correct the reported fields or missing artifacts before resubmitting.'
+
+
 # Generate error summaries with length limits while preserving full scenario domain diagnostic reports.
 def request_error_payload(exc, status):
     """Preserve complete domain diagnostics beside the bounded error summary."""
@@ -267,12 +302,7 @@ def main():
             payload = request_error_payload(exc, status)
             if status in (400, 403) and self.command == 'POST' and 'code' not in payload:
                 payload.update(retryable=False, code='scope_denied' if status == 403 else 'invalid_request')
-                if status == 403:
-                    payload['next_action'] = (
-                        'Use the assigned workspace or an approved artifact. For child scenes read scene '
-                        'progress and the accepted task_id and revision instead of polling another run.')
-                else:
-                    payload['next_action'] = 'Correct the reported fields or missing artifacts before resubmitting.'
+                payload['next_action'] = _request_correction(self.path, status, payload['detail'])
             self.reply(payload, status)
 
         def reply(self,value,status=200):
