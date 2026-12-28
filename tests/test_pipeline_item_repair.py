@@ -198,3 +198,58 @@ class RepairPlanReceiptTests(TestCase):
             value['artifact'] = {**artifact, 'artifact_id': 'superseded'}
             write(root / 'state.json', {'steps': {'questions': value}})
             self.assertTrue(_repair_plan(args)['requires_new_run'])
+
+
+def test_replay_reuses_only_same_verified_static_packet(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from capabilities.evaluation.benchmark import delivery_quality as quality
+
+    shard = tmp_path / 'steps' / 'questions'
+    previous, replay = shard / 'dataset', shard / 'replay-1' / 'dataset'
+    scope = {'run': 'pipeline:' + str(tmp_path), 'step': 'questions', 'plan': 'plan', 'requirement_revision': 1}
+    for folder in (previous, replay):
+        folder.mkdir(parents=True)
+        (folder / 'production-binding.json').write_text(json.dumps({'scope': scope}))
+    auth = {'item_id': 'question', 'template_id': 'test', 'answer': 'A'}
+    (previous / 'quality_report.json').write_text('{}')
+    (previous / 'authority.jsonl').write_text(json.dumps(auth) + '\n')
+    access = SimpleNamespace(template_key='test-key', root_path=tmp_path,
+                             scope=SimpleNamespace(session_id='test', workspace_id='demo'))
+    row = {'item_id': 'question', 'question_presentation': {'stem': 'Which?',
+           'context': [], 'options': ['A', 'B'], 'response': 'Pick one.', 'conditions': []},
+           'assets': [], 'media': []}
+
+    def packet(folder, question, omitted, authority, **kwargs):
+        return {'item': {'question': question['question_presentation']['stem'],
+                        'attachments': [{'file': str(folder / 'x.png')}]}, 'omitted': omitted,
+                'evidence': [(folder / 'x.png').read_text()]}
+
+    for folder in (previous, replay):
+        (folder / 'x.png').write_text('same')
+    frozen = packet(previous, row, None, auth)
+    payload = json.dumps({'public': frozen, 'result': {'status': 'answerable', 'answer': 'A'}})
+    envelope = {'payload': payload, 'signature': quality._sign(access, payload.encode())}
+
+    def get_receipt(_, location, **kwargs):
+        if location != quality.review_key(previous, row, None):
+            raise FileNotFoundError()
+        return json.dumps(envelope)
+
+    with patch.object(quality, 'current_access', return_value=access), \
+            patch.object(quality, 'workspace_path', side_effect=Path), \
+            patch.object(quality, 'read_bytes', side_effect=get_receipt), \
+            patch.object(quality, 'review_payload', side_effect=packet):
+        assert quality.review_receipt(replay, row, None, auth)['public'] == frozen
+        assert quality.review_receipt(replay, row, 0, auth) is None
+        assert quality.review_receipt(replay, row, None, {**auth, 'answer': 'B'}) is None
+        assert quality.review_receipt(replay, {**row, 'interaction': {}}, None, auth) is None
+        (replay / 'x.png').write_text('different')
+        assert quality.review_receipt(replay, row, None, auth) is None
+        (replay / 'x.png').write_text('same')
+        row['question_presentation']['stem'] = 'Different?'
+        assert quality.review_receipt(replay, row, None, auth) is None
+        row['question_presentation']['stem'] = 'Which?'
+        scope['requirement_revision'] += 1
+        (replay / 'production-binding.json').write_text(json.dumps({'scope': scope}))
+        assert quality.review_receipt(replay, row, None, auth) is None

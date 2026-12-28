@@ -278,3 +278,54 @@ def test_automatic_draft_keeps_partial_success_and_never_loops_on_a_frozen_sourc
     state['state'] = 'paused'
     result['items'] = 0
     assert not certified_replays(plan, state)
+
+
+def test_native_recovery_preserves_versioned_rows_slots_and_unconsumed_inputs(tmp_path):
+    from unittest.mock import Mock
+
+    import pytest
+
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+    from pipelines.benchmark.execution.targeted_replay import certified_replays, prepare_replay
+    from storage.file_versions import file_version
+
+    source = tmp_path / 'observations.jsonl'
+    source.write_text(''.join(json.dumps({'row_id': key, 'template_id': 'C01-T01'}) + '\n' for key in 'abc'))
+    receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    docs = Mock()
+    docs.load.return_value = receipt
+    plan = {'assessment': True, 'inputs': {'seed': 12, 'selections': [
+        {'template_ids': ['C01-T01'], 'count': 3}]}, 'steps': [
+            {'id': 'obs', 'uses': 'collection.validate'},
+            {'id': 'items', 'uses': 'templates.produce', 'arguments': {
+                'evidence': '$obs.evidence', 'selections': '$inputs.selections'}}]}
+    prior = tmp_path / 'authored.jsonl'
+    accepted = {'evidence_row_id': 'c', 'question_spec': {'difficulty': {'slot': 1, 'seed': 12},
+                                                        'stem': 'Keep this accepted question.'}}
+    previous = json.dumps(accepted) + '\n{}\n'
+    prior.write_text(previous)
+    result = {'state': 'needs_evidence', 'accepted_collection': str(source), 'evidence': str(prior),
+              'submitted_evidence': str(prior), 'evidence_version': file_version(prior), 'submitted_rows': 2,
+              'items': 1, 'required_items': 3, 'issues': [{'record': 2, 'check': 'annotation_fields'}]}
+    state = {'execution_mode': 'production', 'state': 'needs_evidence', 'steps': {
+        'obs': {'state': 'completed', 'result': receipt},
+        'items': {'state': 'needs_evidence', 'result': result}}}
+    state['bindings'] = {'question_evidence_by_step': {'items': 'new-unvalidated.jsonl'}}
+    assert not certified_replays(plan, state)
+    state['bindings']['question_evidence_by_step']['items'] = str(prior)
+    request, = certified_replays(plan, state)
+    changes = prepare_replay(plan, state, request, tmp_path, docs, automatic=True)
+    with open(changes['question_evidence_by_step']['items']) as stream:
+        rows = [json.loads(line) for line in stream]
+    assert rows[1] == accepted
+    assert [row['evidence_row_id'] for row in rows] == ['a', 'c', 'b']
+    assert [row['question_spec']['difficulty']['slot'] for row in rows] == [0, 1, 2]
+    assert prior.read_text() == previous
+    assert not certified_replays(plan, state)
+    assert all('automatic_bindings' not in task['completion'] for task in readiness_tasks(plan, state))
+    state.pop('native_draft_sources')
+    prior.write_text(previous + '{}\n')
+    with pytest.raises(ValueError, match='Refresh'):
+        prepare_replay(plan, state, request, tmp_path, docs, automatic=True)
+    assert not certified_replays(plan, state)

@@ -142,16 +142,23 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         raise ValueError('Replay targets an S3 or S4 production shard')
     root = Path(workspace).resolve()
     if request.get('question_evidence') == 'auto:native':
-        from pipelines.benchmark.execution.native_draft import write_native_draft
+        from pipelines.benchmark.execution.native_draft import draft_source, write_native_draft
 
         current = state['steps'].get(target, {})
         if (operation != 'templates.produce' or 'evidence' in request
                 or current.get('state') not in ('needs_input', 'needs_evidence')
                 or (current.get('result') or {}).get('question_collection')):
             raise ValueError('Request native drafts only for unfinished S4 annotation work')
-        value = write_native_draft(root, documents, members[target], plan, state)
-        if automatic:
-            state.setdefault('native_draft_sources', {})[target] = current['result']['accepted_collection']
+        source = draft_source(members[target], plan, state)
+        if not source:
+            raise ValueError('Refresh the certified observation receipt or repair remaining rows manually')
+        try:
+            value = write_native_draft(root, documents, members[target], plan, state)
+        except (OSError, ValueError) as error:
+            if automatic:
+                state.setdefault('native_draft_sources', {})[target] = source
+            raise ValueError(str(error)) from error
+        state.setdefault('native_draft_sources', {})[target] = source
         return {'question_evidence_by_step': {target: value}}
     auto_choice = request.get('question_evidence') == 'auto:choice'
     if auto_choice and (operation != 'templates.produce' or 'evidence' in request):

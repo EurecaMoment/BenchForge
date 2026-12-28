@@ -1,8 +1,9 @@
 '''Construct optional S4 drafts from one accepted S3 allocation.'''
 import json
+from pathlib import Path
 from uuid import uuid4
 
-from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, ledger_rows
+from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, ledger_rows, ledger_text
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import NATIVE_QUESTION_TEMPLATES
 from pipelines.benchmark.execution.bindings import binding_roots
@@ -32,6 +33,58 @@ def native_allocation(step, plan):
     return sources[0], ids[0], counts_for(selections)[ids[0]]
 
 
+def _preserved_rows(result, observations, source, count, offset):
+    """Recover only the unambiguously admitted rows of a versioned S4 submission."""
+    path = result.get('submitted_evidence')
+    if not result.get('items'):
+        if path and (path != result.get('evidence') or changed_sources(result)):
+            raise ValueError('Refresh the S4 submission before drafting missing rows')
+        return {}, set()
+    if (not path or path != result.get('evidence') or not result.get('evidence_version')
+            or changed_sources(result) or result.get('required_items') != count):
+        raise ValueError('Refresh the partial S4 receipt before drafting missing rows')
+    rejected = {issue.get('record') for issue in result.get('issues', [])}
+    with ledger_text(path, expected=result['evidence_version']) as (stream, _):
+        lines = {number: line for number, line in enumerate(stream, 1) if line.strip()}
+    if (any(type(number) is not int for number in rejected) or not rejected <= lines.keys()
+            or not 0 < result['items'] < count or len(lines) != result.get('submitted_rows')
+            or len(lines) - len(rejected) != result['items']):
+        raise ValueError('Partial S4 receipt cannot identify every accepted row exactly')
+    from pipelines.benchmark.execution.source_collection import observation_identity
+
+    by_identity = {}
+    fixed, unassigned, used = {}, [], set()
+    for number, line in lines.items():
+        if number in rejected:
+            continue
+        row = json.loads(line)
+        key = row.get('evidence_row_id')
+        if key is None:
+            if not by_identity:
+                for identifier, observation in observations.items():
+                    identity = observation_identity(observation, Path(source).parent)
+                    by_identity.setdefault(identity, []).append(identifier)
+            matches = by_identity.get(observation_identity(row, Path(path).parent), [])
+            if len(matches) != 1:
+                raise ValueError('An accepted S4 row needs one exact certified observation')
+            key = matches[0]
+        if key not in observations or key in used:
+            raise ValueError('Accepted S4 rows need distinct certified observations')
+        used.add(key)
+        difficulty = row.get('question_spec', {}).get('difficulty')
+        if difficulty is None:
+            unassigned.append(row)
+        else:
+            slot = difficulty.get('slot') if isinstance(difficulty, dict) else None
+            if type(slot) is not int or slot in fixed or not offset <= slot < offset + count:
+                raise ValueError('Accepted S4 slots conflict with the saved allocation')
+            fixed[slot] = row
+    free = (slot for slot in range(offset, offset + count) if slot not in fixed)
+    for row in unassigned:
+        fixed[next(free)] = row
+    return fixed, used
+
+
 def write_native_draft(workspace, documents, step, plan, state):
     allocation = native_allocation(step, plan)
     if not allocation:
@@ -45,6 +98,12 @@ def write_native_draft(workspace, documents, step, plan, state):
             or receipt.get('evidence') != (parent.get('result') or {}).get('evidence')
             or changed_sources(receipt)):
         raise ValueError('Refresh the frozen observation receipt before requesting a native draft')
+    result = state['steps'][step['id']].get('result') or {}
+    bound = result.get('accepted_collection') or (result.get('evidence') if result.get('authoring_required') else None)
+    if bound and bound != receipt['evidence']:
+        raise ValueError('Refresh the question receipt against the active collection')
+    if state.get('native_draft_sources', {}).get(step['id']) == receipt['evidence']:
+        raise ValueError('Native drafting already attempted for this collection. Repair the remaining rows.')
     seed = plan['inputs']['seed']
     offset = step.get('question_group_slot_start', 0)
     if 'question_group_slot_start' not in step:
@@ -57,39 +116,65 @@ def write_native_draft(workspace, documents, step, plan, state):
                     selections = plan['inputs']['selections']
                 offset += counts_for(selections)[tid]
     rows = ledger_rows(receipt['evidence'], receipt['evidence_version'])
-    ids = [row['row_id'] for row in rows if row.get('template_id') == tid and row.get('row_id')]
-    if len(ids) < count or len(ids) != len(set(ids)):
+    candidates = [row for row in rows if row.get('template_id') == tid and row.get('row_id')]
+    observations = {row['row_id']: row for row in candidates}
+    if len(observations) < count or len(observations) != len(candidates):
         raise ValueError('Native drafts require enough distinct certified observations for this template')
-    drafts = [{'evidence_row_id': key, 'native_question': True,
-               'question_spec': {'difficulty': {'seed': seed, 'slot': offset + index}}}
-              for index, key in enumerate(ids[:count])]
+    fixed, used = _preserved_rows(result, observations, receipt['evidence'], count, offset)
+    remaining = (key for key in observations if key not in used)
+    drafts = [fixed[slot] if slot in fixed else {
+        'evidence_row_id': next(remaining), 'native_question': True,
+        'question_spec': {'difficulty': {'seed': seed, 'slot': slot}},
+    } for slot in range(offset, offset + count)]
     content = ''.join(json.dumps(row) + '\n' for row in drafts).encode()
     if len(content) > LEDGER_LIMIT:
         raise ValueError('Native draft exceeds the supported ledger size')
-    destination = workspace / 'tasks' / 'native-drafts' / (uuid4().hex + '.jsonl')
+    # A retained row may refer to files relative to its authored ledger.
+    directory = Path(result['submitted_evidence']).parent if fixed else workspace / 'tasks' / 'native-drafts'
+    destination = directory / ('native-draft-' + uuid4().hex + '.jsonl')
     with open_write(workspace, destination) as stream:
         stream.write(content)
     return str(destination)
 
 
+def draft_source(step, plan, state):
+    """Select one unattempted, unshared certified source for an unfinished shard."""
+    name = step['id']
+    entry = state['steps'].get(name, {})
+    result = entry.get('result') or {}
+    if (entry.get('state') not in ('needs_input', 'needs_evidence') or result.get('question_collection')
+            or not (result.get('issues') or result.get('authoring_required'))
+            or result.get('items') and not (result.get('submitted_evidence') and result.get('evidence_version'))):
+        return None
+    allocation = native_allocation(step, plan)
+    if not allocation:
+        return None
+    parent = state['steps'].get(allocation[0], {})
+    source = (parent.get('result') or {}).get('evidence')
+    bound = result.get('accepted_collection') or (result.get('evidence') if result.get('authoring_required') else None)
+    if (parent.get('state') != 'completed' or not source or bound and bound != source
+            or state.get('native_draft_sources', {}).get(name) == source):
+        return None
+    if not bound and not result.get('authoring_required'):
+        return None
+    return source
+
+
 def draft_repair_targets(plan, state):
-    '''A fresh accepted source may receive one automatic draft before manual repair.'''
-    attempts = state.get('native_draft_sources', {})
+    """Use one automatic draft only for a missing or already rejected submission."""
+    if (state.get('stage_review') or {}).get('can_continue') is False:
+        return
+    inputs = plan.get('inputs', {})
+    bindings = state.get('bindings', {})
     for step in plan['steps']:
-        if step['uses'] != 'templates.produce':
+        if step['uses'] != 'templates.produce' or not draft_source(step, plan, state):
             continue
         name = step['id']
-        entry = state['steps'].get(name, {})
-        result = entry.get('result') or {}
-        if (entry.get('state') not in ('needs_input', 'needs_evidence')
-                or result.get('question_collection') or not result.get('accepted_collection')
-                or not result.get('issues') or result.get('items', 0) > 0):
+        if (step.get('arguments', {}).get('question_evidence') or inputs.get('question_evidence')
+                or inputs.get('question_evidence_by_step', {}).get(name) or bindings.get('question_evidence')):
             continue
-        allocation = native_allocation(step, plan)
-        if not allocation:
+        result = state['steps'][name]['result']
+        saved = bindings.get('question_evidence_by_step', {}).get(name)
+        if saved and saved != result.get('submitted_evidence'):
             continue
-        parent = state['steps'].get(allocation[0], {})
-        source = (parent.get('result') or {}).get('evidence')
-        if (parent.get('state') == 'completed' and source == result['accepted_collection']
-                and attempts.get(name) != source):
-            yield {'step': name, 'question_evidence': 'auto:native'}
+        yield {'step': name, 'question_evidence': 'auto:native'}

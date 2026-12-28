@@ -50,3 +50,59 @@ class OrderedAnswerDisplayTests(TestCase):
         spec = {'response': 'List the full sequence from the latest event to the earliest.'}
         bind_ordered_response(spec)
         self.assertEqual(spec['response'], 'List the full sequence from the latest event to the earliest.')
+
+    def test_ordered_choice_duplicates_and_answer_coverage(self):
+        from capabilities.dataset_authoring.question_writing import bind_ordered_response
+
+        spec = {'conditions': ['Collapse consecutive repeats.', 'Select exactly one option ID.'],
+                'response': 'Submit exactly one option ID.'}
+        with self.assertRaisesRegex(AnswerInstructionError, 'ordered sequence'):
+            validate_choice(self.template, self.authority, spec)
+        bind_ordered_response(spec)
+        self.assertIn('"sequence"', spec['response'])
+        self.assertEqual(spec['conditions'][0], 'Collapse consecutive repeats.')
+        validate_choice(self.template, self.authority, spec)
+        for options, issue in [
+            (['A: desk -> table -> plant', 'B: desk, table, plant'], 'distinct sequences'),
+            (['A: desk -> table -> plant', 'A: plant -> table -> desk'], 'distinct nonempty'),
+            (['A: table -> desk -> plant', 'B: desk -> plant -> table'], 'certified ordered sequence'),
+        ]:
+            with self.assertRaisesRegex(AnswerInstructionError, issue):
+                validate_choice(self.template, self.authority, {**spec, 'options': options})
+
+    def test_history_revision_preserves_certified_answer_and_source(self):
+        from copy import deepcopy
+        from capabilities.dataset_authoring.stock_scene_variants import target_history
+        from pipelines.benchmark.execution.choice_revision import _revision, choice_revision_available
+
+        params = {'object': 'bag', 'history': [
+            {'time': i, 'bag': place, 'box': 'desk' if i else 'table'}
+            for i, place in enumerate(['desk', 'table', 'table', 'desk', 'plant'])]}
+        row = {'template_id': 'C74-T03', 'row_id': 'source', 'oracle_version': 'c74-t03/v1',
+               'parameters': params, 'answer_selector': '/_benchforge_derived_answer',
+               '_collection_admission': {'oracle_executed': True}, 'media': ['view.png'],
+               'provenance': {'kind': 'simulation', 'task_id': 'scene', 'revision': 0},
+               'question_spec': {'stem': 'Which sequence describes the bag location history?',
+                                 'parameter_bindings': params, 'context': ['Track the bag across frames.'],
+                                 'conditions': ['Collapse repeated locations.', 'Select exactly one option ID.'],
+                                 'options': [key + ': desk -> table -> desk -> plant' for key in 'ABCD'],
+                                 'response': 'Submit exactly one option ID.', 'media_labels': ['Figure 1: Bag']}}
+        original = deepcopy(row)
+        answer = target_history(params)
+        draft, public, actual = _revision(row, answer, False)
+        self.assertEqual(original, row)
+        self.assertEqual(draft['provenance'], row['provenance'])
+        self.assertEqual(draft['parameters'], params)
+        self.assertEqual(actual, answer)
+        self.assertNotIn('_collection_admission', draft)
+        alternatives = [text.split(': ', 1)[1] for text in public['options']]
+        self.assertEqual(len(set(alternatives)), 4)
+        self.assertEqual(alternatives.count(' -> '.join(answer['sequence'])), 1)
+        self.assertIn('"sequence"', public['response'])
+        self.assertTrue(choice_revision_available([{'template_id': 'C74-T03', 'check': 'review_finding',
+                                                   'recovery': 'revise_question_evidence'}]))
+        with self.assertRaisesRegex(ValueError, 'oracle'):
+            _revision(row, self.authority, False)
+        row['provenance']['native_episode_id'] = 'episode'
+        with self.assertRaisesRegex(ValueError, 'oracle'):
+            _revision(row, answer, False)

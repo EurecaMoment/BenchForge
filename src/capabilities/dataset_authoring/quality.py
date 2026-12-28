@@ -16,6 +16,39 @@ _OPTION_LETTER = re.compile(
 )
 
 
+_ORDERED_CHOICE = re.compile(
+    r'(?:^|[.!?;:]\s+)\s*(?:[-*]\s+)?(?:please\s+)?'
+    r'(?:select|choose|submit|return|enter|provide|answer with|respond with|reply with)\s+'
+    r'(?:(?:exactly|only)\s+)?(?:(?:one|an?|the)\s+)?(?:option|choice)\s+(?:letter|id|identifier)\b',
+    re.I | re.M,
+)
+
+
+def _check_ordered_options(options, answer):
+    labels, identifiers = set(), set()
+    for option in options:
+        identifier, separator, label = option.replace(historic.colon, ':', 1).partition(':')
+        if separator:
+            identifier = identifier.strip()
+            if not identifier or identifier in identifiers:
+                raise AnswerInstructionError('Ordered alternatives require distinct nonempty identifiers')
+            identifiers.add(identifier)
+        else:
+            label = option
+        parts = re.split(r'\s*(?:->|→|,)\s*', label.strip())
+        key = tuple(' '.join(part.split()) for part in parts)
+        if key in labels:
+            raise AnswerInstructionError('Ordered alternatives must show distinct sequences, even under different IDs')
+        labels.add(key)
+    # Only interpret explicit ID lists. Free-form alternatives may describe the order in prose.
+    sequence = answer.get('sequence') if isinstance(answer, dict) else None
+    if (sequence and labels and all(len(key) > 1 and all(re.fullmatch(r'[\w.-]+', v) for v in key)
+                                   for key in labels)
+            and all(isinstance(value, str) and re.fullmatch(r'[\w.-]+', value) for value in sequence)
+            and tuple(sequence) not in labels):
+        raise AnswerInstructionError('Include the certified ordered sequence among the alternatives')
+
+
 _REVERSED_OBSERVER_RIGHT = re.compile(
     r'\bright(?:\s+axis)?\s*(?:=|is|equals)\s*(?:the\s+)?'
     r'(?:cross\(\s*up\s*,\s*forward\s*\)|up\s*(?:crossed\s+with|×|\\times)\s*forward\b)',
@@ -101,7 +134,8 @@ def validate_choice(template, answer, presentation, *, parameters=None):
                     and (',' in parts or ' ' in parts)):
                 raise AnswerInstructionError('An ordering alternative is separated into individual characters. '
                                              'Supply intact public IDs as text or as an ordered list.')
-        if any(_OPTION_LETTER.search(text) for text in instructions):
+        _check_ordered_options(presentation.get('options', ()), answer)
+        if any(_ORDERED_CHOICE.search(text) for text in instructions):
             raise AnswerInstructionError('This template scores an ordered sequence of IDs. Request the sequence; '
                                          'options may be shown with the complete ordering for each one.')
     if output != 'choice':

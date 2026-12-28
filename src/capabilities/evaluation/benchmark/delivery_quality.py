@@ -252,14 +252,54 @@ def review_payload(root, question, omitted, authority=None, *, _signed_text=None
     return payload
 
 
+def _previous_static_review(root, question, omitted, authority, access):
+    """Check a preceding review only within the same static shard and approved requirement."""
+    if not authority or 'interaction' in question or authority.get('retained_interaction'):
+        return None
+    revision = root.parent.name.removeprefix('replay-')
+    if (root.name != 'dataset' or not root.parent.name.startswith('replay-')
+            or not revision.isdecimal() or len(revision) > 12 or int(revision) < 1):
+        return None
+    shard = root.parent.parent
+    if shard.parent.name != 'steps':
+        return None
+    previous = shard / 'dataset' if int(revision) == 1 else shard / f'replay-{int(revision)-1}' / 'dataset'
+    key = review_key(previous, question, omitted)
+    try:
+        envelope = json.loads(read_bytes(access.root_path, key, limit=512 * 1024))
+    except FileNotFoundError:
+        return None
+    try:
+        checkpoint = read(workspace_path(previous / 'production-binding.json'))
+        scope = checkpoint['scope']
+        if (scope.get('run') != 'pipeline:' + str(logical_path(shard.parent.parent))
+                or scope.get('step') != shard.name or not scope.get('plan')
+                or scope != read(workspace_path(root / 'production-binding.json'))['scope']):
+            return None
+        first = read(workspace_path(previous / 'quality_report.json')).get('item_id_start', 0)
+        old = indexed_item(workspace_path(previous / 'authority.jsonl'), question['item_id'], first)
+        if not old or any(old.get(field) != authority.get(field) for field in (
+                'template_id', 'protocol_id', 'oracle_version', 'scorer_id', 'parameters', 'answer',
+                'output_schema', 'scoring_contract', 'tolerance', 'measurement_conditions')):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return envelope, previous, key
+
+
 def review_receipt(root, question, omitted, authority=None):
     access = current_access()
     if not access or not access.template_key:
         return None
+    previous = None
+    key = review_key(root, question, omitted)
     try:
-        envelope = json.loads(read_bytes(access.root_path, review_key(root, question, omitted), limit=512 * 1024))
+        envelope = json.loads(read_bytes(access.root_path, key, limit=512 * 1024))
     except FileNotFoundError:
-        return None
+        prior = _previous_static_review(root, question, omitted, authority, access)
+        if prior is None:
+            return None
+        envelope, previous, key = prior
     payload = envelope['payload']
     if not hmac.compare_digest(_sign(access, payload.encode()), envelope['signature']):
         raise ValueError('Invalid independent item review receipt')
@@ -269,7 +309,14 @@ def review_receipt(root, question, omitted, authority=None):
     if not isinstance(proof.get('public'), dict) or not isinstance(proof['public'].get('item'), dict):
         return None
     frozen_text = proof['public']['item'].get('question')
-    if proof['public'] != review_payload(root, question, omitted, authority, _signed_text=frozen_text):
+    current = review_payload(root, question, omitted, authority, _signed_text=frozen_text)
+    if previous is not None:
+        # Only the containing directory can move. Content IDs come from current bytes.
+        for ref in current['item']['attachments']:
+            relative = Path(ref['file']).relative_to(logical_path(root))
+            ref['file'] = str(logical_path(previous) / relative)
+        proof['_inherited_receipt'] = str(key)
+    if proof['public'] != current:
         return None
     # Verify the original signed independent response before accepting a
     # lossless encoding of its explicitly supplied navigation actions.
@@ -987,8 +1034,9 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         essential = [index for index, proof in enumerate(omissions)
                      if proof['result']['status'] == 'underdetermined']
         access = current_access()
-        dependencies.update(Path(access.root_path) / review_key(root, question, omitted)
-                            for omitted in [None, *range(count)])
+        for omitted, proof in zip([None, *range(count)], [full, *omissions], strict=True):
+            key = proof.get('_inherited_receipt') or review_key(root, question, omitted)
+            dependencies.add(Path(access.root_path) / key)
         result.update(blind_review=full['reviewer'], essential_evidence=essential,
                       omission_reviews=reviewers[1:])
     if work['control'] and pair is None:

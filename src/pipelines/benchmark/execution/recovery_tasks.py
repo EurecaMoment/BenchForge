@@ -180,7 +180,7 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
                 'replay_deficient_step': {'step': target, 'question_evidence': 'auto:choice'}}
             task['completion']['value'] = (
                 'Run benchforge_pipeline_run with automatic_bindings as bindings to build a verified '
-                'route-choice draft from frozen observations. Use the manual ledger if automatic checks fail.')
+                'choice or ordered-sequence draft from frozen observations. Use the manual ledger if automatic checks fail.')
     if samples := correction_samples(issues):
         task['corrections'] = samples
     if operation == 'collect_evidence':
@@ -313,10 +313,9 @@ def readiness_tasks(plan, state):
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = step_tasks(step, result, plan=plan)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
-            from pipelines.benchmark.execution.native_draft import native_allocation
+            from pipelines.benchmark.execution.native_draft import draft_source
 
-            allocation = native_allocation(step, plan)
-            if allocation and state['steps'].get(allocation[0], {}).get('state') == 'completed':
+            if draft_source(step, plan, state):
                 for task in pending:
                     if task['operation'] in ('repair_questions', 'resolve_question_evidence', 'author_questions'):
                         task['completion']['automatic_bindings'] = {

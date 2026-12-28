@@ -1,4 +1,4 @@
-"""Build a fresh question ledger from a verified route-choice collection."""
+"""Build a fresh question ledger from a verified choice or ordered-history collection."""
 import json
 import re
 from pathlib import Path
@@ -8,6 +8,7 @@ from uuid import uuid4
 from capabilities.dataset_authoring.collection_recovery import prepare_parameters
 from capabilities.dataset_authoring.fixed_constraints import grid_route
 from capabilities.dataset_authoring.ledger_input import ledger_rows, LEDGER_LIMIT
+from capabilities.dataset_authoring.stock_scene_variants import target_history
 from capabilities.dataset_authoring.quality import choice_shortcut_issues, validate_choice
 from capabilities.dataset_authoring.question_writing import validate_spec
 from capabilities.dataset_authoring.stock_route_variants import (
@@ -25,19 +26,56 @@ BIAS = {'option_identifier_shortcut', 'option_position_shortcut'}
 
 
 def choice_revision_available(issues):
-    return any(row.get('template_id') in PROGRAMS and (
+    return any(row.get('template_id') in {*PROGRAMS, 'C74-T03'} and (
         row.get('check') in BIAS or row.get('check') == 'review_finding'
         and row.get('recovery') == 'revise_question_evidence') for row in issues)
 
 
+def _ordered_history(row, expected):
+    """Replace only the alternatives for an already certified public history."""
+    params, spec = row['parameters'], row['question_spec']
+    if (row['provenance'].get('native_episode_id') or spec.get('parameter_bindings') != params
+            or target_history(params) != expected):
+        raise ValueError('Automatic history revision requires an unchanged public oracle and answer')
+    options = spec['options']
+    ids = [option.partition(':')[0].strip() for option in options]
+    if (not 2 <= len(ids) <= 8 or len(set(ids)) != len(ids)
+            or any(':' not in option or not re.fullmatch(r'[\w.-]+', key)
+                   for option, key in zip(options, ids))):
+        raise ValueError('History alternatives require distinct labeled options')
+    text = '\n'.join([spec['stem'], *spec['context'], *spec['conditions'], spec['response']])
+    if any(re.search(r'(?<!\w)' + re.escape(key) + r'(?!\w)', text) for key in ids):
+        raise ValueError('History wording references candidate IDs. Supply an authored revision.')
+    sequence = tuple(expected['sequence'])
+    if len(sequence) > 64 or not all(re.fullmatch(r'[\w.-]+', value) for value in sequence):
+        raise ValueError('History alternatives need unambiguous location IDs and a bounded sequence')
+    # Preserve the visited locations, multiplicity and length. Exclude adjacent repeats
+    # because the measurement collapses them before comparison.
+    rng = Random(row.get('evidence_row_id') or row['row_id'])
+    candidates = [sequence]
+    alternative = sorted(sequence)
+    for _ in range(256):
+        rng.shuffle(alternative)
+        if tuple(alternative) not in candidates and all(a != b for a, b in zip(alternative, alternative[1:])):
+            candidates.append(tuple(alternative))
+        if len(candidates) == len(ids):
+            break
+    if len(candidates) != len(ids):
+        raise ValueError('Not enough distinct history alternatives. Supply an authored revision.')
+    rng.shuffle(candidates)
+    return {**spec, 'options': [key + ': ' + ' -> '.join(order) for key, order in zip(ids, candidates)]}
+
+
 def _revision(row, expected, shuffle):
     tid = row['template_id']
-    if (tid not in PROGRAMS or row.get('oracle_version') != fixed_program(tid)
+    if (tid not in {*PROGRAMS, 'C74-T03'} or row.get('oracle_version') != fixed_program(tid)
             or not (row.get('evidence_row_id') or row.get('row_id')) or row.get('assets')
             or row.get('answer_selector') != '/_benchforge_derived_answer'
             or not row.get('_collection_admission', {}).get('oracle_executed')):
-        raise ValueError('Automatic choice revision requires certified stock route rows and derived answers')
+        raise ValueError('Automatic choice revision requires certified stock rows and derived answers')
     params = row['parameters']
+    if tid == 'C74-T03':
+        return _draft(row, _ordered_history(row, expected), params, expected, ordered=True)
     field = 'actions' if tid == 'C53-T03' else 'routes'
     candidates = params[field]
     spec = row['question_spec']
@@ -73,6 +111,11 @@ def _revision(row, expected, shuffle):
             revised['context'] = [*revised['context'], facts]
     if len(row['media']) == 1 and 'media_labels' in revised:
         revised['media_labels'] = ['Figure 1: Scene reference']
+    return _draft(row, revised, params, answer)
+
+
+def _draft(row, revised, params, answer, *, ordered=False):
+    tid = row['template_id']
     # The accepted observation restores provenance, media and group membership.
     # Never copy the admission, answer path, cached truth or verification flags.
     draft = {key: row[key] for key in ('schema', 'row_id', 'item_id', 'template_id', 'protocol_id',
@@ -85,10 +128,24 @@ def _revision(row, expected, shuffle):
         draft['media'] = row['media']
         draft['provenance'] = {k: v for k, v in row['provenance'].items() if k != 'path'}
     template = {'id': tid, 'parameters': [], 'output_kind': 'choice'}
+    if ordered:
+        template.update(output_kind='ordered_ids', output_schema={'sequence': 'entity/frame ID array'})
     prepare_parameters(template, draft, authored_options=True)
     presentation = validate_spec(revised, params, len(row['media']))
     validate_choice(template, answer, presentation, parameters=params)
     return draft, presentation, answer
+
+
+def _supports_repair(issue):
+    if issue.get('template_id') == 'C74-T03':
+        contracts = {'duplicate_options'}
+    else:
+        if issue.get('check') in BIAS:
+            return True
+        contracts = {'missing_public_fact', 'ambiguous_evidence', 'measurement_mismatch'}
+    return issue.get('check') == 'review_finding' and any(
+        isinstance(finding, dict) and finding.get('contract') in contracts
+        for finding in issue.get('findings') or ())
 
 
 def write_choice_revision(workspace, documents, result, issues):
@@ -100,10 +157,8 @@ def write_choice_revision(workspace, documents, result, issues):
     if not isinstance(original, dict):
         raise ValueError('Original question collection receipt is missing')
     receipt = checked_collection(documents, reference, original.get('submitted_evidence'))
-    if not any(issue.get('check') in BIAS or issue.get('check') == 'review_finding'
-               and any(f.get('contract') in {'missing_public_fact', 'ambiguous_evidence', 'measurement_mismatch'}
-                       for f in issue.get('findings', []) if isinstance(f, dict)) for issue in issues):
-        raise ValueError('Automatic choice revision needs a formal shortcut or missing public route input')
+    if not any(_supports_repair(issue) for issue in issues):
+        raise ValueError('Automatic choice revision needs a formal shortcut, missing input or duplicate sequence')
     if current_access() and workspace_path('.') != workspace:
         raise PermissionError('Choice revisions must use the active workspace')
     source = Path(receipt['evidence'])
@@ -124,7 +179,8 @@ def write_choice_revision(workspace, documents, result, issues):
         expected = json.loads(read_bytes(workspace, path, limit=65536))['_benchforge_derived_answer']
         draft, presentation, answer = _revision(row, expected, shuffle)
         drafts.append(draft)
-        questions.append({'item_id': index, 'template_id': row['template_id'], 'output_kind': 'choice',
+        questions.append({'item_id': index, 'template_id': row['template_id'],
+                          'output_kind': 'ordered_ids' if 'sequence' in answer else 'choice',
                           'question_presentation': presentation})
         answers[index] = {'answer': answer}
     if changed_sources(receipt) or choice_shortcut_issues(questions, answers):

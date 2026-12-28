@@ -126,3 +126,45 @@ def test_automatic_route_revision_rebinds_frozen_oracle_without_mutating_source(
     with pytest.raises(ValueError, match='must agree'):
         prepare_replay(plan, state, request, tmp_path, documents)
     assert list(draft.parent.glob('*.jsonl')) == [draft]
+
+
+def test_frozen_ordered_sequence_revision_replays_formal_duplicate_finding(tmp_path):
+    from capabilities.dataset_authoring.stock_scene_variants import target_history
+    from storage.file_versions import file_version
+
+    params = {'object': 'bag', 'history': [
+        {'time': i, 'bag': place, 'box': 'desk' if i else 'table'}
+        for i, place in enumerate(['desk', 'table', 'desk', 'plant'])]}
+    spec = {'stem': 'Which ordered sequence describes the bag?', 'context': [],
+            'conditions': ['Collapse consecutive repeats.', 'Select exactly one option ID.'],
+            'response': 'Submit exactly one option ID.', 'parameter_bindings': params,
+            'media_labels': ['Scene reference'], 'options': [key + ': desk -> table -> desk -> plant'
+                                                             for key in 'ABCD']}
+    answer = tmp_path / 'answer.json'
+    answer.write_text(json.dumps({'_benchforge_derived_answer': target_history(params)}))
+    source = tmp_path / 'frozen.jsonl'
+    record = {'template_id': 'C74-T03', 'oracle_version': 'c74-t03/v1', 'media': ['frame.png'],
+              'evidence_row_id': 'source', 'question_spec': spec, 'parameters': params,
+              'answer_selector': '/_benchforge_derived_answer', '_collection_admission': {'oracle_executed': True},
+              'provenance': {'path': str(answer), 'kind': 'simulation'}}
+    source.write_text(json.dumps(record))
+    docs = Mock()
+    docs.load.return_value = {'validation_contract': 'benchforge.collection-validation/v2', 'state': 'completed',
+                              'items': 1, 'source_versions': {str(answer): file_version(answer)},
+                              'evidence': str(source), 'evidence_version': file_version(source)}
+    finding = {'check': 'review_finding', 'template_id': 'C74-T03', 'item_id': 'i'}
+    report = tmp_path / 'item_quality.json'
+    report.write_text(json.dumps({'issues': [{**finding, 'findings': [
+        {'contract': 'duplicate_options', 'target': 'options.1', 'evidence': 'Same order', 'impact': 'Two answers'}]}]}))
+    result = {'state': 'needs_input', 'item_quality': str(report), 'quality_findings': [finding]}
+    task, = step_tasks(PACKAGE, result)
+    request = task['completion']['automatic_bindings']['replay_deficient_step']
+    state = {'steps': {'questions': {'state': 'completed', 'result': {'question_collection': 'saved.json'}},
+                       'package': {'state': 'needs_input', 'result': result}}}
+    plan = {'assessment': {'enabled': True}, 'steps': [WRITE, PACKAGE]}
+    changes = prepare_replay(plan, state, request, tmp_path, docs)
+    draft = json.loads((tmp_path / changes['question_evidence_by_step']['questions']).read_text())
+    assert draft['evidence_row_id'] == 'source' and draft['parameters'] == params
+    assert 'sequence' in draft['question_spec']['response']
+    assert len({value.split(': ')[1] for value in draft['question_spec']['options']}) == 4
+    assert json.loads(source.read_text()) == record

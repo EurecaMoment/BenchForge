@@ -297,11 +297,17 @@ def bind_ordered_response(spec):
     response = spec.get('response')
     if not isinstance(response, str):
         return
-    from capabilities.dataset_authoring.quality import _OPTION_LETTER
+    from capabilities.dataset_authoring.quality import _ORDERED_CHOICE
 
     # A standalone choice-format instruction carries no ordering semantics.
     # Replace it only when the rest is punctuation or an explicit key list.
-    letter = _OPTION_LETTER.match(response)
+    conditions = spec.get('conditions')
+    if isinstance(conditions, list) and all(isinstance(text, str) for text in conditions):
+        spec['conditions'] = [
+            'Provide the complete ordered sequence of IDs.'
+            if (match := _ORDERED_CHOICE.match(text)) and not text[match.end():].strip(' .!')
+            else text for text in conditions]
+    letter = _ORDERED_CHOICE.match(response)
     if letter and re.fullmatch(r'\s*(?:\([a-z](?:(?:\s*[,]?\s*(?:or\s+|and\s+)?)[a-z])+\))?\s*[.!?]?\s*',
                                response[letter.end():], flags=re.IGNORECASE):
         spec['response'] = ('Return a JSON object with the field "sequence" containing the ordered ID array '
