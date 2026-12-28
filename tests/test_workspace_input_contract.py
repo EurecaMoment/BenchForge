@@ -36,6 +36,35 @@ class WorkspaceInputContractTests(unittest.TestCase):
                     file.chmod(0o600)
         self.addCleanup(writable_cleanup)
 
+    @unittest.skipUnless(os.name == 'posix', 'Confined input reads require Linux descriptors')
+    def test_denied_mesh_reports_only_the_submitted_field_and_preserves_403(self):
+        from pipelines.scene_production.preflight import inspect_capture_submission
+        from server.http_api import request_error_payload, request_error_status
+
+        program = {'objects': [{'asset_id': 'asset_1111111111111111'},
+                               {'parts/~': [{'asset_id': 'asset_2222222222222222'}]}]}
+        scene = self.workspace / 'scene.json'
+        scene.write_text(json.dumps(program))
+        replies = []
+        with access_context(self.access), patch(
+                'capabilities.asset_generation.asset_access.registered_asset_path') as resolve:
+            for reason in ('Asset is unavailable', 'private version at /hidden/storage'):
+                resolve.side_effect = [None, PermissionError(reason)]
+                with self.assertRaises(PermissionError) as denied:
+                    inspect_capture_submission(self.artifacts, str(scene))
+                self.assertEqual(request_error_status('POST', denied.exception), 403)
+                replies.append(request_error_payload(denied.exception, 403))
+            self.assertEqual(replies[0], replies[1])
+            self.assertIn('/objects/1/parts~1~0/0/asset_id', replies[0]['detail'])
+            self.assertIn('generated_assets', replies[0]['detail'])
+            self.assertNotIn('hidden', replies[0]['detail'])
+            self.assertFalse((self.artifacts / 'scene_preflights').exists())
+            program['objects'][1]['parts/~'][0]['asset_id'] = 'asset_3333333333333333'
+            scene.write_text(json.dumps(program))
+            resolve.side_effect = [None, None]
+            self.assertEqual(read_program_document(self.artifacts, str(scene))['program'], program)
+            resolve.assert_called_with(self.artifacts, 'asset_3333333333333333', access=self.access)
+
     def test_projection_uses_accepted_revision_access_instead_of_run_ownership(self):
         from server.annotation_projection import project_scene_annotations
 

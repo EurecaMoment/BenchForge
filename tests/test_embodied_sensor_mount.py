@@ -103,6 +103,26 @@ def test_rgbd_admission_checks_mount_for_every_modality_and_exact_rgb_carrier(tm
                                        requirements=legacy)
 
 
+def test_render_channels_do_not_require_an_embodied_carrier(tmp_path):
+    from pipelines.benchmark.design import planner
+
+    static = {'camera_pose': True, 'channels': ['rgb', 'depth_m', 'instance_id', 'valid']}
+    args = {'objective': 'Make spatial intelligence questions.', 'selections': [
+        {'template_ids': ['C01-T01'], 'count': 1, 'reason': 'Measure calibrated spatial geometry'}],
+        'inputs': {'observation_requirements': {'C01-T01': static}}}
+    result = planner._plan_with_templates(args, tmp_path / 'static', {}, {}, None, None)
+    plan = json.loads(Path(result['plan']).read_text())
+    assert plan['template_contracts'][0]['observation_requirements'] == static
+
+    mounted = {**static, 'sensor_mount': 'rigid_camera_carrier'}
+    args['inputs']['observation_requirements']['C01-T01'] = mounted
+    result = planner._plan_with_templates(args, tmp_path / 'mounted', {}, {}, None, None)
+    plan = json.loads(Path(result['plan']).read_text())
+    assert plan['template_contracts'][0]['observation_requirements'] == {
+        **mounted, 'sensor_mount_contract': MOUNT_CONTRACT,
+    }
+
+
 def test_native_camera_mount_tracks_fixed_joint_chains_and_kinematic_mode(tmp_path):
     pytest.importorskip('ovphysx')
     from pxr import Usd, UsdGeom, UsdPhysics

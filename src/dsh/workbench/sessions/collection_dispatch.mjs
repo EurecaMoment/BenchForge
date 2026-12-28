@@ -44,6 +44,48 @@ var collectionSchema = (value) => [
   "benchforge.annotation-stage/v1"
 ].includes(value?.schema);
 var sceneAccepted = (entry) => entry?.state === "completed" && entry.result?.schema === "benchforge.scene-stage/v1" && entry.result.state === "completed";
+
+function stableObject(_key, value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+}
+
+// A rewritten ledger is not a new collection opportunity. Keep quantities, quota
+// gaps, validation categories and the actual accepted revisions in the work key.
+function shardProgress([step, missing, accepted, groups, issues, coverage, gaps]) {
+  const checks = [...new Set((issues || []).map(item => item?.check || 'validation'))].sort();
+  return [step, missing, accepted, groups, checks, coverage, gaps];
+}
+
+export function collectionWorkIdentity(shards, sceneSources, split, preserve) {
+  const progress = shards.map(shard => shardProgress([shard.step, shard.missing, shard.accepted,
+    shard.question_group_ids, shard.issues, shard.coverage, shard.selection_gaps]));
+  const lanes = shards.map(shard => candidateWorkForShard(shard).lane);
+  const sources = sceneSources.map(row => [row.task_id, row.revision]).sort();
+  return JSON.stringify({progress, lanes, sources, split, preserve}, stableObject);
+}
+
+export async function sameCollectionWork(root, task, current) {
+  const saved = task.collection_identity;
+  if (saved === current) return true;
+  if (!saved?.startsWith('[')) return false;
+  // Old batches recorded versions in the last two columns. Use the original
+  // assignment to recover the active candidate lanes and source revisions.
+  try {
+    const {progress, lanes, sources} = JSON.parse(current);
+    const prior = JSON.parse(saved).map(shardProgress);
+    if (JSON.stringify(prior, stableObject) !== JSON.stringify(progress, stableObject)) return false;
+    const file = await workspaceFile(root, path.join(task.outputDirectory, 'collection-assignment.json'), 'assignment');
+    const assignment = await readJSON(file);
+    const previous = assignment.scene_sources.map(row => [row.task_id, row.revision]).sort();
+    const previousLanes = assignment.candidate_work.map(work => work.lane);
+    return JSON.stringify(previous) === JSON.stringify(sources) && JSON.stringify(previousLanes) === JSON.stringify(lanes);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError || error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
 export async function readCollectionDispatch(root, parent, { planPath, run, automatic = false }, signal) {
   const binding = await savedPreparationPlan(root, planPath, parent, signal);
   const plan = await readJSON(binding.planPath);
@@ -66,7 +108,17 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
   const sourcesReady = sceneSteps.length > 0 && sceneSteps.every((step) => sceneAccepted(state.steps?.[step.id]));
   const planned = new Map((plan.steps || []).filter((step) => ["collection.validate", "evidence.validate", "annotations.validate"].includes(step.uses)).map((step) => [step.id, step]));
   if (automatic && plan.collection_dispatch !== "template-deficits/v1" && (!planned.size || [...planned.values()].some((step) => !step.arguments?.evidence_template))) return null;
-  const reportSteps = new Set([...planned.keys(), ...Object.keys(state.steps || {}).filter((id) => collectionSchema(state.steps[id].result))]);
+  // S4 question replay can emit the same envelope as S3 observation validation.
+  // Only collection operations own S3 deficits, including on a resumed run.
+  const reportSteps = new Set(planned.keys());
+  if (!planned.size) {
+    const knownSteps = new Set((plan.steps || []).map(step => step.id));
+    for (const [id, entry] of Object.entries(state.steps || {})) {
+      const result = entry?.result;
+      if (!knownSteps.has(id) && collectionSchema(result) && (!result.stage || result.stage === 'S3'))
+        reportSteps.add(id);
+    }
+  }
   const preflightPath = await workspaceFile(
     root,
     path.join(path.dirname(statePath), "s3-preflight.json"),
@@ -89,12 +141,17 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
   if (preflight && !reportSteps.size) reportSteps.add("s3-preflight");
   const contracts = new Map((plan.template_contracts || []).map((row) => [row.id, row]));
   const counts = plannedCounts(plan.inputs?.selections);
+  const split = plan.inputs?.split ?? plan.requirement_contract?.split;
+  const preserve = plan.inputs?.preserve_source_splits === true;
   const reports = [], deficits = new Map();
   const sceneSources = new Map();
   for (const step of Object.values(state.steps || {})) {
     for (const row of step.result?.schema === "benchforge.scene-stage/v1" ? step.result.scenes || [] : []) {
-      if (row.state === "accepted" && row.authority === "production-service-task-record")
+      if (row.state === "accepted" && row.authority === "production-service-task-record") {
+        if (split && !preserve && row.split && row.split !== split)
+          throw new SynthesisError("Accepted scene partition conflicts with the frozen plan. Use a matching scene.", 409);
         sceneSources.set(row.task_id + ":" + row.revision, { task_id: row.task_id, revision: row.revision });
+      }
     }
   }
   function add(id, shard) {
@@ -108,7 +165,9 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
     row.accepted += shard.accepted;
     row.issues.push(...shard.issues);
     row.shards.push(shard);
-    row.candidate_work.push(candidateWorkForShard(shard));
+    const work = candidateWorkForShard(shard);
+    if (!shard.missing && !shard.issues.length) work.target_new_candidates = 0;
+    row.candidate_work.push(work);
   }
   for (const stepId of reportSteps) {
     signal?.throwIfAborted();
@@ -194,20 +253,11 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
       contract: contracts.get(row.template_id),
       coverage: row.shards.map((shard) => ({ step: shard.step, ...shard.coverage })),
       question_authoring_required: reports.some((report2) => report2.value.question_authoring_required === true),
-      identity: JSON.stringify(row.shards.map((shard) => [
-        shard.step,
-        shard.missing,
-        shard.accepted,
-        shard.question_group_ids,
-        shard.issues,
-        shard.coverage,
-        shard.selection_gaps,
-        shard.evidence,
-        reports.find((report2) => report2.step === shard.step)?.value.evidence_version
-      ]))
+      identity: collectionWorkIdentity(row.shards, [...sceneSources.values()], split, preserve)
     };
   }).sort((a, b) => a.template_id.localeCompare(b.template_id));
   const report = {
+    split, preserve_source_splits: preserve,
     scene_sources: [...sceneSources.values()],
     question_authoring_required: reports.some((report2) => report2.value.question_authoring_required === true),
     validation_contract: reports.find((report2) => report2.value.validation_contract)?.value.validation_contract,
@@ -216,18 +266,9 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
   const sourceIdentity = JSON.stringify([
     binding.planPath,
     path.dirname(statePath),
-    reports.map((row) => [
-      row.step,
-      row.value.evidence_version,
-      row.value.shortfall,
-      row.value.per_template,
-      row.value.issues,
-      row.value.instance_coverage,
-      row.value.selection_witness?.deficits,
-      row.value.question_authoring_required
-    ]),
-    needed.map((row) => [row.template_id, row.missing, row.accepted, row.candidate_work,
-      row.shards.map((shard) => [shard.step, shard.question_group_ids])])
+    report.question_authoring_required,
+    report.require_native_episode,
+    needed.map(row => [row.template_id, row.identity])
   ]);
   return {
     ...binding,
@@ -272,6 +313,8 @@ export async function buildCollectionAssignments(root, parentId, dispatch, { bat
       ...Object.fromEntries(Object.entries(deficit).filter(([key3]) => key3 !== "identity")),
       question_authoring_required: dispatch.report.question_authoring_required === true,
       validation_contract: dispatch.report.validation_contract,
+      split: dispatch.report.split,
+      preserve_source_splits: dispatch.report.preserve_source_splits,
       scene_sources: dispatch.report.scene_sources || [],
       require_native_episode: dispatch.report.require_native_episode === true
     };
@@ -295,6 +338,10 @@ export async function buildCollectionAssignments(root, parentId, dispatch, { bat
       prompt: [
         "Fill only template " + deficit.template_id + " using the granted snapshot of this frozen assignment: " + assignmentPath + ".",
         "The official preflight admitted " + deficit.accepted + " rows and still needs " + deficit.missing + ".",
+        dispatch.report.split && !dispatch.report.preserve_source_splits
+          ? "Use only accepted sources in split " + dispatch.report.split + " and retain that split on every row."
+          : "Keep the original accepted source partition on every row.",
+        "For static RGB, reference the accepted view_index. For trajectory RGB, use each certified batch_id, job_id and view_id in provenance.retained_frames in media order. Only attach native_episode_id for the actual episode. Keep private depth, labels and evidence out of RGB media.",
         "The frozen S1 reserve is recorded in assignment.candidate_work. For each step, produce up to target_new_candidates additional distinct rows in its named lane. Include previously submitted rows for that step in the replacement ledger, then add only the bounded new candidates so the total never exceeds candidate_limit. Fill the primary candidate limit first. When the lane is fallback, include the earlier primary rows plus the bounded fallback rows. Every row still must pass the unchanged formal S3, S4 and S5 checks.",
         "Read selection_gaps along with the assigned template contract, coverage and failed-record diagnostics. Prefer candidates that fill the listed layout, condition or answer gaps. Reuse accepted observations and keep creative scenario choices compatible with the original requirement.",
         "For static center or depth candidates, call benchforge_task_code action=project on the accepted scene first. Use its optical_calibration and center_observation together for center measurements. In a public calibration card that explicitly allows center measurements, use center_basis=projected_native_aabb_center and frames[].center_observations keyed by public labels. RGB-D samples describe the hit surface; check visibility before marking an image.",

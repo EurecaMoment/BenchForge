@@ -1,7 +1,7 @@
 // Reserve space for result metadata and pagination guidance within the native 8192-character truncation threshold.
 export const DEFAULT_REPORT_MAX_CHARS=6000;
 export const reportViewParameters={
-  json_pointer:{type:'string',description:'Optional RFC 6901 pointer into the original JSON (evidence: relative to data), e.g. /production_acceptance/physical_issues. Read returned pointers directly; no shell parsing needed.'},
+  json_pointer:{type:'string',description:'Optional RFC 6901 pointer into the original JSON (evidence: relative to data). Omit or pass an empty string for the whole report. For preflight diagnostics use /issues.'},
   offset:{type:'integer',description:'Zero-based array offset. Use 0 or omit for an object or a single value.'},
   limit:{type:'integer',description:'Array page size, 1..100; default 20. Only applies to arrays.'},
   detail:{type:'boolean',description:'Return the full selected JSON instead of a bounded overview. Original reports are always retained.'},
@@ -20,12 +20,14 @@ export function splitReportRequest(args) {
 /** Escape JSON pointer fragments; slashes and tildes in object names remain precisely queryable. */
 const childPointer=(pointer,key)=>pointer+'/'+String(key).replaceAll('~','~0').replaceAll('/','~1');
 
-/** Read raw reports only via own properties, returning actionable errors for missing fields without guessing alternative wrappers. */
+export class ReportSelectionError extends Error {}
+
+/** Read raw reports only via own properties and preserve the requested field in selection diagnostics. */
 function select(value,pointer) {
   if(!pointer)return value;
   let parent='';
   for(const part of pointer.slice(1).split('/')) {
-    if(/~(?:[^01]|$)/.test(part))throw new Error('Invalid JSON pointer escape');
+    if(/~(?:[^01]|$)/.test(part))throw new ReportSelectionError('Invalid JSON pointer escape');
     const key=part.replaceAll('~1','/').replaceAll('~0','~');
     const array=Array.isArray(value);
     const object=value!==null && typeof value==='object';
@@ -34,7 +36,7 @@ function select(value,pointer) {
       const available=array ? `Array length: ${value.length}`
         : object ? `Available fields: ${Object.keys(value).slice(0,12).map(k=>childPointer(parent,k)).join(', ') || '(none)'}`
         : 'This value has no child fields';
-      throw new Error(`JSON pointer does not exist: ${pointer}. Failed at ${location}: ${JSON.stringify(key)}. ${available}`);
+      throw new ReportSelectionError(`JSON pointer does not exist: ${pointer}. Failed at ${location}: ${JSON.stringify(key)}. ${available}`);
     }
     value=value[key];
     parent=childPointer(parent,key);

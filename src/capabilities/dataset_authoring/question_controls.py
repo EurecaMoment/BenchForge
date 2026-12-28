@@ -1,11 +1,19 @@
 """Select source-bound control pairs from produced question shards."""
 
 from collections import defaultdict
+from copy import deepcopy
 import json
 from heapq import merge
+from itertools import permutations
+import math
+from pathlib import Path
+import re
 
 from capabilities.dataset_authoring.answer_scoring import score
-from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
+from capabilities.dataset_authoring.stock_plan_variants import history_trials, plan_trials, route_trials, shortest_route_trials
+from capabilities.dataset_authoring.fixed_constraints import PROGRAMS, maximum_occupancy_trials
+from capabilities.dataset_authoring.fixed_programs import PUBLIC_CONTROL_TRIALS, PUBLIC_PROGRAMS
+from capabilities.task_catalog.execution_support import DEPTH_LABELS, NATIVE_CENTER_COUNT, PUBLIC_PROGRAM_IDS, execution_template_id
 
 
 def valid_control_record(record, template_id):
@@ -21,6 +29,11 @@ def valid_control_pair(pair, template_id):
             and all(valid_control_record(record, template_id) for record in pair.values()))
 
 
+CONTROL_TRIALS = {**PUBLIC_CONTROL_TRIALS, 'C35-T02': maximum_occupancy_trials,
+                  'C35-T03': maximum_occupancy_trials, 'C74-T03': history_trials,
+                  'C71-T01': shortest_route_trials, 'C71-T02': route_trials, 'C71-T03': route_trials,
+                  'P004-T02': plan_trials, 'P004-T03': plan_trials}
+
 OBSERVATION_FIELDS = frozenset({'media', 'image', 'camera', 'frames', 'scene', 'floorplan'})
 
 
@@ -31,9 +44,15 @@ def control_identity(record):
             (record.get('question_spec') or {}).get('options'))
 
 
+def intervention_fields(template):
+    fields = tuple(dict.fromkeys(entry['name'] for entry in template['parameters']))
+    if 'id' in template and 'operator_program' not in template and execution_template_id(template) == 'C11-T03':
+        return tuple(dict.fromkeys((*fields, 'candidates')))
+    return fields
+
+
 def changed_parameters(template, original, variant):
-    return {entry['name'] for entry in template['parameters']
-            if original.get(entry['name']) != variant.get(entry['name'])}
+    return {field for field in intervention_fields(template) if original.get(field) != variant.get(field)}
 
 
 def public_control_inputs(original, template):
@@ -44,6 +63,11 @@ def public_control_inputs(original, template):
         if first != second:
             yield 'changed', 'query', [second, first]
         yield 'invariant', 'facts', list(reversed(original['facts']))
+    elif tid == ROUTE_CONTROL_TEMPLATE:
+        from capabilities.dataset_authoring.fixed_constraints import route_candidate_trials
+
+        for routes in route_candidate_trials(original):
+            yield 'changed', 'routes', routes
     elif tid == 'C74-T01':
         history = original['history']
         if not history:
@@ -53,36 +77,326 @@ def public_control_inputs(original, template):
             yield 'changed', 'object', target
         if len({row['time'] for row in history}) == len(history):
             yield 'invariant', 'history', list(reversed(history))
+    elif tid in CONTROL_TRIALS and 'operator_program' not in template:
+        for field, value in CONTROL_TRIALS[tid](original):
+            if value == original[field]:
+                continue
+            # The formal scorer decides which role the trial satisfies.
+            yield 'changed', field, value
+            yield 'invariant', field, value
 
 
-def projected_controls(gold, template):
-    """Select only deterministic, single-field changes over existing public inputs."""
-    from capabilities.dataset_authoring.fixed_constraints import PROGRAMS
-
+def invariant_inputs(record, template):
+    """Permute an existing public choice or considered set without changing its members."""
+    options = record.get('question_spec', {}).get('options', [])
+    if (len(options) > 1 and all(isinstance(option, str) for option in options)
+            and len(set(options)) == len(options)):
+        yield 'invariant', 'option_order', list(reversed(options))
     tid = execution_template_id(template)
-    if tid not in {'C26-T01', 'C74-T01'} or 'operator_program' in template:
+    parameters = record['parameters']
+    if tid == 'C01-T01':
+        first, second = parameters.get('A'), parameters.get('B')
+        if isinstance(first, str) and isinstance(second, str) and first != second:
+            yield 'invariant', 'target_order', [second, first]
+    if tid in {'C04-T01', 'C04-T02'}:
+        candidates = parameters.get('objects')
+        if isinstance(candidates, list) and len(candidates) > 1 and all(isinstance(value, str) for value in candidates):
+            if len(set(candidates)) == len(candidates):
+                yield 'invariant', 'candidate_order', list(reversed(candidates))
+    derivation = record['provenance'].get('derivation') or {}
+    candidates = record['parameters'].get('counting_set')
+    if (derivation.get('oracle') == NATIVE_CENTER_COUNT and isinstance(candidates, list) and len(candidates) > 1
+            and all(isinstance(candidate, str) for candidate in candidates) and len(set(candidates)) == len(candidates)
+            and isinstance((derivation.get('inputs') or {}).get('objects'), list)):
+        yield 'invariant', 'counting_set_order', list(reversed(candidates))
+
+
+NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw'}
+ROUTE_CONTROL_TEMPLATE = 'C53-T01'
+
+
+def static_view_trials(record, receipt):
+    """Replace one real camera while keeping the target, scene and other camera."""
+    if not receipt or not receipt.get('source_directory') or len(record.get('media', ())) != 2:
+        return
+    from service_access.production_receipts import retained_references
+
+    origin = record['provenance']
+    if origin.get('native_episode_id') or retained_references(origin):
+        return
+    refs = record['question_spec'].get('observation_inputs') or ()
+    if sum(ref.get('source') == 'assets' and ref.get('role') == 'target_reference' for ref in refs) != 1:
+        return
+    capture = Path(receipt['source_directory']) / 'capture'
+    artifacts = set(receipt.get('artifacts', ()))
+    approved = {name for name in artifacts
+                if Path(name).parent == capture and re.fullmatch(r'view_[0-9]+[.]png', Path(name).name)
+                and str(Path(name).with_suffix('.json')) in artifacts}
+    media = record['media']
+    if len(set(media)) != 2 or not set(media) <= approved:
+        return
+    for image in sorted(approved - set(media)):
+        yield 'view_substitution', [media[0], image]
+        yield 'view_substitution', [image, media[1]]
+
+
+
+def native_control_trials(record, template, receipt=None):
+    """Build query-only interventions that keep the accepted scene and observations."""
+    if 'operator_program' in template or template['protocol']['interaction_required']:
+        return
+    tid = execution_template_id(template)
+    parameters = record['parameters']
+    if tid == 'C11-T01':
+        radius = parameters.get('radius')
+        if type(radius) in (int, float) and math.isfinite(radius) and radius > 0:
+            for factor in (.5, 2., .125, 8., .015625, 64., .95, 1.05):
+                value = radius * factor
+                if math.isfinite(value) and value > 0 and value != radius:
+                    yield 'count_radius', value
+    elif tid == 'C05-T01':
+        tolerance = parameters.get('epsilon')
+        if type(tolerance) in (int, float) and math.isfinite(tolerance) and tolerance >= 0:
+            trials = (0., tolerance / 2, .01, .05, .25, 1., 4., 16., tolerance * 2)
+            for value in dict.fromkeys(trials):
+                if math.isfinite(value) and value != tolerance:
+                    yield 'depth_tolerance', value
+    elif tid == 'C25-T01':
+        roles = ('A', 'B', 'C')
+        for order in permutations(roles):
+            if order != roles:
+                yield 'observer_roles', list(order)
+    elif tid == 'C28-T03':
+        yield from static_view_trials(record, receipt)
+    elif tid == 'C55-T01':
+        turn = parameters.get('turn')
+        if type(turn) in (int, float) and math.isfinite(turn):
+            for difference in (180, 15, -15):
+                yield 'camera_yaw', round((turn + difference + 180) % 360 - 180, 9)
+
+
+def substitute_views(record, media):
+    original = record['question_spec']
+    target, = (ref for ref in original['observation_inputs']
+               if ref['source'] == 'assets' and ref.get('role') == 'target_reference')
+    asset = record['assets'][target['index']]
+    parameters = {**record['parameters'], 'viewA': Path(media[0]).stem, 'viewB': Path(media[1]).stem}
+    labels = ['View A', 'View B']
+    spec = {'stem': 'In which of views A and B can you see the object in the reference image?',
+            'context': ['The reference image identifies the object.'], 'conditions': ['Judge visibility from views A and B.'],
+            'response': 'Return A, B, both, or neither.', 'options': ['A', 'B', 'both', 'neither'],
+            'media_labels': labels, 'parameter_bindings': parameters,
+            'observation_inputs': [
+                *({'source': 'media', 'index': index, 'label': label, 'representation': 'image', 'role': 'rgb'}
+                  for index, label in enumerate(labels)),
+                {'source': 'assets', 'index': 0, 'label': 'Target reference', 'representation': 'image',
+                 'role': 'target_reference'},
+            ]}
+    projected = {**record, 'parameters': parameters, 'media': media, 'assets': [asset], 'question_spec': spec,
+                 'provided_information': ['Two views of the same scene and an image identifying the target object.']}
+    for key in ('view_indices', 'view_index', 'question_assets'):
+        projected.pop(key, None)
+    return projected
+
+
+def apply_native_control(record, field, value):
+    if field == 'view_substitution':
+        return substitute_views(record, value)
+    original = record['question_spec']
+    parameters = record['parameters'].copy()
+    context = ['Original question, retained here to identify the same objects and views: ' + original['stem']]
+    if field == 'count_radius':
+        parameters['radius'] = value
+        stem = f'Using the same anchor and candidate objects, how many are at most {value} metres from the anchor center?'
+        condition, response = 'Use three-dimensional center distances and include the boundary.', 'Return one integer.'
+    elif field == 'depth_tolerance':
+        parameters['epsilon'] = value
+        smaller, larger, same = DEPTH_LABELS
+        stem = ('In the same view, how does the optical-axis depth of the first target in the original '
+                'comparison relate to the second target’s depth?')
+        condition = (f'Use the two object centers in the original ordered comparison. '
+                     f'For this question use a tolerance of {value} metres. '
+                     f'Return {same} if the absolute depth difference is at most that tolerance, '
+                     f'otherwise return {smaller} or {larger} for the first target relative to the second.')
+        response = f'Return {smaller}, {larger}, or {same}.'
+        original = {**original, 'options': list(DEPTH_LABELS)}
+    elif field == 'camera_yaw':
+        parameters['turn'] = value
+        stem = f'After the camera turns {value} degrees from the initial view, is object A left or right of object B?'
+        condition = ('A positive angle turns the camera right. Use the same ordered pair of objects and initial view '
+                     'identified in the context. Apply the angle in this question.')
+        response = 'Return left or right.'
+    else:
+        names = {'A': 'original observer position', 'B': 'original facing target', 'C': 'original object being located'}
+        parameters.update({key: record['parameters'][previous] for key, previous in zip(names, value)})
+        origin, facing, target = (names[key] for key in value)
+        stem = f'If the observer stands at the {origin} and faces the {facing}, where is the {target}?'
+        condition, response = 'Use the observer’s new facing direction.', 'Return left, right, in front, or behind.'
+    return {**record, 'parameters': parameters,
+            'question_spec': {**original, 'stem': stem, 'context': context, 'conditions': [condition],
+                              'response': response, 'parameter_bindings': parameters}}
+
+
+def projected_controls(gold, template, replay_trial=None, receipt_for=None):
+    """Propose only registered interventions over already accepted evidence."""
+    record = gold['quality_input']['record']
+    tid = execution_template_id(template)
+    if replay_trial is not None:
+        receipt = receipt_for(record) if receipt_for is not None and tid == 'C28-T03' else None
+        for field, value in native_control_trials(record, template, receipt):
+            # The role is assigned from the independently replayed native truth.
+            answer = replay_trial(gold, template, ('changed', field, value))
+            if answer is not None:
+                role = 'invariant' if score(gold, answer, template)['success'] else 'changed'
+                yield role, field, value
+    yield from invariant_inputs({**record, 'parameters': gold['parameters']}, template)
+    if tid not in {'C26-T01', 'C74-T01', ROUTE_CONTROL_TEMPLATE, *CONTROL_TRIALS} or 'operator_program' in template:
         return
     original = gold['parameters']
-    for role, field, value in public_control_inputs(original, template):
-        if value == original[field]:
-            continue
-        try:
-            answer = PROGRAMS[tid]({**original, field: value})
-            preserved = score(gold, answer, template)['success']
-        except (ValueError, KeyError, TypeError):
-            continue
-        if preserved == (role == 'invariant'):
-            yield role, field, value
+    program = PUBLIC_PROGRAMS.get(tid) or PROGRAMS[tid]
+    options = public_control_inputs(original, template)
+    try:
+        for role, field, value in options:
+            if value == original[field]:
+                continue
+            try:
+                answer = program({**original, field: value})
+                preserved = score(gold, answer, template)['success']
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                continue
+            if preserved == (role == 'invariant'):
+                yield role, field, value
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return
 
 
-def apply_public_control(record, template, projection):
-    """Reconstruct a selected projection, without accepting supplied truth or new facts."""
-    role, field, value = projection
-    if not any((role, field, value) == allowed for allowed in public_control_inputs(record['parameters'], template)):
+def apply_public_control(record, template, projection, *, receipt=None):
+    """Reconstruct a selected projection without accepting supplied truth."""
+    _, field, value = projection
+    if field in NATIVE_CONTROL_FIELDS:
+        if (field, value) not in native_control_trials(record, template, receipt):
+            raise ValueError('Native controls must use a registered intervention over the frozen observations')
+        return apply_native_control(record, field, value)
+    parameters = record['parameters']
+    if any(projection == allowed for allowed in invariant_inputs(record, template)):
+        updated = deepcopy(record)
+        if field == 'option_order':
+            updated['question_spec']['options'] = value
+            return updated
+        if field == 'target_order':
+            updated['parameters']['A'], updated['parameters']['B'] = value
+        elif field == 'candidate_order':
+            updated['parameters']['objects'] = value
+        else:
+            updated['parameters']['counting_set'] = value
+            updated['provenance']['derivation']['inputs']['objects'].reverse()
+        updated['question_spec']['parameter_bindings'] = updated['parameters']
+        return updated
+    if not any(projection == allowed for allowed in public_control_inputs(parameters, template)):
         raise ValueError('Public control must be a registered projection of the frozen inputs')
-    parameters = {**record['parameters'], field: value}
-    return {**record, 'parameters': parameters,
-            'question_spec': {**record['question_spec'], 'parameter_bindings': parameters}}
+    parameters = {**parameters, field: value}
+    spec = {**record['question_spec'], 'parameter_bindings': parameters}
+    tid = execution_template_id(template)
+    if tid == 'C26-T01':
+        first, second = parameters['query']
+        facts = ', '.join(f'({lower}, {upper})' for lower, upper in parameters['facts'])
+        frame = parameters.get('frame', 'fixed')
+        spec.update(stem=f'In the {frame} frame, given {facts}, compare {first} relative to {second}.',
+                    context=[], conditions=['Each pair is ordered from lower to higher on the same axis.'],
+                    response='Return one relation label.')
+        if 'order_axis' in parameters:
+            from capabilities.dataset_authoring.label_domains import order_instruction
+
+            spec['conditions'].append(order_instruction(parameters))
+    elif tid in ('C74-T01', 'C74-T03'):
+        from capabilities.task_catalog.composed_templates import render_prompt
+
+        spec.update(stem=render_prompt(template, parameters), context=[],
+                    conditions=['Use chronological order and collapse consecutive repeats.'],
+                    response=('Return the ordered sequence of container IDs.' if tid == 'C74-T01'
+                              else 'Return the ordered sequence of location IDs.'))
+    elif tid == ROUTE_CONTROL_TEMPLATE and field == 'routes':
+        from capabilities.dataset_authoring.stock_route_variants import route_presentation
+
+        spec.update(route_presentation(tid, parameters))
+        if record.get('media'):
+            spec['context'].append('The images show the baseline scene. Use the graph and routes stated here.')
+        # The baseline graph attachments can contain the original candidate paths.
+        # The intervention supplies its own complete public graph/grid and routes.
+        if 'observation_inputs' in spec:
+            spec['observation_inputs'] = [ref for ref in spec['observation_inputs'] if ref['source'] == 'media']
+        record = {**record, 'assets': []}
+    elif tid in ('C26-T02', 'C26-T03'):
+        from capabilities.dataset_authoring.stock_order_variants import order_presentation
+
+        spec.update(order_presentation(tid, parameters))
+    elif tid in ('C08-T02', 'C08-T03', 'C10-T03', 'C18-T02'):
+        from capabilities.dataset_authoring.stock_early_geometry import geometry_presentation
+
+        spec.update(geometry_presentation(tid, parameters))
+    elif tid in ('C52-T03', 'C54-T02', 'C55-T02', 'C58-T03'):
+        from capabilities.dataset_authoring.stock_decision_variants import decision_presentation
+
+        spec.update(decision_presentation(tid, parameters))
+    elif tid in ('C53-T02', 'C53-T03'):
+        from capabilities.dataset_authoring.stock_route_variants import route_presentation
+
+        spec.update(route_presentation(tid, parameters))
+    elif tid == 'C71-T01':
+        grid = '\n'.join(' '.join(map(str, row)) for row in parameters['grid'])
+        start, goal = parameters['start'], parameters['goal']
+        context = ['Any attached scene view shows the baseline. Use the grid printed here.'] if record.get('media') else []
+        spec.update(stem=f'Find a shortest route from {start} to {goal} on this grid:\n{grid}',
+                    context=context, conditions=['Coordinates are zero-based [row, column]. Move one cell '
+                                                 'up, down, left or right. Use only cells marked 0.'],
+                    response='Return the path as a sequence of [row, column] cells, or null if unreachable.')
+    elif tid in ('C71-T02', 'C71-T03', 'P004-T02', 'P004-T03'):
+        from capabilities.task_catalog.composed_templates import render_prompt
+
+        is_route = tid.startswith('C71-')
+        conditions = (['Move one cell up, down, left or right. Cells marked 1 are blocked.']
+                      if is_route else ['Each action must satisfy its preconditions, remove facts, then add facts.'])
+        spec.update(stem=render_prompt(template, parameters), context=[], conditions=conditions,
+                    response=('Return a path of [row,column] cells or null if infeasible.' if is_route else
+                              'Return an ordered list of action objects using the action field.'))
+    elif tid in ('C41-T02', 'C41-T03', 'C52-T02', 'C58-T02', 'C60-T02', 'C61-T03'):
+        from capabilities.dataset_authoring.stock_finite_rules import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in ('C45-T02', 'C46-T01', 'C46-T03', 'C55-T03'):
+        from capabilities.dataset_authoring.stock_mechanics import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in ('C36-T02', 'C37-T02', 'C37-T03', 'C39-T02', 'C40-T02', 'C50-T02'):
+        from capabilities.dataset_authoring.stock_spatial_shapes import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in ('C31-T01', 'C31-T03', 'C50-T01', 'C51-T02', 'C51-T03', 'C54-T03', 'C59-T02', 'C59-T03'):
+        from capabilities.dataset_authoring.stock_action_geometry import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in ('C34-T01', 'C34-T03', 'C36-T03', 'C38-T02', 'C38-T03', 'C39-T03', 'C40-T03', 'C42-T02', 'C42-T03'):
+        from capabilities.dataset_authoring.stock_discrete_shapes import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in ('C45-T03',):
+        from capabilities.dataset_authoring.stock_linkage import presentation
+
+        spec.update(presentation(tid, parameters))
+    elif tid in CONTROL_TRIALS:
+        from capabilities.task_catalog.composed_templates import render_prompt
+
+        context = ['Any supplied scene images show the baseline. Use the stated hypothetical quantities.']
+        spec.update(stem=render_prompt(template, parameters), context=context if record.get('media') else [],
+                    conditions=['For this comparison, use the quantities in the question.'],
+                    response={
+                        'angle': 'Return the angle in degrees.',
+                        'boolean': 'Return true or false.',
+                        'integer': 'Return one integer.',
+                        'count_range': 'Give the minimum and maximum and indicate whether the count is unique.',
+                        'integer_or_impossible': 'Return the exact step count or impossible.',
+                    }[template['output_kind']])
+    return {**record, 'parameters': parameters, 'question_spec': spec}
 
 
 def _parameter_key(value):
@@ -108,7 +422,7 @@ class _ControlCandidates:
 
     def __init__(self, candidates, template, public_program):
         self.public_program = public_program
-        self.fields = tuple(dict.fromkeys(entry['name'] for entry in template['parameters']))
+        self.fields = intervention_fields(template)
         self.parameters = []
         self.by_parameter = defaultdict(lambda: defaultdict(list))
         self.by_options = defaultdict(lambda: defaultdict(list))
@@ -159,14 +473,17 @@ class _ControlCandidates:
                 yield alternative
 
 
-def question_controls(questions, answers, templates, *, covered=(), projections=None):
-    """Find one usable pair per uncovered template and split."""
+def question_controls(questions, answers, templates, *, covered=(), projections=None, candidate_questions=(),
+                      replay_trial=None, receipt_for=None):
+    """Use frozen items from the same template and partition as reusable evidence."""
+    local = {row['item_id'] for row in questions}
     groups = defaultdict(list)
-    for question in questions:
+    for question in (*questions, *candidate_questions):
         gold = answers[question['item_id']]
-        template = templates[question['template_id']]
-        group = (template['id'], question['split'])
-        if group in covered or 'quality_input' not in gold or template['protocol']['interaction_required']:
+        template = templates.get(question['template_id'])
+        group = (question['template_id'], question['split'])
+        if (not template or group in covered or 'quality_input' not in gold
+                or template['protocol']['interaction_required'] or gold.get('retained_interaction')):
             continue
         record = gold['quality_input']['record']
         origin = record['provenance']
@@ -177,10 +494,18 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
         template = templates[tid]
         public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
         labels = {json.dumps(gold['answer'], sort_keys=True) for gold, _, _ in candidates}
-        index = _ControlCandidates(candidates, template, public_program) if len(labels) > 1 else None
-        for position, (gold, layout, identity) in enumerate(candidates) if index else ():
+        # Even a single answer class can supply the invariant half of a
+        # pair if an independently replayed projection changes the answer.
+        mixed = len(labels) > 1
+        index = None
+        if mixed or (projections is not None and len(candidates) > 1):
+            index = _ControlCandidates(candidates, template, public_program)
+        hybrid = None
+        for position, (gold, layout, identity) in enumerate(candidates):
+            if gold['item_id'] not in local:
+                continue
             pair = {}
-            for other in index.compatible(position, candidates[position], candidates):
+            for other in index.compatible(position, candidates[position], candidates) if index else ():
                 variant, variant_layout, alternative = candidates[other]
                 if identity == alternative:
                     continue
@@ -196,29 +521,33 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
                         continue
                     if identity[:2] != alternative[:2] and changed - OBSERVATION_FIELDS:
                         continue
+                    if (not changed and identity[:2] == alternative[:2]
+                            and identity[3:] == alternative[3:]):
+                        continue
                 role = 'invariant' if score(gold, variant['answer'], template)['success'] else 'changed'
-                if public_program and not changed and role != 'invariant':
+                if not changed and role == 'changed' and (
+                        public_program or (identity[:2] == alternative[:2] and identity[4:6] == alternative[4:6])):
                     continue
                 pair.setdefault(role, variant['quality_input']['record'])
-                if len(pair) == 2:
+                if len(pair) == 2 or not mixed:
                     break
-            if len(pair) != 2:
+            if len(pair) == 2:
+                controls[gold['item_id']] = pair
+                hybrid = None
+                break
+            if projections is None or hybrid is not None:
                 continue
-            controls[gold['item_id']] = pair
-            break
-        else:
-            if projections is None:
-                continue
-            for gold, _, _ in candidates:
-                try:
-                    choices = {}
-                    for role, field, value in projected_controls(gold, template):
-                        choices.setdefault(role, (role, field, value))
-                        if len(choices) == 2:
-                            projections[gold['item_id']] = choices
-                            break
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if gold['item_id'] in projections:
+            choices = {}
+            for role, field, value in projected_controls(gold, template, replay_trial=replay_trial, receipt_for=receipt_for):
+                if role not in pair:
+                    choices.setdefault(role, (role, field, value))
+                if len(pair) + len(choices) == 2:
+                    hybrid = (gold['item_id'], pair, choices)
                     break
+            if not mixed and hybrid is not None:
+                break
+        if hybrid is not None:
+            item, pair, choices = hybrid
+            controls[item] = pair
+            projections[item] = choices
     return controls

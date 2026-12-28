@@ -1,4 +1,4 @@
-import {completedRunStatus,newPlanAfterCompletion,sameWorkspacePath,toolReceipt,trajectoryCheckpoint} from './receipts.mjs';
+import {boundRunStatus,completedRunStatus,newPlanAfterCompletion,sameWorkspacePath,toolReceipt,trajectoryCheckpoint} from './receipts.mjs';
 import {backgroundWaitRun, trackedSubmission} from '../tools/scene/capture/capture_watch.mjs';
 import {checkpointedCapture} from '../tools/scene/capture/retained_watch.mjs';
 import {terminalCapture} from '../tools/scene/capture/continuation_state.mjs';
@@ -23,6 +23,9 @@ function serviceFailure(call, receipt, text) {
 }
 
 const executionStages = new Set(STAGES.slice(1).map(stage=>stage.id));
+const releasedReviewStates = new Set(['elapsed','continued']);
+const executionStates = new Set(['failed','needs_evidence','needs_input','needs_plan_revision','paused','running',
+  'needs_infrastructure','waiting','waiting_capture','waiting_user','check_failed']);
 /** Keep later stages only for server-confirmed reuse of an approved plan. */
 function retainsExecution(state,call,receipt,snapshot) {
   const revision=receipt.review_revision;
@@ -123,7 +126,19 @@ export function projectToolResult(state, event) {
   // Do not let that receipt restore its stale state, error or stage counters.
   if(!retained && snapshot && !currentReviewSnapshot(view.review,snapshot,{allowNewReview:true})) return next;
   const current = Object.values(receipt.steps || {}).find(row=>row.state!=='completed');
-  const runCompleted = call.name==='benchforge_pipeline_status' && completedRunStatus(call.workspace,receipt,view.run,view.plan);
+  const statusRead = call.name==='benchforge_pipeline_status';
+  const runCompleted = statusRead && completedRunStatus(call.workspace,receipt,view.run,view.plan);
+  // Older automatic handoffs carried the run ID without its execution stage.
+  // Restore the approved handoff from the same run's durable status receipt.
+  const executionStage=receipt.stage || current?.result?.stage;
+  const planReview=view.review || state.planReview;
+  const handoffStatus=statusRead && view.active && view.stage==='S1' && !view.serviceBlock &&
+    planReview?.stage==='S1' && releasedReviewStates.has(planReview.state) &&
+    executionStates.has(receipt.state) && executionStages.has(executionStage) &&
+    receipt.schema==='benchforge.pipeline-state/v1' && receipt.production_contract==='benchforge.production-stages/v1' &&
+    sameWorkspacePath(call.workspace,receipt.source_plan,view.plan) &&
+    sameWorkspacePath(call.workspace,planReview.artifact,view.plan) &&
+    boundRunStatus(call.workspace,receipt,view.run,view.plan);
   const changes = {workspace:call.workspace,active:activated || view.active};
   if (view.serviceBlock && !receipt.error && receipt.state &&
       (runCompleted || call.name===view.serviceBlock.tool &&
@@ -141,7 +156,7 @@ export function projectToolResult(state, event) {
   }
   if(retained) return patch({...next,planReview:snapshot},event,{...changes,workflowTurn:view.turn,plan:receipt.plan});
   // A status query may also confirm completion of this run.
-  const workflow = call.name==='benchforge_pipeline_plan'||call.name==='benchforge_pipeline_run'||call.name==='benchforge_stage_review'||runCompleted;
+  const workflow = call.name==='benchforge_pipeline_plan'||call.name==='benchforge_pipeline_run'||call.name==='benchforge_stage_review'||runCompleted||handoffStatus;
   if(!workflow) {
     if (view.active && view.stage==='S1' && view.review?.stage==='S1' &&
         ['elapsed','continued'].includes(view.review.state) && call.name==='benchforge_scene_preflight' &&
@@ -194,16 +209,21 @@ export function projectToolResult(state, event) {
     return patch(next,event,changes);
   }
   changes.workflowTurn=view.turn;
+  if(handoffStatus) changes.review=null;
   if(!view.plan&&call.plan)changes.plan=call.plan;
   if(receipt.plan && typeof receipt.plan==='string') changes.plan = receipt.plan;
   if(receipt.run && typeof receipt.run==='string') changes.run = receipt.run;
   if(receipt.state) changes.state=receipt.state;
+  if(receipt.state==='needs_infrastructure') {
+    const reason=String(receipt.error || receipt.next || 'Production service unavailable').slice(0,700);
+    Object.assign(changes,{serviceBlock:{tool:call.name,reason},error:reason,review:null});
+  }
   if(receipt.decision?.schema==='benchforge.decision/v2')changes.decision=receipt.decision;
   else if(receipt.plan && receipt.plan!==view.plan)changes.decision=undefined;
   if(call.name==='benchforge_pipeline_run') changes.repairProgress=String(receipt.repair_progress || '');
   if(call.name==='benchforge_stage_review' && receipt.recovery_state==='needs_evidence')
     changes.repairProgress=String(receipt.repair_progress || '');
-  if(['completed','needs_evidence','needs_input','failed','needs_plan_revision'].includes(receipt.state)) changes.review=null;
+  if(['completed','needs_evidence','needs_input','failed','needs_plan_revision'].includes(receipt.state) || receipt.checkpoint==='soft_timeout') changes.review=null;
   if(receipt.stage) changes.stage=receipt.stage;
   else if(current?.result?.stage) changes.stage=current.result.stage;
   if(receipt.steps) changes.completed=Object.values(receipt.steps).filter(row=>row.state==='completed').length;
@@ -226,6 +246,16 @@ export function projectToolResult(state, event) {
     next.retainedProgress={};
     if(receipt.review_revision?.kind==='new_task') changes.pendingCaptures=[];
     Object.assign(changes,{run:'',completed:0,total:receipt.total_steps || 4,delivered:false,capture_budget:null});
+    const started = newUserRound && event.data.meta?.benchforgeReceipt?.runner_start;
+    if (started && executionStages.has(started.stage) && executionStates.has(started.state) &&
+        sameWorkspacePath(call.workspace, started.resume?.plan, receipt.plan) &&
+        sameWorkspacePath(call.workspace, started.resume?.run, started.run) &&
+        snapshot?.state === 'elapsed' && snapshot?.continuation_mode === 'automatic') {
+      const nextReview = reviewSnapshot(started.stage_review, null);
+      Object.assign(changes,{run:started.run,stage:started.stage,state:started.state,
+        lastTool:'benchforge_pipeline_run',
+        review:nextReview?.stage === started.stage ? nextReview : null});
+    }
   }
   if((call.name==='benchforge_pipeline_run' || runCompleted) && receipt.state==='completed') {
     changes.pendingCaptures=[];

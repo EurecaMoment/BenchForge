@@ -215,6 +215,27 @@ class ProductionContractTests(unittest.TestCase):
         validate_choice({'output_kind': 'choice'}, {'choice_id': 'A'}, {'options': ['A: Turn left', 'B: Turn right']})
 
     # Verify that accepted but unselected scenarios cannot replace frozen selections.
+    def test_label_scoring_detects_letter_instructions_in_public_wording(self):
+        template, answer = {'output_kind': 'label'}, {'label': 'left'}
+        for field, value in (('stem', 'Where is the marker?\nSubmit one option letter.'),
+                             ('context', ['Return a choice letter.']),
+                             ('conditions', ['Provide the choice letter.']),
+                             ('response', 'Enter one option letter.')):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'scores a declared label'):
+                validate_choice(template, answer, {field: value})
+        validate_choice(template, answer, {'stem': 'Where is the marker?',
+                                           'response': 'Do not submit an option letter. Return the label.'})
+
+    def test_native_derivation_requires_an_object(self):
+        from capabilities.dataset_authoring.source_binding import NativeInputError, validate_source_binding
+
+        for derivation in (['builtin-template/v1'], 'builtin-template/v1', []):
+            with self.subTest(derivation=derivation), self.assertRaisesRegex(NativeInputError, 'must be an object'):
+                validate_source_binding({'id': 'C01-T01'},
+                                        {'provenance': {'path': 'native.json', 'derivation': derivation}},
+                                        Path('.'), {}, {'value': 1})
+
+
     def test_accepted_but_unselected_scene_cannot_replace_saved_selection(self):
         receipt = {'task_id': 'sf_unselected.scene0', 'revision': 0, 'scene_design': {'id': 'other'}}
         assessment = {'scenes': {'allow_new_scenes': False,

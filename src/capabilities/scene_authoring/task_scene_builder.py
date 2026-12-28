@@ -1,5 +1,4 @@
 """Safe task-code API for building a SceneProgram and stable object IDs together."""
-from capabilities import legacy_input as historic
 
 import copy
 import json
@@ -49,7 +48,7 @@ def requires_detailed_surface(obj):
     label = obj.get("label", "")
     # Parentheses in the display label describe placement or relationships.
     # A side table beside an armchair still has its own asset identity.
-    identity = re.split(rf"[({historic.open_paren}]", label, maxsplit=1)[0] if isinstance(label, str) else ""
+    identity = re.split(r"[(\N{FULLWIDTH LEFT PARENTHESIS}]", label, maxsplit=1)[0] if isinstance(label, str) else ""
     labels = [identity, *obj.get("semantic_labels", [])]
     for label in labels:
         if not isinstance(label, str):

@@ -15,6 +15,36 @@ from storage.artifacts import jsonl, rows, write
 
 
 class BatchDeliveryTests(TestCase):
+    def test_early_review_choices_are_a_subset_of_the_frozen_batch_sample(self):
+        from pipelines.benchmark.execution.delivery_contract import batch_quality, early_blind_review_items
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            products = []
+            for group, tid in enumerate(('C01-T01', 'C01-T02', 'C01-T02')):
+                dataset = root / str(group)
+                dataset.mkdir()
+                template = next(row for row in all_templates() if row['id'] == tid)
+                published, authority = [], []
+                for item in range(3):
+                    name = f'item_{group * 3 + item:08}'
+                    published.append({'item_id': name, 'template_id': tid, 'split': 'test',
+                                      'question_presentation': {'stem': 'Measure the distance.',
+                                                                'context': [], 'conditions': []}})
+                    authority.append({'item_id': name, 'template_id': tid, 'parameters': {},
+                                      'answer': {'value': item}})
+                jsonl(dataset / 'questions.jsonl', published)
+                jsonl(dataset / 'authority.jsonl', authority)
+                write(dataset / 'protocols.json', {'templates': [template]})
+                products.append({'dataset': str(dataset), 'per_template': {tid: 3}})
+            early = early_blind_review_items(products[:2], {'C01-T02'}, review_fraction=.4)
+            self.assertEqual(list(early), [products[0]['dataset']])
+            work, _ = batch_quality(products, review_fraction=.4)
+            self.assertTrue(all(work[job['item_id']]['review'] and job['required'] == ['full']
+                                for jobs in early.values() for job in jobs))
+            full = early_blind_review_items(products[:2], {'C01-T02'}, review_fraction=1)
+            self.assertEqual(sum(map(len, full.values())), 6)
+
     def test_public_sensor_pages_preserve_large_numeric_observations(self):
         import numpy as np
 
@@ -93,6 +123,76 @@ class BatchDeliveryTests(TestCase):
         self.assertEqual(controls['0']['changed']['provenance']['revision'], 1)
         self.assertEqual(controls['0']['invariant']['provenance']['revision'], 2)
 
+    def test_counterfactual_preflight_carries_the_replayed_interventions_to_packaging(self):
+        template = next(row for row in all_templates() if row['id'] == 'C26-T01')
+        tid = template['id']
+        item = 'item_00000000'
+        record = {'template_id': tid, 'provenance': {'task_id': 'scene', 'revision': 0, 'path': 'source.json'}}
+        gold = {'item_id': item, 'template_id': tid, 'quality_input': {'record': record, 'base': '.'},
+                'answer': {'label': 'less than'}}
+        questions = [{'item_id': item, 'template_id': tid, 'split': 'test'}]
+        interventions = {'changed': ('changed', 'query', ['b', 'a']),
+                         'invariant': ('invariant', 'facts', [['a', 'b']])}
+
+        def plan(*args, projections, **kwargs):
+            projections[item] = interventions
+            return {item: {}}
+
+        with patch.object(delivery_quality, 'question_controls', side_effect=plan), \
+             patch.object(delivery_quality, 'check_control_trial') as verify:
+            early = delivery_quality.preflight_counterfactuals(
+                questions, {item: gold}, {tid: template}, None, {}, None)
+        self.assertEqual(early['issues'], [])
+        self.assertEqual(early['pairs'][item], dict.fromkeys(interventions, record))
+        self.assertEqual(verify.call_args.args[2:6], (
+            'test', early['pairs'][item], dict.fromkeys(interventions, Path('.')), interventions))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root / 'question_controls.json', early)
+            selected = {}
+            rows, _ = delivery_quality.control_inputs(
+                root, questions, {item: gold}, {tid: template}, {}, {}, projections=selected)
+        self.assertEqual(rows[item], early['pairs'][item])
+        self.assertEqual(selected[item], interventions)
+
+    def test_projected_order_updates_public_query_and_axis_instruction(self):
+        tid = 'C26-T01'
+        template = next(row for row in all_templates() if row['id'] == tid)
+        parameters = {'facts': [['desk', 'shelf'], ['shelf', 'lamp']], 'frame': 'world',
+                      'query': ['desk', 'lamp'],
+                      'order_axis': {'name': 'height', 'lower': 'below', 'upper': 'above'}}
+        record = {'parameters': parameters, 'provenance': {},
+                  'question_spec': {'stem': 'Compare desk relative to lamp.',
+                                    'conditions': ['Compare desk relative to lamp.'], 'options': ['below', 'above']}}
+        projected = question_controls.apply_public_control(record, template, ('changed', 'query', ['lamp', 'desk']))
+        spec = projected['question_spec']
+        self.assertIn('lamp relative to desk', spec['stem'])
+        self.assertIn('lamp relative to desk', spec['conditions'][-1])
+        self.assertNotIn('desk relative to lamp', str(spec))
+        self.assertEqual(record['parameters']['query'], ['desk', 'lamp'])
+        delivery_quality.validate_choice(template, {'label': 'greater than'}, spec, parameters=projected['parameters'])
+
+    def test_same_answer_pool_completes_a_changed_projection(self):
+        tid = 'C74-T01'
+        template = next(row for row in all_templates() if row['id'] == tid)
+        questions, answers = [], {}
+        for item in ('A', 'C'):
+            questions.append({'item_id': item, 'template_id': tid, 'split': 'dev'})
+            parameters = {'history': [{'time': 0, 'A': 'west', 'B': 'east', 'C': 'west'}], 'object': item}
+            record = {'item_id': item, 'template_id': tid, 'parameters': parameters,
+                      'question_spec': {'stem': f'Where did {item} go?'},
+                      'provenance': {'task_id': 'scene', 'revision': 1, 'path': 'frozen.json'}}
+            answers[item] = {'item_id': item, 'template_id': tid, 'parameters': parameters,
+                             'quality_input': {'record': record}, 'answer': {'sequence': ['west']}}
+        projections = {}
+        controls = question_controls.question_controls(
+            questions[:1], answers, {tid: template}, projections=projections, candidate_questions=questions[1:])
+        self.assertEqual(controls['A']['invariant']['item_id'], 'C')
+        self.assertEqual(projections, {'A': {'changed': ('changed', 'object', 'B')}})
+        questions[1]['split'] = 'test'
+        self.assertEqual(question_controls.question_controls(
+            questions[:1], answers, {tid: template}, projections={}, candidate_questions=questions[1:]), {})
+
     def test_mixed_automatic_and_submitted_controls_keep_their_own_bases(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -108,16 +208,50 @@ class BatchDeliveryTests(TestCase):
             write(shard / 'question_controls.json', {'baseline': {'changed': changed, 'invariant': invariant}})
             answers = {'baseline': {'template_id': 'T'}, 'changed': {'template_id': 'T', 'quality_input': {
                 'base': str(capture_base), 'record': changed}}}
+            templates = {'T': {'id': 'T'}}
             variants, bases = delivery_quality.control_inputs(
-                shard, [], answers, {}, {'baseline': {'invariant': submitted}},
+                shard, [], answers, templates, {'baseline': {'invariant': submitted}},
                 {'baseline': {'invariant': submitted_base}})
             self.assertEqual(variants['baseline'], {'changed': changed, 'invariant': submitted})
             self.assertEqual(bases['baseline'], {'changed': capture_base, 'invariant': submitted_base})
 
+    def test_failed_control_replay_preserves_the_preflight_pair(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def control(item):
+                return {'template_id': 'T', 'item_id': item, 'answer_selector': '/answer',
+                        'provenance': {'task_id': 'scene', 'revision': 0, 'path': item + '.json'}}
+
+            preflight = {'changed': control('certified-changed'), 'invariant': control('certified-invariant')}
+            write(root / 'question_controls.json', {'baseline': preflight})
+            questions = [{'item_id': 'baseline', 'template_id': 'T', 'split': 'test'}]
+            authored = control('new')
+            gold = {'template_id': 'T', 'quality_input': {'record': control('baseline'), 'base': str(root)}}
+            templates = {'T': {'id': 'T'}}
+            for error in ('missing referenced media', None):
+                issues = {}
+
+                def validate(*args, **kwargs):
+                    if error:
+                        raise delivery_quality.QualityWorkRequired('template_controls', ['changed'], f'changed: {error}')
+
+                result, _ = delivery_quality.control_inputs(
+                    root, questions, {'baseline': gold}, templates, {'baseline': {'changed': authored}},
+                    {'baseline': {'changed': root}}, control_issues=issues,
+                    validate_trial=validate)
+                if error:
+                    self.assertEqual(result['baseline'], preflight)
+                    self.assertEqual(issues, {'baseline': ['changed: missing referenced media']})
+                else:
+                    self.assertEqual(result['baseline'], {**preflight, 'changed': authored})
+                    self.assertEqual(issues, {})
+
+
     def test_submitted_controls_accept_inline_and_file_references(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            changed = {'template_id': 'T', 'provenance': {'path': 'changed.png'}}
+            changed = {'template_id': 'T', 'provenance': {'path': 'changed.png', 'task_id': 'source', 'revision': 2}}
             invariant = {'template_id': 'T', 'provenance': {'path': 'invariant.png'}}
             write(root / 'records' / 'changed.json', changed)
             controls, bases = delivery_quality.load_submitted_controls({
@@ -144,6 +278,17 @@ class BatchDeliveryTests(TestCase):
             self.assertEqual(refs, {'item': {'changed': changed}})
             self.assertEqual(origins['item']['changed'], root / 'accepted')
             self.assertIn('this dataset', errors['item'][0])
+
+            labelled, labelled_bases = delivery_quality.load_submitted_controls({
+                'item': {'changed': {'kind': 'changed', 'item_id': 'native', 'task_id': 'source'},
+                         'invariant': {'kind': 'invariant', 'path': 'records/changed.json', 'revision': 2}},
+                'conflict': {'changed': {'kind': 'invariant', 'path': 'records/changed.json'},
+                             'invariant': {'item_id': 'native', 'revision': 3}},
+            }, root, errors, answers={'native': {'quality_input': replay}})
+            self.assertEqual(labelled, {'item': {'changed': changed, 'invariant': changed}, 'conflict': {}})
+            self.assertEqual(labelled_bases['item'], {'changed': root / 'accepted', 'invariant': root / 'records'})
+            self.assertIn('reference kind', errors['conflict'][0])
+            self.assertIn('reference provenance', errors['conflict'][1])
             write(root / 'controls.json', {'item': {'changed': changed, 'invariant': invariant}})
             self.assertEqual(delivery_quality.load_submitted_controls(str(root / 'controls.json'), root)[0],
                              {'item': {'changed': changed, 'invariant': invariant}})
@@ -275,6 +420,54 @@ class BatchDeliveryTests(TestCase):
                 self.assertEqual(sample['source']['_benchforge_derived_answer'], answer)
                 self.assertEqual(validate_source_binding(template, record, base, {}, answer), dependencies)
 
+    def test_public_control_rebinds_frozen_derived_truth(self):
+        from types import SimpleNamespace
+
+        for identity, parameters in (
+            ('C26-T01', {'query': ['A', 'B'], 'facts': []}),
+            ('C74-T01', {'history': [{'time': 0, 'A': 'west', 'B': 'east'}], 'object': 'A'}),
+        ):
+            with self.subTest(template=identity), TemporaryDirectory() as tmp:
+                template = next(row for row in all_templates() if row['id'] == identity)
+                base = Path(tmp)
+                source = base / 'frozen.json'
+                original = {'label': 'original'}
+                projected = {'label': 'projected'}
+                field = production.DERIVED_ANSWER_SELECTOR[1:]
+                write(source, {field: original})
+                record = {
+                    'provenance': {'path': str(source), 'kind': 'program', 'task_id': 'test-scene'},
+                    'answer_selector': production.DERIVED_ANSWER_SELECTOR,
+                    'oracle_version': identity.lower() + '/v1', 'parameters': parameters,
+                    'provided_information': [], 'reference_frame': 'world', 'question_spec': {},
+                    'history_access_mode': 'full',
+                }
+                projection = next(question_controls.public_control_inputs(parameters, template))
+                receipts = SimpleNamespace(for_record=lambda row: {'scene_group_id': 'test-scene'})
+                with (
+                    patch.object(delivery_quality, 'prepare_parameters'),
+                    patch.object(delivery_quality, 'validate_answer'),
+                    patch.object(delivery_quality, 'observation_sources', return_value=(set(), set())),
+                    patch.object(delivery_quality, 'item_episode_options', return_value=None),
+                    patch.object(delivery_quality, 'validate_source_binding', return_value={source}),
+                    patch('capabilities.dataset_authoring.source_binding.derive_source_answer',
+                          return_value=(projected, {source})) as derive,
+                ):
+                    result = delivery_quality.replay(
+                        template, record, base, receipts, {}, public_projection=projection)
+                    self.assertEqual(result['oracle'], projected)
+                    self.assertEqual(derive.call_args.args[1]['parameters'][projection[1]], projection[2])
+                    self.assertEqual(json.loads(source.read_text()), {field: original})
+                    with self.assertRaisesRegex(ValueError, 'registered projection'):
+                        delivery_quality.replay(template, record, base, receipts, {},
+                                                public_projection=('changed', 'invalid', []))
+                    with self.assertRaisesRegex(ValueError, 'reserved'):
+                        production.bind_record(template, record, base, derived_answer=projected)
+                    write(source, {field: original, 'extra': 'untrusted'})
+                    with self.assertRaisesRegex(ValueError, 'reserved'):
+                        delivery_quality.replay(template, record, base, receipts, {},
+                                                public_projection=projection)
+
     def test_interrupted_package_leaves_no_partial_release(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -332,17 +525,23 @@ class BatchDeliveryTests(TestCase):
     def test_production_template_directory_filters_before_pagination(self):
         from pipelines.catalog import catalog
 
-        result = catalog({'section': 'templates', 'limit': 1000})
-        items = result['items']
-        executable = [row for row in items if row['production_readiness']['executable']]
-        self.assertEqual({row['task_id'] for row in executable}, {row['task_id'] for row in items})
-        first = catalog({'section': 'templates', 'limit': 1, 'executable_only': True})
-        self.assertEqual(first['total'], len(executable))
-        self.assertEqual(first['items'][0]['id'], executable[0]['id'])
-        blocked = next(row for row in items if not row['production_readiness']['executable'])
-        detail = catalog({'section': 'templates', 'item_id': blocked['id']})
-        self.assertEqual(detail['items'][0]['production_readiness'], blocked['production_readiness'])
-        self.assertIn('benchforge_template_review', blocked['production_readiness']['next_action'])
+        from capabilities.task_catalog.execution_support import supports
+
+        inventory = catalog({'section': 'templates', 'limit': 1000})['items']
+        self.assertTrue(all(row['production_readiness']['executable'] for row in inventory))
+        blocked_id = inventory[0]['id']
+
+        def missing_binding(template_id, **kwargs):
+            return {} if template_id == blocked_id else supports(template_id, **kwargs)
+
+        with patch('capabilities.task_catalog.execution_support.supports', side_effect=missing_binding):
+            first = catalog({'section': 'templates', 'limit': 1, 'executable_only': True})
+            self.assertEqual(first['total'], len(inventory) - 1)
+            self.assertEqual(first['items'][0]['id'], inventory[1]['id'])
+            detail = catalog({'section': 'templates', 'item_id': blocked_id})
+            readiness = detail['items'][0]['production_readiness']
+            self.assertFalse(readiness['executable'])
+            self.assertIn('benchforge_template_review', readiness['next_action'])
 
     def test_blind_review_prioritizes_private_looking_references_without_a_new_gate(self):
         from capabilities.dataset_authoring.question_writing import internal_reference_mentions
@@ -360,11 +559,36 @@ class BatchDeliveryTests(TestCase):
             work = delivery_quality.quality_work(questions, answers, {'T': {}}, {'T'})
         self.assertEqual([item for item, flags in work.items() if flags['review']], ['b'])
 
+    def test_fixed_selection_survives_option_shuffle_but_partial_overlap_does_not(self):
+        questions, answers = [], {}
+        for index in range(8):
+            options = ['A', 'B', 'C']
+            if index % 2:
+                options.reverse()
+            questions.append({'item_id': index, 'template_id': 'x', 'output_kind': 'choice',
+                              'question_presentation': {'options': options}})
+            answers[index] = {'answer': {'choice_id': 'A' if index % 2 else ['A']}}
+        shortcuts = delivery_quality.constant_choice_shortcuts
+        self.assertEqual(shortcuts(questions[:7], answers), {})
+        self.assertEqual(shortcuts(questions, answers), {('x', 3): ('identifier', ('A',), 8)})
+        for index in answers:
+            answers[index]['answer']['choice_id'] = ['A', 'B'] if index % 2 else ['B', 'A']
+        self.assertEqual(shortcuts(questions, answers), {('x', 3): ('identifier', ('A', 'B'), 8)})
+        answers[0]['answer']['choice_id'] = ['B', 'C']
+        self.assertEqual(shortcuts(questions, answers), {})
+
     def test_exact_position_only_shortcut_is_a_template_batch_check(self):
         question = {'template_id': 'x', 'output_kind': 'choice',
                     'question_presentation': {'options': ['A: first', 'B: second']}}
         questions = [{**question, 'item_id': str(index)} for index in range(8)]
         answers = {row['item_id']: {'answer': {'choice_id': 'A'}} for row in questions}
         self.assertEqual(delivery_quality.constant_choice_positions(questions, answers), {('x', 2): (0, 8)})
+        from capabilities.dataset_authoring.quality import choice_shortcut_issues
+
+        self.assertEqual({issue['check'] for issue in choice_shortcut_issues(questions, answers).values()},
+                         {'option_position_shortcut'})
+        questions[-1] = {**questions[-1], 'question_presentation': {'options': ['B: second', 'A: first']}}
+        self.assertEqual({issue['check'] for issue in choice_shortcut_issues(questions, answers).values()},
+                         {'option_identifier_shortcut'})
         answers['0'] = {'answer': {'choice_id': 'B'}}
         self.assertEqual(delivery_quality.constant_choice_positions(questions, answers), {})

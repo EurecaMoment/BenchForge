@@ -180,6 +180,42 @@ class PipelineShardRecoveryTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'does not authorize'):
                 prepare_replay(plan, deepcopy(base), {'step': 'questions', 'question_evidence': str(questions)}, root, documents)
 
+    def test_blind_disagreement_authorizes_corrected_s4_ledger_only(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+        from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            ledger = root / 'replacement.jsonl'
+            ledger.write_text('{}')
+            audit = root / 'item_quality.json'
+            finding = {'item_id': 'item_0', 'check': 'blind_answer_disagreement', 'required': []}
+            audit.write_text(json.dumps({'issues': [finding]}))
+            plan = {'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']}, 'steps': [
+                {'id': 'collection', 'uses': 'collection.validate', 'arguments': {}},
+                {'id': 'questions', 'uses': 'templates.produce', 'arguments': {'evidence': '$collection.evidence'}},
+                {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}},
+                {'id': 'sibling', 'uses': 'data.package', 'arguments': {'dataset': 'other'}},
+            ]}
+            original = {'steps': {
+                'collection': {'state': 'completed'}, 'questions': {'state': 'completed'},
+                'package': {'state': 'needs_input', 'result': {'item_quality': str(audit)}},
+                'sibling': {'state': 'completed'},
+            }}
+            documents = Mock()
+            with self.assertRaisesRegex(ValueError, 'does not authorize'):
+                prepare_replay(plan, deepcopy(original), {'step': 'questions'}, root, documents, automatic=True)
+            with self.assertRaisesRegex(ValueError, 'same S3 observations'):
+                prepare_replay(plan, deepcopy(original), {'step': 'collection', 'evidence': str(ledger),
+                               'question_evidence': str(ledger)}, root, documents)
+            state = deepcopy(original)
+            changes = prepare_replay(plan, state, {'step': 'questions', 'question_evidence': str(ledger)},
+                                     root, documents)
+            self.assertEqual(changes, {'question_evidence_by_step': {'questions': str(ledger)}})
+            self.assertEqual(state['steps'], {step: original['steps'][step] for step in ('collection', 'sibling')})
+            self.assertEqual(state['targeted_replays'][0]['findings'], [finding])
+
     def test_failed_question_replay_can_escalate_to_the_same_audited_collection(self):
         from copy import deepcopy
         from unittest.mock import Mock

@@ -1,99 +1,393 @@
-"""Publish calibration from the accepted RGB frames bound to an S4 item."""
+"""Publish allowed camera observations from the exact frames accepted in S3."""
 import json
+import re
 from pathlib import Path
 
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from capabilities.data_acquisition.measurements.public_measurements import (
     calibrated_intrinsics, pixel_center_offset,
 )
-from capabilities.dataset_authoring.assessment_input_contracts import CALIBRATION_SCHEMA, contract_for_row, contract_for_template
-from capabilities.dataset_authoring.fixed_native import Capture, transform
-from capabilities.dataset_authoring.observation_inputs import required_rgbd_roles
+from capabilities.dataset_authoring.assessment_input_contracts import (
+    CALIBRATION_SCHEMA, contract_for_row, input_role, validate_reference_payload,
+)
+from capabilities.dataset_authoring.evidence_contract import open_workspace_source
+from capabilities.dataset_authoring.fixed_native import Capture, center_projections, optical_rotation, transform
+from capabilities.dataset_authoring.observation_inputs import RGBD_ATTACHMENT_ROLES, required_rgbd_roles
 from capabilities.dataset_authoring.question_writing import validate_spec
-from storage.artifacts import write
+from capabilities.dataset_authoring.replay_cache import cached_file, version
+from capabilities.dataset_authoring.stock_depth import PIXEL_DEPTH_TEMPLATES
+from capabilities.task_catalog.execution_support import execution_template_id
+from service_access.access_scope import current_access
+from storage.artifacts import read, write
 
 
-def publish_claimed_calibration(record, template, base, receipt, output, published):
+class InvalidQuestionPresentation(ValueError):
+    """The public question must be valid before its observations can be bound."""
+
+
+def _readable_calibration(path, accepted):
+    if current_access() is not None and path not in accepted:
+        with open_workspace_source(path) as stream:
+            payload = json.loads(stream.read(2 * 1024 * 1024))
+    else:
+        payload = read(path)
+    validate_reference_payload({'role': 'calibration', 'representation': 'public_json'}, payload)
+    return payload
+
+
+def _matches_camera_calibration(card, camera):
+    for key, read_expected in (
+        ('K', lambda: calibrated_intrinsics(camera['K'])),
+        ('pixel_center_offset_px', lambda: pixel_center_offset(camera)),
+        ('T_world_camera_usd', lambda: transform(camera)),
+        ('camera_rotation_to_world_3x3', lambda: optical_rotation(camera)),
+    ):
+        if key in card:
+            expected = read_expected()
+            actual = np.asarray(card[key], dtype=float)
+            if actual.shape != expected.shape or not np.allclose(actual, expected, rtol=0, atol=1e-6):
+                return False
+    return True
+
+
+def _write_depth(capture, view, size, path, role):
+    if view.get('depth_kind') != 'optical_axis_z_m':
+        raise ValueError('Public depth requires certified positive optical-axis depth')
+    try:
+        depth = capture.array(view, 'depth')
+        valid = capture.array(view, 'valid')
+    except (ValueError, KeyError, FileNotFoundError) as error:
+        raise ValueError('The exact certified RGB frame has no matching native depth and validity channels') from error
+    if depth.shape != tuple(reversed(size)) or depth.shape != valid.shape:
+        raise ValueError('Certified depth and validity dimensions differ from the public image')
+    valid = valid.astype(bool) & np.isfinite(depth) & (depth > 0)
+    if not valid.any():
+        raise ValueError('The certified RGB frame has no valid public depth pixels')
+    data = np.where(valid, depth, 0).astype(np.float32) if role == 'depth' else valid.astype(np.uint8) * 255
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if role == 'depth':
+        Image.fromarray(data).save(path, compression='tiff_deflate')
+    else:
+        Image.fromarray(data).save(path)
+
+
+def _depth_unit(capture, view, files, *, require_match=False):
+    """Confirm all supplied depth channels match the native frame when it is unambiguous."""
+    if not files:
+        return None
+    mismatch = ('A public depth attachment does not match the certified RGB frame. '
+                'Use its optical-axis depth in metres or millimetres with invalid pixels set to zero, '
+                'or omit the depth attachment so BenchForge can publish it from the accepted frame.')
+    if view.get('depth_kind') != 'optical_axis_z_m':
+        if require_match:
+            raise ValueError(mismatch)
+        return None
+    try:
+        depth = capture.array(view, 'depth')
+        valid = capture.array(view, 'valid').astype(bool) & np.isfinite(depth) & (depth > 0)
+    except (ValueError, KeyError, FileNotFoundError) as error:
+        if require_match:
+            raise ValueError(mismatch) from error
+        return None
+    if depth.shape != valid.shape or not valid.any():
+        if require_match:
+            raise ValueError(mismatch)
+        return None
+    frame_version = tuple(sorted((str(path), version(path)) for path in capture.dependencies))
+
+    def verify(path):
+        def compare():
+            with (open_workspace_source(path) if current_access() is not None and path not in capture.approved
+                  else path.open('rb')) as stream, Image.open(stream) as image:
+                pixels = np.asarray(image)
+            if pixels.shape != depth.shape or np.any(pixels[~valid] != 0):
+                return None
+            if pixels.dtype.kind == 'f' and np.allclose(pixels[valid], depth[valid], rtol=0, atol=1e-6):
+                return 'm'
+            if pixels.dtype.kind in 'iu' and pixels.dtype.itemsize >= 2 and np.allclose(
+                    pixels[valid] * .001, depth[valid], rtol=0, atol=.000501):
+                return 'mm'
+            return None
+
+        return cached_file(path, 'verified_public_depth_unit', compare, binding=frame_version, capacity=16)
+
+    units = {verify(path) for path in files}
+    if None in units and require_match:
+        raise ValueError(mismatch)
+    units.discard(None)
+    if len(units) > 1:
+        raise ValueError('The certified frame has public depth attachments with conflicting metric encodings')
+    return next(iter(units), None)
+
+
+
+def _center_labels(template_id, parameters, presentation, aliases=None):
+    """Map accepted measured IDs to explicit short names from the public question."""
+    if template_id in ('C01-T01', 'C01-T02'):
+        names = [parameters['A'], parameters['B']]
+    elif template_id in ('C04-T01', 'C04-T02') and isinstance(parameters.get('objects'), list):
+        names = [parameters['anchor'], *parameters['objects']]
+    elif template_id == 'C11-T01' and isinstance(parameters.get('counting_set'), list):
+        names = [parameters['anchor'], *parameters['counting_set']]
+    elif template_id == 'C24-T03' and isinstance(parameters.get('candidates'), list):
+        names = [parameters['relation']['anchor'], *parameters['candidates']]
+    else:
+        return ()
+    text = ' '.join([presentation['stem'], *presentation['context'],
+                     *presentation['conditions'], *presentation['options']])
+    mapped = dict.fromkeys(names)
+    if aliases is not None and (not isinstance(aliases, dict) or set(aliases) != set(mapped)):
+        raise InvalidQuestionPresentation('marker_labels must name each measured entity ID exactly once')
+    for name in mapped:
+        mapped[name] = aliases[name] if aliases is not None else name
+    labels = tuple(mapped.values())
+    if any(not isinstance(label, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*', label)
+           or len(label) > 36 or not re.search(rf'(?<!\w){re.escape(label)}(?!\w)', text, re.IGNORECASE)
+           for label in labels) or len({label.casefold() for label in labels}) != len(labels):
+        if aliases is not None:
+            raise InvalidQuestionPresentation('marker_labels must use distinct short names from the public question')
+        return ()
+    return tuple(mapped.items())
+
+
+def _center_overlay(capture, index, labels):
+    # Static settled centers must never be used to label a moving retained frame.
+    if (len(labels) < 2 or capture.references and capture.references[index]
+            or capture.root / 'evidence.json' not in capture.approved):
+        return None
+    label_by_id = dict(labels)
+    rows = center_projections(capture, index, list(label_by_id))
+    if any(row['status'] != 'visible' for row in rows):
+        return None
+    with Image.open(capture.media[index]) as source:
+        image = source.convert('RGB')
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=max(13, min(image.size) // 42))
+    occupied = []
+    for row in rows:
+        x, y = row['pixel']['column'], row['pixel']['row']
+        if not 5 <= x < image.width - 5 or not 5 <= y < image.height - 5:
+            return None
+        occupied.append((x - 5, y - 5, x + 5, y + 5))
+    for row in rows:
+        label = label_by_id[row['object_id']]
+        x, y = row['pixel']['column'], row['pixel']['row']
+        _, _, width, height = draw.textbbox((0, 0), label, font=font, anchor='lt')
+        if width >= image.width - 6:
+            return None
+        text_x = min(max(3, x - width // 2), image.width - width - 4)
+        for text_y in (y - height - 10, y + 10):
+            box = (text_x - 3, text_y - 3, text_x + width + 3, text_y + height + 2)
+            if (box[1] < 0 or box[3] >= image.height
+                    or any(box[0] <= r and box[2] >= l and box[1] <= b and box[3] >= t
+                           for l, t, r, b in occupied)):
+                continue
+            break
+        else:
+            return None
+        occupied.append(box)
+        draw.rectangle(box, fill='black')
+        draw.text((text_x, text_y), label, fill='white', font=font, anchor='lt')
+        draw.ellipse((x - 5, y - 5, x + 5, y + 5), outline='black', width=3)
+        draw.ellipse((x - 4, y - 4, x + 4, y + 4), outline='white')
+    return image
+
+
+def publish_certified_rgbd(record, template, base, receipt, output, published):
+    """Complete only contracted or explicitly promised RGB-D roles."""
     spec = record.get('question_spec')
     if not isinstance(spec, dict):
         return set()
-    policy = contract_for_template(template['id'])
-    if policy:
-        policy = contract_for_row({'template_id': template['id'], 'media': record.get('media', [])})
-    if policy and 'calibration' not in policy['allowed_roles']:
-        return set()
+    media, assets = record.get('media', []), list(record.get('assets', []))
+    row = {'template_id': template['id'], 'media': media, 'assets': assets}
+    policy = contract_for_row(row)
     claims = {'stem': spec.get('stem', ''), 'context': spec.get('context', []),
               'conditions': spec.get('conditions', [])}
-    if ('calibration' not in required_rgbd_roles(claims, record.get('provided_information') or ())
-            and not (policy and 'calibration' in policy['required_roles'])):
+    required = {RGBD_ATTACHMENT_ROLES[role] for role in required_rgbd_roles(claims, record.get('provided_information'))}
+    if policy:
+        required = (required | (set(policy['required_roles']) & set(RGBD_ATTACHMENT_ROLES.values()))) & set(policy['allowed_roles'])
+    if not required:
         return set()
 
-    assets = list(record.get('assets', []))
-    presentation = validate_spec(spec, record['parameters'], len(record.get('media', [])), assets)
+    try:
+        presentation = validate_spec(spec, record['parameters'], len(media), assets)
+    except ValueError as error:
+        raise InvalidQuestionPresentation(str(error)) from error
     references = presentation.get('observation_inputs')
+    display = presentation.get('image_display')
     if references is None:
-        evaluation = presentation.get('image_display', {}).get('evaluation')
-        if evaluation is None:
-            evaluation = [{'source': 'media', 'index': index, 'label': label}
-                          for index, label in enumerate(presentation['media_labels'])]
-        references = [{**ref, 'representation': 'image'} for ref in evaluation]
-    for ref in references:
-        index = ref.get('index')
-        if (ref.get('source') == 'assets' and ref.get('representation') == 'public_json'
-                and type(index) is int and 0 <= index < len(assets)
-                and Path(assets[index]).suffix.lower() == '.json'
-                and (ref.get('role') == 'calibration' or Path(assets[index]).stem.lower().startswith('calibration'))):
-            return set()
-
+        entries = display['evaluation'] if display else [
+            {'source': 'media', 'index': index, 'label': label}
+            for index, label in enumerate(presentation['media_labels'])]
+        references = [{**ref, 'representation': 'image'} for ref in entries]
+    roles = {}
+    for index, ref in enumerate(references):
+        if policy:
+            roles[index] = input_role(row, ref)
+        elif 'role' in ref:
+            roles[index] = ref['role']
+        elif ref['source'] == 'media':
+            roles[index] = 'rgb'
+        elif (ref['representation'] == 'public_json'
+              and Path(assets[ref['index']]).stem.lower().startswith('calibration')):
+            roles[index] = 'calibration'
+    native_depth_query = (execution_template_id(template) in PIXEL_DEPTH_TEMPLATES
+                          and 'operator_program' not in template)
     capture = Capture(record, base, receipt)
-    added = []
-    public_images = {ref['index']: ref for ref in references
-                     if ref.get('source') == 'media' and ref.get('representation') == 'image'
-                     and ref.get('role', 'rgb') == 'rgb'}
-    for index, media in enumerate(capture.media):
-        if index not in public_images:
-            continue
-        if not ((capture.references and capture.references[index])
-                or (capture.root / (media.stem + '.json')).resolve() in capture.approved):
+    public_images = {ref['index']: ref for index, ref in enumerate(references)
+                     if ref['source'] == 'media' and roles.get(index) == 'rgb'}
+    if native_depth_query and len(media) == 1:
+        public_images.setdefault(0, {'label': 'the source view'})
+    certified = {index: ref for index, ref in public_images.items()
+                 if (capture.references and capture.references[index])
+                 or (capture.root / (capture.media[index].stem + '.json')).resolve() in capture.approved}
+    if (len(media) == 1 and 0 in certified and 'depth' in required
+            and execution_template_id(template) == 'C24-T03' and 'operator_program' not in template):
+        from capabilities.dataset_authoring.stock_calibrated_views import validate_axis_depth_observability
+
+        validate_axis_depth_observability(capture, record['parameters'])
+    depth_files = list(dict.fromkeys(
+        (Path(base) / assets[ref['index']]).resolve()
+        for index, ref in enumerate(references) if roles.get(index) == 'depth' and ref['source'] == 'assets'))
+    frame_units = {}
+    invalid_calibration = set()
+    replace_depth = set()
+    if len(certified) == 1 and (depth_files or 'calibration' in required):
+        frame_index = next(iter(certified))
+        view = capture.view(frame_index, camera_only=True)
+        if depth_files:
+            if native_depth_query:
+                # The stock query uses the exact native samples, including for
+                # comparisons near a tolerance boundary. Publish a lossless
+                # metre raster when an alternative encoding was supplied.
+                replace_depth = {index for index, role in roles.items() if role == 'depth'}
+            else:
+                frame_units[frame_index] = _depth_unit(capture, view, depth_files, require_match=True)
+        with Image.open(capture.media[frame_index]) as image:
+            frame_size = list(image.size)
+        for index, role in roles.items():
+            if role != 'calibration':
+                continue
+            path = (Path(base) / assets[references[index]['index']]).resolve()
+            try:
+                payload = _readable_calibration(path, capture.approved)
+                if payload.get('schema') == CALIBRATION_SCHEMA and (
+                        payload.get('image_size') != frame_size
+                        or not _matches_camera_calibration(payload, view['camera'])):
+                    invalid_calibration.add(index)
+                    continue
+            except (TypeError, ValueError):
+                invalid_calibration.add(index)
+                continue
+            if payload.get('schema') != CALIBRATION_SCHEMA or not depth_files:
+                continue
+            unit = frame_units[frame_index]
+            if unit is not None and payload.get('depth_unit') != unit:
+                invalid_calibration.add(index)
+    replaced = invalid_calibration | replace_depth
+    missing = required - {role for index, role in roles.items() if index not in replaced}
+    labels = ()
+    if policy and 'marker_image' in policy['required_roles'] and 'marker_image' not in roles.values():
+        labels = _center_labels(template['id'], record['parameters'], presentation, spec.get('marker_labels'))
+    if not missing and not labels:
+        return capture.dependencies
+    if missing and not certified:
+        raise ValueError('Public ' + ', '.join(sorted(missing)) +
+                         ' requires a matching certified RGB frame from the accepted collection')
+
+    additions = []
+    for index, ref in certified.items():
+        image_path = capture.media[index]
+        if labels:
+            overlay = _center_overlay(capture, index, labels)
+            if overlay is not None:
+                key = (image_path, 'center_markers', labels)
+                path = published.get(key)
+                if path is None:
+                    output.mkdir(parents=True, exist_ok=True)
+                    path = output / f'marker_view_{len(published) + 1}.png'
+                    overlay.save(path)
+                    published[key] = path
+                additions.append({'source': 'assets', 'index': len(assets), 'representation': 'image',
+                                  'label': 'Projected center markers for ' + ref['label'], 'role': 'marker_image'})
+                assets.append(str(path.resolve()))
+        if not missing:
             continue
         view = capture.view(index, camera_only=True)
-        camera = view['camera']
-        with Image.open(media) as image:
+        with Image.open(image_path) as image:
             size = list(image.size)
         native_size = view.get('image_size', size)
         if isinstance(native_size, dict):
             native_size = [native_size['width'], native_size['height']]
         if list(native_size) != size:
             raise ValueError('Certified camera calibration dimensions differ from the public image')
-        card = {'schema': CALIBRATION_SCHEMA, 'image_size': size,
-                'K': calibrated_intrinsics(camera['K']).tolist(),
-                'pixel_center_offset_px': pixel_center_offset(camera).tolist()}
-        if view.get('depth_kind') == 'optical_axis_z_m':
-            card.update(depth_unit='m', depth_convention='Positive depth along the camera optical axis')
-        if policy:
-            fields = policy.get('calibration_fields')
-            if fields is None or 'T_world_camera_usd' in fields:
-                card.update(T_world_camera_usd=transform(camera).tolist(),
-                            matrix_layout=camera['matrix_layout'], convention=camera['convention'])
-            elif 'camera_rotation_to_world_3x3' in fields:
-                card['camera_rotation_to_world_3x3'] = transform(camera)[:3, :3].T.tolist()
-        key = (media, json.dumps(card, sort_keys=True))
-        path = published.get(key)
-        if path is None:
-            path = output / f'calibration_{len(published) + 1}.json'
-            write(path, card)
-            published[key] = path
-        ref = public_images[index]
-        ref.setdefault('role', 'rgb')
-        added.append({'source': 'assets', 'index': len(assets),
-                      'label': 'Camera calibration for ' + ref['label'],
-                      'representation': 'public_json', 'role': 'calibration'})
-        assets.append(str(path.resolve()))
-    if not added:
-        raise ValueError('Public calibration requires a matching certified RGB frame from the accepted collection')
+        camera = view['camera']
+        for role in sorted(missing):
+            card = None
+            if role == 'calibration':
+                card = {'schema': CALIBRATION_SCHEMA, 'image_size': size,
+                        'K': calibrated_intrinsics(camera['K']).tolist(),
+                        'pixel_center_offset_px': pixel_center_offset(camera).tolist()}
+                if view.get('depth_kind') == 'optical_axis_z_m':
+                    unit = ('m' if 'depth' in missing else frame_units[index] if index in frame_units
+                            else _depth_unit(capture, view, depth_files))
+                    card['depth_convention'] = 'Positive depth along the camera optical axis.'
+                    if unit:
+                        card['depth_unit'] = unit
+                        if unit == 'mm':
+                            card['depth_convention'] += ' Multiply depth pixel values by 0.001 to obtain metres.'
+                        card['depth_convention'] += ' Camera translations are in metres.'
+                fields = policy.get('calibration_fields') if policy else None
+                if policy and (fields is None or 'T_world_camera_usd' in fields):
+                    card.update(T_world_camera_usd=transform(camera).tolist(),
+                                matrix_layout=camera['matrix_layout'], convention=camera['convention'])
+                elif fields and 'camera_rotation_to_world_3x3' in fields:
+                    card['camera_rotation_to_world_3x3'] = optical_rotation(camera).tolist()
+            key = (image_path, view['frame_id'], role, json.dumps(card, sort_keys=True))
+            path = published.get(key)
+            if path is None or role != 'calibration':
+                # Depth dependencies must be pinned even when an earlier item
+                # already published the same channel in this collection.
+                filenames = {'calibration': 'calibration_{}.json', 'depth': 'depth_{}.tiff',
+                             'validity_mask': 'validity_{}.png'}
+                destination = path or output / filenames[role].format(len(published) + 1)
+                if role == 'calibration':
+                    write(destination, card)
+                elif path is None:
+                    _write_depth(capture, view, size, destination, role)
+                else:
+                    for channel in ('depth', 'valid'):
+                        capture.array(view, channel)
+                path = published[key] = destination
+            ref.setdefault('role', 'rgb')
+            role_labels = {'calibration': 'Camera calibration', 'depth': 'Depth image (metres, zero is invalid)',
+                      'validity_mask': 'Depth validity mask'}
+            replacement = invalid_calibration if role == 'calibration' else replace_depth if role == 'depth' else set()
+            if len(replacement) == 1 and references[next(iter(replacement))]['source'] == 'assets':
+                asset_index = references[next(iter(replacement))]['index']
+                assets[asset_index] = str(path.resolve())
+            else:
+                asset_index = len(assets)
+                assets.append(str(path.resolve()))
+            label = (role_labels[role] if native_depth_query and role == 'depth'
+                     else role_labels[role] + ' for ' + ref['label'])
+            additions.append({'source': 'assets', 'index': asset_index,
+                              'label': label,
+                              'representation': 'public_json' if role == 'calibration' else 'image',
+                              'role': role})
+
+    if not additions:
+        return capture.dependencies
+    references = [ref for index, ref in enumerate(references) if index not in replaced] + additions
     record['assets'] = assets
-    record['question_spec'] = {**spec, 'observation_inputs': references + added}
-    if 'image_display' in presentation:
-        record['question_spec']['image_display'] = presentation['image_display']
+    record['question_spec'] = {**spec, 'observation_inputs': references}
+    if display:
+        record['question_spec']['image_display'] = {**display, 'evaluation': [
+            {key: ref[key] for key in ('source', 'index', 'label')}
+            for ref in references if ref['representation'] == 'image']}
     return capture.dependencies
+
+
+publish_claimed_calibration = publish_certified_rgbd

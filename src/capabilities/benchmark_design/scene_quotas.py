@@ -78,6 +78,62 @@ def scene_plan_issues(scenes):
     return issues
 
 
+def match_scene_states(states, required):
+    """Match requested roles to distinct physical state fingerprints."""
+    assigned = {}
+
+    def place(key, visited):
+        for fingerprint in sorted(states.get(key, set()) - visited):
+            visited.add(fingerprint)
+            if fingerprint not in assigned or place(assigned[fingerprint], visited):
+                assigned[fingerprint] = key
+                return True
+        return False
+
+    for key in required:
+        place(key, set())
+    return {key: fingerprint for fingerprint, key in assigned.items()}
+
+
+def question_group_scene_supply(accepted, groups):
+    """Find one compatible layout and partition for each cross-state recipe."""
+    if not groups:
+        return []
+    by_layout = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    for scene in accepted:
+        if (scene.get('authority') != 'production-service-task-record'
+                or scene.get('state') != 'accepted' or not scene.get('capture_token')
+                or not all(scene.get(key) for key in ('layout_id', 'state_id', 'state_key', 'state_fingerprint'))):
+            continue
+        by_layout[scene['layout_id']][scene.get('split')][scene['state_key']].add(scene['state_fingerprint'])
+
+    supplies = []
+    for layout, partitions in sorted(by_layout.items()):
+        unpartitioned = partitions.get(None, {})
+        for split in sorted(key for key in partitions if key is not None) or [None]:
+            assigned = partitions[split]
+            states = {key: assigned.get(key, set()) | unpartitioned.get(key, set())
+                      for key in assigned.keys() | unpartitioned.keys()}
+            supplies.append((layout, split, states))
+
+    progress = []
+    for group in groups:
+        required = [member['state_key'] for member in group['members']]
+        layout, split, best = None, None, {}
+        for layout_id, candidate_split, states in supplies:
+            matched = match_scene_states(states, required)
+            if len(matched) > len(best):
+                layout, split, best = layout_id, candidate_split, matched
+                if len(best) == len(required):
+                    break
+        missing = [key for key in required if key not in best]
+        progress.append({'group_id': group['id'], 'template_id': group['template_id'],
+                         'layout_id': layout, 'split': split, 'required_state_keys': required,
+                         'accepted_state_keys': [key for key in required if key in best],
+                         'missing_state_keys': missing, 'shortfall': len(missing)})
+    return progress
+
+
 def quota_progress(accepted, quotas):
     """Only a layout with every requested, distinct accepted state fills its quota."""
     layouts = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
@@ -87,25 +143,12 @@ def quota_progress(accepted, quotas):
         for theme in scene['theme_ids']:
             layouts[theme][scene['layout_id']][scene['state_key']].add(scene['state_fingerprint'])
 
-    def covered(states, requested):
-        assigned = {}
-
-        def place(key, visited):
-            for fingerprint in sorted(states[key] - visited):
-                visited.add(fingerprint)
-                if fingerprint not in assigned or place(assigned[fingerprint], visited):
-                    assigned[fingerprint] = key
-                    return True
-            return False
-
-        return all(place(key, set()) for key in requested)
-
     progress = []
     themes = scene_themes() if quotas else {}
     for quota in quotas:
         theme, required, keys = quota['theme_id'], quota['layout_count'], quota['state_keys']
         found = layouts[theme]
-        complete = sum(covered(states, keys) for states in found.values())
+        complete = sum(len(match_scene_states(states, keys)) == len(keys) for states in found.values())
         progress.append({'theme_id': theme, 'theme_name': themes.get(theme, {}).get('name', theme),
                          'required_layouts': required, 'accepted_layouts': complete,
                          'observed_layouts': len(found), 'required_states': list(keys),

@@ -5,13 +5,36 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from capabilities.data_acquisition.preparation import normalize
-from capabilities.evaluation.benchmark.reports import metric, score_predictions
+from capabilities.evaluation.benchmark.reports import ModelOutputError, _feedback_action, metric, score_predictions
 from capabilities.task_catalog.benchmark import page
 from service_access.service_config import read_json
 from storage.artifacts import jsonl, select, unique
 
 
 class PlatformInputTests(unittest.TestCase):
+    def test_feedback_action_accepts_one_unambiguous_object(self):
+        action = {'row': 0, 'col': 1, 'k': 2}
+        text = '{"row": 0, "col": 1, "k": 2}'
+        for message, normalized in (
+            (text, False),
+            ('{"action":' + text + '}', True),
+            ('```json\n' + text + '\n```\nThe old ports were [0].', True),
+            ('Analysis uses ports [0, 1].\n' + text, True),
+        ):
+            with self.subTest(message=message):
+                raw = {'choices': [{'message': {'content': message}}]}
+                self.assertEqual(_feedback_action(raw, False, 'C70-T01'), (action, normalized))
+        for message in (
+            '', text + '\n' + text, '[' + text + ']', '{"row":0,"row":1,"col":1,"k":2}',
+            '{"row":0,"col":1,"k":NaN}', '{"row":false,"col":1,"k":2}', '{"row":0,"col":1,"k":}',
+            '{"row":0,"col":1,"k":2,"action":{"row":1,"col":1,"k":1}}',
+        ):
+            with self.subTest(message=message), self.assertRaises(ModelOutputError):
+                _feedback_action({'choices': [{'message': {'content': message}}]}, False, 'C70-T01')
+        grid = {'action': 'STOP'}
+        self.assertEqual(_feedback_action({'output': [{'content': [
+            {'type': 'output_text', 'text': '{"action":"STOP"}'}]}]}, True, 'C77-T01'), (grid, False))
+
     def test_json_pointer_preserves_object_keys_and_rejects_invalid_array_indices(self):
         source = {'a': [10, 20], 'a/b': {'~': 42}, '-1': 'literal key', '01': 7}
         for pointer, expected in (('', source), ('/a/0', 10), ('/a/1', 20),

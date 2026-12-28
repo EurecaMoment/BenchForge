@@ -16,6 +16,42 @@ from database.access import AccessScope
 
 
 class TaskWorkspaceTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
+    def test_first_build_sdk_imports_only_mounted_helpers(self):
+        import importlib.util
+        for module in ('numpy', 'PIL', 'trimesh'):
+            if importlib.util.find_spec(module) is None:
+                self.skipTest(f'{module} absent from test interpreter')
+        code = """
+import importlib.util
+from pathlib import Path
+import sys
+from benchforge_scene_builder import requires_detailed_surface
+from benchforge_scene_render import linear_exposure_scale
+from benchforge_scene_coverage import boundary_issues
+
+assert sys.flags.isolated and '/run' not in sys.path and str(Path.cwd()) not in sys.path
+assert sys.argv == ['/run/benchforge-task.py']
+assert importlib.util.find_spec('capabilities') is None
+Path('benchforge_shadow.py').touch()
+assert importlib.util.find_spec('benchforge_shadow') is None
+assert requires_detailed_surface({'label': 'fern'})
+for prefix in ('(', chr(65288)):
+    assert not requires_detailed_surface({'label': 'stand ' + prefix + 'fern)'})
+portal = {'id': 'p', 'position': [0, 0, 0], 'size': [0, 1, 1]}
+issues = boundary_issues({'portals': [portal]})
+assert issues[0]['code'] == 'invalid_portal_geometry'
+assert issues[0]['field'] == '/portals/0/size'
+"""
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
+            with access_context(access):
+                result = run_task_code(root, 'scene-preview', code)
+            self.assertEqual(result['returncode'], 0, result['stderr'])
+
     # Verify that isolated commands separately mount session read-only inputs and task writable output namespaces.
     def test_command_preserves_conversation_input_and_task_output_namespaces(self):
         from capabilities.scene_authoring.task_resources import python_command
@@ -58,7 +94,9 @@ class TaskWorkspaceTests(unittest.TestCase):
             ):
                 result = run_task_code(artifacts, "sandbox-check", "print('ok')")
             args, kwargs = popen.call_args
-            self.assertEqual(Path(args[0][0]), executable)
+            sandbox = args[0].index('--') + 1
+            self.assertEqual(Path(args[0][sandbox]), executable)
+            self.assertIn('--as=' + str(16 * 1024**3), args[0][:sandbox])
             self.assertIn("--unshare-all", args[0])
             self.assertEqual(kwargs["env"], {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
             self.assertEqual(result["returncode"], 0)
@@ -294,6 +332,43 @@ class BackgroundTaskWorkspaceTests(unittest.TestCase):
             result = reply['result']
             self.assertTrue((Path(result['workspace_path']) / (result['call_id'] + '.receipt.json')).is_file())
             terminate.assert_called_once_with(process)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
+    def test_cancel_background_stops_running_job_and_closes_only_its_queued_work(self):
+        from server.task_workspace import cancel_background_tasks
+        from server import task_code_jobs
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            parent = TrustedAccess(AccessScope('host', 'parent', 'parent-ws', 'owner', 1, 1), str(workspace))
+            child = TrustedAccess(AccessScope('host', 'child', 'child-ws', 'owner', 1, 1), str(workspace))
+            other = TrustedAccess(AccessScope('host', 'other', 'other-ws', 'owner', 1, 1), str(workspace))
+            with access_context(child):
+                active = submit_task_code(root, 'cancel-running', 'import time; time.sleep(25)')
+                queued = submit_task_code(root, 'cancel-queued', 'print("not launched")')
+            with access_context(other):
+                independent = submit_task_code(root, 'independent', 'print("ok")')
+                self.assertEqual(self._finished(independent['job_id'])['state'], 'succeeded')
+            path = root / '.task-code-jobs' / (active['job_id'] + '.json')
+            for _ in range(150):
+                execution = task_code_jobs.read_record(path).get('execution')
+                if task_code_jobs.process_alive(execution):
+                    break
+                time.sleep(.01)
+            else:
+                self.fail('Sandbox process never became available for cancellation')
+            family = {'parent': 'parent-ws', 'child': 'child-ws'}
+            cutoff = time.time()
+            with access_context(parent):
+                result = cancel_background_tasks(root, family, before=cutoff)
+                self.assertEqual(result, {'task_code_cancelled': 2, 'task_code_pending_cancel': 0})
+                self.assertEqual(cancel_background_tasks(root, family, before=cutoff)['task_code_cancelled'], 0)
+            with access_context(child):
+                for row in (active, queued):
+                    self.assertEqual(task_code_status(row['job_id'], artifact_root=root)['state'], 'canceled')
+            self.assertFalse(task_code_jobs.process_alive(execution))
 
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bwrap'), 'Live bubblewrap requires Linux runner')
     def test_real_background_job_returns_draft_and_stdout(self):

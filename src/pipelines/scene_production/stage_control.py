@@ -25,12 +25,15 @@ class StageControl:
         self.renewal_error = None
         self.next_check = 0.0
         expires = task.get('lease_expires_at')
+        deadline = (task.get('unit', {}).get('stage_lifetime') or {}).get('deadline_at')
+        self.stage_deadline = (time.monotonic() + max(0, deadline - time.time())
+                               if deadline is not None else float('inf'))
         self.deadline = (time.monotonic() + max(0, expires - time.time())
                          if expires is not None else float('inf'))
 
     def detached(self):
         """Exit local execution only when host closes, lease becomes invalid, or expires."""
-        return self.done.is_set() or self.shutdown.is_set() or time.monotonic() >= self.deadline
+        return self.done.is_set() or self.shutdown.is_set() or time.monotonic() >= min(self.deadline, self.stage_deadline)
 
     def is_set(self):
         """Continue tracking the original task during transient connection failures; propagate cancellation to the remote only if confirmed by the database."""
@@ -72,5 +75,5 @@ class StageControl:
                 self.done.set()
                 return
             self.renewal_error = None
-            self.deadline = started + 60
+            self.deadline = min(started + 60, self.stage_deadline)
             delay = 15

@@ -9,6 +9,7 @@ import html
 import os
 import json
 import logging
+import re
 from pathlib import Path
 import threading
 from functools import partial
@@ -24,7 +25,7 @@ from pipelines.scene_production.preflight import read_capture_submission, inspec
 from capabilities.asset_generation.layout import require_prior_reference
 from server import scene_requests as _scene_requests
 from server.scene_requests import context_from_request as _request_context
-from server.access_requests import authorize_request, validate_request_fields, request_limit
+from server.access_requests import authorize_request, production_dispatch_route, validate_request_fields, request_limit
 from storage.scene_jobs.workbench_queries import WORKBENCH_QUERIES
 from storage.scene_jobs.workbench_queries import read_connection
 
@@ -44,11 +45,35 @@ def _request_document(route, raw):
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
-    """Queue simultaneous client connections while the accept loop dispatches workers."""
+    """Serve bounded concurrent requests and reject overload instead of growing threads."""
     request_queue_size = max(128, _ThreadingHTTPServer.request_queue_size)
-    # A successor owns the listener during a reload. Let current HTTP handlers
-    # finish on the old process while the scheduler detaches its native jobs.
-    daemon_threads = False
+    daemon_threads = True
+    block_on_close = False
+    max_workers = int(os.environ.get('BENCHFORGE_HTTP_MAX_WORKERS', '128'))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._worker_slots = threading.BoundedSemaphore(max(1, self.max_workers))
+
+    def process_request(self, request, client_address):
+        if not self._worker_slots.acquire(False):
+            try:
+                request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\n'
+                                b'Content-Length: 12\r\nRetry-After: 1\r\nConnection: close\r\n\r\nserver busy\n')
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
 
 
 # Map domain exceptions to HTTP statuses, distinguishing missing resources, access denial, request errors, and internal failures.
@@ -77,6 +102,12 @@ def request_error_status(method, exc):
 
 
 # Fully encode the run number into a safe gallery routing path.
+def _capture_run_id(value):
+    if isinstance(value, str) and (match := re.fullmatch(r'(sf_[A-Za-z0-9_-]+)\.scene[0-9]+', value)):
+        return match[1]
+    return value
+
+
 def gallery_path(run_id):
     return '/gallery/' + quote(str(run_id), safe='')
 
@@ -185,6 +216,17 @@ def main():
     if hasattr(signal,'SIGUSR1'):faulthandler.register(signal.SIGUSR1)
     from service_access.runtime_config import load_service_config, apply_runtime_environment
     config=load_service_config(args.config)
+    marker = Path(config['dispatch_pause_file']) if config.get('dispatch_pause_file') else None
+
+    def dispatch_paused():
+        if marker is None:
+            return False
+        try:
+            marker.stat()
+        except FileNotFoundError:
+            return False
+        return True
+
     from storage.scene_jobs.storage_capacity import artifact_reserve
     from service_access.configuration import isaac_config
     from capabilities.scene_library.acceptance import accepted_scenes, scene_acceptance_read_grants
@@ -193,7 +235,8 @@ def main():
     apply_runtime_environment(config)
     store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'),
                          default_view_render_mode=capture_settings.get('default_view_render_mode'),
-                         capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config))
+                         capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config),
+                         stage_timeout_seconds=float(os.environ.get('BENCHFORGE_SCENE_STAGE_TIMEOUT_SECONDS', '3600')))
     from capabilities.isaac_sim.retained_views import RetainedViewService
     retained_views = None if review_only else RetainedViewService(store, config)
     stop=threading.Event()
@@ -205,6 +248,8 @@ def main():
         admission, fixed_capacity = controller, maximum
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 35
+
         # Map exceptions and log request identities for internal failures, returning diagnosable yet restricted error responses.
         def fail(self, exc):
             status = request_error_status(self.command, exc)
@@ -249,11 +294,16 @@ def main():
                     from capabilities.dataset_authoring.long_horizon import SCHEMAS, STRUCTURED_SCHEMA
                     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
                     from capabilities.task_catalog.composed_templates import V3_SCHEMA
-                    self.reply({'status': 'ready', 'revision': 'legacy-consolidation-20261222',
-                                'pid': os.getpid(),
+                    self.reply({'status': 'ready', 'revision': os.environ.get(
+                        'BENCHFORGE_RELEASE_ID', 'legacy-consolidation-20261222'),
+                                'pid': os.getpid(), 'dispatch_paused': dispatch_paused(),
                                 'configuration_generation': config.get('configuration_generation'),
+                                'http_max_workers': server.max_workers,
+                                'scene_stage_timeout_seconds': store.stage_timeout_seconds,
                                 'capabilities': {'scene_receipt_summary': True,
                                                  'task_code_idempotency': True,
+                                                 'session_tree_cancellation': True,
+                                                 'stage_lease_deadlines': True,
                                                  'task_code_artifact_pagination': True,
                                                  'transactional_run_scope': True,
                                                  'capture_array_zstd': which('zstd') is not None,
@@ -334,6 +384,10 @@ def main():
                 if len(raw)!=length:raise ValueError('incomplete request body')
                 value = _request_document(self.path, raw)
                 value = authorize_request(store, self.path, value)
+                if production_dispatch_route(self.path, value) and dispatch_paused():
+                    self.reply({'error': 'BenchForge production dispatch is paused',
+                                'code': 'BENCHFORGE_DISPATCH_PAUSED'}, 503)
+                    return
                 self.request_run_id = value.get('run_id') if isinstance(value, dict) else None
                 self.request_task_id = value.get('task_id') if isinstance(value, dict) else None
                 from capabilities.scene_authoring.validation.request_admission import check_request
@@ -419,11 +473,11 @@ def main():
                     self.reply(refine_scene_request(store,value,settings=capture_settings))
                 elif self.path=='/observe':
                     from capabilities.capture.observation import observe
-                    result=observe(store,value['run_id']);result.pop('cursor')
+                    result=observe(store,_capture_run_id(value['run_id']));result.pop('cursor')
                     self.reply(result)
                 elif self.path=='/wait':
                     from capabilities.capture.observation import wait_for_change
-                    result=wait_for_change(store,value['run_id'],None,value.get('timeout_seconds',60),stop)
+                    result=wait_for_change(store,_capture_run_id(value['run_id']),None,value.get('timeout_seconds',60),stop)
                     result.pop('cursor');self.reply(result)
                 elif self.path=='/task-code':
                     from server.task_workspace import task_code_request
@@ -457,9 +511,17 @@ def main():
                 elif self.path=='/inspect':
                     from capabilities.capture.observation import capture_scene_identity
 
-                    state=store.snapshot(value['run_id'])
-                    self.reply({'run_id':value['run_id'],'state':state['state'],'gallery_url':gallery_path(value['run_id']),'tasks':[{**{k:t.get(k) for k in ('id','state','unit','result','failure')},**capture_scene_identity(t),'downloads':[p.relative_to(store.directory(t['id'],t['unit']['revision'])).as_posix() for p in store.directory(t['id'],t['unit']['revision']).glob('release/*.zip')]} for t in state['tasks']]})
-                elif self.path=='/cancel':store.cancel(value['run_id']);self.reply({'cancel_requested':True})
+                    run_id=_capture_run_id(value['run_id'])
+                    state=store.snapshot(run_id)
+                    self.reply({'run_id':run_id,'state':state['state'],'gallery_url':gallery_path(run_id),'tasks':[{**{k:t.get(k) for k in ('id','state','unit','result','failure')},**capture_scene_identity(t),'downloads':[p.relative_to(store.directory(t['id'],t['unit']['revision'])).as_posix() for p in store.directory(t['id'],t['unit']['revision']).glob('release/*.zip')]} for t in state['tasks']]})
+                elif self.path == '/cancel':
+                    self.reply({'cancel_requested': True, **store.cancel(value['run_id'])})
+                elif self.path == '/production/cancel-session':
+                    from server.task_workspace import cancel_background_tasks
+                    family = store.production_family()
+                    result = store.cancel_session_work(before=value['before'], family=family)
+                    task_code = cancel_background_tasks(store.root, family, before=value['before'])
+                    self.reply({**result, **task_code})
                 else:self.reply({'error':'unknown operation'},404)
             except Exception as exc:self.fail(exc)
     port = args.review_only_port if review_only else config.get('port', 3841)
@@ -479,12 +541,14 @@ def main():
         server.server_name, server.server_port = address
     try:
         if not (args.retained_only or review_only):
-            thread = threading.Thread(target=coordinate, args=(store, stop), kwargs={'config': config, 'report_capacity': report_capacity}, daemon=True)
+            thread = threading.Thread(target=coordinate, args=(store, stop), kwargs={'config': config, 'report_capacity': report_capacity,
+                                     'dispatch_paused': dispatch_paused}, daemon=True)
             thread.start()
             from server.task_workspace import run_task_code_queue
 
             threading.Thread(target=run_task_code_queue, name='task-code-queue', daemon=True,
-                             args=(store.root, capture_settings.get('environment_sources'), store.repo.engine, stop)).start()
+                             args=(store.root, capture_settings.get('environment_sources'), store.repo.engine, stop),
+                             kwargs={'dispatch_paused': dispatch_paused}).start()
         print(f'BenchForge HTTP ready on {address[0]}:{port} pid={os.getpid()}', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:

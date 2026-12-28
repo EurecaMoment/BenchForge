@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
 import {dictionaries} from '../../ui/workbench/i18n.js';
-import {isNewProductionRequest, isAppendProductionRequest} from './request.mjs';
+import {isNewProductionRequest, isAppendProductionRequest, productionRequestSettings} from './request.mjs';
 import {STAGES, stageOfStep} from './stages.mjs';
 import {createProgressComponents} from '../../ui/workbench/components/progress.js';
 import {pendingCapture} from '../tools/scene/capture/quality_review.mjs';
@@ -103,5 +103,10 @@ test('the workbench emits recognized English production contracts and replays pr
       .replace(';quantity_contract=minimum.', `${historic.semicolon}quantity_contract=minimum${historic.period}`);
     assert.equal(isNewProductionRequest(message(historical)), mode === 'new');
     assert.equal(isAppendProductionRequest(message(historical)), mode === 'append');
+    const expected = {execution_mode: 'production', quantity_contract: 'minimum'};
+    assert.deepEqual(productionRequestSettings(message(text)), expected);
+    assert.deepEqual(productionRequestSettings(message(historical)), expected);
+    assert.deepEqual(productionRequestSettings(message(text + '\nexecution_mode=exploration;quantity_contract=exact')), expected);
+    assert.equal(productionRequestSettings({...message(text), source:{kind:'benchforge/production-resume'}}), undefined);
   }
 });

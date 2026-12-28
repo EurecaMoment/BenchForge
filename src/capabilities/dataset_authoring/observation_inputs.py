@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 from capabilities import legacy_input as historic
 from capabilities.task_catalog.observation_contracts import (
-    CHANNEL_ALIASES, SENSOR_CHANNELS, observation_channels, sensor_channels,
+    CHANNEL_ALIASES, DETECTION_VOCABULARY, SENSOR_CHANNELS, observation_channels, sensor_channels,
 )
 
 
@@ -54,19 +54,28 @@ def validate(entries, media_count, assets, *, allow_empty=False):
     if not isinstance(entries, list) or (not entries and not allow_empty):
         raise ValueError('observation_inputs must be a nonempty list')
     seen = set()
-    for ref in entries:
-        if (not isinstance(ref, dict) or
-                set(ref) - {'source', 'index', 'label', 'representation', 'timestamp_s', 'camera_pose', 'role'}):
-            raise ValueError('Invalid observation_inputs entry')
+    allowed = {'source', 'index', 'label', 'representation', 'timestamp_s', 'camera_pose', 'role'}
+    for position, ref in enumerate(entries, 1):
+        if not isinstance(ref, dict):
+            raise ValueError(f'observation_inputs entry {position} must be an object')
+        if extras := set(ref) - allowed:
+            raise ValueError(f'Invalid observation_inputs entry {position}: unsupported fields '
+                             + ', '.join(sorted(extras)) + '. Bind files by source and zero-based index.')
         source = ref.get('source')
         index = ref.get('index')
         label = ref.get('label')
         representation = ref.get('representation')
-        if (source not in ('media', 'assets') or type(index) is not int or
-                not 0 <= index < (media_count if source == 'media' else len(assets)) or
-                not isinstance(label, str) or not label.strip() or
-                representation not in ('image', 'public_json', 'sensor_table', 'sensor_files')):
-            raise ValueError('Invalid public observation reference, label or representation')
+        field = f'observation_inputs entry {position}'
+        if source not in ('media', 'assets'):
+            raise ValueError(f'{field}: source must be media or assets')
+        count = media_count if source == 'media' else len(assets)
+        if type(index) is not int or not 0 <= index < count:
+            raise ValueError(f'{field}: {source} index {index!r} is out of range for {count} bound {source} files. '
+                             'Use a zero-based index in the stated source list.')
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f'{field}: label must be nonempty text')
+        if representation not in ('image', 'public_json', 'sensor_table', 'sensor_files'):
+            raise ValueError(f'{field}: representation must be image, public_json, sensor_table or sensor_files')
         if 'camera_pose' in ref:
             validate_camera_pose(ref)
         if 'timestamp_s' in ref:
@@ -79,7 +88,7 @@ def validate(entries, media_count, assets, *, allow_empty=False):
         if representation == 'image' and source == 'assets' and not image_type(assets[index]):
             raise ValueError('Image observation must reference a public raster image')
         if (source, index) in seen:
-            raise ValueError('Duplicate public observation reference')
+            raise ValueError(f'{field}: {source} index {index} is already referenced. Use one entry per bound file.')
         seen.add((source, index))
 
 
@@ -141,6 +150,8 @@ def public_file(root, relative):
 
 # Check concrete RGB-D attachment claims. Free-form solvability stays with blind review.
 ATTACHMENT_CLAIM = re.compile(f'{historic.with_question}(?:{historic.attachment})?(?:{historic.attached}|{historic.provide}|{historic.given}|{historic.contains}|{historic.has})|{historic.attachment}(?:{historic.provide}|{historic.contains}|{historic.has}|{historic.includes})|{historic.provided_together}|\\b(?:provided|attached|accompanying)\\b', re.I)
+RGBD_ATTACHMENT_ROLES = {'calibration': 'calibration', 'depth image': 'depth',
+                         'depth validity mask': 'validity_mask'}
 RGBD_ROLES = {
     'depth image': re.compile(f'{historic.depth_map}|{historic.depth_mm}|depth (?:map|image)|depth[_-]mm', re.I),
     'depth validity mask': re.compile(f'{historic.valid}(?:{historic.bit}|{historic.quality})?{historic.mask}|valid(?:ity)?(?:[ _-]mask|\\.)', re.I),
@@ -148,13 +159,36 @@ RGBD_ROLES = {
 }
 
 
-def required_rgbd_roles(presentation, provided_information=()):
+_RGB_VIEW = re.compile(r'\bRGB[ _-]+(?:views?|images?|frames?|photos?|photographs?)\b', re.I)
+
+
+def _information_lines(provided_information):
+    if isinstance(provided_information, dict):
+        lines = [key for key, value in provided_information.items() if value is not False]
+        visible = provided_information.get('model_visible')
+        if isinstance(visible, str):
+            lines.append(visible)
+        elif isinstance(visible, (list, tuple)):
+            lines.extend(line for line in visible if isinstance(line, str))
+        return lines
+    if isinstance(provided_information, str):
+        return [provided_information]
+    return provided_information or ()
+
+
+def required_rgbd_roles(presentation, provided_information=(), *, include_rgb=False):
     # provided_information is part of the publicly promised evidence contract,
     # even when a wording variant omits the phrase "provided with the item".
     claims = [text for text in [presentation['stem'], *presentation['context'], *presentation['conditions']]
               if ATTACHMENT_CLAIM.search(text)]
-    claims.extend(provided_information or ())
-    return {role for role, pattern in RGBD_ROLES.items() if any(pattern.search(text) for text in claims)}
+    metadata = _information_lines(provided_information)
+    claims.extend(metadata)
+    if isinstance(provided_information, dict):
+        claims.extend(key.replace('_', ' ') for key in metadata)
+    required = {role for role, pattern in RGBD_ROLES.items() if any(pattern.search(text) for text in claims)}
+    if include_rgb and any(_RGB_VIEW.search(text) for text in metadata):
+        required.add('RGB image')
+    return required
 
 
 # Explicitly named attachments can be checked without solving the question.
@@ -170,7 +204,7 @@ NAMED_ATTACHMENT_CLAIM = re.compile(
 def required_named_attachment_files(presentation, provided_information=()):
     """Return exact filenames explicitly promised as public question attachments."""
     lines = [presentation['stem'], *presentation['context'], *presentation['conditions'],
-             *(provided_information or ())]
+             *_information_lines(provided_information)]
     return {first or second for line in lines
             for first, second in NAMED_ATTACHMENT_CLAIM.findall(line)}
 
@@ -185,6 +219,65 @@ def require_claimed_named_attachments(presentation, bundles, provided_informatio
                          + ', '.join(sorted(required - supplied)))
 
 
+_CALIBRATION_CLAIM_FIELDS = re.compile(
+    r'\b(?:T_reference_camera_optical|T_world_camera_usd|camera_to_world_4x4|'
+    r'camera_rotation_to_world_3x3|pixel_uv|axial_depth_m)\b'
+)
+_PUBLIC_CALIBRATION_CLAIM = re.compile(
+    r'\b(?:publish(?:ed|es)?|provid(?:e[ds]?|ing)|includ(?:e[ds]?|ing)|declares?|attached|supplied)\b',
+    re.IGNORECASE,
+)
+
+
+_CAMERA_POSE_CLAIM = re.compile(
+    r'(?:\bcalibration(?: card| file| attachment)?\s*(?::|includes?|contains?|provides?|has)\s*'
+    r'[^.!?]*\bcamera pose\b|\bcamera pose\s+(?:is\s+)?(?:given|provided|supplied|included|published)'
+    r'\s+(?:in|on|by)\s+(?:the\s+)?(?:attached\s+)?calibration\b)',
+    re.IGNORECASE,
+)
+_CAMERA_POSE_FIELDS = {'T_reference_camera_optical', 'T_world_camera_usd', 'camera_to_world_4x4'}
+
+
+def claimed_calibration_fields(presentation, provided_information):
+    """Find explicit promises for structured fields in the public inputs."""
+    lines = [presentation.get('stem', ''), *presentation.get('context', ()),
+             *presentation.get('conditions', ()), presentation.get('response', ''),
+             *_information_lines(provided_information)]
+    fields = {field for line in lines if _PUBLIC_CALIBRATION_CLAIM.search(line)
+              for field in _CALIBRATION_CLAIM_FIELDS.findall(line)}
+    if any(_CAMERA_POSE_CLAIM.search(line) for line in lines):
+        fields.add('camera pose')
+    return fields
+
+
+def require_claimed_calibration_fields(required, bundles, contract):
+    if not required:
+        return
+    from capabilities.dataset_authoring.assessment_input_contracts import project_public_json
+
+    def fields(value):
+        if isinstance(value, dict):
+            yield from value
+            for child in value.values():
+                yield from fields(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from fields(child)
+
+    supplied = set()
+    for reference, _, data, _ in bundles:
+        if reference.get('representation') != 'public_json' or not isinstance(data, dict):
+            continue
+        visible, _ = project_public_json(data, reference.get('role'), contract)
+        supplied.update(fields(visible))
+    if supplied & _CAMERA_POSE_FIELDS:
+        supplied.add('camera pose')
+    if missing := required - supplied:
+        raise ValueError('Public calibration or point observations do not publish the claimed fields: '
+                         + ', '.join(sorted(missing))
+                         + '. Write the question against the actual published attachments, or bind '
+                           'public observations permitted by the template.')
+
 def require_consistent_public_calibration(bundles):
     for _, _, data, _ in bundles:
         if not isinstance(data, dict) or not {'K', 'image_size'} <= data.keys():
@@ -198,27 +291,38 @@ def require_consistent_public_calibration(bundles):
 
 
 def require_claimed_rgbd(presentation, bundles, provided_information=()):
-    required = required_rgbd_roles(presentation, provided_information)
+    required = required_rgbd_roles(presentation, provided_information, include_rgb=True)
     if not required:
         return
     supplied = set()
     for ref, path, data, linked in bundles:
         names = [path.name, *(file.name for file in linked)]
+        if 'RGB image' in required and ref['representation'] == 'image':
+            role = ref.get('role')
+            if role == 'rgb' or (role is None and ref.get('source') == 'media' and not any(
+                    pattern.search(text) for pattern in RGBD_ROLES.values() for text in (ref['label'], *names))):
+                supplied.add('RGB image')
         if isinstance(data, dict) and {'K', 'image_size'} <= data.keys():
             supplied.add('calibration')
         for role, pattern in RGBD_ROLES.items():
             if role == 'calibration':
                 if data is not None and any(pattern.search(name) for name in names):
                     supplied.add(role)
-            elif any(pattern.search(name) for name in names) or (
-                    ref['representation'] == 'image' and pattern.search(ref['label'])):
+            elif ref['representation'] == 'image' and (
+                    ref.get('role') == RGBD_ATTACHMENT_ROLES[role] or pattern.search(ref['label'])
+                    or any(pattern.search(name) for name in names)):
+                if ref.get('role') == RGBD_ATTACHMENT_ROLES[role]:
+                    from PIL import Image
+                    with Image.open(path) as image:
+                        image.verify()
+                supplied.add(role)
+            elif any(pattern.search(name) for name in names):
                 supplied.add(role)
     if required - supplied:
         raise ValueError('Required public observations are missing from evaluation: '
                          + ', '.join(sorted(required - supplied)))
 
 
-DETECTION_VOCABULARY = 'benchforge.public-detection-vocabulary/v1'
 
 
 def allowed_detection_classes(parameters):

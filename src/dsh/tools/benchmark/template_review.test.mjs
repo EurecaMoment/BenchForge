@@ -222,3 +222,96 @@ test('delivery review reclaims the current versioned native handoff without chan
   await assert.rejects(() => readReviewHandoff(root,batch,task),/changed after its Host handoff/);
   await assert.rejects(() => readReviewHandoff(root,batch,{...task,handoff:{directory:child,files:[path.join(child,'review.json')]}}),/different batch/);
 });
+
+test('S1 design explains its file and revision contract without exposing inline proposals', async t => {
+  const f = await fixture(t);
+  const guide = await f.invoke({action:'guide'});
+  assert.match(guide.author, /workspace-relative path/);
+  assert.match(guide.author, /inputs.template_candidates/);
+  const inline = JSON.stringify({schema:'benchforge.template-proposal/v3', title:'Private title'.repeat(200)});
+  const failure = await f.invoke({action:'design', candidate_key:'wrong.key', design:inline});
+  assert.equal(failure.state, 'needs_template_revision');
+  assert.equal(failure.issues.length, 2);
+  assert.match(failure.issues.join(' '), /candidate_key/);
+  assert.match(failure.issues.join(' '), /workspace-relative path/);
+  assert.doesNotMatch(JSON.stringify(failure), /ENOENT|ENAMETOOLONG|Private title/);
+  assert.equal((await f.invoke({action:'design', design:'absent.json'})).state, 'needs_template_revision');
+  await assert.rejects(f.invoke({action:'preview', design:inline}), /workspace-relative path/);
+  await assert.rejects(f.invoke({action:'design', design:'../escape.json'}), /managed workspace/);
+  await fs.symlink(f.image, path.join(f.root,'link.json'));
+  await assert.rejects(f.invoke({action:'design', design:'link.json'}), /managed workspace/);
+  const saved = path.join(f.root, failure.example.design);
+  await fs.mkdir(path.dirname(saved));
+  for (const malformed of ['[]', '{', 'null']) {
+    await fs.writeFile(saved, malformed);
+    assert.equal((await f.invoke(failure.example)).state, 'needs_template_revision');
+  }
+  const proposal = {schema:'benchforge.template-proposal/v3', title:'Edited variant'};
+  await fs.writeFile(saved, JSON.stringify(proposal));
+  assert.deepEqual(f.calls.map(row=>row.action), ['guide']);
+  await f.invoke(failure.example);
+  assert.deepEqual(f.calls.at(-1), {action:'design', workspace:f.root,
+    request:{candidate_key:failure.example.candidate_key, design:proposal}});
+});
+
+test('S1 repeatedly checks the edited proposal and preserves compiler feedback and success', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-design-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const agent = {id:'parent', session:{header:{id:'parent'}}};
+  const scope = {session_id:agent.id, root_path:root};
+  const invalid = {state:'needs_template_revision', issues:['Missing candidate_key', 'Unsupported operator'], next:'Check operator inputs.'};
+  const ready = {state:'design_ready', template_id:'C01-X-variant_v1', next:'Prepare independent review.'};
+  let checks = 0;
+  const review = createTemplateReview(null, async (action, workspace, request) => {
+    assert.equal(action,'design');
+    assert.equal(workspace,root);
+    checks++;
+    if (request.design.valid) return ready;
+    if (request.design.changed) return {...invalid, issues:['Missing role binding']};
+    assert.equal(request.candidate_key, undefined);
+    return invalid;
+  });
+  const args = {action:'design', design:'design.json'};
+  const invoke = (owner=agent) => runWithAccessScope(scope, () => review(args, {agent:owner}));
+  const file = path.join(root,args.design);
+  await fs.writeFile(file, '{}');
+  assert.deepEqual(await invoke(), invalid);
+  const repeat = await invoke();
+  assert.deepEqual(repeat.issues, invalid.issues);
+  assert.equal(repeat.next, invalid.next);
+  assert.equal(repeat.consecutive_same_issues,2);
+  assert.match(repeat.guidance, /same issues recurred/);
+  assert.match(repeat.guidance, /measurement semantics and delivery contract/);
+  assert.match(repeat.options.join(' '), /template_inventory/);
+  assert.deepEqual(await invoke({...agent}), invalid);
+  args.candidate_key = 'variant_v1';
+  await fs.writeFile(file, '{"changed":true}');
+  const edited = await invoke();
+  assert.equal(edited.consecutive_revisions,3);
+  assert.equal(edited.consecutive_same_issues,1);
+  assert.match(edited.guidance, /diagnostics changed/);
+  assert.deepEqual(edited.issues, ['Missing role binding']);
+  for (let attempt=4; attempt<=81; attempt++) {
+    const pending = await invoke();
+    assert.equal(pending.state, 'needs_template_revision');
+    assert.equal(pending.consecutive_revisions, attempt);
+    assert.equal(pending.consecutive_same_issues, attempt-2);
+  }
+  await fs.writeFile(file, '{"valid":true}');
+  assert.deepEqual(await invoke(), ready);
+  delete args.candidate_key;
+  await fs.writeFile(file, '{}');
+  assert.deepEqual(await invoke(), invalid);
+  assert.equal(checks,84);
+});
+
+test('legacy non-composed design may omit its key and readable proposals reach the compiler with their original keys', async t => {
+  const f = await fixture(t);
+  const design = 'old.json';
+  const legacy = {base_template_id:'C01-T01'};
+  await fs.writeFile(path.join(f.root,design), JSON.stringify(legacy));
+  for (const candidate_key of [undefined, '', '-prefix', 'x'.repeat(81)]) {
+    await f.invoke({action:'design', design, candidate_key});
+    assert.deepEqual(f.calls.at(-1).request, {design:legacy, candidate_key});
+  }
+});

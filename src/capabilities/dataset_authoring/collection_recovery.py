@@ -3,24 +3,183 @@ from copy import deepcopy
 import json
 import math
 import os
+import re
+from shutil import copyfileobj
 from pathlib import Path
 from uuid import uuid4
 
 from capabilities import legacy_input as historic
 from capabilities.task_catalog.execution_support import NATIVE_EPISODES, PUBLIC_PROGRAM_IDS, execution_template_id, native_interaction_parameters
 from capabilities.task_catalog.interactive_programs import controller_id
-from service_access.access_scope import current_access
-from storage.confined_files import open_write
+from service_access.access_scope import current_access, workspace_path
+from storage.confined_files import open_read, open_write
+from storage.file_versions import file_version
 
 
-def prepare_parameters(template, row):
-    parameters = row.get('parameters')
+def _bind_annotated_points(parameters, row):
+    """Bind candidate IDs to the exact image coordinates declared with the draft."""
+    provenance = row.get('provenance') or {}
+    recipe = provenance.get('derivation') or {}
+    inputs = recipe.get('inputs') if recipe.get('oracle') == 'c27-t01/v1' else None
+    inputs = inputs if isinstance(inputs, dict) else {}
+    point = parameters.get('point')
+    if isinstance(point, dict) and 'pixel' in point and point.keys() <= {'pixel', 'object_id'}:
+        if inputs.get('point', point['pixel']) != point['pixel']:
+            raise ValueError('The public source point disagrees with the declared pixel coordinates')
+        parameters['point'] = point['pixel']
+    markers = parameters.get('markers')
+    if isinstance(markers, list) and markers and all(isinstance(value, str) for value in markers):
+        positions = inputs.get('markers')
+        if not isinstance(positions, dict) or len(set(markers)) != len(markers) or set(positions) != set(markers):
+            raise ValueError('Bind each declared candidate marker ID to one [column, row] position')
+        parameters['markers'] = {marker: positions[marker] for marker in markers}
+
+
+_RADIUS_STATEMENT = re.compile(
+    r'(?:\bradius(?:\s+(?:of|is))?|\bwithin|\bat\s+most|\bno\s+more\s+than|≤|<=)'
+    r'\s*(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*'
+    r'(?P<unit>centimet(?:er|re)s?|cm|millimet(?:er|re)s?|mm|met(?:er|re)s?|m)\b',
+    re.IGNORECASE,
+)
+
+
+def _bind_count_radius(parameters, spec):
+    """Render the count boundary from the value replayed by the oracle."""
+    radius = parameters.get('radius')
+    if type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0:
+        raise ValueError('Provide a positive finite parameters.radius in metres')
+    if 'stem' in spec and isinstance(spec['stem'], str):
+        spec['stem'] = spec['stem'].replace('{radius}', str(radius))
+        lines = [spec['stem']]
+    else:
+        lines = []
+    conditions = spec.get('conditions')
+    if isinstance(conditions, list) and all(isinstance(line, str) for line in conditions):
+        conditions = [line.replace('{radius}', str(radius)) for line in conditions]
+        lines.extend(conditions)
+        rule = f'Include each candidate whose 3D center-to-center distance is at most {radius} m.'
+        if rule not in conditions:
+            conditions.append(rule)
+        spec['conditions'] = conditions
+    for line in lines:
+        for declaration in _RADIUS_STATEMENT.finditer(line):
+            unit = declaration['unit'].lower()
+            scale = .01 if unit.startswith('c') else .001 if unit.startswith(('mm', 'milli')) else 1
+            if not math.isclose(float(declaration['value']) * scale, radius, rel_tol=1e-12):
+                raise ValueError(f'The public counting radius must match parameters.radius ({radius} m). '
+                                 'Use {radius} in the stem and conditions to render the single bound value.')
+
+
+def _bind_counting_population(parameters, spec):
+    """Freeze the population that both the reader and the radius oracle can count."""
+    anchor = parameters['anchor']
+    labels = spec.get('marker_labels')
+    candidates = parameters.get('counting_set')
+    if candidates is None and isinstance(labels, dict) and anchor in labels:
+        candidates = [identifier for identifier in labels if identifier != anchor]
+    if (not isinstance(candidates, list) or not candidates
+            or any(not isinstance(value, str) or not value.strip() for value in candidates)
+            or anchor in candidates or len(set(candidates)) != len(candidates)):
+        raise ValueError('Set parameters.counting_set to the distinct IDs of the publicly marked candidates '
+                         'or bind the anchor and those candidates in question_spec.marker_labels. '
+                         'A private oracle selector or an unrestricted scene description does not define the public counting set.')
+    names = {identifier: identifier for identifier in [anchor, *candidates]}
+    if labels is not None:
+        if (not isinstance(labels, dict) or set(labels) != set(names)
+                or any(not isinstance(value, str) or not value.strip() for value in labels.values())
+                or len({value.casefold() for value in labels.values()}) != len(names)):
+            raise ValueError('marker_labels must name the anchor and every counted candidate once, using distinct public labels')
+        names = labels
+    parameters['counting_set'] = sorted(candidates)
+    context = spec.get('context', [])
+    if isinstance(context, list):
+        line = ('Anchor marker: ' + names[anchor] + '. Count only these candidate markers: '
+                + ', '.join(names[identifier] for identifier in parameters['counting_set']) + '.')
+        spec['context'] = context if line in context else [*context, line]
+
+
+def _bind_ordered_views(parameters, media, spec):
+    """Bind the reader's A/B labels to the same ordered pair the oracle consumes."""
+    if len(media) != 2 or media[0] == media[1]:
+        raise ValueError('Provide two distinct certified public views in A/B order')
+    frames = [Path(path).stem for path in media]
+    indices = [int(frame[5:]) if frame.startswith('view_') and frame[5:].isdigit() else None
+               for frame in frames]
+    pairs = [(('viewA', 'viewB'), [parameters.get('viewA'), parameters.get('viewB')]),
+             (('view_a', 'view_b'), [parameters.get('view_a'), parameters.get('view_b')])]
+    for keys, supplied in pairs:
+        for index, (key, value) in enumerate(zip(keys, supplied)):
+            if value is None or value == '':
+                continue
+            if type(value) is int and value in (index, indices[index]):
+                continue
+            if keys[0] == 'viewA' and isinstance(value, str):
+                if value in frames and value != frames[index]:
+                    raise ValueError('Public A/B bindings disagree with the certified observation order')
+                continue
+            raise ValueError(f'{key} must identify its matching certified view in public A/B order')
+    if all(type(value) is int for value in pairs[1][1]):
+        if pairs[1][1] not in ([0, 1], indices):
+            raise ValueError('Public A/B indices must use one coordinate convention for the entire pair')
+    for index, key in enumerate(('viewA', 'viewB')):
+        if parameters.get(key) in (None, ''):
+            parameters[key] = frames[index]
+    conditions = spec.get('conditions', [])
+    line = 'For the answer labels, A is the first view and B is the second view.'
+    if isinstance(conditions, list) and line not in conditions:
+        spec['conditions'] = [*conditions, line]
+
+
+def bind_frozen_public_query(template, parameters, spec):
+    """Reapply executable public inputs after authoring or presentation-only edits."""
+    if 'operator_program' in template:
+        return
+    template_id = execution_template_id(template)
+    if template_id == 'C11-T03':
+        from capabilities.dataset_authoring.stock_object_views import bind_view_count_population
+
+        bind_view_count_population(parameters, spec)
+    elif template_id in {'C71-T01', 'C71-T02', 'C71-T03'}:
+        from capabilities.dataset_authoring.stock_plan_variants import GRID_ROUTE_CONTEXT, grid_route_context
+
+        context = spec.get('context')
+        if isinstance(context, list) and all(isinstance(value, str) for value in context):
+            retained_context = [value for value in context if not value.startswith(GRID_ROUTE_CONTEXT)]
+            try:
+                binding = grid_route_context(template_id, parameters)
+            except (KeyError, TypeError) as error:
+                raise ValueError(f'Provide complete public grid route parameters for {template_id}: {error}') from error
+            spec['context'] = [*retained_context, binding]
+
+
+def prepare_parameters(template, row, *, authored_options=False):
+    parameters = row.get('parameters', {})
     spec = row.get('question_spec')
     if not isinstance(parameters, dict) or not isinstance(spec, dict):
         raise ValueError('A parameters object and a question_spec object are required')
+    from capabilities.dataset_authoring.stock_depth import (
+        METRE_CHOICE_TEMPLATES, PIXEL_DEPTH_TEMPLATES, bind_pixel_depth_question,
+        normalize_metre_options, render_metre_options,
+    )
+
+    metric_choice = (authored_options and 'operator_program' not in template
+                     and execution_template_id(template) in METRE_CHOICE_TEMPLATES)
+    if authored_options and not metric_choice:
+        from capabilities.dataset_authoring.question_writing import bind_ordered_response, normalize_authored_options
+
+        ordered_ids = template.get('output_kind') == 'ordered_ids'
+        normalize_authored_options(spec, ordered_ids=ordered_ids)
+        if ordered_ids and 'sequence' in template.get('output_schema', {}):
+            bind_ordered_response(spec)
     bindings = spec.get('parameter_bindings', {})
     if not isinstance(bindings, dict):
         raise ValueError('question_spec.parameter_bindings must be an object')
+    original_parameters, original_bindings = parameters, bindings
+    if metric_choice:
+        if 'options' in parameters:
+            parameters = {**parameters, 'options': normalize_metre_options(parameters['options'])}
+        if 'options' in bindings:
+            bindings = {**bindings, 'options': normalize_metre_options(bindings['options'])}
     conflicts = [key for key in parameters.keys() & bindings.keys() if parameters[key] != bindings[key]]
     if conflicts:
         raise ValueError('Conflicting public parameter bindings: ' + ', '.join(sorted(conflicts)))
@@ -47,7 +206,13 @@ def prepare_parameters(template, row):
         if mismatch:
             raise ValueError('Use the registered manipulation scene and control interface: ' + ', '.join(sorted(mismatch)))
         merged = {**frozen, **merged}
-    labels = spec.get('media_labels')
+    from capabilities.dataset_authoring.question_writing import bound_media_labels
+
+    media_count = len(row.get('media') or [])
+    labels = bound_media_labels(spec, media_count)
+    if (authored_options and execution_template_id(template) == 'C28-T03'
+            and 'operator_program' not in template):
+        _bind_ordered_views(merged, row.get('media') or [], spec)
     required = [item['name'] for item in template['parameters']]
     missing = []
     for key in required:
@@ -59,12 +224,30 @@ def prepare_parameters(template, row):
                       if name in merged and merged[name] is not None and merged[name] != '']
         if candidates and all(value == candidates[0] for value in candidates):
             merged[key] = candidates[0]
-        elif key in ('media', 'image') and isinstance(labels, list) and labels and len(labels) == len(row.get('media') or []) and all(isinstance(label, str) and label.strip() for label in labels):
+        elif key in ('media', 'image') and isinstance(labels, list) and labels and len(labels) == media_count and all(isinstance(label, str) and label.strip() for label in labels):
             merged[key] = ', '.join(labels)
         else:
             missing.append(key)
     if missing:
         raise ValueError(template['id'] + ' has unresolved public parameters: ' + ', '.join(missing))
+    if execution_template_id(template) == 'C27-T01' and 'operator_program' not in template:
+        _bind_annotated_points(merged, row)
+    if authored_options and 'operator_program' not in template:
+        template_id = execution_template_id(template)
+        if template_id == 'C11-T01':
+            _bind_counting_population(merged, spec)
+            _bind_count_radius(merged, spec)
+        elif template_id == 'C24-T03':
+            from capabilities.dataset_authoring.stock_calibrated_views import bind_axis_candidates
+
+            bind_axis_candidates(merged, spec)
+    template_id = execution_template_id(template)
+    if template_id in PIXEL_DEPTH_TEMPLATES and 'operator_program' not in template:
+        spec = bind_pixel_depth_question(template_id, merged, spec, media_count)
+        row['question_spec'] = spec
+        if 'provided_information' in row:
+            row['provided_information'] = ['depth_map', 'Question lists the zero-based coordinates and IDs of every query pixel.']
+    bind_frozen_public_query(template, merged, spec)
     if 'operator_program' in template:
         from capabilities.task_catalog.template_program import matches_type
 
@@ -72,9 +255,14 @@ def prepare_parameters(template, row):
                    if not matches_type(merged[item['name']], item['type'])]
         if invalid:
             raise ValueError('Public parameters differ from the frozen types: ' + ', '.join(invalid))
-    changed = sorted(k for k in merged if k not in parameters or merged[k] != parameters[k])
-    if bindings != merged or 'parameter_bindings' not in spec:
+    changed = sorted(k for k in merged if k not in original_parameters or merged[k] != original_parameters[k])
+    if original_bindings != merged or 'parameter_bindings' not in spec:
         changed.append('question_spec.parameter_bindings')
+    if metric_choice:
+        choice_text = render_metre_options(merged['options'], spec.get('options'))
+        if choice_text != spec.get('options'):
+            spec['options'] = choice_text
+            changed.append('question_spec.options')
     row['parameters'] = merged
     spec['parameter_bindings'] = dict(merged)
     return changed
@@ -144,6 +332,58 @@ def _absolute_references(node, base):
                 node[key] = str((base / value).resolve())
             else:
                 _absolute_references(value, base)
+
+
+def snapshot_question_assets(record, base, receipt, workspace, revision, copies):
+    """Bind workspace attachments to one S4 revision, preserving bundle paths and indices."""
+    paths = record.get('assets', [])
+    if not paths:
+        return
+    workspace = workspace.resolve()
+    certified = set(receipt.get('artifacts', ()))
+    episode = record['provenance'].get('native_episode_id')
+    for source in receipt.get('native_episodes', ()):
+        if episode and source['id'] == episode:
+            certified.update(path for sensor in source.get('public_sensors', ()) for path in sensor['assets'])
+            break
+    authored = [base / path for path in paths]
+    resolved = [path.resolve() for path in authored]
+    local = {path: original for path, original in zip(resolved, authored)
+             if path.is_relative_to(workspace) and str(path) not in certified}
+    if not any(not path.is_relative_to(workspace / '.benchforge-collections') for path in local):
+        return
+
+    # Preserve the whole local attachment layout, including declared JSON dependencies.
+    from capabilities.dataset_authoring.public_assets import validate_public_assets
+
+    versions = {path: file_version(path) for path in local}
+    validate_public_assets(resolved, base / record['provenance']['path'])
+    for path, authored_path in local.items():
+        original = versions[path]
+        if current_access():
+            workspace_path(authored_path)
+        target = revision / 'public-assets' / path.relative_to(workspace)
+        if path in copies:
+            if copies[path] != original:
+                raise ValueError('Question attachment changed during S4: ' + path.name)
+            continue
+        if os.name == 'posix':
+            with open_read(workspace, path) as source, open_write(workspace, target) as output:
+                before = os.fstat(source.fileno())
+                copyfileobj(source, output, length=1024 * 1024)
+                after = os.fstat(source.fileno())
+                if (any([stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+                        != original for stat in (before, after)) or file_version(path) != original):
+                    raise ValueError('Question attachment changed during S4: ' + path.name)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('rb') as source, target.open('xb') as output:
+                copyfileobj(source, output, length=1024 * 1024)
+            if file_version(path) != original:
+                raise ValueError('Question attachment changed during S4: ' + path.name)
+        copies[path] = original
+    record['assets'] = [str(revision / 'public-assets' / path.relative_to(workspace)) if path in local else value
+                        for value, path in zip(paths, resolved)]
 
 
 def freeze_collection(workspace, source, records, answers, versions):

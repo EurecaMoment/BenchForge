@@ -194,8 +194,16 @@ def review_first_build(store, value):
         raise ValueError('Select the code-first design reference used for this build')
     manifest_path = workspace_path(value['first_build_manifest_path'])
     manifest = _json(store.root, manifest_path)
-    if manifest.get('schema') != 'benchforge.pbr-first-build/v1':
+    if not isinstance(manifest, dict) or manifest.get('schema') != 'benchforge.pbr-first-build/v1':
         raise ValueError('Expected a BenchForge first-build manifest')
+    required = ('scene_id', 'program', 'camera_id', 'camera', 'rgb', 'object_ids', 'width', 'height', 'objects')
+    missing = [field for field in required if field not in manifest]
+    if missing:
+        raise ValueError(
+            f"First-build manifest missing {', '.join(missing)}. "
+            "Submit the renderer's original manifest.json beside camera.json, rgb.png and object_ids.png. "
+            "For separate view directories use the one matching the reviewed RGB and SAM3 render."
+        )
     threejs = manifest.get('renderer') == 'threejs'
     folder = manifest_path.parent
     program = manifest['program']

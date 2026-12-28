@@ -122,6 +122,7 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
         evidence = json.loads((attempt / 'capture/evidence.json').read_text())
         self.assertEqual(evidence['mode'], 'shared_snapshot')
         self.assertEqual(evidence['job_ids'], [job.id])
+        self.assertEqual(evidence['native_geometry_export'], {'file': 'scene.usdc', 'job_id': job.id})
         self.assertEqual([v['objects'][0]['mask']['area_px'] for v in evidence['frames']], [400, 400])
         self.assertEqual(evidence['render_settings']['resolution'], [64, 64])
         self.assertEqual(evidence['render_settings']['rt_subframes'], 32)

@@ -1,0 +1,214 @@
+"""Accepted object identities, annotated subparts and visibility across views."""
+import re
+
+import numpy as np
+
+from capabilities.dataset_authoring.fixed_constraints import unique_choice
+from capabilities.dataset_authoring.fixed_native import entity
+from capabilities.dataset_authoring.native_primitives import visible
+
+
+_EXPLICIT_COUNTING_SCOPE = re.compile(
+    r'\b(?:listed|specified|given|provided) (?:candidate(?:s| set| objects)?|objects)'
+    r'\b|\b(?:only (?:the )?|from (?:the )?)candidate (?:set|list)\b', re.I)
+_WHOLE_COUNTING_SCOPE = re.compile(
+    r'\b(?:count|how many of)\s+(?:all|every)\s+(?:(?:distinct|different|persistent|visible|scene)\s+)*'
+    r'(?:objects?|instances?|items?)\b', re.I)
+_PUBLIC_COUNTING_SCOPE = 'Eligible object IDs for this count: '
+
+
+def view_count_population(parameters):
+    candidates = parameters.get('candidates')
+    if candidates is None:
+        return None
+    if (not isinstance(candidates, list) or not candidates
+            or any(not isinstance(value, str) or not value.strip() for value in candidates)
+            or len(set(candidates)) != len(candidates)):
+        raise ValueError('Set parameters.candidates to distinct persistent IDs in the accepted scene')
+    return set(candidates)
+
+
+def bind_view_count_population(parameters, spec):
+    """Publish the same optional object roster the view-count oracle will use."""
+    candidates = view_count_population(parameters)
+    context = spec.get('context', [])
+    conditions = spec.get('conditions', [])
+    lines = [spec.get('stem', ''),
+             *(context if isinstance(context, list) else ()),
+             *(conditions if isinstance(conditions, list) else ())]
+    constrained = any(isinstance(line, str) and _EXPLICIT_COUNTING_SCOPE.search(line) for line in lines)
+    if candidates is None:
+        if constrained:
+            raise ValueError('Bind the restricted public object list in parameters.candidates, '
+                             'or ask about the entire visible category.')
+        return
+    if isinstance(lines[0], str) and _WHOLE_COUNTING_SCOPE.search(lines[0]) and not constrained:
+        raise ValueError('The stem asks about the entire scene but parameters.candidates limits the count. '
+                         'Ask about the listed candidates or omit the roster.')
+    if isinstance(context, list) and all(isinstance(line, str) for line in context):
+        retained = [line for line in context if not line.startswith(_PUBLIC_COUNTING_SCOPE)]
+        roster = _PUBLIC_COUNTING_SCOPE + ', '.join(parameters['candidates']) + '.'
+        spec['context'] = [*retained, roster]
+
+
+def count_views(capture, p):
+    indices = p['views']
+    if (not isinstance(indices, list) or not 2 <= len(indices) <= 5
+            or len(set(indices)) != len(indices)):
+        raise ValueError('Select two to five distinct image indices')
+    rule = p['condition']
+    if not isinstance(rule, dict) or set(rule) != {'category'} or not isinstance(rule['category'], str):
+        raise ValueError('Specify a measured object category')
+    entities = capture.entities()
+    candidates = view_count_population(p)
+    if candidates is not None and any(key not in entities or entities[key].get('id') != key for key in candidates):
+        raise ValueError('Every public candidate must identify a persistent object in the accepted scene')
+    if not any(row['kind'] == rule['category'] for row in entities.values()):
+        raise ValueError('The category must exist in the accepted scene')
+    seen = set()
+    for index in indices:
+        view = capture.view(index)
+        for row in view['objects']:
+            if row['mask']['area_px'] <= 0:
+                continue
+            target = entity(entities, row['object_id'])
+            if target['kind'] == rule['category'] and (candidates is None or target['id'] in candidates):
+                seen.add(target['id'])
+    return {'value': len(seen)}
+
+
+SEMANTIC_PART_TEMPLATES = frozenset({'C14-T02', 'C14-T03', 'C27-T02'})
+
+
+def _part_target(prim, relation):
+    paths = relation.GetTargets() if relation else []
+    if (len(paths) != 1 or not paths[0].IsPrimPath() or paths[0] == prim.GetPath()
+            or not paths[0].HasPrefix(prim.GetPath())):
+        return None
+    target = prim.GetStage().GetPrimAtPath(paths[0])
+    return str(paths[0]) if target and target.IsActive() and target.IsDefined() else None
+
+
+def semantic_part_targets(capture):
+    entities = capture.entities()
+    stage = capture.native_stage()
+    available = []
+    for identifier, row in sorted(entities.items()):
+        prim = stage.GetPrimAtPath(row['prim_path'])
+        if not prim or not prim.IsActive() or not prim.IsDefined():
+            continue
+        for relation in prim.GetRelationships():
+            namespace, _, name = relation.GetName().partition(':')
+            if namespace == 'benchforge' and name.isidentifier() and _part_target(prim, relation):
+                available.append((identifier, name))
+    return available
+
+
+def _semantic_part(capture, identifier, name):
+    row = entity(capture.entities(), identifier)
+    stage = capture.native_stage()
+    prim = stage.GetPrimAtPath(row['prim_path'])
+    if (not prim or not prim.IsActive() or not prim.IsDefined()
+            or not isinstance(name, str) or not name.isidentifier()):
+        raise ValueError('Identify the accepted object and its authored semantic part')
+    target = _part_target(prim, prim.GetRelationship('benchforge:' + name))
+    if target is None:
+        raise ValueError('Require one semantic part belonging to this object')
+    return target
+
+
+def _mask(capture, view, path):
+    labels = view['instance_info']['idToLabels']
+    ids = [int(index) for index, prim in labels.items()
+           if isinstance(prim, str) and (prim == path or prim.startswith(path + '/'))]
+    instance = capture.array(view, 'instance')
+    if instance.ndim != 2 or not np.issubdtype(instance.dtype, np.integer):
+        raise ValueError('Expected an integer instance mask')
+    return np.isin(instance, ids)
+
+
+def _pixel(mask, point):
+    if (not isinstance(point, list) or len(point) != 2
+            or any(type(v) is not int for v in point)
+            or not 0 <= point[0] < mask.shape[1] or not 0 <= point[1] < mask.shape[0]):
+        raise ValueError('Markers must be integer [column,row] pixels inside the image')
+    return bool(mask[point[1], point[0]])
+
+
+def _part_mask(capture, index, identifier, name):
+    path = _semantic_part(capture, identifier, name)
+    view = capture.view(index)
+    mask = _mask(capture, view, path)
+    if not visible(view, identifier) or not mask.any():
+        raise ValueError('The identified semantic part must have visible native instance pixels')
+    return mask
+
+
+def part_marker(capture, p):
+    mask = _part_mask(capture, 0, p['object'], p['part'])
+    return unique_choice(p['markers'], lambda point: _pixel(mask, point))
+
+
+def part_center(capture, p):
+    mask = _part_mask(capture, 0, p['object'], p['part'])
+    y, x = np.argwhere(mask).mean(axis=0)
+    if not _pixel(mask, [round(x), round(y)]):
+        raise ValueError('Visible centroid must land on the measured part')
+    return {'point': [float(x), float(y)]}
+
+
+def corresponding_part(capture, p):
+    part = p['part']
+    source, target = p['viewA'], p['viewB']
+    if source == target['index']:
+        raise ValueError('Choose two different public image indices')
+    first = _part_mask(capture, source, part['object'], part['name'])
+    if not _pixel(first, part['pixel']):
+        raise ValueError('The source marker misses the named semantic part')
+    second = _part_mask(capture, target['index'], part['object'], part['name'])
+    return unique_choice(target['markers'], lambda point: _pixel(second, point))
+
+
+def _marked_objects(capture, description):
+    view = capture.view(description['index'])
+    markers = description['markers']
+    if not isinstance(markers, dict) or not all(isinstance(k, str) and k.strip() for k in markers):
+        raise ValueError('Declare a map of marker IDs to public pixels')
+    matched = {}
+    for key, row in capture.entities().items():
+        if not visible(view, key):
+            continue
+        mask = _mask(capture, view, row['prim_path'])
+        hits = [marker for marker, point in markers.items() if _pixel(mask, point)]
+        if len(hits) > 1:
+            raise ValueError('Use a single marker per entity')
+        if hits:
+            matched[key] = hits[0]
+    if len(matched) != len(markers) or set(matched.values()) != set(markers):
+        raise ValueError('Each public marker must identify exactly one visible entity')
+    return view, matched
+
+
+def match_objects(capture, p):
+    if p['viewA']['index'] == p['viewB']['index']:
+        raise ValueError('Correspondence requires two distinct images')
+    _, source = _marked_objects(capture, p['viewA'])
+    view, target = _marked_objects(capture, p['viewB'])
+    objects = p['objects']
+    if (not isinstance(objects, list) or not 2 <= len(objects) <= 5 or len(objects) != len(source)
+            or set(objects) != set(source.values())):
+        raise ValueError('Use two to five distinct source markers')
+    matches = {}
+    for key, marker in source.items():
+        if key not in target:
+            path = capture.entities()[key]['prim_path']
+            if visible(view, key) or _mask(capture, view, path).any():
+                raise ValueError('Missing destination markers cannot imply invisibility')
+        matches[marker] = target.get(key)
+    return {'matches': matches}
+
+
+PROGRAMS = {
+    'C11-T03': count_views, 'C14-T02': part_marker, 'C14-T03': part_center,
+    'C27-T02': corresponding_part, 'C27-T03': match_objects,
+}

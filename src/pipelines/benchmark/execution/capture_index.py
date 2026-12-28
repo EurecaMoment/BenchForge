@@ -2,12 +2,11 @@
 import json
 import re
 from pathlib import Path
-from zipfile import BadZipFile
 
+from capabilities.dataset_authoring.evidence_contract import capture_observation, open_workspace_source, static_view
 from capabilities.dataset_authoring.fixed_native import Capture
 from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.dataset_authoring.replay_cache import cached_file
-from capabilities.dataset_authoring.source_binding import _certificate, observation_sources, open_workspace_source
 from capabilities.task_catalog.execution_support import fixed_program
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import retained_references
@@ -42,16 +41,39 @@ def collection_capture_origin(row):
     if (not isinstance(episode_ids, list)
             or any(not isinstance(value, str) or not value for value in episode_ids)):
         raise ValueError('Native episode references must be a list of IDs')
-    origin = capture_origin(source)
-    episode = row.get('episode')
-    if not isinstance(episode, dict) or 'retained_frames' not in episode or source_frames:
-        return origin
-    frames = retained_references(episode)
-    episode_id = origin.get('native_episode_id')
-    if (not episode_id or not frames or any(ref is None or ref['batch_id'] != episode_id
-            or not all(isinstance(value, str) and value for value in ref.values()) for ref in frames)):
-        raise ValueError('Episode frame index requires complete references to its registered native episode')
-    return {**origin, 'retained_frames': frames}
+    episode = row.get('episode') if isinstance(row.get('episode'), dict) else {}
+    origin = dict(source)
+    for ref in (row, episode):
+        identifier = ref.get('native_episode_id')
+        if identifier is not None:
+            if not isinstance(identifier, str) or not identifier or origin.get('native_episode_id', identifier) != identifier:
+                raise ValueError('Conflicting or invalid native episode identifiers')
+            origin['native_episode_id'] = identifier
+    claims = []
+    for container in (source, row, episode):
+        if 'retained_frame' in container:
+            claims.append([container['retained_frame']])
+        if container is not source and 'retained_frames' in container:
+            claims.append(container['retained_frames'])
+    if 'frames' in episode and (origin.get('native_episode_id') or
+            isinstance(episode['frames'], list) and any(isinstance(frame, dict) and
+                ('batch_id' in frame or 'capture_batch' in frame) for frame in episode['frames'])):
+        claims.append(episode['frames'])
+    for claim in claims:
+        frames = retained_references({'retained_frames': claim})
+        if source_frames and source_frames != frames:
+            raise ValueError('Conflicting retained frame references')
+        if not source_frames:
+            origin['retained_frames'] = claim
+        origin = capture_origin(origin)
+        episode_id = origin.get('native_episode_id')
+        if not frames or any(not ref or not all(isinstance(v, str) and v for v in ref.values())
+                             or (episode_id and ref['batch_id'] != episode_id) for ref in frames):
+            raise ValueError('Episode frame index requires complete references to its registered native episode')
+        if ('frames' in episode or 'retained_frames' in episode) and not episode_id:
+            raise ValueError('Episode frame index requires complete references to its registered native episode')
+        source_frames = frames
+    return capture_origin(origin)
 
 
 def frame_keys(origin):
@@ -87,43 +109,6 @@ def declared_template(row, base, receipt):
     if not isinstance(admission, dict) or not isinstance(admission.get('template_id'), str):
         raise ValueError('Admission selector must identify an exact template')
     return admission['template_id']
-
-
-def capture_observation(row, base, receipt):
-    """Use the service frame for a bare index, or verify supplied public media."""
-    origin = row['s3_provenance']
-    media = row.get('media')
-    if media is None:
-        path = row.get('rgb_path') or row.get('rgb')
-        if isinstance(path, str) and path:
-            media = [path]
-    if media is None:
-        refs = retained_references(origin)
-        if not refs or any(ref is None for ref in refs):
-            raise ValueError('The index needs an approved public capture or a complete retained frame reference')
-        media = [_certificate(receipt, ref)['rgb_path'] for ref in refs]
-    if not isinstance(media, list) or any(not isinstance(path, str) or not path for path in media):
-        raise ValueError('Capture index media must be a list of file paths')
-    if not media:
-        # A registered sensor table can itself be the observation. It does
-        # not require a decorative RGB attachment to acquire an S3 identity.
-        episode = next((value for value in receipt.get('native_episodes', ())
-                        if value.get('id') == origin.get('native_episode_id') and value.get('succeeded')), None)
-        declared = row.get('observation_inputs') or (row.get('question_spec') or {}).get('observation_inputs') or []
-        assets = row.get('assets')
-        publications = (episode or {}).get('public_sensors', ())
-        certified = {str(Path(name).resolve()) for sensor in publications for name in sensor.get('assets', ())}
-        if (not episode or retained_references(origin) or not isinstance(assets, list) or not assets
-                or any(not isinstance(name, str) or str((Path(base) / name).resolve()) not in certified for name in assets)
-                or not any(isinstance(ref, dict) and ref.get('source') == 'assets'
-                           and ref.get('representation') in ('sensor_table', 'sensor_files') for ref in declared)):
-            raise ValueError('A sensor-only capture index requires an explicit public registered sensor observation')
-    observation = {'provenance': origin, 'media': media}
-    try:
-        observation_sources(observation, base, receipt)
-    except BadZipFile as error:
-        raise ValueError('Capture index has an invalid native frame archive') from error
-    return observation
 
 
 def bind_index_row(row, observation, template):

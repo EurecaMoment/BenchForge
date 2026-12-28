@@ -1,0 +1,234 @@
+"""Production regressions for the B, C2 and D workbench runs."""
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from capabilities.dataset_authoring.fixed_constraints import unique_choice
+from capabilities.dataset_authoring.production import evidence_partition
+from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+from capabilities.scene_library import registered_trajectory as registry
+from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin
+from pipelines.benchmark.execution.production_stages import scene_acceptance
+from pipelines.benchmark.execution.source_collection import observation_identity, require_collected_question_sources
+from server.scene_requests import start_capture_request
+from service_access.access_scope import AccessScope, TrustedAccess, access_context
+from service_access.production_receipts import SceneReceipts
+from storage.access_documents import summarize_step_result
+
+
+class ProductionBatchReplayTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.ref = {'task_id': 'sf_test.scene0', 'revision': 0}
+
+    def test_frozen_partition_reaches_the_actual_capture_intent(self):
+        store = Mock(root=self.root)
+        store.submit.return_value = 'sf_test'
+        plan_file = self.root / 'plan.json'
+        brief = {'id': 'studio', 'plan_path': str(plan_file), 'plan_version': [33, 44]}
+        self.enterContext(patch('pipelines.scene_production.source_provenance.freeze_submission_selection', return_value=None))
+        read = self.enterContext(patch('pipelines.scene_production.preflight.read_program_submission'))
+        owned = self.enterContext(patch('service_access.resource_files.read_owned_resource'))
+        request = {'request_key': 'capture', 'execution_mode': 'exploration', 'scene_program_path': 'program.json'}
+        for split in ('train', 'dev', 'test', 'sealed'):
+            read.return_value = {'program': {'title': 'studio'}, 'preflight': {'scene_brief': brief}}
+            owned.return_value = json.dumps({'inputs': {'split': split}}).encode(), [33, 44]
+            start_capture_request(store, request)
+            self.assertEqual(store.submit.call_args.args[1][0]['split'], split)
+        read.return_value = {'program': {'title': 'studio'}, 'preflight': {'scene_brief': brief}}
+        owned.return_value = b'{}', [99, 99]
+        with self.assertRaisesRegex(ValueError, 'changed during capture'):
+            start_capture_request(store, request)
+        self.assertEqual(store.submit.call_count, 4)
+
+    def test_s2_rejects_dev_for_test_without_relabeling(self):
+        source = {**self.ref, 'scene_group_id': 'studio', 'split': 'dev'}
+        summary = summarize_step_result({'schema': 'benchforge.scene-stage/v1', 'scenes': [source]})
+        self.assertEqual(summary['scenes'][0]['split'], 'dev')
+        with patch.object(SceneReceipts, 'require', return_value=[source]):
+            result = scene_acceptance({'scene_sources': [self.ref]}, self.root, {'inputs': {'split': 'test'}}, None)
+        self.assertEqual(result['accepted'], 0)
+        self.assertIn('conflicts with S1', result['rejected_scene_sources'][0]['reason'])
+        self.assertEqual(source['split'], 'dev')
+        self.assertEqual(evidence_partition({}, {'split': 'test'}), 'test')
+        mixed = {'split': 'test', 'preserve_source_splits': True}
+        self.assertEqual(evidence_partition(source, mixed), 'dev')
+        with self.assertRaises(ValueError):
+            evidence_partition({}, mixed)
+        with self.assertRaises(ValueError):
+            evidence_partition({'split': 'test', 'partition': 'dev'}, {'split': 'test'})
+
+    def test_single_and_batch_camera_inheritance_preserve_every_tick(self):
+        rows = [{'camera_path': '/World/Scene/View0', 'camera_edit': 'a'*32,
+                 'physics_step': str(i)*32, 'sensor_capture': str(i+1)*32,
+                 'state_observation': str(i+2)*32} for i in (1, 4)]
+        value = {**self.ref, 'samples': rows, 'import_job_id': 'b'*32}
+        original = deepcopy(value)
+        reg = self.enterContext(patch.object(registry, '_registration'))
+        reg.return_value.__enter__.return_value = ()
+        register = self.enterContext(patch.object(registry, '_register_episode'))
+        register.return_value = {'id': 'episode', 'samples': 2, 'first_step': 1, 'last_step': 2}
+        self.enterContext(patch.object(registry, 'current_access', return_value=object()))
+        registry.register_native_trajectory(None, None, value)
+        registry.register_native_trajectories(None, None, {'requests': [value]})
+        self.assertEqual(value, original)
+        self.assertEqual(register.call_count, 2)
+        for call in register.call_args_list:
+            request, = call.args
+            self.assertEqual(request['camera_path'], rows[0]['camera_path'])
+            self.assertIn('camera_edit', request['samples'][0])
+            self.assertNotIn('camera_edit', request['samples'][1])
+            self.assertEqual(request['samples'][1]['sensor_capture'], rows[1]['sensor_capture'])
+        for field in ('sensor_capture', 'physics_step', 'state_observation', 'camera_path'):
+            bad = deepcopy(value)
+            bad['samples'][1][field] = '/Other' if field == 'camera_path' else rows[0][field]
+            with self.assertRaises(ValueError):
+                registry.register_native_trajectory(None, None, bad)
+        self.assertEqual(register.call_count, 2)
+
+    def test_episode_aliases_conflict_and_sample_shortfall(self):
+        episode = 'trajectory-' + 'a'*32
+        frame = {'capture_batch': episode, 'capture_job_id': 'job', 'frame_id': 'view_1'}
+        row = {'provenance': self.ref, 'episode': {'frames': [frame]}}
+        origin = collection_capture_origin(row)
+        self.assertEqual(origin['native_episode_id'], episode)
+        with self.assertRaises(ValueError):
+            collection_capture_origin({**row, 'native_episode_id': 'another'})
+        with self.assertRaises(ValueError):
+            collection_capture_origin({**row, 'retained_frame': {**frame, 'frame_id': 'view_2'}})
+        record = {'template_id': 'C25-T01', 'provenance': origin}
+        short = {'id': episode, 'succeeded': True, 'samples': 2}
+        with self.assertRaisesRegex(ValueError, '2 samples.*at least 3'):
+            validate_native_episode(record, {'native_episodes': [short]}, required=True)
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            validate_native_episode(record, {}, required=True)
+
+    def test_static_index_resolves_only_approved_rgb(self):
+        folder = self.root / 'capture'
+        folder.mkdir()
+        image = folder / 'view_2.png'
+        image.write_bytes(b'approved')
+        scene = {'artifacts': [str(image)], 'source_directory': str(self.root)}
+        row = {'s3_provenance': self.ref, 'view_index': 2}
+        self.assertEqual(capture_observation(row, self.root / 'draft', scene)['media'], [str(image)])
+        with self.assertRaises(ValueError):
+            capture_observation({**row, 'view_index': 3}, self.root / 'draft', scene)
+        with self.assertRaises(ValueError):
+            capture_observation({**row, 'view': 3}, self.root / 'draft', scene)
+        workspace = self.root / 'draft'
+        workspace.mkdir()
+        copy = workspace / 'view.png'
+        copy.write_bytes(image.read_bytes())
+        indexed = {'s3_provenance': self.ref, 'observation': {'reference_view': 'view_2', 'files': {'rgb': copy.name}}}
+        with access_context(TrustedAccess(AccessScope('host', 'session', 'ws', 'owner', 1, 2), str(workspace))):
+            self.assertEqual(capture_observation(indexed, workspace, scene)['media'], [str(image)])
+            copy.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                capture_observation(indexed, workspace, scene)
+            staged = workspace / 'capture' / 'view_2.png'
+            staged.parent.mkdir()
+            staged.write_bytes(image.read_bytes())
+            indexed = {'s3_provenance': self.ref, 'media': ['capture/view_2.png']}
+            self.assertEqual(capture_observation(indexed, workspace, scene)['media'], [str(image)])
+            staged.write_bytes(b'corrupted')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                capture_observation(indexed, workspace, scene)
+
+    def test_s4_resolves_the_same_frozen_static_view(self):
+        authored = self.root / 'questions.jsonl'
+        rgb = str(self.root / 'capture' / 'view_2.png')
+        row = {'template_id': 'C01-T01', 'provenance': self.ref, 'view_index': 2}
+        reception = {'collected_observations': [
+            observation_identity({**row, 'media': [rgb]}, self.root),
+        ]}
+        authored.write_text(json.dumps(row) + chr(10))
+        self.assertEqual(require_collected_question_sources(authored, reception),
+                         [(1, {**row, 'media': [rgb]})])
+        for different in ({'view_index': 3}, {'assets': ['new.png']},
+                          {'provenance': {**self.ref, 'revision': self.ref['revision'] + 1}}):
+            authored.write_text(json.dumps({**row, **different}) + chr(10))
+            with self.assertRaisesRegex(ValueError, 'outside its accepted S3 collection'):
+                require_collected_question_sources(authored, reception)
+
+    def test_s4_references_a_unique_frozen_observation_without_repeating_provenance(self):
+        from storage.file_versions import file_version
+
+        frozen = {'row_id': 'view-evidence', 'template_id': 'C01-T01', 'split': 'test',
+                  'media': [str(self.root / 'capture' / 'view_2.png')], 'provenance': self.ref,
+                  'assets': [], 'question_group': {'id': 'g', 'member_id': 'm'}}
+        ledger = self.root / 'evidence.jsonl'
+        ledger.write_text(json.dumps(frozen) + chr(10))
+        collection = {'evidence': str(ledger), 'evidence_version': file_version(ledger),
+                      'collected_observations': [observation_identity(frozen, self.root)]}
+        authored = self.root / 'questions.jsonl'
+        row = {'evidence_row_id': 'view-evidence', 'view_index': 2, 'question_assets': ['mark.png'],
+               'question_spec': {'parameter_bindings': {'A': 'table', 'B': 'chair'}}}
+        authored.write_text(json.dumps(row) + chr(10))
+        bound = require_collected_question_sources(authored, collection)[0][1]
+        self.assertEqual(bound['provenance'], self.ref)
+        self.assertEqual(bound['media'], frozen['media'])
+        self.assertEqual(bound['split'], 'test')
+        self.assertEqual(bound['question_group'], frozen['question_group'])
+        self.assertEqual(bound['question_assets'], ['mark.png'])
+        self.assertEqual(bound['parameters'], {'A': 'table', 'B': 'chair'})
+        for bad in ({'split': 'dev'}, {'view_index': 3}, {'media': ['other.png']},
+                    {'provenance': {**self.ref, 'revision': 1}}, {'evidence_row_id': 'foreign'}):
+            authored.write_text(json.dumps({**row, **bad}) + chr(10))
+            with self.assertRaises(ValueError):
+                require_collected_question_sources(authored, collection)
+        authored.write_text(json.dumps(row) + chr(10))
+        ledger.write_text((json.dumps(frozen) + chr(10)) * 2)
+        with self.assertRaisesRegex(ValueError, 'frozen S3 ledger changed'):
+            require_collected_question_sources(authored, collection)
+        collection['evidence_version'] = file_version(ledger)
+        with self.assertRaisesRegex(ValueError, 'exactly one observation'):
+            require_collected_question_sources(authored, collection)
+
+    def test_s4_extends_a_certified_legacy_item_only_by_its_exact_identity(self):
+        from storage.file_versions import file_version
+
+        rgb = str(self.root / 'capture' / 'view_2.png')
+        frozen = {'row_id': 'observation-1', 'item_id': 'old-item', 'template_id': 'C01-T01',
+                  'split': 'test', 'media': [rgb], 'provenance': self.ref, 'assets': []}
+        ledger = self.root / 'evidence.jsonl'
+        ledger.write_text(json.dumps(frozen) + chr(10))
+        collection = {'evidence': str(ledger), 'evidence_version': file_version(ledger),
+                      'collected_observations': [observation_identity(frozen, self.root)]}
+        source = self.root / 'questions.jsonl'
+        draft = {'item_id': 'old-item', 'template_id': 'C01-T01', 'view_index': 2,
+                 'task_id': self.ref['task_id'], 'revision': 0,
+                 'question_spec': {'parameter_bindings': {'A': 'desk', 'B': 'sofa'}}}
+
+        def bind(row):
+            source.write_text(json.dumps(row) + chr(10))
+            return require_collected_question_sources(source, collection)[0][1]
+
+        bound = bind(draft)
+        self.assertEqual(bound['provenance'], self.ref)
+        self.assertEqual(bound['media'], [rgb])
+        self.assertEqual(bound['split'], 'test')
+        self.assertEqual(bound['parameters'], draft['question_spec']['parameter_bindings'])
+        for conflict in ({'item_id': 'unknown'}, {'revision': 1}, {'split': 'dev'}, {'view_index': 3},
+                         {'provenance': {'task_id': 'other'}}, {'assets': ['replacement.png']}):
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                bind({**draft, **conflict})
+        second_rgb = str(self.root / 'capture' / 'view_3.png')
+        second = {**frozen, 'row_id': 'observation-2', 'media': [second_rgb]}
+        ledger.write_text(''.join(json.dumps(row) + chr(10) for row in (frozen, second)))
+        collection['evidence_version'] = file_version(ledger)
+        collection['collected_observations'].append(observation_identity(second, self.root))
+        with self.assertRaisesRegex(ValueError, 'item_id must select exactly one'):
+            bind(draft)
+        self.assertEqual(bind({**draft, 'evidence_row_id': 'observation-1'})['media'], [rgb])
+        self.assertEqual(bind({**draft, 'view_index': 3, 'provenance': self.ref})['media'], [second_rgb])
+
+    def test_bad_s4_shape_is_an_actionable_validation_error(self):
+        with self.assertRaisesRegex(ValueError, 'assets'):
+            observation_identity({'provenance': self.ref, 'assets': [{}]}, self.root)
+        with self.assertRaisesRegex(ValueError, 'mapping'):
+            unique_choice([1, 2], lambda value: value == 2)
+        choices = [{'id': 'A', 'value': 1}, {'id': 'B', 'value': 2}]
+        self.assertEqual(unique_choice(choices, lambda value: value == 2), {'choice_id': 'B'})

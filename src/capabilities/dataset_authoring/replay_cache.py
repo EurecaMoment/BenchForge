@@ -2,7 +2,7 @@
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import asdict
-from functools import wraps
+from functools import lru_cache, wraps
 from hashlib import sha256
 import json
 import logging
@@ -55,7 +55,7 @@ def cached_file(path, category, loader, *, binding=None, capacity=64):
     return value
 
 # Bump this contract if any cached validation behavior or dependency boundary changes.
-_ROW_CONTRACT = 'benchforge.collection-row-replay/v1'
+_ROW_CONTRACT = 'benchforge.collection-row-replay/v3'
 _ROW_CACHE_DOCUMENT = '.collection-replay.json'
 _ROW_CACHE_BYTES = 4 * 1024 * 1024
 _ROW_CACHE_COUNT = 4096
@@ -73,6 +73,16 @@ def _digest(value):
     return sha256(_encode(value).encode()).hexdigest()
 
 
+@lru_cache(maxsize=1)
+def _implementation_version():
+    # Each worker loads an immutable release. Read its source metadata once per process.
+    source = Path(__file__).resolve().parents[2]
+    paths = [source / 'pipelines/benchmark/execution/production_stages.py']
+    for package in ('dataset_authoring', 'task_catalog'):
+        paths.extend(sorted((source / 'capabilities' / package).rglob('*.py')))
+    return _digest([_ROW_CONTRACT, [[str(path.relative_to(source)), *file_version(path)] for path in paths]])
+
+
 class CollectionReplay:
     """Persist service-authored replay only; workspace files never supply cache data."""
 
@@ -86,24 +96,13 @@ class CollectionReplay:
         self.revision = 0
         self.pending = {}
         self.receipt_keys = {}
+        self.receipt_versions = {}
         self.template_keys = {}
-        self.contract = None
+        self.assessment_inputs = bool(environment.get('_validate_assessment_inputs'))
 
-    def key_for(self, template, row, base, receipt, seed):
+    def key_for(self, template, row, base, receipt, seed, *, kind='row'):
         if self.key is None:
             return None
-        if self.contract is None:
-            # Production may replace code without changing the model template version.
-            # Bind the entry to the loaded local validation implementation as well.
-            source = Path(__file__).resolve().parents[2]
-            paths = [source / 'pipelines/benchmark/execution/production_stages.py']
-            for package in ('dataset_authoring', 'task_catalog'):
-                paths.extend(sorted((source / 'capabilities' / package).rglob('*.py')))
-            try:
-                self.contract = _digest([_ROW_CONTRACT, [[str(path.relative_to(source)), *file_version(path)]
-                                                        for path in paths]])
-            except OSError:
-                return None
         try:
             rkey = id(receipt)
             if rkey not in self.receipt_keys:
@@ -111,10 +110,11 @@ class CollectionReplay:
             tid = template['id']
             if tid not in self.template_keys:
                 self.template_keys[tid] = _digest(template)
-            identity = (self.contract, self.access_key, str(base), self.template_keys[tid],
+            identity = (_implementation_version(), kind, self.assessment_inputs, self.access_key, str(base),
+                        self.template_keys[tid],
                         self.receipt_keys[rkey][1], seed, row)
             return _digest(identity)
-        except (TypeError, ValueError, UnicodeError):
+        except (OSError, TypeError, ValueError, UnicodeError):
             return None
 
     def _load(self):
@@ -139,22 +139,48 @@ class CollectionReplay:
             if result['document'].get('contract') == _ROW_CONTRACT:
                 self.entries = result['document']['rows']
 
+    def certified_files(self, receipt):
+        """Pin service-authorized potential dependencies once before replay."""
+        key = id(receipt)
+        if key not in self.receipt_versions:
+            files = {}
+            for name in receipt.get('artifacts', ()):
+                try:
+                    path = str(Path(name).resolve())
+                    files[path] = file_version(path)
+                except (OSError, ValueError):
+                    continue
+            self.receipt_versions[key] = (receipt, files)
+        return self.receipt_versions[key][1]
+
     def get(self, key, versions):
         if key is None or versions is None:
             return None
         self._load()
         cached = self.pending.get(key) or self.entries.get(key)
         if cached and cached['versions'] == versions:
+            try:
+                if any(file_version(name) != stamp for name, stamp in cached.get('dependencies', {}).items()):
+                    return None
+            except (OSError, ValueError):
+                return None
             # Results are per-row JSON values. A later publication must not alter the cache.
             return json.loads(cached['result'])
 
-    def remember(self, key, before, accepted_versions, result):
-        if key is None or before is None or any(before.get(name) != stamp for name, stamp in accepted_versions.items()):
+    def remember(self, key, before, accepted_versions, result, *, certified=None):
+        if key is None or before is None:
+            return
+        discovered = {name: stamp for name, stamp in accepted_versions.items() if name not in before}
+        if any((certified or {}).get(name) != stamp for name, stamp in discovered.items()):
+            return
+        if any(before[name] != stamp for name, stamp in accepted_versions.items() if name in before):
             return
         try:
-            if any(file_version(name) != stamp for name, stamp in before.items()):
+            if any(file_version(name) != stamp for name, stamp in (before | discovered).items()):
                 return
             entry = {'versions': before, 'result': _encode(result)}
+            if discovered:
+                entry['dependencies'] = discovered
             if len(_encode(entry)) <= _ROW_VALUE_BYTES:
                 self.pending[key] = entry
         except (OSError, ValueError, TypeError, UnicodeError):

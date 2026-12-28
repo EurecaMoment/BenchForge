@@ -45,6 +45,12 @@ def execute(args, directory, config, *, capture_store=None):
     directory = Path(directory)
     workspace = operation_workspace(directory)
     action = args.get('action', 'capabilities')
+    feature = args.get('feature_id')
+    if action == 'invoke' and (not isinstance(feature, str) or not feature.strip()):
+        raise ValueError(
+            'action=invoke needs a feature_id from the live catalog. For a raw native extension operation, '
+            'use action=submit with request.extension containing operation and arguments.'
+        )
     compact = args.get('compact') is True
     client = A100Client(config)
     resources = NativeResources(client.endpoint)
@@ -108,7 +114,7 @@ def execute(args, directory, config, *, capture_store=None):
             return {'action': action, 'asset': asset,
                     **({'warnings': warnings} if warnings else {})}
         opens_scene = action == 'open_scene' or (
-            action == 'invoke' and args.get('feature_id') == 'benchforge.open_scene'
+            action == 'invoke' and feature == 'benchforge.open_scene'
         )
         if opens_scene or action in ('submit', 'invoke'):
             if opens_scene:
@@ -130,7 +136,7 @@ def execute(args, directory, config, *, capture_store=None):
                     raise ValueError('Unsupported open-scene capability placement')
                 payload = {key: value for key, value in payload.items() if key != 'placement'}
             if action == 'invoke':
-                payload = {'feature_id': args['feature_id'], 'arguments': payload}
+                payload = {'feature_id': feature, 'arguments': payload}
             if 'request_id' in payload:
                 raise ValueError('request_id belongs at the tool request root')
             if not opens_scene:

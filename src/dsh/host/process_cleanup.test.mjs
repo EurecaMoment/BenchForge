@@ -54,3 +54,18 @@ test('successful CLI output cannot hide unconfirmed child-process cleanup',/** V
   await assert.rejects(invoke(subprocess,'python',workspace,'','status',{},undefined,
     {module:'server.tool_api',cleanupTimeoutMs:15}),{code:'BENCHFORGE_PROCESS_CLEANUP_PENDING'});
 });
+
+test('a hung Python invocation respects the host deadline and releases its handle', async t=>{
+  const workspace=await fs.mkdtemp(path.join(os.tmpdir(),'benchforge-timeout-'));
+  t.after(()=>fs.rm(workspace,{recursive:true,force:true}));
+  const process=handle(async()=>true);
+  process.done=new Promise(()=>{});
+  const active=new Set();
+  const subprocess={resolveExecutable:async()=>'/python',spawn:()=>process};
+  const keepAlive=setTimeout(()=>{},2000);
+  t.after(()=>clearTimeout(keepAlive));
+  await assert.rejects(invoke(subprocess,'python',workspace,'','pipeline_run',{},undefined,
+    {module:'server.cli',active,toolTimeoutMs:80}),{name:'TimeoutError'});
+  assert.equal(process.terminated,true);
+  assert.equal(active.size,0);
+});

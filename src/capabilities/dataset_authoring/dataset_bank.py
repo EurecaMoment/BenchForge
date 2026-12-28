@@ -29,6 +29,11 @@ SOURCES = ('questions.jsonl', 'authority.jsonl', 'sft.jsonl', 'protocols.json')
 SPATIAL_PARTITIONS = ('train', 'curriculum_dev', 'selection_dev', 'sealed_test')
 
 
+def input_identity(bank):
+    stamps = json.dumps([bank['files'], bank.get('evidence_files', {})], sort_keys=True, separators=(',', ':'))
+    return hashlib.blake2b(stamps.encode(), digest_size=16).hexdigest()
+
+
 def _file_stamp(path):
     return _stamp_version(path, tuple(file_version(path)), logical_path(path))
 
@@ -103,7 +108,8 @@ def _entry(question, source, templates, audited):
 
 
 def publish_bank(directory, dataset, questions, *, source, templates=None, audited=False,
-                 projection=None, expected_sources=None, historical_receipt=None, batch_run=None):
+                 projection=None, expected_sources=None, historical_receipt=None, batch_run=None,
+                 controls=(), calibration_stage=None):
     """Freeze a provenance index after its respective production acceptance."""
     directory, dataset = Path(directory).resolve(), Path(dataset).resolve()
     path = directory / MANIFEST
@@ -113,6 +119,13 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
             or not isinstance(historical_receipt, dict) or historical_receipt.get('original_s5') is not True):
         raise ValueError('Historical indexing requires an identified original S5 receipt and pending current review')
     items = [_entry(question, source, templates, audited) for question in questions]
+    if calibration_stage:
+        if (source != 'formal' or audited or batch_run or current_access() is None
+                or not items or any(row['partition'] != 'dev' for row in items)):
+            raise ValueError('A production pilot requires a managed S4 development dataset')
+        for row in items:
+            if row['condition'] == 'natural':
+                row['purposes'].append('calibration')
     if len({row['id'] for row in items}) != len(items):
         raise ValueError('Question bank publication has duplicate item identities')
     documents = [path.relative_to(dataset).as_posix() for path in _source_files(dataset, source)
@@ -135,6 +148,10 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
     }
     if batch_run:
         value['batch'] = {'run': str(batch_run), 'bank': str(logical_path(path))}
+    if calibration_stage:
+        value.update(acceptance='formal_s4_pilot', calibration_stage=calibration_stage)
+    if controls:
+        value['measurement_controls'] = list(controls)
     if historical_receipt is not None:
         value['acceptance'] = 'historical_s5_pending_review'
         value['historical_receipt'] = historical_receipt
@@ -151,8 +168,14 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
             # Copied projections legitimately have different inodes and times.
             committed = saved['document']
             frozen = {'evidence_files': {}, **{k: v for k, v in committed.items() if k != 'file_versions'}}
-            if frozen != {k: v for k, v in value.items() if k != 'file_versions'}:
+            # Already signed banks can be replayed with their original metadata.
+            proposed = {k: v for k, v in value.items() if k != 'file_versions'}
+            if 'measurement_controls' not in committed:
+                proposed.pop('measurement_controls', None)
+            if frozen != proposed:
                 raise ValueError('Question bank publication already freezes different item versions')
+            if 'measurement_controls' not in committed:
+                value.pop('measurement_controls', None)
             value = committed
     write_json(projection or path, value)
     return path
@@ -178,6 +201,16 @@ def open_bank(path):
 def _validate_bank(bank, dataset, scope):
     if bank.get('schema') != SCHEMA or bank.get('source') not in ('formal', 'synthetic'):
         raise ValueError('Unsupported question bank publication')
+    if pilot := bank.get('calibration_stage'):
+        if scope is None:
+            raise PermissionError('An S4 pilot belongs to its managed production run')
+        run = workspace_path(pilot['run'], must_exist=False)
+        saved = read_document(_access_engine()[1], scope, run_document_key(run), 'state.json')
+        state = saved['document'] if saved else {}
+        receipt = state.get('steps', {}).get(pilot['step'], {})
+        if (receipt.get('state') != 'completed' or state.get('state') in ('plan_superseded', 'cancelled')
+                or (receipt.get('result') or {}).get('calibration_candidate') != pilot['bank']):
+            raise PermissionError('The S4 calibration candidate has no active completed production receipt')
     batch = bank.get('batch')
     if batch:
         if scope is not None:
@@ -312,7 +345,7 @@ def _compatible_bank(connection, fields, filters, path, submitted):
 
 
 def select_items(bank, *, purpose, template_ids=()):
-    if purpose not in ('training', 'evaluation', 'synthetic_evaluation'):
+    if purpose not in ('training', 'evaluation', 'synthetic_evaluation', 'calibration'):
         raise ValueError('Use a registered question bank publication purpose')
     wanted = set(template_ids or ())
     filter_templates = bool(wanted)

@@ -17,6 +17,25 @@ class CollectionStageSeparationTests(TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_visibility_view_roles_follow_the_certified_public_media_order(self):
+        from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+        from capabilities.task_catalog.benchmark import all_templates
+
+        template = next(row for row in all_templates() if row['id'] == 'C28-T03')
+        draft = {'media': ['/capture/view_4.png', '/capture/view_1.png'],
+                 'parameters': {'object': 'chair', 'view_a': 4, 'view_b': 1},
+                 'question_spec': {'conditions': ['Use the reference image to identify the target.']}}
+        backwards = deepcopy(draft)
+        backwards['parameters'].update(view_a=1, view_b=4)
+        with self.assertRaisesRegex(ValueError, 'public A/B order'):
+            prepare_parameters(template, backwards, authored_options=True)
+        prepare_parameters(template, draft, authored_options=True)
+        self.assertEqual(draft['parameters']['viewA'], 'view_4')
+        self.assertEqual(draft['parameters']['viewB'], 'view_1')
+        self.assertEqual(draft['question_spec']['parameter_bindings'], draft['parameters'])
+        self.assertEqual(len(draft['question_spec']['conditions']), 2)
+        self.assertEqual(prepare_parameters(template, draft, authored_options=True), [])
+
     def observation(self):
         row = deepcopy(self.fixture.record)
         for field in ('question_spec', 'parameters', 'provided_information', 'oracle_version',
@@ -52,7 +71,21 @@ class CollectionStageSeparationTests(TestCase):
                          [(1, 'collected_observation')])
         self.assertIn('task_id and revision', receipt['issues'][0]['issue'])
 
-    def execute_questions(self, collection, question_source=None):
+    def test_redundant_observation_cannot_count_but_does_not_block_satisfied_supply(self):
+        row = self.observation()
+        duplicate = {**row, 'parameters': {'candidate': 'alternative'}}
+        receipt = self.fixture.collect([row, duplicate])
+        self.assertEqual(receipt['state'], 'completed', receipt.get('issues'))
+        self.assertEqual(receipt['items'], 1)
+        self.assertEqual([item['record'] for item in receipt['redundant_observations']], [2])
+
+        self.fixture.environment['inputs']['selections'][0]['count'] = 2
+        receipt = self.fixture.collect([row, duplicate])
+        self.assertEqual(receipt['state'], 'needs_evidence')
+        self.assertEqual(receipt['items'], 1)
+        self.assertEqual(receipt['issues'][0]['check'], 'duplicate_observation')
+
+    def execute_questions(self, collection, question_source=None, *, product=None):
         fixture = self.fixture
         environment = {**fixture.environment, '_workspace': str(fixture.workspace),
                        'collection': collection}
@@ -68,7 +101,7 @@ class CollectionStageSeparationTests(TestCase):
 
         with access_context(fixture.owner), \
              patch('capabilities.scene_library.acceptance.task_access', return_value=fixture.owner), \
-             patch('pipelines.benchmark.execution.runner.produce', return_value={'state': 'completed', 'dataset': 'dataset'}) as produce, \
+             patch('pipelines.benchmark.execution.runner.produce', return_value=product or {'state': 'completed', 'dataset': 'dataset'}) as produce, \
              patch('pipelines.benchmark.execution.documents.engine_for'), \
              patch('pipelines.benchmark.execution.documents.RunDocuments.save') as save:
             result = execute_step(step, arguments, fixture.root / 'run/steps/questions', environment, service)
@@ -77,8 +110,12 @@ class CollectionStageSeparationTests(TestCase):
     def test_s4_resumes_from_accepted_collection_and_requires_real_question_and_truth(self):
         fixture = self.fixture
         collection = fixture.collect([self.observation()])
-        pending, produce, _ = self.execute_questions(collection)
+        with patch('pipelines.benchmark.execution.production_stages.validate_question_collection') as validate:
+            pending, produce, _ = self.execute_questions(collection)
         self.assertEqual((pending['state'], pending['stage']), ('needs_input', 'S4'))
+        self.assertEqual(pending['evidence'], collection['evidence'])
+        self.assertIn('bindings.question_evidence_by_step.questions', pending['next'])
+        validate.assert_not_called()
         produce.assert_not_called()
         source = fixture.workspace / 'questions.jsonl'
         jsonl(source, [fixture.record])
@@ -95,6 +132,114 @@ class CollectionStageSeparationTests(TestCase):
         self.assertEqual((result['state'], result['stage']), ('needs_input', 'S4'))
         produce.assert_not_called()
         self.assertEqual(collection['state'], 'completed')
+
+    def test_publication_rejection_resumes_only_the_unfinished_s4_shard(self):
+        from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+        fixture = self.fixture
+        collection = fixture.collect([self.observation()])
+        source = fixture.workspace / 'questions.jsonl'
+        jsonl(source, [fixture.record])
+        result, _, _ = self.execute_questions(
+            collection, source, product={'state': 'needs_evidence', 'report': 's4-report.json'})
+        self.assertEqual((result['state'], result['stage']), ('needs_input', 'S4'))
+        self.assertEqual(result['wait_for'], 'input_revision')
+        self.assertIn('bindings.question_evidence_by_step.questions', result['next'])
+        self.assertEqual(collection['state'], 'completed')
+        plan = {'assessment': {'dataset': {}}, 'steps': [{'id': 'questions', 'uses': 'templates.produce'}]}
+        state = {'steps': {'questions': {'state': result['state']}, 'collection': {'state': 'completed'}}}
+        original = deepcopy(state)
+        request = {'step': 'questions', 'question_evidence': str(source)}
+        update = prepare_replay(plan, state, request, fixture.workspace, None)
+        self.assertEqual(update, {'question_evidence_by_step': {'questions': str(source)}})
+        self.assertEqual(state, original)
+
+    def test_ordered_choice_only_response_is_derived_from_the_scored_schema(self):
+        from capabilities.dataset_authoring.question_writing import bind_ordered_response
+
+        draft = {'response': 'Submit exactly one option letter (A, B, C or D).'}
+        bind_ordered_response(draft)
+        self.assertIn('field "sequence"', draft['response'])
+        self.assertNotIn('letter', draft['response'])
+        precise = {'response': 'Return the object IDs in descending order of depth.'}
+        bind_ordered_response(precise)
+        self.assertEqual(precise['response'], 'Return the object IDs in descending order of depth.')
+
+    def test_s3_never_counts_infeasible_query_and_returns_the_reusable_observation(self):
+        row = self.observation()
+        accepted = self.fixture.collect([row])
+        with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query',
+                   side_effect=ValueError('No admissible route to the supplied goal')):
+            result = self.fixture.collect([row])
+        self.assertEqual(result['state'], 'needs_evidence')
+        self.assertEqual(result['items'], 0)
+        issue = result['issues'][0]
+        self.assertEqual(issue['check'], 'query_truth_feasibility')
+        self.assertEqual(issue['owner_stage'], 'S3')
+        self.assertEqual(issue['recovery'], 'revise_query_or_bind_compatible_observation')
+        self.assertEqual(issue['certified_observation']['observation_id'],
+                         accepted['collected_observations'][0])
+
+    def test_s3_partition_conflict_is_a_source_repair_before_query_execution(self):
+        row = {**self.observation(), 'split': 'test'}
+        with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query') as probe:
+            result = self.fixture.collect([row])
+        probe.assert_not_called()
+        self.assertEqual(result['items'], 0)
+        issue = result['issues'][0]
+        self.assertEqual(issue['check'], 'evidence_partition')
+        self.assertEqual(issue['recovery'], 'select_source_in_plan_partition')
+        self.assertNotIn('certified_observation', issue)
+
+    def test_s3_preflights_complete_declared_native_queries_without_authoring_a_question(self):
+        from capabilities.task_catalog.benchmark import all_templates
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
+
+        template = next(row for row in all_templates() if row['id'] == 'C27-T02')
+        recipe = {'schema': 'benchforge.native-derivation/v1', 'oracle': 'c27-t02/v1',
+                  'inputs': {'part': {}, 'viewA': 0, 'viewB': {'index': 4, 'markers': {}}}}
+        record = {'provenance': {'task_id': 'scene', 'revision': 0}, 'derivation': recipe}
+        original = deepcopy(record)
+        with (
+            patch('pipelines.benchmark.execution.source_collection.prepare_certified_answer') as prepare,
+            patch('pipelines.benchmark.execution.source_collection.derive_source_answer',
+                  side_effect=ValueError('Select a zero-based index of a public image')) as replay,
+        ):
+            with self.assertRaisesRegex(ValueError, 'zero-based index'):
+                _preflight_declared_query(record, template, self.fixture.root, {})
+            self.assertEqual(prepare.call_args.args[0]['parameters'], recipe['inputs'])
+            self.assertEqual(replay.call_args.args[1]['provenance']['derivation'], recipe)
+            replay.reset_mock()
+            for variant in ({'provenance': record['provenance']},
+                            {**record, 'derive_answer': False},
+                            {**record, 'derivation': {**recipe, 'inputs': {'viewA': 0}}}):
+                self.assertEqual(_preflight_declared_query(variant, template, self.fixture.root, {}), set())
+            replay.assert_not_called()
+        self.assertEqual(record, original)
+
+    def test_s4_accepts_one_public_parameter_binding_and_top_level_input_roles(self):
+        fixture = self.fixture
+        collection = fixture.collect([self.observation()])
+        question = deepcopy(fixture.record)
+        question['question_spec']['parameter_bindings'] = question.pop('parameters')
+        question['observation_inputs'] = [
+            {'source': 'media', 'index': 0, 'label': 'Certified scene view',
+             'representation': 'image', 'role': 'rgb'}]
+        source = fixture.workspace / 'questions.jsonl'
+        jsonl(source, [question])
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual(result['state'], 'completed', result.get('issues'))
+        row, = rows(produce.call_args.args[0]['evidence'])
+        self.assertEqual(row['parameters'], fixture.record['parameters'])
+        self.assertEqual(row['question_spec']['observation_inputs'], question['observation_inputs'])
+
+        key = next(iter(fixture.record['parameters']))
+        question['parameters'] = {key: 'a conflicting value'}
+        jsonl(source, [question])
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual(result['state'], 'needs_input')
+        self.assertIn('Conflicting public parameter bindings', result['issue'])
+        produce.assert_not_called()
 
     def test_s4_publishes_certified_calibration_in_the_scoped_collection(self):
         fixture = self.fixture
@@ -129,6 +274,35 @@ class CollectionStageSeparationTests(TestCase):
         self.assertIn(str(card_path),
                       produce.call_args.args[0]['_validated_collection']['source_versions'])
 
+    def test_s4_freezes_authored_attachments_before_they_can_be_rewritten(self):
+        from capabilities.dataset_authoring.production import validated_collection
+
+        fixture = self.fixture
+        collection = fixture.collect([self.observation()])
+        assets = fixture.workspace / 'authoring'
+        assets.mkdir()
+        attachment = assets / 'public-note.json'
+        write(attachment, {'note': 'original'})
+        question = deepcopy(fixture.record)
+        question['question_assets'] = ['authoring/public-note.json']
+        source = fixture.workspace / 'questions.jsonl'
+        jsonl(source, [question])
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual(result['state'], 'completed', result.get('issues'))
+        arguments = produce.call_args.args[0]
+        ledger = Path(arguments['evidence'])
+        admitted, = rows(ledger)
+        frozen, = map(Path, admitted['assets'])
+        self.assertNotEqual(frozen, attachment)
+        self.assertEqual(frozen.name, attachment.name)
+        self.assertEqual(read(frozen), {'note': 'original'})
+        write(attachment, {'note': 'edited'})
+        self.assertEqual(read(frozen), {'note': 'original'})
+        self.assertIsNotNone(validated_collection(arguments, ledger))
+        write(frozen, {'note': 'tampered'})
+        with self.assertRaisesRegex(ValueError, 'Validated collection changed'):
+            validated_collection(arguments, ledger)
+
     def test_s4_shared_question_ledger_scopes_the_exact_template_shard(self):
         fixture = self.fixture
         collection = fixture.collect([self.observation()])
@@ -148,11 +322,66 @@ class CollectionStageSeparationTests(TestCase):
         altered['provenance']['capture_job_id'] = 'another-job'
         source = fixture.workspace / 'questions.jsonl'
         jsonl(source, [altered])
-        with self.assertRaisesRegex(ValueError, 'outside its accepted S3 collection'):
-            self.execute_questions(collection, source)
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual((result['state'], result['stage']), ('needs_input', 'S4'))
+        self.assertEqual([(row['record'], row['check']) for row in result['excluded_question_sources']],
+                         [(1, 'collection_binding')])
+        produce.assert_not_called()
+
+        jsonl(source, [altered, fixture.record])
+        result, produce, _ = self.execute_questions(collection, source)
+        self.assertEqual(result['state'], 'completed')
+        prepared = produce.call_args.args[0]['_validated_collection']
+        admitted, = rows(prepared['evidence'])
+        self.assertNotEqual(admitted['provenance']['capture_job_id'], 'another-job')
+        self.assertEqual(prepared['items'], 1)
+        self.assertEqual([row['record'] for row in prepared['excluded_question_sources']], [1])
 
 
 class ObservationGroupScopeTests(TestCase):
+    def test_s4_inherits_certification_despite_authored_source_description(self):
+        from pipelines.benchmark.execution.source_collection import _bind_observation_row
+
+        media = ['/accepted/capture/view_2.png']
+        authority = {'task_id': 's', 'revision': 0, 'view_index': 2, 'source': 'service metadata'}
+        frozen = {'row_id': 'slot', 'template_id': 'C28-T03', 'media': media,
+                  'split': 'test', 'provenance': authority}
+        recipe = {'task_id': 's', 'revision': 0, 'view_index': 2,
+                  'source': 'the accepted overview', 'frozen_s3_evidence_row_id': 'slot'}
+        item = {'evidence_row_id': 'slot', 'provenance': recipe}
+        result = _bind_observation_row(item, frozen, '.')
+        self.assertEqual(result['provenance'], authority)
+        for field, value in [('frozen_s3_evidence_row_id', 'other'), ('revision', 1),
+                             ('view_index', 3), ('capture_job_id', 'foreign')]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'conflicts'):
+                _bind_observation_row({**item, 'provenance': {**recipe, field: value}}, frozen, '.')
+
+    def test_s4_reuses_ordered_views_and_preserves_collected_assets(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.source_collection import (
+            observation_identity, require_collected_question_sources,
+        )
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'questions.jsonl'
+            media = [str(root / 'capture' / f'view_{index}.png') for index in (4, 2)]
+            frozen = {'template_id': 'C28-T03', 'media': media, 'assets': ['captured.json'],
+                      'provenance': {'task_id': 'scene', 'revision': 0}}
+            collection = {'collected_observations': [observation_identity(frozen, root)]}
+            authored = {field: value for field, value in frozen.items() if field != 'media'}
+            authored.update(view_indices=[4, 2], assets=['captured.json', 'annotation.png'])
+            jsonl(source, [authored, {**authored, 'view_indices': [2, 4]},
+                           {**authored, 'assets': ['unrelated.json', 'annotation.png']},
+                           {**authored, 'view_indices': [4, 4]}])
+            excluded = []
+            [(index, accepted)] = require_collected_question_sources(source, collection, excluded=excluded, allow_question_assets=True)
+            self.assertEqual(index, 1)
+            self.assertEqual(accepted['media'], media)
+            self.assertEqual(accepted['assets'], authored['assets'])
+            self.assertEqual([row['record'] for row in excluded], [2, 3, 4])
+            self.assertIn('distinct nonnegative', excluded[-1]['issue'])
+
     def test_ready_group_freezes_and_hands_off_despite_waiting_group_in_shared_ledger(self):
         import json
         from tempfile import TemporaryDirectory

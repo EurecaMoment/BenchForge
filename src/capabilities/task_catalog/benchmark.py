@@ -91,7 +91,7 @@ def page(rows, args):
 
 
 # Return protocol, capability, task, or template catalogs with corresponding filtering and pagination.
-def catalog(args):
+def catalog(args, *, binding_issue=None):
     section = args.get('section', 'templates')
     if section == 'protocol':
         return {'common_protocol': document()['common_protocol'],
@@ -107,7 +107,7 @@ def catalog(args):
                  + ([node['id']] if node['id'] in direct_capabilities else [])}
                 for node in graph()['nodes']]
     elif section == 'tasks':
-        from capabilities.task_catalog.execution_support import fixed_program
+        from capabilities.task_catalog.execution_support import supports
 
         tasks = document()['tasks']
         known_tasks = {task['id'] for task in tasks}
@@ -120,7 +120,9 @@ def catalog(args):
                 tasks.append({'id': task_id, 'name': template['task_name'], 'operation': template['operation'],
                               'catalog_capability_links': template['catalog_capability_links']})
                 known_tasks.add(task_id)
-            if fixed_program(template_id):
+            execution = supports(template_id)
+            if (binding_issue(template, execution) is None if binding_issue
+                    else bool(execution.get('native_derivation'))):
                 executable.setdefault(task_id, []).append(template_id)
         rows = [
             {key: value for key, value in task.items() if key != 'templates'}

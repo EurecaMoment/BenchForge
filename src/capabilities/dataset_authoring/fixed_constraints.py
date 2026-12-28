@@ -1,24 +1,31 @@
 """Deterministic solvers for the catalog's explicit discrete and analytic rules."""
 from collections import deque
 from fractions import Fraction
-from itertools import groupby, product
+from itertools import product
 import math
 
 from capabilities.dataset_authoring.fixed_programs import positive
+from capabilities.dataset_authoring.discrete_rules import apply_rules
+from capabilities.dataset_authoring.history_sequence import container_history
+from capabilities.dataset_authoring.stock_scene_variants import target_history
+from capabilities.dataset_authoring.stock_plan_variants import budget_path, minimum_plan, safe_plan, waypoint_path
 from capabilities.dataset_authoring.legacy_answers import canonical_parameter
-
-
-def unique_choice(options, accepts):
-    matching = [identifier for identifier, value in options.items() if accepts(value)]
-    if len(matching) != 1:
-        raise ValueError('The frozen conditions must determine exactly one option')
-    return {'choice_id': matching[0]}
+from capabilities.dataset_authoring.route_graph import (
+    _graph_route_data, _graph_routes, _grid_cell, labeled_values, legal_path, segment_intersects, shortest_grid,
+    unique_choice,
+)
 
 
 def strict_order(p):
     # The public list is expressed as pairs [smaller, greater] in one axis system.
+    facts, query = p['facts'], p['query']
+    if (not isinstance(facts, (list, tuple)) or not facts
+            or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in facts)):
+        raise ValueError('parameters.facts must be pairs [lower_id, upper_id] in one fixed axis')
+    if not isinstance(query, (list, tuple)) or len(query) != 2:
+        raise ValueError('parameters.query must be [first_id, second_id]')
     edges = {}
-    for lower, upper in p['facts']:
+    for lower, upper in facts:
         edges.setdefault(lower, set()).add(upper)
         edges.setdefault(upper, set())
 
@@ -33,7 +40,9 @@ def strict_order(p):
 
     if any(node in reachable(node) for node in edges):
         raise ValueError('Order facts contain a cycle')
-    first, second = p['query']
+    first, second = query
+    if first not in edges or second not in edges:
+        raise ValueError('Both parameters.query IDs must appear in parameters.facts')
     if second in reachable(first):
         return {'label': 'less than'}
     if first in reachable(second):
@@ -41,24 +50,48 @@ def strict_order(p):
     raise ValueError('The public constraints do not entail the requested order')
 
 
-def orthographic_minimum(p):
+def _orthographic_occupancy(p):
     size = p['grid']
-    if len(size) != 3 or any(type(n) is not int or not 1 <= n <= 4 for n in size):
+    if not isinstance(size, (list, tuple)) or len(size) != 3 or any(type(n) is not int or not 1 <= n <= 4 for n in size):
         raise ValueError('The bounded voxel grid must have one to four cells along each axis')
     axes = ((0, 1), (0, 2), (1, 2))
     projections = [set(map(tuple, p['views'][name])) for name in ('xy', 'xz', 'yz')]
-    voxels, footprints = [], []
+    if any(len(cell) != 2 or any(type(value) is not int for value in cell)
+           for mask in projections for cell in mask):
+        raise ValueError('Each silhouette uses integer pairs in its declared projection plane')
+    footprints = []
     universe = {(side, *cell) for side, mask in enumerate(projections) for cell in mask}
     for voxel in product(*(range(n) for n in size)):
         exposed = {(side, voxel[a], voxel[b]) for side, (a, b) in enumerate(axes)}
         if exposed <= universe:
-            voxels.append(voxel)
             footprints.append(exposed)
     available = {pixel: [i for i, mask in enumerate(footprints) if pixel in mask] for pixel in universe}
     if any(not indices for indices in available.values()):
         raise ValueError('The silhouettes have no common voxel reconstruction')
+    return universe, footprints, available
+
+
+def orthographic_maximum(p):
+    _, footprints, _ = _orthographic_occupancy(p)
+    return {'value': len(footprints)}
+
+
+def maximum_occupancy_trials(p):
+    universe, footprints, _ = _orthographic_occupancy(p)
+    yield 'views', {plane: list(reversed(p['views'][plane])) for plane in ('xy', 'xz', 'yz')}
+    if footprints:
+        # Reproject a smaller feasible solid, rather than independently editing silhouettes.
+        reduced = set().union(*footprints[:-1])
+        if reduced != universe:
+            yield 'views', {plane: [[a, b] for side, a, b in sorted(reduced) if side == index]
+                            for index, plane in enumerate(('xy', 'xz', 'yz'))}
+        yield 'views', dict.fromkeys(('xy', 'xz', 'yz'), [])
+
+
+def orthographic_minimum(p):
+    universe, footprints, available = _orthographic_occupancy(p)
     visited = {}
-    best = len(voxels)
+    best = len(footprints)
 
     def search(remaining, used):
         nonlocal best
@@ -74,6 +107,12 @@ def orthographic_minimum(p):
 
     search(frozenset(universe), 0)
     return {'value': best}
+
+
+def orthographic_range(p):
+    minimum = orthographic_minimum(p)['value']
+    maximum = orthographic_maximum(p)['value']
+    return {'unique': minimum == maximum, 'minimum': minimum, 'maximum': maximum}
 
 
 def silhouette(p):
@@ -186,48 +225,102 @@ def gear_direction(p):
     return {'label': 'clockwise' if directions[p['target']] == 1 else 'counterclockwise'}
 
 
-def legal_path(grid, path, start, goal):
-    if not path or tuple(path[0]) != tuple(start) or tuple(path[-1]) != tuple(goal):
-        return False
-    return (all(len(point) == 2 and all(type(value) is int for value in point)
-                and 0 <= point[0] < len(grid) and 0 <= point[1] < len(grid[point[0]])
-                and grid[point[0]][point[1]] == 0 for point in path)
-            and all(sum(abs(x - y) for x, y in zip(a, b)) == 1 for a, b in zip(path, path[1:])))
+def _graph_route(graph, routes, start, goal):
+    nodes, edges, start, goal = _graph_route_data(graph, start, goal)
+
+    def traversable(route):
+        if isinstance(route, dict):
+            route = route.get('waypoint_nodes')
+        if not isinstance(route, (list, tuple)) or not route or not all(isinstance(node, str) for node in route):
+            raise ValueError('Graph routes must be an ordered node list, optionally wrapped in waypoint_nodes')
+        return (start in nodes and goal in nodes and route[0] == start and route[-1] == goal
+                and all(edge in edges for edge in zip(route, route[1:])))
+
+    return unique_choice(_graph_routes(routes), traversable)
 
 
 def grid_route(p):
-    return unique_choice(p['routes'], lambda route: legal_path(p['map'], route, p['start'], p['goal']))
+    grid, start, goal = p['map'], p['start'], p['goal']
+    if isinstance(grid, dict):
+        return _graph_route(grid, p['routes'], start, goal)
+    if (not isinstance(grid, (list, tuple)) or not grid
+            or any(not isinstance(row, (list, tuple)) or not row for row in grid)):
+        raise ValueError('parameters.map must be a grid of rows or an explicit traversability graph')
+    if not _grid_cell(start) or not _grid_cell(goal):
+        raise ValueError('Grid start and goal must be integer [row, column] pairs')
+
+    def traversable(route):
+        if not isinstance(route, (list, tuple)) or not all(_grid_cell(point) for point in route):
+            raise ValueError('Grid routes must list integer [row, column] pairs')
+        return legal_path(grid, route, start, goal)
+
+    return unique_choice(p['routes'], traversable)
 
 
-def shortest_grid(p):
-    grid, start, goal = p['grid'], tuple(p['start']), tuple(p['goal'])
-    if not legal_path(grid, [start], start, start) or not legal_path(grid, [goal], goal, goal):
-        raise ValueError('Grid start and end must be traversable')
-    queue, parents = deque([start]), {start: None}
-    while queue:
-        row, col = point = queue.popleft()
-        if point == goal:
-            path = []
-            while point is not None:
-                path.append(list(point))
-                point = parents[point]
-            return {'path': path[::-1], 'cost': len(path) - 1}
-        for adjacent in ((row - 1, col), (row, col - 1), (row, col + 1), (row + 1, col)):
-            if adjacent not in parents and legal_path(grid, [point, adjacent], point, adjacent):
-                parents[adjacent] = point
-                queue.append(adjacent)
-    return {'path': None}
+def route_candidate_trials(parameters):
+    """Change candidate paths using only already traversable edges or cells."""
+    grid = parameters['map']
+    start, goal = parameters['start'], parameters['goal']
+    routes = _graph_routes(parameters['routes'])
+    if isinstance(grid, dict):
+        nodes, edges, start, goal = _graph_route_data(grid, start, goal)
+        if start not in nodes or goal not in nodes:
+            return
+        adjacent = {node: [] for node in nodes}
+        for a, b in sorted(edges):
+            adjacent[a].append(b)
+        neighbors = adjacent.get
+        def nodes_in(route):
+            return tuple(route['waypoint_nodes'] if isinstance(route, dict) else route)
+    else:
+        start, goal = tuple(start), tuple(goal)
+        def neighbors(point):
+            row, col = point
+            candidates = ((row-1, col), (row+1, col), (row, col-1), (row, col+1))
+            return (cell for cell in candidates if legal_path(grid, [cell], cell, cell))
+        def nodes_in(route):
+            return tuple(map(tuple, route))
 
+    baseline = grid_route(parameters)['choice_id']
+    options = dict(labeled_values(routes, 'Routes'))
+    original_paths = {nodes_in(route) for route in options.values()}
+    path = nodes_in(options[baseline])
+    def trial_routes(alternate):
+        alternate = list(alternate) if isinstance(grid, dict) else [list(point) for point in alternate]
+        for distractor in options:
+            if distractor == baseline:
+                continue
+            modified = {**options, baseline: options[distractor], distractor: alternate}
+            if grid_route({**parameters, 'routes': modified})['choice_id'] == distractor:
+                yield modified
 
-def apply_rules(state, actions, rules):
-    state = set(state)
-    for name in actions:
-        rule = rules[name]
-        if not set(rule.get('require', ())) <= state:
-            return None
-        state.difference_update(rule.get('remove', ()))
-        state.update(rule.get('add', ()))
-    return state
+    for excluded in dict.fromkeys(zip(path, path[1:])):
+        todo, previous = deque([start]), {start: None}
+        while todo and goal not in previous:
+            node = todo.popleft()
+            for other in neighbors(node):
+                if (node, other) != excluded and other not in previous:
+                    previous[other] = node
+                    todo.append(other)
+        if goal not in previous:
+            continue
+        alternate = [goal]
+        while alternate[-1] != start:
+            alternate.append(previous[alternate[-1]])
+        alternate.reverse()
+        if tuple(alternate) not in original_paths:
+            yield from trial_routes(alternate)
+            return
+
+    # A corridor may have one simple path and still admit distinct walks.
+    # Insert one legal return excursion before the goal.
+    for index, node in enumerate(path[:-1]):
+        for other in neighbors(node):
+            if other != goal and node in neighbors(other):
+                alternate = (*path[:index + 1], other, node, *path[index + 1:])
+                if alternate not in original_paths:
+                    yield from trial_routes(alternate)
+                    return
 
 
 def choose_plan(p):
@@ -280,12 +373,6 @@ def history_location(p):
     if len(matches) != 1:
         raise ValueError('History must contain exactly one matching timestamp and object')
     return {'location': matches[0]}
-
-
-def container_history(p):
-    frames = sorted(p['history'], key=lambda frame: frame['time'])
-    return {'sequence': [location for location, _ in groupby(
-        frame[p['object']] for frame in frames) if location is not None]}
 
 
 def grid_piece(p):
@@ -385,23 +472,6 @@ def choose_tool(p):
                          and tool['reach_m'] >= reach)
 
 
-def segment_intersects(first, second, bounds):
-    # Slab intersection includes contacts. The obstacle is already inflated by
-    # the translating object's half-extents and the stated clearance.
-    lo, hi = 0.0, 1.0
-    for origin, end, lower, upper in zip(first, second, bounds[0], bounds[1]):
-        delta = end - origin
-        if not delta:
-            if not lower <= origin <= upper:
-                return False
-            continue
-        near, far = sorted(((lower - origin) / delta, (upper - origin) / delta))
-        lo, hi = max(lo, near), min(hi, far)
-        if lo > hi:
-            return False
-    return True
-
-
 def swept_route(p):
     constraints = p['constraints']
     size = [float(positive(value)) for value in constraints['object_size_m']]
@@ -436,6 +506,8 @@ PROGRAMS = {
     'C50-T03': goal_progress,
     'C75-T03': history_delta,
     'C35-T01': orthographic_minimum,
+    'C35-T02': orthographic_maximum,
+    'C35-T03': orthographic_range,
     'C37-T01': cube_net,
     'C38-T01': holes_after_folding,
     'C39-T01': rotate_polygon,
@@ -448,7 +520,12 @@ PROGRAMS = {
     'C58-T01': goal_complete,
     'C59-T01': goal_policy,
     'C71-T01': shortest_grid,
+    'C71-T02': waypoint_path,
+    'C71-T03': budget_path,
+    'P004-T02': safe_plan,
+    'P004-T03': minimum_plan,
     'C72-T01': history_location,
     'C74-T01': container_history,
+    'C74-T03': target_history,
     'P004-T01': author_plan,
 }

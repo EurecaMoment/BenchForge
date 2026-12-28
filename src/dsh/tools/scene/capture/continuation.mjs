@@ -94,9 +94,9 @@ If real external conditions prevent repair, use benchforge_scene_blocker to save
 /** Durable host-owned observations. Only the service decides task outcomes. */
 /** Create a host-held persistent collection observer to coordinate reload recovery, pausing, deduplicated delivery, and task ownership. */
 export function createCaptureContinuation({table, artifacts, read, observeRetained, advanceTrajectory, retryService, resolveAgent, readOwner, deliverMessage, createMessage, repairImages,
-  readReview = () => null, signal, onError = () => {}, now = Date.now,
+  readReview = () => null, canObserve = () => true, signal, onError = () => {}, now = Date.now,
   delay = (ms,signal) => sleep(ms,undefined,{signal,ref:false})}) {
-  const active = new Map(), registration = new Map(), agents = new Map(), deliveryAttempts = new Map();
+  const active = new Map(), registration = new Map(), agents = new Map();
   const history = createCaptureHistory();
   const lifecycle = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal,lifecycle.signal]) : lifecycle.signal;
@@ -109,9 +109,15 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       ['blocked','paused'].includes(current.state) && current.state !== record.state) ? current : record);
   };
   /** Generate a background wait receipt indicating that the host will return to the current session after the terminal state is reached. */
-  const receipt = record => ({...record.observation,run_id:record.run_id,
-    watch:{background:true,accepted:true,state:record.state,
-      instruction:'The host owns this wait and restores it after reload. Terminal success or failure returns to this session.'}});
+  const receipt = record => {
+    const observer = active.get(keyOf(record.owner, record.run_id));
+    const accepted = record.state === 'watching' && canObserve(record.owner) &&
+      (observer?.generation === record.generation || observer?.restart === true);
+    return {...record.observation,run_id:record.run_id,
+      watch:{background:true,accepted,state:record.state,instruction:accepted
+        ? 'The host owns this wait and restores it after reload. Terminal success or failure returns to this session.'
+        : 'Inspect the original run and its continuation state before resuming. Preserve existing work.'}};
+  };
   /** List all persistent collection continuation records owned by specified session. */
   const records = owner => [...table.entries()].map(([,row])=>row).filter(row=>row.owner === owner);
   function exhaustedBudget(record, context) {
@@ -134,7 +140,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   function waitingForCapture(agent) {
     const context = history(agent.session);
     const latest = context.captures.at(-1);
-    if (!latest || context.completed || context.interrupted) return false;
+    if (closed || !canObserve(agent.id) || !latest || context.completed || context.interrupted) return false;
     const key = keyOf(agent.id, latest.run_id);
     const record = table.get(key);
     return (record?.state === 'watching' || Boolean(retryService) && record?.state === 'terminal' &&
@@ -157,10 +163,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   }
   /** The background holds the original job; back off when audits are unreadable, and deliver only after reading the exact state. */
   async function allowed(agent,signal=lifetime) {
-    for (let backoff=1000;agent && !history(agent.session).interrupted;backoff=Math.min(30000,backoff*2)) {
+    for (let backoff=1000;agent && !history(agent.session).interrupted;backoff*=2) {
       const review=await currentReview(agent,signal);
       signal.throwIfAborted();
       if (review!==reviewUnavailable) return !history(agent.session).interrupted&&!suspendedReview(review);
+      if (backoff >= 16000) throw new Error('Capture review remained unavailable after repeated checks');
       await delay(backoff,signal);
     }
     return false;
@@ -169,7 +176,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   async function deliver(record,signal=lifetime) {
     if (!record.error && !terminalCapture(record.observation)) return record;
     const agent = await ownerOf(record,signal);
-    if (closed || lifetime.aborted) return record;
+    if (closed || lifetime.aborted || !canObserve(record.owner)) return record;
     let context = agent && history(agent.session);
     if (retainedWasCollected(record,context) || superseded(record,context) || cancelled(record,context)) return save({...record,state:'settled'});
     if (!await allowed(agent,signal)) return save({...record,state:'paused'});
@@ -208,7 +215,6 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       if (deliverMessage) await deliverMessage(record.owner,message,signal);
       else if (agent.status === 'running') agent.steer(message); else agent.followup(message);
     }
-    deliveryAttempts.delete(keyOf(record.owner,record.run_id));
     const {delivery_error,delivery_failures,...retained} = record;
     return save({...retained,state:'delivered',notice_key:key});
   }
@@ -255,7 +261,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   }
   /** Start a background observation for a collection generation; reuse the observer on re-entry, and cancel the old observation and restart when the generation changes. */
   function start(record, {restart = false} = {}) {
-    if (closed || lifetime.aborted || !observable(record)) return;
+    if (closed || lifetime.aborted || !observable(record) || !canObserve(record.owner)) return;
     const key = keyOf(record.owner,record.run_id);
     const previous = active.get(key);
     if (previous) {
@@ -269,9 +275,10 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     const requestSignal = AbortSignal.any([lifetime,controller.signal]);
     const observer = {generation:record.generation,controller,restart:false};
     observer.work = Promise.resolve().then(/** Loop-observe the service within the current capture generation; continuously verify task ownership, pause status, and cancellation signals before delivering the final state. */ async () => {
-      let current = record, failures = 0;
+      let current = record, failures = record.observation_failures || 0;
       const agent = await ownerOf(current,requestSignal), context = agent && history(agent.session);
-      if (closed || requestSignal.aborted) return;
+      if (closed || requestSignal.aborted || !canObserve(record.owner)) return;
+      if (!agent) throw new Error('Capture owner unavailable');
       if (superseded(current,context) || cancelled(current,context)) {
         await save({...current,state:'settled'});return;
       }
@@ -301,7 +308,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         route = '/observe';
       }
       let backoff = 1000;
-      while (!closed && !requestSignal.aborted) {
+      while (!closed && !requestSignal.aborted && canObserve(current.owner)) {
         const latestContext = history(agent.session);
         if (superseded(current,latestContext) || cancelled(current,latestContext)) {
           await save({...current,state:'settled'});
@@ -343,20 +350,24 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           }
           if (raw?.run_id !== current.run_id || !Array.isArray(raw.tasks)) throw Error('Invalid capture observation identity');
         } catch (error) {
-          if (closed || requestSignal.aborted) return;
-          if (retryableObservation(error)) {
-            failures = 0;
+          if (closed || requestSignal.aborted || !canObserve(record.owner)) return;
+          const transient = retryableObservation(error);
+          failures++;
+          // A healthy RUNNING response resets this budget. Only consecutive failed reads count.
+          if (failures < (transient ? 8 : 3)) {
+            current = await save({...current,observation_failures:failures});
+            if (current.generation !== observer.generation || current.state !== 'watching') return;
             route = '/observe';
             await delay(backoff,requestSignal);
             backoff = Math.min(30000,backoff * 2);
             continue;
           }
-          if (++failures < 3) {await delay(1000 * failures,requestSignal); continue;}
-          current = await save({...current,state:'observer_failed',error:String(error.message || error)});
+          const diagnostic = 'Observation failed after '+failures+' consecutive reads: '+String(error.message || error);
+          current = await save({...current,state:'observer_failed',observation_failures:failures,error:diagnostic});
           if (current.generation !== observer.generation || current.state !== 'observer_failed') return;
           await deliver(current,requestSignal); return;
         }
-        if (closed || requestSignal.aborted) return;
+        if (closed || requestSignal.aborted || !canObserve(record.owner)) return;
         const latest = table.get(key);
         if (latest?.generation !== current.generation || latest.state !== 'watching') return;
         const afterRead = history(agent.session);
@@ -364,6 +375,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           await save({...current,state:'settled'});
           return;
         }
+        if (failures) current = {...current,observation_failures:0};
         const sceneIds = raw.tasks.map(task => task.failure?.scene_review?.production_acceptance?.scene_id ||
           task.result?.scene_review?.production_acceptance?.scene_id || task.unit?.submitted_program?.program?.scene_id).filter(Boolean);
         current = {...current,observation:compactCaptureObservation(raw,{artifacts}),
@@ -381,25 +393,30 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           if (current?.state==='terminal') await deliver(current,requestSignal);
           return;
         }
-        if (!current.retained || JSON.stringify(stored.observation) !== JSON.stringify(current.observation)) await save(current);
+        if (failures || !current.retained || JSON.stringify(stored.observation) !== JSON.stringify(current.observation)) await save(current);
         if (current.retained && !current.retained.request) await delay(5000,requestSignal);
         route = '/wait';
         backoff = 1000;
         failures = 0;
       }
     }).catch(async error=>{
-      if (closed || requestSignal.aborted) return;
+      if (closed || requestSignal.aborted || !canObserve(record.owner)) return;
       const current = table.get(key);
-      const count = (deliveryAttempts.get(key) || 0) + 1;
-      deliveryAttempts.set(key,count);
+      const count = (current?.delivery_failures || 0) + 1;
       const canRetry = current?.generation === observer.generation && observable(current);
       if (!canRetry) return;
       // A cold child can wait for the native activation pool or parent restore.
       // Keep the terminal receipt durable and retry delivery, never native capture.
       const transient = retryableObservation(error) || ['ACTIVATION_LIMIT_REACHED','ACTIVATION_CLOSING','CONTINUATION_UNAVAILABLE','DRAINING'].includes(error.code);
-      await save({...current,delivery_error:String(error.message || error),delivery_failures:count});
+      const failed = {...current,delivery_error:String(error.message || error),delivery_failures:count};
       if (!transient) onError(error);
-      if (!transient && count >= 4) return;
+      if (count >= (transient ? 8 : 4)) {
+        await save({...failed,state:'blocked',blocked_at:now(),blocker:{
+          kind:'infrastructure',reason:'Capture owner or delivery unavailable: '+failed.delivery_error,
+        }});
+        return;
+      }
+      await save(failed);
       await delay(Math.min(30000,1000 * 2 ** Math.min(count,5)),requestSignal).catch(()=>{});
       if (!requestSignal.aborted) observer.restart = true;
     }).finally(()=>{
@@ -445,7 +462,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         return {run_id:run,watch:{background:true,accepted:false,state:'settled'}};
       const restart = resume && (['paused','observer_failed'].includes(record.state) || record.error && record.state === 'delivered');
       if (restart) {
-        const {error,notice_key,...retained} = record;
+        const {error,notice_key,observation_failures,delivery_error,delivery_failures,...retained} = record;
         record = await save({...retained,state:'watching'}, {replace:true});
       }
       if (record.state === 'delivered' && !savedObservationTimeout(record) &&
@@ -462,13 +479,13 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     if (observation?.run_id !== captureRunId(run)) throw new Error('Invalid background wait identity');
     if (!pendingRunObservation(observation)) return observation;
     const registered = await register(agent,{run_id:observation.run_id},{resume:true,observation,observedAfter});
-    return {...observation,...registered,watch:{...registered.watch,accepted:registered.watch.state === 'watching'}};
+    return {...observation,...registered};
   }
 
   // Only host-owned waits with a live observer for the current task can park a turn.
   function hasPendingWait(agent) {
     const context = history(agent.session);
-    if (closed || context.interrupted) return false;
+    if (closed || !canObserve(agent.id) || context.interrupted) return false;
     const waits = context.completed ? context.lateWaits.map(row=>row.run_id)
       : [...context.waits,...context.retained.filter(row=>row.state==='pending').map(row=>row.run_id)];
     return waits.some(run=>{
@@ -481,7 +498,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   }
   /** A registered native job remains owned while a child is cold. */
   function pendingOwner(owner) {
-    return records(owner).some(row => observable(row) && row.state !== 'delivered' &&
+    return !closed && canObserve(owner) && records(owner).some(row => observable(row) && row.state !== 'delivered' &&
       active.get(keyOf(owner,row.run_id))?.generation === row.generation);
   }
   function retainedWasCollected(record,context) {
@@ -489,7 +506,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       (row.state==='completed' || row.request && row.state==='failed' && row.seq>record.retained.seq));
   }
   async function reconcileRetained(agent,context=history(agent.session)) {
-    if (context.interrupted || context.completed) return;
+    if (context.interrupted || context.completed || !canObserve(agent.id)) return;
     for (const row of context.retained) {
       if (!(row.request ? advanceTrajectory : observeRetained)) continue;
       const key = keyOf(agent.id,row.run_id), stored = table.get(key);
@@ -499,6 +516,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           active.get(key)?.controller.abort();
         }
       } else {
+        if (stored?.state==='watching' && stored.task_seq===context.taskSeq) start(stored);
         const retry=row.request && stored && ['delivered','settled','observer_failed'].includes(stored.state) &&
           row.seq>(stored.retained.seq ?? 0);
         if (!stored || retry || context.activeTurn && stored.state==='paused')
@@ -507,12 +525,28 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       }
     }
   }
+  // An accepted background wait may have no capture submission, or predate the latest one.
+  // A durable watching row alone cannot park a turn. Reattach its original generation first.
+  async function reconcileWaits(agent, context, signal) {
+    if (context.interrupted || context.completed || !canObserve(agent.id)) return;
+    for (const run of context.waits) {
+      signal.throwIfAborted();
+      if (context.cancelled.includes(run)) continue;
+      const row = table.get(keyOf(agent.id,run));
+      if (!row) {
+        const submission = context.captures.find(item=>item.run_id===run);
+        await register(agent,submission || {run_id:run,task_seq:context.taskSeq});
+      } else if (row.task_seq===context.taskSeq && ['watching','terminal','observer_failed'].includes(row.state)) {
+        start(row);
+      }
+    }
+  }
   /** Coordinate continuation records from the latest native collection events, restoring only runs still belonging to the current task. */
   async function reconcile(agent, {recover = false,signal:turnSignal} = {}) {
     const signal=turnSignal?AbortSignal.any([lifetime,turnSignal]):lifetime;
     signal.throwIfAborted();
     const context = history(agent.session);
-    if (context.interrupted || recover && !context.production) return;
+    if (!canObserve(agent.id) || context.interrupted || recover && !context.production) return;
     if (context.completed) {
       for (const wait of context.lateWaits) {
         signal.throwIfAborted();
@@ -521,24 +555,19 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       return;
     }
     await reconcileRetained(agent,context);
+    await reconcileWaits(agent,context,signal);
     const latest = context.captures.at(-1);
     if (!latest) return;
-    const missingWaits = new Set(context.waits.filter(run => !table.get(keyOf(agent.id,run))));
-    if (!missingWaits.size && (waitingForCapture(agent) || currentBudget(agent))) return;
-    // Recover known live submissions for this task alongside the most recent
-    // capture. Historical results without a wait are left alone.
+    if (waitingForCapture(agent) || currentBudget(agent)) return;
     const review = await currentReview(agent,signal);
     signal.throwIfAborted();
     if (review===reviewUnavailable) return;
     const updated=history(agent.session);
     if(updated.interrupted||updated.completed||updated.taskSeq!==context.taskSeq)return;
-    const latestRun = updated.captures.at(-1)?.run_id;
-    for (const submitted of updated.captures) {
-      if (submitted.run_id !== latestRun &&
-          !(missingWaits.has(submitted.run_id) && updated.waits.includes(submitted.run_id))) continue;
-      if (updated.production || submitted.turn === updated.turn) await register(agent,submitted,
-        {resume:updated.activeTurn && !suspendedReview(review) &&
-          table.get(keyOf(agent.id,submitted.run_id))?.state === 'paused'});
+    const submitted = updated.captures.at(-1);
+    if (submitted && (updated.production || submitted.turn === updated.turn)) {
+      await register(agent,submitted,{resume:updated.activeTurn && !suspendedReview(review) &&
+        table.get(keyOf(agent.id,submitted.run_id))?.state === 'paused'});
     }
   }
   /** Verify the latest collection and review status before session stop, registering background waits that must still be held by the host. */
@@ -546,9 +575,10 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
     const signal=turnSignal?AbortSignal.any([lifetime,turnSignal]):lifetime;
     signal.throwIfAborted();
     const context = history(agent.session);
-    if (context.interrupted || !context.activeTurn) return;
+    if (!canObserve(agent.id) || context.interrupted || !context.activeTurn) return;
     if (context.completed) return reconcile(agent,{signal:turnSignal});
     await reconcileRetained(agent,context);
+    await reconcileWaits(agent,context,signal);
     if (hasPendingWait(agent)) return;
     const latest = context.captures.at(-1);
     if (!latest || latest.turn !== context.turn && !context.production) return;
@@ -620,8 +650,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
   }
   /** Rebind recovered Agents and start their unsettled collection observations. */
   async function resume(agent) {
+    if (!canObserve(agent.id)) return;
     if (!readOwner) agents.set(agent.id,agent);
-    await reconcileRetained(agent,history(agent.session));
+    const context = history(agent.session);
+    await reconcileRetained(agent,context);
+    await reconcileWaits(agent,context,lifetime);
     for (const record of records(agent.id)) {
       if (observable(record)) start(record);
     }

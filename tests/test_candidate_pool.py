@@ -53,6 +53,31 @@ class CandidateSupplyTests(TestCase):
             self.assertIsNone(changed)
 
 
+    def test_oversized_ledger_can_be_corrected_without_consuming_capture_attempts(self):
+        import tempfile
+
+        policy = {'lane': 'fallback', 'max_batches_without_gain': 2}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / 'batch.jsonl'
+            arguments = {'evidence': str(ledger), 'scene_sources': []}
+            receipt = result = None
+            for count in (24, 16):
+                ledger.write_text('{}\n' * count)
+                cached, receipt = collection_attempt(arguments, policy, receipt, result)
+                self.assertIsNone(cached)
+                result = {'state': 'needs_evidence', 'items': 0,
+                          'candidate_pool': {'limit': 12, 'submitted': count}}
+                receipt = record_candidate_attempt(result, policy, receipt)
+                self.assertEqual(result['candidate_pool']['without_gain'], 0)
+                self.assertFalse(receipt['stopped'])
+            legacy_stopped = {**receipt, 'stopped': True, 'without_gain': 2}
+            ledger.write_text('{}\n' * 12)
+            cached, receipt = collection_attempt(arguments, policy, legacy_stopped, result)
+            self.assertIsNone(cached)
+            self.assertFalse(receipt['stopped'])
+            self.assertEqual(receipt['without_gain'], 0)
+
+
 class CandidateAdmissionTests(TestCase):
     def setUp(self):
         self.case = CollectionStageSeparationTests()

@@ -63,7 +63,7 @@ const failure = (run='sf_scene', issue='dog_go2 has no recognizable asset', scen
 });
 const running = {run_id:'sf_scene',state:'RUNNING',terminal:false,tasks:[]};
 /** Create controllable event history, persistent continuation tables, and collection services to gather notifications, requests, and errors. */
-function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/artifacts',review=()=>null,readOwner,deliverMessage,observeRetained,advanceTrajectory,retryService}={}) {
+function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/artifacts',review=()=>null,readOwner,deliverMessage,canObserve,observeRetained,advanceTrajectory,retryService}={}) {
   const sent=[],errors=[],requests=[],abort=new AbortController();
   let seq=events.at(-1)?.seq||0;
   /** Add native events to the test history, assigning sequential numbers and deterministic timestamps. */
@@ -86,7 +86,7 @@ function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/a
   const table={/** Read in-memory records or mock services by test key. */ get:key=>data.get(key),/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>data.entries(),/** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put:async(key,value)=>{data.set(key,structuredClone(value));},
     /** Modify persisted records via the update function and save a copy, simulating an atomic table update. */
     update:async(key,fn)=>{const value=fn(data.get(key));data.set(key,structuredClone(value));return value;}};
-  const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,observeRetained,advanceTrajectory,retryService,
+  const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,canObserve,observeRetained,advanceTrajectory,retryService,
     /** Collect collection service routes and parameters, then pass them to the controllable reader provided by the test. */
     read:async(route,args,signal)=>{requests.push({route,args});return read(route,args,signal);},
     /** Return a test Agent holding collection tasks, simulating native recovery after reload. */
@@ -889,4 +889,100 @@ test('cancelling a scoped wait during observation suppresses a racing success re
   await h.runtime.settled();
   assert.equal([...h.data.values()][0].state,'settled');
   assert.deepEqual(h.sent,[]);
+});
+
+test('reconcile reclaims dormant explicit and earlier waits even alongside an active latest capture', async t => {
+  const terminal = Promise.withResolvers();
+  const h = harness({read:async (_route,{run_id})=>{
+    await terminal.promise;
+    return layout(run_id,'SUCCEEDED');
+  }});
+  t.after(async()=>{terminal.resolve();await h.dispose();});
+  h.plan();
+  const watch = {background:true,accepted:true,state:'watching'};
+  h.call('benchforge_wait',{...layout('sf_explicit'),watch});
+  h.call('benchforge_wait',{...layout('sf_missing'),watch});
+  h.call('benchforge_capture',{run_id:'sf_earlier',state:'submitted',submission_accepted:true,watch});
+  h.capture('sf_latest');
+  const task_seq = captureContinuations(h.events).taskSeq;
+  for (const run_id of ['sf_explicit','sf_earlier']) {
+    h.data.set(h.agent.id+':'+run_id,{owner:h.agent.id,run_id,generation:run_id,task_seq,state:'watching',submitted_at:10});
+  }
+  await h.runtime.register(h.agent,{run_id:'sf_latest'});
+  await h.runtime.reconcile(h.agent,{recover:true});
+  await h.runtime.reconcile(h.agent);
+  await nextTick();
+  assert.deepEqual(h.requests.map(row=>row.args.run_id).sort(),['sf_earlier','sf_explicit','sf_latest','sf_missing']);
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  terminal.resolve();
+  await h.runtime.settled();
+  assert.equal(h.sent.length,4);
+  assert.equal(h.runtime.pendingOwner(h.agent.id),false);
+});
+
+test('storage validates a first unsuccessful recovery probe and retains late wait ownership on reopen',async()=>{
+  const {captures} = await import('./capture_runtime.mjs');
+  const row = {owner:'owner',run_id:'sf_scene',generation:'one',state:'terminal',task_seq:1,
+    submitted_at:1,completion_seq:3,service_recovery:{identity:'task',attempts:0,probe_failures:1}};
+  assert.deepEqual(captures.tables.runs.valueSchema.parse(row),row);
+});
+
+test('an unreachable observer releases the wait and preserves the native job for explicit recovery',async t=>{
+  let reads=0;
+  const h=harness({read:async()=>{
+    if (++reads<12) throw Object.assign(new Error('backend unavailable'),{status:503});
+    return layout('sf_scene','SUCCEEDED');
+  }});
+  t.after(()=>h.dispose());
+  h.plan();h.capture();
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  assert.equal(h.sent[0].source.capture.state,'observer_failed');
+  assert.equal(h.runtime.waitingForCapture(h.agent),false);
+  assert.equal(h.runtime.pendingOwner(h.agent.id),false);
+  reads=11;
+  await h.runtime.wait(h.agent,'sf_scene',running);
+  await h.runtime.settled();
+  assert.equal(h.sent[1].source.capture.state,'SUCCEEDED');
+});
+
+test('paused and closed roots cannot acquire waits, resumed observations keep their original generation',async t=>{
+  let enabled=false;
+  const h=harness({canObserve:()=>enabled,read:async()=>layout('sf_scene','SUCCEEDED')});
+  t.after(()=>h.dispose());
+  h.plan();
+  const wait = await h.runtime.wait(h.agent,'sf_scene',running);
+  assert.equal(wait.watch.accepted,false);
+  h.runtime.restore();
+  await h.runtime.resume(h.agent);
+  await h.runtime.settled();
+  assert.equal(h.requests.length,0);
+  assert.equal(h.runtime.pendingOwner(h.agent.id),false);
+  enabled=true;
+  await h.runtime.resume(h.agent);
+  await h.runtime.settled();
+  assert.equal(h.requests.length,1);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.runtime.records(h.agent.id)[0].generation,'sf_scene');
+});
+
+test('missing owner has a durable infrastructure blocker after bounded retries', async t=>{
+  let attempts=0;
+  const h=harness({readOwner:async()=>{
+    if (++attempts<=10) throw Object.assign(new Error('activation unavailable'),{code:'ACTIVATION_LIMIT_REACHED'});
+    return h.agent;
+  }});
+  t.after(()=>h.dispose());
+  h.plan();h.capture();
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  const row=h.runtime.records(h.agent.id)[0];
+  assert.equal(row.state,'blocked');
+  assert.equal(row.blocker.kind,'infrastructure');
+  assert.equal(row.delivery_failures,8);
+  assert.equal(h.runtime.pendingOwner(h.agent.id),false);
+  h.runtime.restore();
+  await h.runtime.settled();
+  assert.equal(attempts,8);
+  assert.equal(h.requests.length,0);
 });

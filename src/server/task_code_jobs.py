@@ -58,7 +58,7 @@ def result_path(root, call_id):
     return job_directory(root) / (call_id + '.result.json')
 
 
-def _stop_orphan(identity):
+def stop_process(identity):
     """Only stop a still-identical session leader created for this task."""
     if not process_alive(identity):
         return
@@ -83,7 +83,12 @@ def reconcile(path, record):
         return record
     call_id = reply.get('call_id')
     outcome = read_record(path.parent / (call_id + '.result.json')) if call_id else None
-    if outcome and outcome.get('owner') == record['owner']:
+    if record.get('cancel_requested'):
+        if process_alive(record.get('execution')) or (
+                not record.get('execution') and process_alive(record.get('process'))):
+            return record
+        reply.update(state='canceled', finished_at=time.time())
+    elif outcome and outcome.get('owner') == record['owner']:
         result = outcome['result']
         state = 'timed_out' if result['timed_out'] else 'succeeded' if result['returncode'] == 0 else 'failed'
         reply.update(state=state, result=result, finished_at=outcome['finished_at'])
@@ -95,7 +100,7 @@ def reconcile(path, record):
             started = record.get('execution_started_at', reply['started_at'])
             if time.time() < started + reply['timeout_seconds']:
                 return record
-            _stop_orphan(execution)
+            stop_process(execution)
             if process_alive(execution):
                 return record
         reply.update(state='interrupted', finished_at=time.time(),

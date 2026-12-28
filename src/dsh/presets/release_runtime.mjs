@@ -2,35 +2,81 @@ import fs from 'node:fs/promises';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 
-/** Tools already executing finish before Host services release their state. */
-export function createReleaseBoundary(ctx, {timeoutMs = 60000, backendActive = activeBackendProcesses} = {}) {
+function benchForgeAgent(agent) {
+  return agent?.session?.header?.agentPreset === 'benchforge' ||
+    agent?.ctx?.get?.('agentPresets')?.composedPreset(agent.ctx) === 'benchforge';
+}
+
+/** Wait for the model's tool roster to expire before replacing shared Host services. */
+export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = activeBackendProcesses} = {}) {
   const inherited = new AsyncLocalStorage();
-  let active = 0, gate = Promise.resolve(), release;
+  const admitting = new WeakSet();
+  let active = 0, gate, pending = false;
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
+
+  function openSteps() {
+    // A newly mounted observer missed step/start for models already generating.
+    const agents = ctx.get('agents');
+    return agents.list().some(agent => {
+      if (!benchForgeAgent(agent)) return false;
+      if (admitting.has(agent.session)) return true;
+      const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
+      return openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
+        lastStepBoundary.seq > openTurnStartSeq;
+    });
+  }
+
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'step/start' || event.type === 'turn/end') admitting.delete(session);
+  });
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const {agent, signal} = payload;
+    if (!benchForgeAgent(agent)) return next();
+    while (gate) await gate;
+    lifetime.signal.throwIfAborted();
+    signal.throwIfAborted();
+    // An admitted step can still be assembling its prompt before step/start.
+    const {session} = agent;
+    admitting.add(session);
+    let entered = false;
+    try {
+      const decision = await next();
+      entered = decision.kind === 'enter' && !signal.aborted;
+      return decision;
+    } finally {
+      if (!entered) admitting.delete(session);
+    }
+  }, {prepend: true});
   ctx.on('tools/execute', async (exec, next) => {
     if (!exec.name?.startsWith('benchforge_') || inherited.getStore()) return next();
-    await gate;
+    while (gate) await gate;
     lifetime.signal.throwIfAborted();
     active++;
     try { return await inherited.run(true, next); }
     finally { active--; }
   }, {prepend: true});
   return async operation => {
-    if (release) throw new Error('Another BenchForge release is being applied');
-    gate = new Promise(resolve => { release = resolve; });
+    if (pending) throw new Error('Another BenchForge release is being applied');
+    pending = true;
     const deadline = Date.now() + timeoutMs;
+    const wait = async reason => {
+      if (Date.now() >= deadline) throw new Error('BenchForge release deferred: ' + reason);
+      await delay(50, undefined, {signal: lifetime.signal});
+    };
+    let resume;
     try {
-      while (active || await backendActive()) {
-        if (Date.now() >= deadline) throw new Error('Current BenchForge tool calls have not drained');
-        await delay(500, undefined, {signal: lifetime.signal});
-      }
+      // Do not gate tools or child admissions while an earlier step may need them.
+      while (openSteps()) await wait('model steps are still open');
+      gate = new Promise(resolve => { resume = resolve; });
+      while (active || await backendActive()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
+      if (openSteps()) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
     } finally {
-      const resume = release;
-      release = undefined;
-      resume();
+      pending = false;
+      gate = undefined;
+      resume?.();
     }
   };
 }
@@ -63,17 +109,14 @@ export async function activeBackendProcesses() {
 export async function publishHostGeneration({ctx, root, profile, overlays, domainOwners, requiredIds,
   retiredIds = [], readPatches, reconcile}) {
   const next = structuredClone(overlays);
+  // A preset is one native registration. Its registry leases previous generations
+  // to resident agents. Never publish an intermediate preset with missing tools.
   const retiring = new Set([...domainOwners.map(component => component.id), ...retiredIds]);
-  profile.overlays.splice(0, profile.overlays.length, ...structuredClone(next));
   if (retiring.size) {
     const patches = structuredClone(readPatches('dsh', profile))
-      .map(patch => patch.insert ? {...patch, insert: patch.insert.flatMap(row => {
-        if (retiring.has(row.id)) return [];
-        const plugins = row.config?.plugins;
-        return Array.isArray(plugins)
-          ? [{...row, config: {...row.config, plugins: plugins.filter(plugin => !retiring.has(plugin.id))}}]
-          : [row];
-      })} : patch);
+      .map(patch => patch.insert
+        ? {...patch, insert: patch.insert.filter(row => !retiring.has(row.id))}
+        : patch);
     await reconcile(root, patches, 'dsh', []);
     for (const component of domainOwners) {
       if ([...ctx.loader.entries()].some(entry => entry.options.id === component.id))

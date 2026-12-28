@@ -70,9 +70,18 @@ def iou_3d(first, second):
     return common / (math.prod(first['size']) + math.prod(second['size']) - common)
 
 
-def match_boxes_3d(truth, prediction):
+def match_boxes_3d(truth, prediction, *, oriented=False):
     expected, actual = truth['detections'], prediction['detections']
-    candidate_indices = [[j for j, expected_box in enumerate(expected) if iou_3d(box, expected_box) >= .5] for box in actual]
+    if oriented:
+        from capabilities.dataset_authoring.oriented_boxes import oriented_iou
+
+        overlap = oriented_iou
+    else:
+        overlap = iou_3d
+    candidate_indices = [
+        [j for j, target in enumerate(expected) if box['class'] == target['class'] and overlap(box, target) >= .5]
+        for box in actual
+    ]
     matched = _match_candidates(candidate_indices)
     return {'success': matched == len(actual) == len(expected), 'metric': 'detection_set_3d',
             'true_positive': matched, 'false_positive': len(actual) - matched,
@@ -183,6 +192,22 @@ def source_angle_tolerance(record, template):
     return {'absolute': absolute, 'relative': relative, 'status': 'source_declared'}
 
 
+def _score_frame_choices(truth, prediction, parameters):
+    frames = parameters.get('frames')
+    if not isinstance(frames, dict):
+        raise ValueError('Chronological scoring requires the frozen public frame indices')
+    expected = [set(stage) for stage in truth['stages']]
+    actual = [set([stage] if isinstance(stage, str) else stage) for stage in prediction['stages']]
+    if len(actual) != len(expected) or not all(ids <= allowed for ids, allowed in zip(actual, expected)):
+        return False
+    if expected == actual:
+        return True
+    if any(len(stage) != 1 for stage in actual):
+        return False
+    ticks = [frames[next(iter(stage))] for stage in actual]
+    return all(a < b for a, b in zip(ticks, ticks[1:]))
+
+
 def _score_benchmark(gold, prediction, template, *, revision):
     declaration = validate_contract_declaration(template, revision=revision)
     if 'operator_program' in template:
@@ -198,6 +223,13 @@ def _score_benchmark(gold, prediction, template, *, revision):
         validate_answer(template, prediction)
     task_id = template.get('base_template_id', template['id'])
     truth = canonical_answer(task_id, gold['answer'])
+    parameters = gold.get('parameters') or {}
+    if (scorer == 'declared_label' and task_id == 'C26-T01'
+            and 'operator_program' not in template and 'order_axis' in parameters):
+        from capabilities.dataset_authoring.label_domains import order_mapping
+
+        mapping = order_mapping(parameters)
+        prediction = {'label': mapping.get(prediction['label'], prediction['label'])}
     prediction = canonical_answer(task_id, prediction)
 
     if scorer == 'executed_actions':
@@ -213,7 +245,70 @@ def _score_benchmark(gold, prediction, template, *, revision):
             result = replay_template(template, gold['parameters'], derivation, prediction['actions'])
         except (KeyError, TypeError, ValueError) as error:
             return {'success': False, 'metric': scorer, 'format_error_detail': str(error)}
-        return {key: result[key] for key in ('success', 'done', 'steps', 'information_gain') if key in result} | {'metric': scorer}
+        public_metrics = ('success', 'done', 'steps', 'information_gain', 'repeated_failures', 'memory_retrieved',
+                          'navigation_success', 'spl', 'cost', 'minimum_evidence_cost', 'evidence_sufficient',
+                          'stop_efficiency')
+        return {key: result[key] for key in public_metrics if key in result} | {'metric': scorer}
+
+    if scorer == 'angle_pair_tolerance':
+        roll_error = abs((prediction['roll_deg'] % 360 - truth['roll_deg'] % 360 + 180) % 360 - 180)
+        pitch_error = abs(prediction['pitch_deg'] - truth['pitch_deg'])
+        tolerance = (gold.get('tolerance') or {}).get('absolute', .02)
+        if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
+            raise ValueError('Angle pair tolerance must be finite and nonnegative')
+        return {'success': max(roll_error, pitch_error) <= tolerance, 'metric': scorer,
+                'roll_error': roll_error, 'pitch_error': pitch_error}
+
+    if scorer == 'gear_speed_direction':
+        same_speed = prediction['unit'] == truth['unit'] and math.isclose(
+            prediction['speed'], truth['speed'], rel_tol=1e-9, abs_tol=1e-9)
+        same_direction = prediction['direction'] == truth['direction']
+        return {'success': same_speed and same_direction, 'metric': scorer,
+                'speed_correct': same_speed, 'direction_correct': same_direction}
+
+    if scorer == 'declared_label_or_unknown':
+        def normalize(label):
+            label = label.strip().casefold()
+            return 'unknown' if label in ('unknown', 'insufficient information') else label
+
+        return {'success': normalize(prediction['label']) == normalize(truth['label']), 'metric': scorer}
+
+    if scorer == 'chronological_events':
+        events = lambda answer: {(row['time'], row['object'], row['operation']) for row in answer['events']}
+        return {'success': events(prediction) == events(truth), 'metric': scorer}
+
+    if scorer == 'chronological_frame_choices':
+        return {'success': _score_frame_choices(truth, prediction, parameters), 'metric': scorer}
+
+    if scorer in {'exact_observation_time', 'exact_state', 'exact_failure_and_state',
+                  'confirmed_location', 'confirmed_sequence', 'direction_and_visibility',
+                  'declared_label_map', 'exact_correspondence'}:
+        return {'success': prediction == truth, 'metric': scorer}
+
+    if scorer == 'exact_arrival':
+        # Both literal forms are specified by the registered C64-T02 contract.
+        expected, actual = truth['value'], prediction['value']
+        impossible = isinstance(expected, str) and isinstance(actual, str)
+        return {'success': impossible or actual == expected, 'metric': scorer}
+
+    if scorer == 'exact_count_range':
+        return {'success': prediction == truth, 'metric': scorer,
+                'minimum_correct': prediction['minimum'] == truth['minimum'],
+                'maximum_correct': prediction['maximum'] == truth['maximum'],
+                'unique_correct': prediction['unique'] == truth['unique']}
+
+    if scorer == 'observed_grid_update':
+        grid_ok = prediction['grid'] == truth['grid']
+        cells_ok = set(prediction['changed_cells']) == set(truth['changed_cells'])
+        return {'success': grid_ok and cells_ok, 'metric': scorer,
+                'grid_correct': grid_ok, 'changed_cells_correct': cells_ok}
+
+    if scorer == 'observed_map_and_query':
+        grid_ok = prediction['map']['grid'] == truth['map']['grid']
+        objects_ok = prediction['map']['objects'] == truth['map']['objects']
+        answer_ok = prediction['answer'] == truth['answer']
+        return {'success': grid_ok and objects_ok and answer_ok, 'metric': scorer,
+                'grid_correct': grid_ok, 'objects_correct': objects_ok, 'query_correct': answer_ok}
 
     if scorer == 'observed_grid':
         cells = sum(a == b for expected, actual in zip(truth['grid'], prediction['grid'])
@@ -221,21 +316,51 @@ def _score_benchmark(gold, prediction, template, *, revision):
         correct = cells == 100 and prediction['objects'] == truth['objects']
         return {'success': correct, 'metric': scorer, 'correct_cells': cells}
 
+    if scorer == 'contact_points':
+        actual = prediction['points']
+        errors = {goal: math.dist(target, actual[goal]) if goal in actual else None
+                  for goal, target in truth['points'].items()}
+        scores = {goal: error is not None and error <= 1 for goal, error in errors.items()}
+        extra = sorted(actual.keys() - errors.keys())
+        return {'success': not extra and all(scores.values()), 'metric': scorer,
+                'contact_correct': scores, 'pixel_error': errors, 'unexpected_goals': extra}
+
     if scorer == 'point_tolerance':
         error = math.dist(prediction['point'], truth['point'])
         return {'success': error <= 2.0, 'metric': scorer, 'pixel_error': error}
 
     if scorer == 'position_detection':
+        if task_id in ('C67-T02', 'C67-T03'):
+            from capabilities.dataset_authoring.description_scoring import score_descriptions
+
+            def box_match(a, b):
+                return iou_3d({'class': '', **a}, {'class': '', **b}) >= .5
+
+            return score_descriptions(truth, prediction, box_match) | {'metric': scorer}
         return {'success': same_located_objects(truth['objects'], prediction['objects']),
                 'metric': scorer}
 
     if scorer == 'controlled_spatial_text':
+        if task_id == 'C33-T02':
+            from capabilities.dataset_authoring.description_scoring import compare_facts, motion_facts
+
+            return compare_facts(motion_facts(truth['text']), motion_facts(prediction['text'])) | {'metric': scorer}
+        if task_id in ('P003-T02', 'P003-T03'):
+            from capabilities.dataset_authoring.description_scoring import compare_facts, pair_facts
+
+            return compare_facts(pair_facts(truth['text']), pair_facts(prediction['text'])) | {'metric': scorer}
         expected = parse_direction(truth['text'])
         return {'success': expected is not None and parse_direction(prediction['text']) == expected, 'metric': scorer}
 
     if scorer == 'entity_delta':
         return {'success': all(set(prediction[key]) == set(truth[key]) for key in ('add', 'remove')),
                 'metric': scorer}
+
+    if 'operator_program' not in template and task_id in {'C71-T02', 'C71-T03', 'P004-T02', 'P004-T03'}:
+        from capabilities.dataset_authoring.stock_plan_variants import valid_plan, valid_route
+
+        check = valid_route if task_id.startswith('C71-') else valid_plan
+        return {'success': check(task_id, parameters, prediction), 'metric': scorer}
 
     if scorer == 'shortest_grid_path':
         from capabilities.dataset_authoring.fixed_constraints import legal_path, shortest_grid
@@ -269,6 +394,12 @@ def _score_benchmark(gold, prediction, template, *, revision):
             error = math.dist(prediction['vector'], truth['vector'])
         return {'success': error <= tolerance, 'metric': scorer,
                 'absolute_error': error if math.isfinite(error) else str(error)}
+
+    if (scorer == 'exact_action_sequence' and task_id == 'C56-T02' and 'operator_program' not in template
+            and isinstance(parameters.get('action_spec'), dict) and parameters['action_spec'].get('mode') == 'world_yaw'):
+        from capabilities.dataset_authoring.stock_temporal_variants import equivalent_yaw
+
+        return {'success': equivalent_yaw(parameters['action_spec'], truth, prediction), 'metric': scorer}
 
     if scorer in {'exact_location', 'exact_action_and_stop', 'exact_action_sequence'}:
         return {'success': prediction == truth, 'metric': scorer}
@@ -320,7 +451,7 @@ def _score_benchmark(gold, prediction, template, *, revision):
         return {'success': overlap >= .5, 'metric': scorer, 'iou': overlap}
 
     if scorer == 'detection_set_3d':
-        return match_boxes_3d(truth, prediction)
+        return match_boxes_3d(truth, prediction, oriented=task_id == 'C66-T02')
 
     if scorer == 'detection_set':
         return _match_detections(truth, prediction)
@@ -334,8 +465,14 @@ def _score_benchmark(gold, prediction, template, *, revision):
         return {'success': success, 'metric': scorer}
 
     if scorer == 'ordered_groups':
-        normalize = lambda groups: [sorted(group) for group in groups]
-        success = normalize(prediction['groups']) == normalize(truth['groups'])
+        if task_id == 'C06-T01' and 'operator_program' not in template:
+            return {'success': prediction['groups'] == truth['groups'], 'metric': scorer}
+        if task_id == 'C06-T02':
+            expected, actual = truth['groups'], prediction['groups']
+            success = (len(actual) == len(expected) == 3 and actual[0] == expected[0]
+                       and set(actual[1]) == set(expected[1]) and actual[2] == expected[2])
+        else:
+            success = [set(group) for group in prediction['groups']] == [set(group) for group in truth['groups']]
         return {'success': success, 'metric': scorer}
 
     if scorer == 'unordered_ids':

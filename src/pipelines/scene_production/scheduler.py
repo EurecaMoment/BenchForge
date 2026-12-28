@@ -138,6 +138,7 @@ def coordinate(
     production_concurrency=3,
     review_concurrency=None,
     capture_admission=None,
+    dispatch_paused=None,
 ):
     """Run work only after durable single-owner stage acquisition."""
 
@@ -251,21 +252,11 @@ def coordinate(
                     )
             except CaptureBudgetExhausted as exc:
                 stage_store.update(claimed_task['id'], state='FAILED_FINAL', failure=exc.failure())
-            except RunCancelled as exc:
-                if task_stop.canceled:
-                    stage_store.update(
-                        claimed_task['id'],
-                        state='CANCELED',
-                        failure={'stage': claimed_task['unit'].get('phase'), 'error': str(exc)},
-                    )
+            except RunCancelled:
+                # The store fences canceled runs and reconciles expired leases.
+                pass
             except resource_wait as exc:
-                if task_stop.canceled:
-                    stage_store.update(
-                        claimed_task['id'],
-                        state='CANCELED',
-                        failure={'stage': claimed_task['unit'].get('phase'), 'error': str(exc)},
-                    )
-                else:
+                if not task_stop.canceled and not task_stop.detached():
                     stage_store.update(
                         claimed_task['id'],
                         state='READY',
@@ -274,13 +265,7 @@ def coordinate(
                     )
             except Exception as exc:
                 traceback.print_exc()
-                if task_stop.canceled:
-                    stage_store.update(
-                        claimed_task['id'],
-                        state='CANCELED',
-                        failure={'stage': claimed_task['unit'].get('phase'), 'error': str(exc)},
-                    )
-                elif not task_stop.detached():
+                if not task_stop.canceled and not task_stop.detached():
                     unit = claimed_task['unit']
                     failure = stage_failure(exc, unit.get('phase'))
                     delay = review_transport_delay(claimed_task, exc)
@@ -319,6 +304,7 @@ def coordinate(
     review_concurrency = review_concurrency or production_concurrency
     handoff_concurrency = min(capture_concurrency, 3)
     bounded_queue = callable(getattr(type(store), 'runnable_work', None)) or 'runnable_work' in vars(store)
+    next_reconcile = 0
     try:
         with ThreadPoolExecutor(max_workers=production_concurrency, thread_name_prefix='production') as pool, ThreadPoolExecutor(
             max_workers=handoff_concurrency, thread_name_prefix='capture-handoff'
@@ -327,6 +313,19 @@ def coordinate(
             while not stop.is_set():
                 for pending in (active, handoffs, reviews, captures):
                     reap(pending)
+                if time.monotonic() >= next_reconcile:
+                    next_reconcile = time.monotonic() + 15
+                    try:
+                        if hasattr(store, 'reconcile_stage_lifetimes'):
+                            store.reconcile_stage_lifetimes()
+                            store.settle_runs()
+                    except DATABASE_ERRORS as exc:
+                        if not recoverable_database_error(exc):
+                            raise
+                        _LOG.warning('Scene lifetime reconciliation deferred', exc_info=True)
+                if dispatch_paused is not None and dispatch_paused():
+                    stop.wait(1)
+                    continue
                 now = time.time()
                 try:
                     work = (store.runnable_work(limit=min(128, max(8, capture_concurrency * 4, production_concurrency * 4)),
@@ -367,6 +366,8 @@ def coordinate(
                 recovering = {task['id'] for task in work if task['id'] not in captures
                               and retained_capture(store, task, now)}
                 for task in sorted(work, key=lambda row: row['id'] not in recovering):
+                    if dispatch_paused is not None and dispatch_paused():
+                        break
                     if task['id'] in active or task['id'] in handoffs or task['id'] in captures or task['id'] in reviews:
                         continue
                     phase = task['unit']['phase']

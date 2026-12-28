@@ -84,6 +84,23 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         return source.capture_source_evidence(self.store, self.task, self.directory, self.program,
                                               self.report, self.evidence, self.brief)
 
+    def test_incomplete_plan_selection_uses_only_the_original_authenticated_snapshot(self):
+        constraint = self.plan_doc['inputs']['scene_selection']
+        del constraint['schema'], constraint['version']
+        write(self.plan, self.plan_doc)
+        # Keep the timestamp relation explicit on coarse filesystems.
+        later = self.selection.stat().st_mtime_ns + 1_000_000
+        os.utime(self.plan, ns=(later, later))
+        stat = self.plan.stat()
+        self.brief['plan_version'] = [stat.st_size, stat.st_mtime_ns]
+        with access_context(self.access):
+            frozen = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual((frozen['status'], frozen['selection_version']), ('verified', 1))
+            write(self.selection, {**self.saved, 'version': 2})
+            os.utime(self.selection, ns=(later + 1_000_000, later + 1_000_000))
+            invalid = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual(invalid['status'], 'conflict')
+
     def test_existing_capture_recovers_from_service_and_session_not_program_claims(self):
         result = self.verify()
         self.assertEqual((result['status'], result['source_kind'], result['selected_scene_count']),

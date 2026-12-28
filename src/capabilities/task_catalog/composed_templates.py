@@ -1,4 +1,5 @@
 """Build versioned templates whose answers and reasoning checks are executable."""
+import re
 from string import Formatter
 
 from capabilities import legacy_input as historic
@@ -16,6 +17,7 @@ BASE_FIELDS = {'schema', 'base_template_id', 'title', 'prompt_template', 'measur
 LEGACY_FIELDS = BASE_FIELDS
 FIELDS = BASE_FIELDS | {'reasoning_contract'}
 V3_FIELDS = (FIELDS - {'base_template_id'}) | {'evidence_roles'}
+PARAMETER_TYPES = ('string', 'number', 'integer', 'boolean', 'vector3', 'object', 'array')
 V3_OPTIONAL = {'base_template_id', 'observation_requirements'}
 OUTPUT_FIELDS = {
     'boolean': {'value': 'boolean'},
@@ -211,7 +213,9 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
             or any(not isinstance(value, str) for value in critical_steps)
             or len(set(critical_steps)) != len(critical_steps)
             or not set(critical_steps) <= set(profile['reasoning_steps'])):
-        raise ValueError('Critical steps must be unique answer-contributing reasoning operators')
+        raise ValueError('Critical steps must be unique answer-contributing reasoning operators. '
+                         'Set reasoning_contract.critical_steps to a nonempty array of step ID strings '
+                         f'from {profile["reasoning_steps"]}. Available reasoning tags: {profile["reasoning_tags"]}')
     if strict:
         expressions = _Expressions()
         original, original_outputs, effective = expressions.program(program)
@@ -241,7 +245,8 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
             or any(not isinstance(value, str) for value in required_reasoning)
             or len(set(required_reasoning)) != len(required_reasoning)
             or not set(required_reasoning) <= set(profile['reasoning_tags'])):
-        raise ValueError('Required spatial reasoning must be present in the answer program')
+        raise ValueError('Required spatial reasoning must be present in the answer program. '
+                         f'Use an array of unique required_reasoning tags from {profile["reasoning_tags"]}')
     if not set(required_reasoning) & SPATIAL_REASONING_TAGS:
         raise ValueError('A template must measure at least one registered spatial reasoning operation')
     critical_tags = {
@@ -316,6 +321,55 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
     return profile
 
 
+def composed_answer_domain(program, field, parameters=None):
+    """Collect only live answer branches, never strings used to compute a condition."""
+    expressions = _Expressions()
+    _, outputs, _ = expressions.program(program)
+    pending = [outputs[field]]
+    visited, labels = set(), set()
+    while pending:
+        index = pending.pop()
+        if index in visited:
+            continue
+        visited.add(index)
+        kind, operator, value = expressions.nodes[index]
+        if kind == 'operator' and operator == 'choose_text':
+            pending.extend(value[1:])
+            continue
+        if kind == 'parameter':
+            if parameters is None:
+                # A proposal can name a public target before its case is bound.
+                labels.add(('parameter', value))
+                continue
+            value = parameters.get(value)
+        elif kind != 'value':
+            raise ValueError('Bind answer labels to literal or public parameter branches of choose_text')
+        if not isinstance(value, str) or not value.strip() or value != value.strip() or not value.isprintable():
+            raise ValueError('Each answer label must be a nonempty single-line string without surrounding whitespace')
+        labels.add(value)
+    if len(labels) < 2:
+        raise ValueError('A label or choice program needs at least two distinct answer branches')
+    return labels
+
+
+def _validate_static_schema(schema, result_fields):
+    for field, expected in result_fields.items():
+        description = schema[field]
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError('Provide a documented type for every answer field')
+        words = set(re.findall(r'[a-z0-9_]+', description.casefold().partition(':')[0]))
+        # Descriptions may include units, axis conventions, or literal label examples.
+        types = {'integer', 'boolean', 'number', 'string', 'vector3', 'id_set'}
+        allowed = {expected}
+        if expected == 'id_set' and words & {'array', 'list', 'set', 'ids', 'id_set'}:
+            allowed.add('string')
+        if expected == 'vector3' and words & {'array', 'list', 'vector', 'vector3'}:
+            allowed.add('number')
+        if ('optional' in description.casefold() or 'or null' in description.casefold()
+                or words & (types - allowed) or (expected == 'boolean' and 'boolean' not in words)):
+            raise ValueError(f'output_schema.{field} must document the required {expected} program result')
+
+
 def composed_candidate(base, design, *, allow_legacy=False):
     interactive = base['protocol']['interaction_required']
     if not isinstance(design, dict):
@@ -342,24 +396,37 @@ def composed_candidate(base, design, *, allow_legacy=False):
     problems.extend(f'{key}: expected nonempty text, got {type(design[key]).__name__}'
                     for key in sorted(text_fields & design.keys())
                     if not isinstance(design[key], str) or not design[key].strip())
+    parameters = design.get('parameters')
+    types = {}
+    if not isinstance(parameters, list) or not (0 if v3 else 1) <= len(parameters) <= 24:
+        problems.append('Declare the public parameters and their types as an array of at most 24 objects')
+    else:
+        for index, entry in enumerate(parameters):
+            path = f'parameters[{index}]'
+            if not isinstance(entry, dict) or set(entry) != {'name', 'type', 'domain_or_binding'}:
+                problems.append(f'{path} requires exactly name, type and domain_or_binding')
+                continue
+            name = entry['name']
+            if not isinstance(name, str) or not NAME.fullmatch(name) or name in types:
+                problems.append(f'{path}.name must be a unique identifier')
+                continue
+            types[name] = entry['type']
+            if entry['type'] not in PARAMETER_TYPES:
+                problems.append(f'{path}.type must be one of {", ".join(PARAMETER_TYPES)}')
+            if not isinstance(entry['domain_or_binding'], str) or not entry['domain_or_binding'].strip():
+                problems.append(f'{path}.domain_or_binding needs nonempty public binding text')
+    prompt_fields = set()
+    if isinstance(design.get('prompt_template'), str):
+        try:
+            prompt_fields = {field for _, field, _, _ in Formatter().parse(design['prompt_template'])
+                             if field is not None}
+        except ValueError as exc:
+            problems.append(f'prompt_template: {exc}')
+        undeclared = prompt_fields - types.keys()
+        if undeclared:
+            problems.append('prompt_template: undeclared public parameters ' + ', '.join(sorted(undeclared)))
     if problems:
         raise ValueError('Template proposal: ' + '; '.join(problems))
-    parameters = design['parameters']
-    if not isinstance(parameters, list) or not (0 if v3 else 1) <= len(parameters) <= 24:
-        raise ValueError('Declare the public parameters and their types')
-    types = {}
-    for entry in parameters:
-        if (not isinstance(entry, dict) or set(entry) != {'name', 'type', 'domain_or_binding'}
-                or not isinstance(entry['name'], str) or not NAME.fullmatch(entry['name'])
-                or entry['name'] in types or entry['type'] not in
-                ('string', 'number', 'integer', 'boolean', 'vector3', 'object', 'array')
-                or not isinstance(entry['domain_or_binding'], str) or not entry['domain_or_binding'].strip()):
-            raise ValueError('Parameter declarations need unique name, registered type and public binding')
-        types[entry['name']] = entry['type']
-    prompt_fields = {field for _, field, _, _ in Formatter().parse(design['prompt_template']) if field is not None}
-    undeclared = prompt_fields - types.keys()
-    if undeclared:
-        raise ValueError('prompt_template: undeclared public parameters ' + ', '.join(sorted(undeclared)))
     if interactive and {entry['name'] for entry in base['parameters']} - types.keys():
         raise ValueError('Preserve the registered initial state, action and budget inputs')
     kind = base['output_kind'] if interactive else design['output_kind']
@@ -368,12 +435,14 @@ def composed_candidate(base, design, *, allow_legacy=False):
     result_fields = {'success': 'boolean'} if interactive else static_fields.get(kind) if isinstance(kind, str) else None
     if result_fields is None or not interactive and (
             not isinstance(output_schema, dict) or set(output_schema) != result_fields.keys()):
-        raise ValueError('Select a registered output kind and its exact answer fields')
+        if result_fields is None:
+            raise ValueError('Select a registered output kind and its exact answer fields: ' + ', '.join(static_fields))
+        raise ValueError(f'output_schema must map the exact field names to text, for example {result_fields}')
     roles = None
     requirements = None
     if v3:
         if any(not isinstance(description, str) or not description.strip() for description in output_schema.values()):
-            raise ValueError('Provide a documented type for every answer field')
+            raise ValueError(f'Provide a documented type for every answer field as text, e.g. {result_fields}')
         if kind == 'boolean' and 'boolean' not in output_schema['value'].casefold():
             raise ValueError('Document the boolean answer field as boolean')
 
@@ -388,8 +457,13 @@ def composed_candidate(base, design, *, allow_legacy=False):
             raise ValueError('Live sensor roles require the native multi-room manipulation controller (C81-T01)')
     compile_program(design['program'], types, result_fields, interactive=interactive,
                     **({'evidence_roles': roles} if v3 else {}))
+    if not interactive and not allow_legacy:
+        _validate_static_schema(output_schema, result_fields)
+        if kind in ('choice', 'label'):
+            composed_answer_domain(design['program'], next(iter(result_fields)))
     if v3 and program_roles(design['program']) != set(roles):
-        raise ValueError('Each declared evidence role must be used by the answer program')
+        unused = sorted(set(roles) - program_roles(design['program']))
+        raise ValueError(f'Each declared evidence role must be used by the answer program. Unused: {unused}')
     profile = None if legacy else _validate_reasoning_contract(
         design['reasoning_contract'], design['program'], types, result_fields, interactive=interactive,
         prompt_fields=prompt_fields, strict=v3 or not allow_legacy, evidence_roles=roles,

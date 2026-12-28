@@ -114,6 +114,24 @@ test('preflight preserves every diagnostic and forwards mode through the registe
     body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
 });
 
+test('preflight keeps its result when a display pointer is absent', async t => {
+  const {requests, state, tool} = await fixture(t);
+  state.reply = report();
+  const args = {scene_program_path:'/workspace/scene.json', json_pointer:'/warnings', detail:true};
+  const value = await tool.execute(args, {signal:new AbortController().signal});
+  const render = options => JSON.parse(tool.output.render(options, value)[0].text);
+  const missing = render(args);
+  assert.equal(missing.report_path, state.reply.report_path);
+  assert.equal(missing.passed, false);
+  assert.equal(missing.blocking_total, state.reply.issues.length);
+  assert.equal(missing.selection_error.json_pointer, '/warnings');
+  assert.match(missing.selection_error.detail, /Available fields/);
+  assert.deepEqual(render({...args, json_pointer:'/'}), render({...args, json_pointer:''}));
+  assert.deepEqual(render({...args, json_pointer:'/geometry_preview'}).data, state.reply.geometry_preview);
+  assert.deepEqual(requests, [{route:'/scene-preflight',
+    body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
+});
+
 test('HTTP rejection retains the full report instead of only the bounded detail', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: HTTP rejection retains the full report instead of only the bounded detail. */ async t => {
   const {state, tool} = await fixture(t);
   state.status = 400;

@@ -15,6 +15,15 @@ function contractText(message) {
   return modeLine.test(text) ? text : '';
 }
 
+export function productionRequestSettings(message) {
+  const text = contractText(message).trimStart();
+  if (!newAction.test(text) && !appendAction.test(text)) return undefined;
+  // The composer puts the settings immediately after the action. Other
+  // matching lines can come from free-text requirements or attachments.
+  const match = modeLine.exec(text.split(/\r?\n/, 3)[2] || '');
+  return match && {execution_mode:match[1], quantity_contract:match[2]} || undefined;
+}
+
 export function isProductionRequest(message) {
   const text = contractText(message);
   return existing.test(text) || appendAction.test(text.trimStart());

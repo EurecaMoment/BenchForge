@@ -5,18 +5,62 @@ import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
 
-const collectionRecovery = (view, review) => Boolean(view.plan && view.run &&
-  !['paused','needs_input','waiting_user','superseded'].includes(review?.state) &&
-  (review?.stage==='S3' && review.state==='check_failed' ||
-   ['S3','S4'].includes(view.stage) && ['needs_evidence','needs_repair','failed'].includes(view.state)));
-const repairAction = 'Continue the original plan and execution. If the S3 review returns check_failed, call benchforge_stage_review(action=retry); the executor will fix and re-verify. If deficiencies remain, revise the draft ledger according to the receipt, pass artifact=the revised JSONL path, and retry. If the normal collection receipt is needs_evidence, read issues and shortfall, correct the corresponding records or collect missing observations, then use benchforge_pipeline_run for pre-checks and formal submission, proceeding to the next stage via review.';
+export function actionableRecovery(view, review=view?.review) {
+  const work=view?.decision?.recovery_work;
+  if (!view?.active || !view.plan || !view.run || view.serviceBlock ||
+      !['needs_evidence','needs_input','needs_repair','check_failed'].includes(view.state) ||
+      ['paused','waiting_user','needs_input','superseded'].includes(review?.state) ||
+      !Number.isSafeInteger(work?.revision) || work.revision<1 || !work.tasks?.length) return null;
+  return work;
+}
+
+export function recoveryInstruction(work) {
+  const actions=work.tasks.map(task=>task.operation+' at '+task.step+' via '+task.completion.binding).join(', ');
+  return 'Formal recovery work is ready: '+actions+'. Read the same run receipt for the affected rows and evidence. '+
+    'Try the cheapest compatible certified evidence or view first. Backtrack only the affected dependencies, '+
+    'then submit the result via the task binding and continue from its receipt. Retain approved items and user constraints. '+
+    'If a path requires changed user constraints or additional permissions, skip it and record the verified blocker.';
+}
+
+const recoveryKey=(agent,view,work)=>JSON.stringify(['benchforge/recovery',agent.id,view.run,work.revision]);
+
+export function deferRecoveryQuestion(view) {
+  const work=actionableRecovery(view);
+  const meta={state:'continue_production',...(view?.run ? {run:view.run} : {}),
+    ...(work ? {recovery_revision:work.revision} : {})};
+  const instruction=work?recoveryInstruction(work):
+    'Resolve this question yourself from the user request, saved contract, authorized resources, and formal receipts. '+
+    'Choose a compliant implementation, retry a bounded diagnostic or continue an independent shard. '+
+    'If every remaining path requires a permission increase or a contract change, record that blocker with the available evidence. '+
+    'Preserve completed work and report status. Do not ask the user, assume consent, reduce required delivery, or request danger access.';
+  // The native question tool can only succeed with a real answer or pending request.
+  // An internal policy deferral has neither. Keep the recovery guidance in the model-facing text.
+  return {
+    isError:true,
+    error:{message:instruction,info:{name:'BenchForgeInternalClarification',code:'BENCHFORGE_INTERNAL_CLARIFICATION'}},
+    content:[{type:'text',text:instruction}],
+    meta,
+  };
+}
+
+export const recoverableStageWork = (view, review) => Boolean(view?.plan && view.run &&
+  !view.serviceBlock && !['paused','needs_input','waiting_user','superseded'].includes(review?.state) &&
+  (actionableRecovery(view,review) || ['S3','S4','S5'].includes(review?.stage) && review.state==='check_failed' ||
+   ['S3','S4'].includes(view.stage) && ['needs_evidence','needs_repair','failed'].includes(view.state) ||
+   ['S4','S5'].includes(view.stage) && view.state==='needs_input' && view.decision?.next_action==='repair'));
+const collectionRepair = 'Continue the original plan and execution. If the S3 review returns check_failed, call benchforge_stage_review(action=retry); the executor will fix and re-verify. If deficiencies remain, revise the draft ledger according to the receipt, pass artifact=the revised JSONL path, and retry. If the normal collection receipt is needs_evidence, read issues and shortfall, correct the corresponding records or collect missing observations, then use benchforge_pipeline_run for pre-checks and formal submission, proceeding to the next stage via review.';
+const repairActions = {
+  S4: 'Resume the existing run. Author or repair only the deficient question shards from their certified observations. Use the stored row-level rejection reasons and submit the JSONL for those steps in bindings.question_evidence_by_step. Preserve the measurement, truth and finished shards. Do the tool work before reporting.',
+  S5: 'Resume the existing run. Read the item_quality report. Keep sealed reviews and passed checks. Fix only the outstanding verified controls, public wording or upstream evidence required by the report, then rerun the pending package. Let independent reviewers finish their assigned work. Do the tool work before reporting.',
+};
 const productionNotices=new Set(['benchforge/production-resume','benchforge/production-check-failed',
   'benchforge/production-continue']);
 
 /** Conversation policy; all facts come from the projection and domain receipts. */
 /** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
-  schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
+  schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},canDrive=()=>true,canDriveId=()=>true,
+  onRecoveryExhausted=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
   const retryTimers = new Map();
   const lifetime=new AbortController();
@@ -81,7 +125,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const diagnostic=review.check_failure;
       key+=':check-failed:'+JSON.stringify([facts.review.revision,diagnostic?.code,diagnostic?.error]);
       if(state.notices.includes(key)||pendingNotice(agent,key))return null;
-      const action=collectionRecovery(view,review)?repairAction:
+      const action=recoverableStageWork(view,review)?(repairActions[review.stage] || collectionRepair):
         'Retain current reviews and completed items; after fixing artifacts, call benchforge_stage_review(action=retry).';
       return notice('benchforge/production-check-failed',key,
         'Stage self-check failed. '+(diagnostic?.error||'Please read the current check results for benchforge_stage_review')+'. '+action,facts);
@@ -154,7 +198,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       // Never replace the authoritative deadline with that older snapshot.
       const blocked=Boolean(view.serviceBlock) || ['paused','needs_input','superseded'].includes(current?.state) ||
         ['needs_plan_revision','failed','completed'].includes(view.state);
-      if(view.serviceBlock || (blocked && !collectionRecovery(view,current) && review?.state!=='check_failed') ||
+      if(view.serviceBlock || (blocked && !recoverableStageWork(view,current) && review?.state!=='check_failed') ||
           exhaustedCapture(agent,view)) record.suspended=true;
       if(record.suspended) record.suspensionReason = exhaustedCapture(agent,view) ? 'capture_exhausted' :
         current?.state || view.state;
@@ -190,11 +234,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       };
       const retire=async()=>{await table.put(id,{...record,suspended:true});return false;};
       const live=agents.get(id);
+      if(!await canDriveId(id,signal) || live && !canDrive(live))return false;
       if(obsolete(live))return retire();
       if(!force && live && ['elapsed','continued'].includes(record.review.state) &&
         handledRelease(live,projection.stateOf(live.session),record))return false;
       const review=await waitWithSignal(advanceReview(record.workspace,id,record.review.review_id,now(),signal),signal);
       signal.throwIfAborted();
+      if (!await canDriveId(id,signal)) return false;
       if(obsolete(agents.get(id)))return retire();
       const updated={...record,review:reviewSnapshot(review,record.review) || record.review};
       if(['paused','needs_input','superseded'].includes(review.state)) {
@@ -206,7 +252,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       }
       const agent=agents.get(id)||await restoreAgent(id);
       signal.throwIfAborted();
-      if(!agent||disposed)return false;
+      if(!agent||disposed||!canDrive(agent))return false;
       if(obsolete(agent))return retire();
       const state=projection.stateOf(agent.session),view=state.view;
       if (exhaustedCapture(agent,view)) {
@@ -224,6 +270,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         // the same diagnostic key from the authoritative review until log commit.
         await table.put(id,updated);
         signal.throwIfAborted();
+        if(!canDrive(agent))return false;
         if(obsolete(agent))return retire();
         if(message && !pendingNotice(agent,message.source.noticeKey) &&
             !projection.stateOf(agent.session).notices.includes(message.source.noticeKey)) {
@@ -237,6 +284,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       await reconcileCaptures(agent,signal);
       signal.throwIfAborted();
       if(obsolete(agent))return retire();
+      if(!canDrive(agent))return false;
       const current=projection.stateOf(agent.session);
       if(exhaustedCapture(agent,current.view))return false;
       const message=reviewAction(agent,current,record,review);
@@ -250,19 +298,27 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   /** Verify reviews when the Agent proceeds to the next step, attaching only executable event notifications. */
   async function preStep({agent,signal},next) {
     if(disposed)return next();
+    if(!canDrive(agent))return {kind:'reject'};
     bindTurn(agent,signal);
     const decision=await next();
     if(disposed)return decision;
     signal?.throwIfAborted();
+    if(!canDrive(agent))return {kind:'reject'};
     if(decision.kind!=='enter')return decision;
     const observed=await observe(agent,signal);
     if(disposed)return decision;
     signal?.throwIfAborted();
+    if(!canDrive(agent))return {kind:'reject'};
     const state=projection.stateOf(agent.session),view=state.view;
     const authoritative=reviewSnapshot(observed?.reviewReceipt,view.review);
     const messages=decision.messages.filter(message=>{
       const {kind, review:queuedReview, noticeKey}=message.source || {};
       if(kind==='benchforge/production-progress')return false;
+      if (kind==='benchforge/production-continue' && noticeKey?.startsWith('["benchforge/recovery",')) {
+        const work=actionableRecovery(view,authoritative || view.review);
+        if (!work || !noticeKey.startsWith(recoveryKey(agent,view,work)+':recovery:') ||
+            state.notices.includes(noticeKey)) return false;
+      }
       if(['benchforge/production-resume','benchforge/production-check-failed'].includes(kind) && queuedReview) {
         if(state.notices.includes(noticeKey) || !currentReviewSnapshot(view.review,queuedReview))return false;
         if(authoritative && (authoritative.review_id!==queuedReview.review_id ||
@@ -289,6 +345,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const eligible = view.active && view.state === 'waiting' && view.decision?.next_action === 'wait' &&
       Number.isFinite(due) && !view.review && !view.serviceBlock && !table.get(agent.id)?.suspended;
     const key = [agent.id, view.run, view.decision?.state_rev, due].join('/');
+    if (eligible && projection.stateOf(agent.session).notices.includes(key)) return false;
     const previous = retryTimers.get(agent.id);
     if (previous && eligible && previous.key === key) return true;
     if (previous) {
@@ -300,11 +357,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if (retryTimers.get(agent.id)?.key !== key) return;
       retryTimers.delete(agent.id);
       const current = viewOf(agent);
-      if (disposed || current.run !== view.run || current.decision?.state_rev !== view.decision.state_rev ||
-          !current.active || current.state !== 'waiting' || current.review || current.serviceBlock ||
+      if (disposed || !canDrive(agent) || current.run !== view.run || current.decision?.state_rev !== view.decision.state_rev ||
+          !current.active || current.state !== 'waiting' || current.decision?.next_action !== 'wait' ||
+          Date.parse(current.decision.due_at) !== due || current.review || current.serviceBlock ||
           table.get(agent.id)?.suspended || checks.get(agent.id)?.controller.signal.aborted ||
           hasPendingWait(agent) || waitingForCapture(agent) || waitingForScenes(agent,current) ||
-          waitingForPreparation(agent,current) || pendingNotice(agent, key)) return;
+          waitingForPreparation(agent,current) || pendingNotice(agent, key) ||
+          projection.stateOf(agent.session).notices.includes(key)) return;
       const message = notice('benchforge/production-continue', key,
         'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.');
       if (agent.status === 'running') agent.steer(message);
@@ -316,7 +375,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   }
   /** Verify actual production and review states before ending the turn, scheduling bounded continuations for recoverable incomplete work. */
   async function stopping({agent,turn,signal}) {
-    if(disposed)return;
+    if(disposed || !canDrive(agent))return;
     signal?.throwIfAborted();
     let state=projection.stateOf(agent.session);
     let view=state.view;
@@ -327,7 +386,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(view.state!=='completed' && (ownedWait || waitingForScenes(agent,view) || waitingForPreparation(agent,view)))return;
     if(exhaustedCapture(agent,view))return;
     const observed=await observe(agent,signal);
-    if(disposed)return;
+    if(disposed || !canDrive(agent))return;
     signal?.throwIfAborted();
     state=projection.stateOf(agent.session);
     view=state.view;
@@ -375,15 +434,19 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const waiting=['waiting_user','paused','needs_input','check_failed','superseded'].includes(review?.state);
     const blocked=['needs_input','needs_evidence','needs_plan_revision','blocked','failed','paused','budget_exhausted'].includes(view.state);
     const visible=state.lastResponse?.visible ?? view.lastTextSeq>=0;
-    const repairing=collectionRecovery(view,review);
+    const work=actionableRecovery(view,review);
+    const repairing=recoverableStageWork(view,review);
     const preparingScenes=view.stage==='S2' && view.plan && view.run &&
       view.state==='needs_evidence' && !waiting;
     const reportOnly=!repairing && !preparingScenes && (waiting||blocked);
     if(reportOnly && visible)return;
 
-    const pendingRuns=(view.pendingCaptures || []).map(row=>row.run).join(',');
+    const pendingRuns=[...new Set((view.pendingCaptures || []).map(row=>row.run))].sort().join(',');
     const retainedProgress=Object.entries(state.retainedProgress || {}).map(([run,status])=>run+'='+status).sort().join(',');
-    const key=`${agent.id}:${turn}:${state.progressSeq || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
+    // Files created for diagnostics are not evidence of new work in a formal run.
+    const progress=view.run ? state.receiptProgressSeq : state.progressSeq;
+    const key=work ? recoveryKey(agent,view,work) :
+      `${agent.id}:${turn}:${progress || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
     const last=reminders.get(agent.id);
     if(last?.stop===key && last.response===state.lastResponse?.seq)return;
     // Count retries written by older hosts that keyed the same progress by tool count.
@@ -393,6 +456,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(attempts && pendingNotice(agent,key+':recovery:'+attempts))return;
     const budget=reportOnly || view.state==='completed' ? 1 : Math.min(maxStopRecoveries,maxStopsWithoutProgress);
     if(attempts>=budget) {
+      if (work && !reportOnly) onRecoveryExhausted(agent, view);
       if(reportOnly || view.state==='completed' || visible && (repairing || preparingScenes))return;
       throw new ProductionIncompleteError(view.pendingCaptures?.length
         ? 'Background tracking has not started for these runs: '+view.pendingCaptures.map(row=>row.run).join(', ')+'. Resume tracking with the original run IDs.'
@@ -403,9 +467,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       ? 'Certified ' + view.decision.certified + ', authored ' + view.decision.authored +
         ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
         'Reuse verified work and address the remaining requirements in the receipt. ' : '';
-    const action=preparingScenes?
+    const action=work?recoveryInstruction(work):preparingScenes?
       'Coordinate the scenario queue along the original S2 job. The host assigns one formal child session per scenario; child sessions complete production, submission, and formal acceptance. The parent session only coordinates slots, retains specific blockers, and aggregates formal receipts using the original runner. Continue other scenarios if a single scenario is blocked.':
-      repairing?repairAction:waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
+      repairing?(repairActions[view.stage] || collectionRepair):waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
       !view.plan?'Save the plan draft using the read contract and call benchforge_pipeline_plan.':
         view.state==='completed'?'Execution completed. Call present to deliver artifacts and provide links, then end this round.':'Continue executing the next incomplete task along the saved plan, reusing completed stages.';
     agent.steer(notice('benchforge/production-continue',`${key}:recovery:${attempts+1}`,
@@ -418,7 +482,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   function recoverDisposedRun(agent) {
     const pending=()=>{
       const {view,interruption,interruptionSeq,requestSeq,completedSeq}=projection.stateOf(agent.session);
-      if(disposed || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
+      if(disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
          !view.active || !view.plan || !view.run || interruption!=='disposed')return;
       const delivery=view.state==='completed' && !view.delivered && !(requestSeq>completedSeq);
       const unfinished=view.state==='interrupted' && !view.review && !table.get(agent.id)?.suspended &&
@@ -451,9 +515,29 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     },0);
     timer?.unref?.();recoveryTimers.set(agent.id,timer);
   }
+  function resumeRecovery(agent) {
+    if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
+        table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
+    const {view,notices}=projection.stateOf(agent.session);
+    const work=actionableRecovery(view);
+    if (!work || waitingForCapture(agent) || waitingForScenes(agent,view) || waitingForPreparation(agent,view))
+      return;
+    const key=recoveryKey(agent,view,work);
+    const last=reminders.get(agent.id);
+    const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
+    const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
+    if (attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
+      onRecoveryExhausted(agent, view);
+      return;
+    }
+    const next=key+':recovery:'+(attempts+1);
+    if (pendingNotice(agent,next)) return;
+    reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
+    agent.followup(notice('benchforge/production-continue',next,recoveryInstruction(work)));
+  }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */
   async function resume(agent) {
-    if(disposed)return;
+    if(disposed || !canDrive(agent))return;
     if (scheduleRetry(agent, viewOf(agent), {restored:true})) return;
     recoverDisposedRun(agent);
     const record=table.get(agent.id);
@@ -478,7 +562,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     });
     return ready ? refresh(id,{force:true}) : false;
   }
-  return {observe,preStep,stopping,resume,start,refresh:changed,
+  return {observe,preStep,stopping,resume,resumeRecovery,start,refresh:changed,
     /** Cancel all lifecycle tasks, remove listeners and timers, and wait for queued operations to complete. */
     async dispose(){disposed=true;lifetime.abort(new DOMException('Production lifecycle unloaded','AbortError'));
       for(const check of checks.values()){check.detach?.();check.controller.abort(lifetime.signal.reason);}checks.clear();

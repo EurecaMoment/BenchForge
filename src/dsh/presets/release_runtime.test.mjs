@@ -6,6 +6,7 @@ test('a release drains current tools and queues successor tools until adoption c
   let execute;
   const cleanups = [];
   const boundary = createReleaseBoundary({
+    get: () => ({list: () => []}),
     on: (_name, middleware) => { execute = middleware; },
     effect: callback => cleanups.push(callback()),
   }, {backendActive: async () => false});
@@ -30,7 +31,7 @@ test('a release drains current tools and queues successor tools until adoption c
 
 test('failed adoption releases queued tools and retains the original error', async () => {
   let execute;
-  const boundary = createReleaseBoundary({on: (_name, middleware) => { execute = middleware; }, effect() {}},
+  const boundary = createReleaseBoundary({get: () => ({list: () => []}), on: (_name, middleware) => { execute = middleware; }, effect() {}},
     {backendActive: async () => false});
   await assert.rejects(boundary(async () => { throw new Error('adoption failed'); }), /adoption failed/);
   let ran = false;
@@ -40,23 +41,27 @@ test('failed adoption releases queued tools and retains the original error', asy
 
 test('Host replacement closes retired domains and ignores Loader mutations of prior declarations', async () => {
   const {publishHostGeneration} = await import('./release_runtime.mjs');
-  const profile = {overlays: []}, order = [];
+  const profile = {overlays: [{insert: [{id: 'benchforge-access', name: 'access-old'},
+    {id: 'preset-benchforge', config: {plugins: [{id: 'benchforge-tools', name: 'tools-old'}]}}]}]};
+  const order = [];
   const overlays = [{insert: [{id: 'benchforge-access', name: 'access-new'},
-    {id: 'benchforge-workbench-ui', name: 'ui-new'}]}];
+    {id: 'preset-benchforge', config: {plugins: [{id: 'benchforge-tools', name: 'tools-new'}]}}]}];
   await publishHostGeneration({
     ctx: {loader: {entries: () => []}, get: () => ({get: () => ({close: async () => order.push('close')})})},
     root: {}, profile, overlays,
     domainOwners: [{id: 'benchforge-access', storage_domain: 'benchforge_access'}],
-    requiredIds: ['benchforge-access', 'benchforge-workbench-ui'],
+    requiredIds: ['benchforge-access', 'preset-benchforge'],
     readPatches: (_name, value) => value.overlays,
     reconcile: async (_root, patches, _name, required) => {
       if (!required.length) {
         order.push('retire');
         assert.equal(patches[0].insert.some(row => row.id === 'benchforge-access'), false);
+        assert.equal(patches[0].insert[0].config.plugins[0].name, 'tools-old');
         profile.overlays[0].insert.forEach(row => { row.disabled = true; });
       } else {
         order.push('adopt');
         assert.equal(patches[0].insert.length, 2);
+        assert.equal(patches[0].insert[1].config.plugins[0].name, 'tools-new');
         assert.equal(patches[0].insert.some(row => row.disabled), false);
       }
     },
@@ -80,28 +85,119 @@ test('settled required entries recover disposal tombstones without changing an e
   assert.equal(entry.fiber.state, 2);
 });
 
-test('Host replacement retires nested preset plugins before loading their next generation', async () => {
+test('a new preset publishes the complete tool roster in one reconciliation', async () => {
   const {publishHostGeneration} = await import('./release_runtime.mjs');
-  const profile = {overlays: []}, order = [];
+  const profile = {overlays: []}, published = [];
   const overlays = [{insert: [{id: 'preset-benchforge', config: {
     plugins: [{id: 'benchforge-tools', name: 'tools-new'}, {id: 'other', name: 'other-old'}],
   }}]}];
   await publishHostGeneration({
-    ctx: {loader: {entries: () => []}, get() {}},
-    root: {}, profile, overlays, domainOwners: [],
+    ctx: {}, root: {}, profile, overlays, domainOwners: [],
     requiredIds: ['preset-benchforge', 'benchforge-tools'],
-    retiredIds: ['benchforge-tools'],
     readPatches: (_name, value) => value.overlays,
-    reconcile: async (_root, patches, _name, required) => {
-      const plugins = patches[0].insert[0].config.plugins;
-      if (!required.length) {
-        order.push('retire');
-        assert.deepEqual(plugins, [{id: 'other', name: 'other-old'}]);
-      } else {
-        order.push('adopt');
-        assert.deepEqual(plugins, [{id: 'benchforge-tools', name: 'tools-new'}, {id: 'other', name: 'other-old'}]);
-      }
+    reconcile: async (_root, patches) => published.push(patches),
+  });
+  assert.deepEqual(published, [overlays]);
+});
+
+function liveStep(options = {}) {
+  const handlers = {};
+  const session = {header: {origin: 'subagent'}};
+  const agent = {session, ctx: {get: () => ({composedPreset: () => 'benchforge'})}};
+  const state = {openTurnStartSeq: 1, lastStepBoundary: {kind: 'start', seq: 2}};
+  const boundary = createReleaseBoundary({
+    get: () => ({list: () => [agent], turnBoundaryOf: () => state}),
+    on: (name, handler) => { handlers[name] = handler; },
+    effect() {},
+  }, {backendActive: async () => false, ...options});
+  const preStep = next => handlers['agent/pre-step']({agent, signal: new AbortController().signal}, next);
+  const call = next => handlers['tools/execute']({name: 'benchforge_pipeline_run', agent}, next);
+  const step = kind => {
+    state.lastStepBoundary = {kind, seq: state.lastStepBoundary.seq + 1};
+    handlers['session/event'](session, {type: 'step/' + kind});
+  };
+  return {boundary, preStep, call, step};
+}
+
+test('a model already generating when observer mounts executes its original tool before retirement',
+  {timeout: 2000}, async () => {
+    const {boundary, call, step, preStep} = liveStep();
+    const order = [];
+    const adopted = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const release = boundary(async () => {
+      order.push('retire');
+      started.resolve();
+      await adopted.promise;
+      order.push('publish');
+    });
+    await call(() => order.push('tool'));
+    await call(() => order.push('parallel tool'));
+    assert.deepEqual(order, ['tool', 'parallel tool']);
+    step('end');
+    await started.promise;
+    const following = preStep(() => { order.push('new step'); return {kind: 'enter'}; });
+    await Promise.resolve();
+    assert.equal(order.at(-1), 'retire');
+    adopted.resolve();
+    await Promise.all([release, following]);
+    assert.deepEqual(order, ['tool', 'parallel tool', 'retire', 'publish', 'new step']);
+  });
+
+test('defer an open step without blocking its calls or leaving the next release locked', async () => {
+  const {boundary, step, call} = liveStep({timeoutMs: 0});
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  assert.equal(await call(() => 'retained'), 'retained');
+  step('end');
+  assert.equal(await boundary(() => 'adopted'), 'adopted');
+});
+
+test('admission spans prompt assembly, rejection and failure leave no open step', async () => {
+  const {boundary, step, preStep} = liveStep({timeoutMs: 0});
+  step('end');
+  await preStep(() => ({kind: 'reject'}));
+  await assert.rejects(preStep(() => { throw new Error('failed'); }), /failed/);
+  await boundary(() => {});
+  await preStep(() => ({kind: 'enter'}));
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  step('start');
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  step('end');
+  await boundary(() => {});
+});
+
+test('native DSH retains in-use registrations across preset publication', async () => {
+  const {Context} = await import('@deepseek-ai/cordis');
+  const {AgentPresetRegistry} = await import('@deepseek-ai/dsh-agent-preset-registry');
+  const {publishHostGeneration} = await import('./release_runtime.mjs');
+  const ctx = new Context();
+  const registry = new AgentPresetRegistry(ctx, {default: 'benchforge'});
+  // Substitute only the Loader mount and its audit. The registry owns the actual
+  // registration, retirement, lease acquisition, user count and collection.
+  registry.activate = async record => {
+    const key = new Map(record.config.plugins.map(row => [row.id, row.name]));
+    record.generation = {key, users: 0, retired: false, scope: {dispose: () => key.clear()}};
+  };
+  registry.diagnostic = async () => undefined;
+  const config = name => ({id: 'benchforge', plugins: [{id: 'benchforge-tools', name}]});
+  let unregister = await registry.register(config('old'));
+  const old = await registry.acquireScope('benchforge');
+  const overlays = [{insert: [{id: 'preset-benchforge', config: config('new')}]}];
+  await publishHostGeneration({
+    ctx, root: ctx, profile: {overlays: []}, overlays, domainOwners: [], requiredIds: ['preset-benchforge'],
+    readPatches: (_name, value) => value.overlays,
+    reconcile: async (_root, patches) => {
+      await unregister();
+      unregister = await registry.register(patches[0].insert[0].config);
     },
   });
-  assert.deepEqual(order, ['retire', 'adopt']);
+  const next = await registry.acquireScope('benchforge');
+  assert.equal(old.key.get('benchforge-tools'), 'old');
+  assert.equal(next.key.get('benchforge-tools'), 'new');
+  await old[Symbol.asyncDispose]();
+  assert.equal(old.key.size, 0);
+  assert.equal(next.key.size, 1);
+  await next[Symbol.asyncDispose]();
+  await unregister();
+  await ctx.fiber.dispose();
 });

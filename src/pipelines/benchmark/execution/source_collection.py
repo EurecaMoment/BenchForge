@@ -2,19 +2,24 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 import json
+import re
 from urllib.error import HTTPError
 
 from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
-    PARTITIONS, validate_observation_sensor_assets, validate_public_assets, validate_public_media,
+    evidence_partition, validate_observation_sensor_assets, validate_public_assets, validate_public_media,
 )
 from capabilities.dataset_authoring.question_group_receipts import (
     in_question_group_scope, missing_question_group_members, validate_question_group_member,
 )
-from capabilities.dataset_authoring.source_binding import observation_sources
+from capabilities.dataset_authoring.source_binding import (
+    derive_source_answer, observation_sources, prepare_certified_answer,
+)
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+from capabilities.dataset_authoring.stock_object_views import SEMANTIC_PART_TEMPLATES, semantic_part_targets
+from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.scene_library.source_policy import check_source
 from capabilities.task_catalog.allocation import (
@@ -22,13 +27,132 @@ from capabilities.task_catalog.allocation import (
 )
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.execution_support import episode_requirements
+from capabilities.task_catalog.observation_contracts import minimum_public_views
+from capabilities.dataset_authoring.evidence_contract import open_workspace_source, static_view_indices
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
-from service_access.production_receipts import SceneReceipts
+from service_access.access_scope import current_access, workspace_path
+from service_access.production_receipts import SceneReceipts, retained_references
 from storage.dataset_partitions import claim_partitions
-from storage.file_versions import file_version
+from storage.file_versions import file_version, matches_version
 
 
 OBSERVATION_COLLECTION = 'benchforge.observation-collection/v1'
+
+# These oracles read semantic USD attributes or relationships even when
+# their public inputs are only images.
+_NATIVE_SEMANTIC_USD = SEMANTIC_PART_TEMPLATES | {'C19-T01', 'C19-T03', 'C30-T01'}
+
+
+def _require_certified_public_views(record, template, base):
+    """Check author-visible physical views after their source identities are verified."""
+    required_views = minimum_public_views(template)
+    if required_views > 1:
+        media = record.get('media') or ()
+        frames = frame_keys(record.get('provenance') or {})
+        identities = {((frames[index] if frames else None) or Path(base, name).resolve())
+                      for index, name in enumerate(media)}
+        if len(identities) < required_views:
+            raise ValueError(f'This item requires {required_views} distinct certified public views, '
+                             f'but this evidence row provides {len(identities)}. '
+                             'Bind the views together using ordered view_indices or retained_frames '
+                             'from the accepted capture, or select a compatible measurement.')
+
+
+def _preflight_declared_query(record, template, base, receipt):
+    """Check complete requests for deterministic truth before spending on question writing."""
+    dependencies = set()
+    from capabilities.task_catalog.execution_support import execution_template_id
+
+    if execution_template_id(template) == 'C53-T02' and 'operator_program' not in template:
+        parameters = record.get('parameters')
+        if isinstance(parameters, dict) and {'map', 'costs', 'routes', 'start', 'goal'} <= parameters.keys():
+            from capabilities.dataset_authoring.stock_route_variants import require_weighted_route_comparison
+
+            require_weighted_route_comparison(parameters)
+    if template['id'] == 'C01-T02':
+        from capabilities.dataset_authoring.native_primitives import surface_capture, verify_surface_domain
+
+        if (capture := surface_capture(record, base, receipt)) is not None:
+            parameters = record.get('parameters') or {}
+            boxes = verify_surface_domain(capture, parameters)
+            dependencies.update(capture.dependencies)
+            if len(boxes) < 2:
+                return dependencies
+    if template['id'] == 'C07-T01' and receipt.get('source_directory'):
+        from capabilities.dataset_authoring.native_axis import certified_extent_sources
+
+        evidence, geometry = certified_extent_sources(receipt)
+        if geometry is None:
+            raise ValueError('This query needs a scene revision with service-certified flattened geometry. '
+                             'Select a compatible revision or capture the missing geometry on an authorized scene.')
+        dependencies.update((evidence, geometry))
+    base_id = execution_template_id(template)
+    if (base_id in _NATIVE_SEMANTIC_USD
+            and 'operator_program' not in template and receipt.get('source_directory')):
+        from capabilities.dataset_authoring.fixed_native import Capture
+
+        capture = Capture(record, base, receipt)
+        capture.native_stage_file()
+        capture.file('evidence.json')
+        if base_id in SEMANTIC_PART_TEMPLATES and not semantic_part_targets(capture):
+            raise ValueError('This capture has no authored semantic part on an accepted object. '
+                             'Use a compatible native asset or a template for whole-object matching.')
+        dependencies.update(capture.dependencies)
+    if (base_id in SPAN_SOURCE_DOMAINS and 'operator_program' not in template
+            and receipt.get('source_directory')):
+        from capabilities.dataset_authoring.fixed_native import Capture
+
+        capture = Capture(record, base, receipt)
+        description, minimum = SPAN_SOURCE_DOMAINS[base_id]
+        if len(span_source_targets(base_id, capture.entities())) < minimum:
+            raise ValueError(f'This capture lacks {minimum} eligible measurement targets: {description}. '
+                             'Use a compatible accepted capture or another executable measurement.')
+        dependencies.update(capture.dependencies)
+    parameters = record.get('parameters')
+    origin = record['provenance']
+    recipe = origin.get('derivation')
+    if record.get('derive_answer') is not True:
+        if record.get('derive_answer') is False or template['protocol']['interaction_required']:
+            return dependencies
+        from capabilities.task_catalog.execution_support import template_program_binding
+
+        # For fixed programs whose parameters are themselves the oracle
+        # inputs, a complete declared native recipe already defines an S3
+        # feasibility probe. Captures without such a query remain reusable.
+        binding = template_program_binding(template)
+        if binding != f'{base_id.lower()}/v1' or 'operator_program' in template:
+            return dependencies
+        if recipe is None:
+            recipe = record.get('derivation')
+        declared_recipe = (
+            isinstance(recipe, dict) and recipe.get('schema') == 'benchforge.native-derivation/v1'
+            and recipe.get('oracle') == binding
+        )
+        history_query = base_id in {'C73-T03', 'C74-T03', 'C76-T01', 'C76-T02', 'C76-T03'}
+        if not (declared_recipe or history_query):
+            return dependencies
+        public_roles = {parameter['name'] for parameter in template['parameters']}
+        if parameters is None and declared_recipe:
+            parameters = recipe.get('inputs')
+        if not isinstance(parameters, dict) or not public_roles <= parameters.keys():
+            return dependencies
+    if not isinstance(parameters, dict) or not parameters:
+        return dependencies
+    query = {**record, 'parameters': parameters, 'provenance': dict(origin)}
+    if isinstance(recipe, dict):
+        query['provenance']['derivation'] = dict(recipe)
+    if not prepare_certified_answer(query, template, base, receipt) or not query['provenance'].get('derivation'):
+        return dependencies
+    try:
+        _, files = derive_source_answer(template, query, base, receipt)
+    except KeyError as error:
+        # A collection may name only some of the eventual public roles. The
+        # complete question supplies the remaining measurement parameters.
+        public_roles = {parameter['name'] for parameter in template['parameters']}
+        if error.args[0] in public_roles and error.args[0] not in query['parameters']:
+            return dependencies
+        raise
+    return dependencies | files
 
 
 def certified_motion_label(record, receipt):
@@ -43,15 +167,29 @@ def certified_motion_label(record, receipt):
     return camera_motion(Trajectory(record, receipt), {})['label']
 
 
-def observation_identity(record, base):
+def _file_paths(record, field, base):
+    names = record.get(field, [])
+    if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError(f'{field} must be a list of nonempty file paths')
+    return [str((Path(base) / name).resolve()) for name in names]
+
+
+def _observation_parts(record, base):
     origin = collection_capture_origin(record)
     frames = frame_keys(origin)
-    observed = frames if frames and all(frames) else [str((Path(base) / name).resolve())
-                                                     for name in record.get('media', ())]
-    return json.dumps([record.get('template_id'), origin.get('task_id'), origin.get('revision'),
-                       observed, origin.get('native_episode_id'),
-                       [str((Path(base) / name).resolve()) for name in record.get('assets', ())]],
-                      sort_keys=True, separators=(',', ':'))
+    observed = frames if frames and all(frames) else _file_paths(record, 'media', base)
+    if not frames and not origin.get('native_episode_id') and 'media' not in record:
+        observed = [{'view_index': index} for index in static_view_indices(record, origin)]
+    return [record.get('template_id'), origin.get('task_id'), origin.get('revision'),
+            observed, origin.get('native_episode_id'), _file_paths(record, 'assets', base)]
+
+
+def _observation_key(parts):
+    return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+def observation_identity(record, base):
+    return _observation_key(_observation_parts(record, base))
 
 
 def collection_rows(source, environment):
@@ -91,21 +229,168 @@ def requires_question_authoring(source, environment):
     return False
 
 
-def require_collected_question_sources(source, collection, *, template_ids=None, group_ids=None, planned=()):
-    allowed = set(collection['collected_observations'])
+def _observation_rows(collection, accepted):
+    """Index only rows in the unchanged, sealed S3 ledger."""
+    if not collection.get('evidence') or not collection.get('evidence_version'):
+        raise ValueError('evidence_row_id needs a frozen S3 ledger with a versioned receipt')
+    path = Path(collection['evidence'])
+    expected = collection['evidence_version']
+    owner = current_access()
+    if owner:
+        path = workspace_path(path)
+    identifiers = defaultdict(list)
+    with (open_workspace_source(path) if owner else path.open('rb')) as stream:
+        if not matches_version(path, expected):
+            raise ValueError('The frozen S3 ledger changed before S4')
+        for line in stream:
+            if not line.strip():
+                continue
+            frozen = json.loads(line)
+            if observation_identity(frozen, path.parent) not in accepted:
+                raise ValueError('The frozen S3 ledger includes an uncertified observation')
+            # Older ledgers may have separate row and item IDs. Both refer to
+            # this exact certified record; conflicting aliases stay ambiguous.
+            for identifier in dict.fromkeys(
+                    value for value in (frozen.get('row_id'), frozen.get('item_id'))
+                    if isinstance(value, str) and value):
+                identifiers[identifier].append(frozen)
+        if not matches_version(path, expected):
+            raise ValueError('The frozen S3 ledger changed during S4')
+    return identifiers
+
+
+def _bind_observation_row(record, frozen, base):
+    """Inherit source identity and attachments while retaining the authored query."""
+    source = collection_capture_origin(frozen)
+    for key, expected in {'template_id': frozen['template_id'], 'split': frozen['split'],
+                          'scene_task_id': source['task_id'], 'scene_revision': source['revision'],
+                          'revision': source['revision'],
+                          'question_group': frozen.get('question_group')}.items():
+        if key in record and (type(record[key]) is not type(expected) or record[key] != expected):
+            raise ValueError(f'{key} conflicts with the referenced S3 observation')
+    if 'task_id' in record:
+        task = record['task_id']
+        # Certified ledgers may repeat a measurement task at the top level.
+        # Only the nested certified origin determines the capture identity.
+        if not isinstance(task, str) or task not in (source['task_id'], frozen.get('task_id')):
+            raise ValueError('task_id conflicts with the referenced S3 observation')
+        if task != source['task_id']:
+            record = {key: value for key, value in record.items() if key != 'task_id'}
+    if 's3_provenance' in record:
+        raise ValueError('Use evidence_row_id with optional provenance recipe fields')
+    recipe = record.get('provenance', {})
+    if not isinstance(recipe, dict):
+        raise ValueError('provenance must be an object')
+    recipe = dict(recipe)
+    if 'frozen_s3_evidence_row_id' in recipe:
+        alias = recipe.pop('frozen_s3_evidence_row_id')
+        if not isinstance(alias, str) or not alias or alias not in (frozen.get('row_id'), frozen.get('item_id')):
+            raise ValueError('The declared frozen S3 row ID conflicts with evidence_row_id')
+    if isinstance(recipe.get('source'), str):
+        # Author descriptions do not change the frozen source or carry authority.
+        recipe.pop('source')
+    conflicts = sorted(key for key, value in recipe.items() if key not in {'kind', 'path', 'derivation'}
+                       and (type(value) is not type(source.get(key)) or value != source.get(key)))
+    if conflicts:
+        raise ValueError('provenance conflicts with the referenced S3 observation: ' + ', '.join(conflicts)
+                         + '. With evidence_row_id, inherit the certified source fields. Keep only the '
+                           'kind, path, and derivation fields of an authored answer recipe.')
+    media = frozen['media']
+    if 'media' in record and _file_paths(record, 'media', base) != media:
+        raise ValueError('media must retain the referenced S3 observation and its order')
+    if not source.get('native_episode_id') and not retained_references(source):
+        declared = static_view_indices(record, {})
+        if declared and (len(declared) != len(media) or any(
+                Path(name).name != f'view_{view}.png' for name, view in zip(media, declared))):
+            raise ValueError('view indices conflict with the referenced S3 observation')
+    bound = {**record, 'template_id': frozen['template_id'], 'split': frozen['split'],
+             'provenance': {**source, **recipe}, 'media': media}
+    bound.setdefault('assets', frozen.get('assets', []))
+    if 'question_group' in frozen:
+        bound['question_group'] = frozen['question_group']
+    spec = bound.get('question_spec')
+    if isinstance(spec, dict) and isinstance(spec.get('parameter_bindings'), dict):
+        bound.setdefault('parameters', spec['parameter_bindings'])
+    for field in ('provided_information', 'reference_frame', 'history_access_mode'):
+        if field in frozen:
+            bound.setdefault(field, frozen[field])
+    return bound
+
+
+def require_collected_question_sources(source, collection, *, template_ids=None, group_ids=None, planned=(),
+                                       excluded=None, allow_question_assets=False):
+    """Bind each S4 row to its frozen observations before validating public attachments."""
+    accepted = defaultdict(list)
+    identities = set(collection['collected_observations'])
+    for identity in identities:
+        template, task, revision, media, episode, assets = json.loads(identity)
+        accepted[_observation_key([template, task, revision, media, episode])].append((assets, None))
+        views = [re.search(r'/capture/view_([0-9]+)[.]png$', name) for name in media
+                 if isinstance(name, str)]
+        if not episode and views and len(views) == len(media) and all(views):
+            alias = [template, task, revision, [{'view_index': int(view[1])} for view in views], episode]
+            accepted[_observation_key(alias)].append((assets, tuple(media)))
+    records = []
+    by_id = None
     with Path(source).open(encoding='utf-8-sig') as stream:
         for index, line in enumerate(stream, 1):
             if not line.strip():
                 continue
-            record = json.loads(line)
-            if not isinstance(record, dict):
-                raise ValueError(f'S4 record {index} must be an object')
-            if template_ids is not None and record.get('template_id') not in template_ids:
+            record = None
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError('must be an object')
+                if 'template_id' in record and not isinstance(record['template_id'], str):
+                    raise ValueError('template_id must be a string')
+                explicit_reference = 'evidence_row_id' in record
+                identifier = record.get('evidence_row_id') if explicit_reference else record.get('item_id')
+                if explicit_reference and (not isinstance(identifier, str) or not identifier):
+                    raise ValueError('evidence_row_id must be a nonempty frozen observation ID')
+                # An older draft can extend the same S3 row by item ID. A complete
+                # legacy provenance keeps its own exact media-binding contract.
+                origin = record.get('provenance') or record.get('s3_provenance')
+                implicit_reference = (
+                    isinstance(identifier, str) and bool(identifier)
+                    and isinstance(record.get('question_spec'), dict)
+                    and 's3_provenance' not in record
+                    and (origin is None or isinstance(origin, dict) and not {'task_id', 'revision'} <= origin.keys())
+                    and collection.get('evidence_version') and collection.get('evidence')
+                )
+                if explicit_reference or implicit_reference:
+                    if by_id is None:
+                        by_id = _observation_rows(collection, identities)
+                    matches = by_id.get(identifier, ())
+                    if len(matches) == 1:
+                        record = _bind_observation_row(record, matches[0], Path(source).parent)
+                    elif explicit_reference or matches:
+                        field = 'evidence_row_id' if explicit_reference else 'item_id'
+                        raise ValueError(f'{field} must select exactly one observation in this accepted S3 shard')
+                if (template_ids is None or record.get('template_id') in template_ids) and in_question_group_scope(
+                        planned, record, group_ids):
+                    *binding, assets = _observation_parts(record, Path(source).parent)
+                    matches = {media for frozen, media in accepted.get(_observation_key(binding), ())
+                               if (assets[:len(frozen)] if allow_question_assets else assets) == frozen}
+                    if len(matches) != 1:
+                        message = 'references observations outside its accepted S3 collection'
+                        if not explicit_reference and collection.get('evidence_version'):
+                            message += ('. Set evidence_row_id to the matching certified observation. '
+                                        'Additional public images or masks go in question_assets.')
+                        raise ValueError(message)
+                    media, = matches
+                    if media is not None:
+                        record['media'] = list(media)
+            except (OSError, ValueError) as error:
+                issue = f'S4 record {index} {error}'
+                if excluded is None:
+                    raise ValueError(issue) from error
+                identity = record if isinstance(record, dict) else {}
+                excluded.append({'record': index, 'check': 'collection_binding', 'issue': issue,
+                                 **{key: identity[key] for key in ('template_id', 'item_id', 'evidence_row_id')
+                                    if isinstance(identity.get(key), str)}})
                 continue
-            if not in_question_group_scope(planned, record, group_ids):
-                continue
-            if observation_identity(record, Path(source).parent) not in allowed:
-                raise ValueError(f'S4 record {index} references observations outside its accepted S3 collection')
+            records.append((index, record))
+    return records
 
 
 def _require_collection_receipts(receipts, scene_sources, origins, rejected):
@@ -162,26 +447,36 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     'required_items': sum(counts.values()), 'shortfall': dict(counts), 'per_template': {},
                     'candidate_pool': {'lane': candidate_pool['lane'], 'limit': limit,
                                        'submitted': len(records) + len(syntax), 'stopped': False},
-                    'next': 'Submit a bounded ledger of distinct candidates and keep the remaining rows in reserve.'}
+                    'next': f'Submit at most {limit} distinct observation records in this ledger and keep '
+                            'the remaining rows in reserve. Correct the ledger and retry the same S3 shard.'}
     templates = {row['id']: row for row in all_templates()}
-    from pipelines.benchmark.design.supply_solver import constrained, shard_quantity, solve_supply, supply_slot
+    from pipelines.benchmark.design.measurement_feedback import candidate_priority, selection_guidance
+    from pipelines.benchmark.design.supply_solver import (
+        constrained, prefer_certified_supply, prefer_instance_match, shard_quantity, solve_supply, supply_slot,
+    )
 
     contract = environment.get('_requirement_contract', {})
+    measurement = selection_guidance(contract, templates, counts,
+        environment.get('_template_observation_requirements', {}), {group['template_id'] for group in all_planned})
     joint = constrained(contract)
     distributions = contract.get('label_counts', {})
     slots, supply = [], []
+    priorities = {}
     quotas = {tid: quota for tid, quota in instance_quotas(selections).items() if tid in counts}
     allowed = {(row['task_id'], row['revision']) for row in arguments['scene_sources']}
-    default_split = environment['inputs'].get('split', 'train')
-    origins, rejected = {}, {}
+    origins, rejected, partitions, rejection_checks = {}, {}, {}, {}
     for index, row in records:
         if not isinstance(row, dict) or not isinstance(row.get('template_id'), str) or row['template_id'] not in counts:
             continue
         try:
             if row.get('production_eligible') is False or row.get('non_production') is True:
                 raise ValueError('Non-production observations cannot complete S3')
-            if row.get('split', default_split) not in PARTITIONS:
-                raise ValueError('Collected observations must retain their accepted scene partition')
+            partitions[index] = evidence_partition(row, environment['inputs'])
+        except ValueError as error:
+            rejected[index] = str(error)
+            rejection_checks[index] = 'evidence_partition'
+            continue
+        try:
             origin = collection_capture_origin(row)
             if (origin['task_id'], origin['revision']) not in allowed:
                 raise ValueError('Observation references a scene outside the accepted S2 revisions')
@@ -197,6 +492,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                                                    if group['id'] in group_ids]
     admitted, issues, versions, instances = [], list(syntax), {}, defaultdict(list)
     rejected_candidates = list(syntax) if candidate_pool else []
+    redundant_observations = []
     if candidate_pool:
         issues.clear()
     totals, groups, episodes, identities, tags = Counter(), {}, {}, set(), set()
@@ -209,9 +505,12 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         if index not in origins or index in rejected:
             continue
         receipt = source_receipts[index] = receipts.for_record({'provenance': origins[index]})
-        split = raw.get('split', default_split)
+        split = partitions[index]
         if receipt.get('split') and split != receipt['split']:
-            rejected[index] = 'Collected observations must retain their accepted scene partition'
+            rejected[index] = (
+                f'Collected observation requests {split}, but its accepted scene belongs to '
+                f"{receipt['split']}. Select an accepted source in {split}.")
+            rejection_checks[index] = 'evidence_partition'
             continue
         group = receipt_layout(receipt)
         if group in groups and groups[group] != split:
@@ -223,6 +522,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     raise ValueError('A scene lineage cannot span collected partitions')
                 partition_claims[lineage] = split
     for index, raw in records:
+        check = 'collected_observation'
+        reusable_observation = None
         try:
             if not isinstance(raw, dict):
                 raise ValueError('Collected observation must be an object')
@@ -231,6 +532,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     continue
                 raise ValueError('Collected observation template is absent from the saved allocation')
             if index in rejected:
+                check = rejection_checks.get(index, 'collected_observation')
                 raise ValueError(rejected[index])
             origin = origins[index]
             template = templates[raw['template_id']]
@@ -243,16 +545,18 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                       'media': [str((source.parent / path).resolve()) for path in observation['media']]}
             files, dependencies = observation_sources(record, source.parent, receipt)
             media_files.update(files)
-            assets = [str((source.parent / path).resolve()) for path in record.get('assets', [])]
+            assets = _file_paths(record, 'assets', source.parent)
             record['assets'] = assets
             required = episode_requirements(template, annotations)
             interactive = template['protocol']['interaction_required']
+            check = 'native_episode'
             episode = episode_validator(record, receipt,
                 required=required['registered_trajectory'] or interactive, interaction=interactive,
                 require_registered=required['registered_trajectory'],
                 robot_locomotion=annotations.get('require_robot_locomotion', False),
                 required_event=required.get('event'), template=template,
                 **({'require_physical_interaction': True} if required.get('require_physical_interaction') else {}))
+            check = 'collected_observation'
             public_sensors = {path for native in receipt.get('native_episodes', ())
                               if native.get('id') == origin.get('native_episode_id')
                               for sensor in native.get('public_sensors', ()) for path in sensor['assets']}
@@ -263,14 +567,27 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     sensor_episode=episode, source=origin)
             validate_public_media(record['media'], origin.get('path'))
             validate_public_assets(assets, origin.get('path'), assets_checked)
-            split = record.get('split', default_split)
-            record['split'] = split
-            identity = observation_identity(record, source.parent)
-            if identity in identities:
-                raise ValueError('Duplicate observation cannot fill another collection slot')
+            record['split'] = partitions[index]
             check_source(policy, task_id=origin['task_id'], run_id=origin.get('run_id'),
                          scene_group=receipt['scene_group_id'])
+            identity = observation_identity(record, source.parent)
+            reusable_observation = {
+                'task_id': origin['task_id'], 'revision': origin['revision'],
+                'observation_id': identity, 'split': record['split'],
+            }
+            check = 'public_view_binding'
+            _require_certified_public_views(record, template, source.parent)
+            check = 'query_truth_feasibility'
+            dependencies = set(dependencies) | _preflight_declared_query(record, template, source.parent, receipt)
+            check = 'collected_observation'
             tag = validate_question_group_member(planned, record, receipt)
+            if identity in identities:
+                message = 'Duplicate observation cannot fill another collection slot'
+                if tag or candidate_pool:
+                    raise ValueError(message)
+                redundant_observations.append({'record': index, 'template_id': template['id'],
+                                               'check': 'duplicate_observation', 'issue': message})
+                continue
             if tag and tag in tags:
                 raise ValueError('Duplicate collected question group member')
             dependencies = set(dependencies) | set(files) | set(assets)
@@ -287,6 +604,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     trajectory=required['registered_trajectory'], interactive=interactive, cache=cache,
                     base=source.parent, motion_source=required['motion_source'],
                     observation_identity=quotas[template['id']].get('instance_kind') == 'observation')
+            if guidance := measurement.get(template['id']):
+                priorities[identity] = candidate_priority(guidance, None, receipt_layout(receipt))
             if joint:
                 label = certified_motion_label(record, receipt) if template['id'] in distributions else None
                 slots.append(supply_slot(template['id'], origin, receipt_layout(receipt),
@@ -304,17 +623,32 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 tags.add(tag)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
             diagnostics = rejected_candidates if candidate_pool else issues
-            diagnostics.append({'record': index, 'template_id': raw.get('template_id') if isinstance(raw, dict) else None,
-                                'check': 'collected_observation', 'issue': str(error)})
+            issue = {'record': index, 'template_id': raw.get('template_id') if isinstance(raw, dict) else None,
+                     'check': check, 'issue': str(error)}
+            recovery = {
+                'evidence_partition': 'select_source_in_plan_partition',
+                'native_episode': 'bind_or_collect_native_episode',
+                'public_view_binding': 'bind_or_capture_required_views',
+                'query_truth_feasibility': 'revise_query_or_bind_compatible_observation',
+            }.get(check)
+            if recovery:
+                issue.update(owner_stage='S3', recovery=recovery)
+            if reusable_observation is not None and check in ('public_view_binding', 'query_truth_feasibility'):
+                issue['certified_observation'] = reusable_observation
+            diagnostics.append(issue)
     witness = None
     coverage_rows = {}
     if joint:
         known_distributions = {tid: quantities for tid, quantities in distributions.items()
                                if tid in counts and tid == 'C15-T01'
                                and all(slot['label'] is not None for slot in slots if slot['template'] == tid)}
-        witness = solve_supply({**contract, 'label_counts': known_distributions}, slots, counts, quotas,
-                               labels=bool(known_distributions),
-                               global_scope=counts == counts_for(selections))
+        available_contract = {**contract, 'label_counts': known_distributions}
+        global_scope = counts == counts_for(selections)
+        witness = solve_supply(available_contract, slots, counts, quotas,
+                               labels=bool(known_distributions), global_scope=global_scope)
+        if priorities:
+            witness = prefer_certified_supply(witness, available_contract, slots, counts, quotas,
+                [priorities.get(candidate[3], 0) for candidate in supply], global_scope=global_scope)
         witness['pending_label_templates'] = sorted((distributions.keys() & counts.keys()) - known_distributions.keys())
         for index in witness['selected']:
             candidate = supply[index]
@@ -333,6 +667,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         selected_rows = [candidate for candidate in admitted if candidate[2]]
         selected_ids = {candidate[3] for candidate in selected_rows}
         selected_counts = Counter(candidate[0]['template_id'] for candidate in selected_rows)
+        if any(priorities.values()):
+            admitted.sort(key=lambda candidate: -priorities.get(candidate[3], 0))
         for candidate in admitted:
             tid = candidate[0]['template_id']
             if candidate[3] not in selected_ids and selected_counts[tid] < counts[tid]:
@@ -340,10 +676,16 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 selected_counts[tid] += 1
         admitted = selected_rows
         totals = selected_counts
+    elif any(priorities.values()):
+        admitted.sort(key=lambda candidate: -priorities.get(candidate[3], 0))
     for tid, quota in (() if joint else quotas.items()):
         candidates = instances[tid]
-        picked = match_instances(quota, [coverage for _, coverage in candidates],
-                                 required=[index for index, (candidate, _) in enumerate(candidates) if candidate[2]])
+        observations = [coverage for _, coverage in candidates]
+        required = [index for index, (candidate, _) in enumerate(candidates) if candidate[2]]
+        picked = match_instances(quota, observations, required=required)
+        if measurement.get(tid):
+            picked = prefer_instance_match(picked, quota, observations, set(required),
+                [priorities.get(candidate[3], 0) for candidate, _ in candidates])
         coverage_rows[tid] = [candidates[index][1] for index in picked]
         admitted.extend(candidates[index][0] for index in picked)
         totals[tid] = len(picked)
@@ -359,6 +701,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         versions.update(dependencies)
     quantity = shard_quantity(environment, counts, totals)
     complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
+    if not complete:
+        issues.extend(redundant_observations)
     frozen = source
     evidence_index = None
     # A label may depend on which valid segment or parameterization S4 asks
@@ -375,7 +719,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         if partition_claims:
             claim_partitions(workspace, partition_claims)
         frozen, versions = freeze_collection(workspace, source,
-            [(record, index) for index, (record, _, _, _) in enumerate(observations)], {}, versions)
+            [({'row_id': record.get('item_id') or f'observation-{index + 1}', **record}, index)
+             for index, (record, _, _, _) in enumerate(observations)], {}, versions)
         from capabilities.dataset_authoring.question_group_receipts import register_collection_evidence
 
         evidence_index = register_collection_evidence(
@@ -396,7 +741,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         'collection': {'records': len(observations), 'scenes': len(groups), 'media_files': len(media_files),
                        'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
         'annotations': {'items': 0}, 'question_authoring_required': True,
-        **({'instance_coverage': coverage} if quotas else {}), **({'issues': issues, 'issue': issues[0]['issue']} if issues else {}),
+        **({'instance_coverage': coverage} if quotas else {}),
+        **({'issues': issues, 'issue': issues[0]['issue']} if issues else {}),
+        **({'redundant_observations': redundant_observations} if complete and redundant_observations else {}),
         **({'candidate_pool': {'lane': candidate_pool['lane'], 'limit': limit, 'submitted': len(records) + len(syntax),
                                'rejected': len(rejected_candidates), 'diagnostics': rejected_candidates}}
            if candidate_pool else {}),

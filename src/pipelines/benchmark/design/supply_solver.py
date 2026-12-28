@@ -38,12 +38,15 @@ def _constraints(slot, contract, counts, quotas, *, labels):
         yield ('instance', (tid, source['instance'])), quotas[tid]['max_items_per_instance']
 
 
-def solve_supply(contract, slots, counts, quotas=None, *, labels=True, global_scope=True, search_budget=12000):
+def solve_supply(contract, slots, counts, quotas=None, *, labels=True, global_scope=True, search_budget=12000,
+                 preferences=()):
     """Greedy linear fast path, then bounded joint search for conflicting constraints."""
     quotas = quotas or {}
     requirements = [tuple(_constraints(slot, contract, counts, quotas, labels=labels)) for slot in slots]
     mandatory = [i for i, slot in enumerate(slots) if slot.get('required')]
     free = [i for i, slot in enumerate(slots) if not slot.get('required')]
+    if preferences:
+        free.sort(key=lambda index: -preferences[index])
     used = Counter()
     picked = []
     target = sum(counts.values())
@@ -125,9 +128,13 @@ def solve_supply(contract, slots, counts, quotas=None, *, labels=True, global_sc
             available[key] += 1
             limits[key] = limit
     capacities = {key: min(limit, available[key]) for key, limit in limits.items()}
-    upper = min([target, len(slots)] + [sum(v for (kind, _), v in capacities.items() if kind == dimension)
-                           for dimension in ('template', 'layout_count', *contract.get('limits', {}))
-                           if any(key[0] == dimension for key in capacities)])
+    bound_dimensions = {'template', 'layout_count', *contract.get('limits', {})}
+    supply_by_dimension = Counter()
+    for (dimension, _), capacity in capacities.items():
+        if dimension in bound_dimensions:
+            supply_by_dimension[dimension] += capacity
+    upper = min(target, len(slots), *supply_by_dimension.values())
+    bottlenecks = {dimension: capacity for dimension, capacity in supply_by_dimension.items() if capacity < target}
     if layout_quota:
         layout_capacity = sorted((v for (kind, _), v in capacities.items() if kind == 'layout_count'), reverse=True)
         upper = min(upper, sum(layout_capacity[:layout_quota['layouts']]))
@@ -193,9 +200,41 @@ def solve_supply(contract, slots, counts, quotas=None, *, labels=True, global_sc
         if len(free) <= 128:
             visit(0)
     return {'selected': sorted(best), 'eligible': len(best), 'upper_bound': upper, 'deficits': gaps,
+            'certified_candidates': len(slots), 'capacity_bottlenecks': bottlenecks,
             'solver_status': 'feasible' if not gaps else 'infeasible_proven' if upper < target else 'unknown',
             'search_nodes': visited, 'labels_verified': labels,
             'next': [{'dimension': key, 'missing': value} for key, value in sorted(gaps.items())]}
+
+
+def prefer_certified_supply(witness, contract, slots, counts, quotas, preferences, *, global_scope):
+    """Keep the original witness unless another choice improves preference safely."""
+    if len(slots) <= witness['eligible'] or len(set(preferences)) <= 1:
+        return witness
+    candidate = solve_supply(contract, slots, counts, quotas, global_scope=global_scope, preferences=preferences)
+    if candidate['eligible'] < witness['eligible'] or (candidate['deficits'] and
+                                                        candidate['deficits'] != witness['deficits']):
+        return witness
+    if (sum(preferences[index] for index in candidate['selected']) <=
+            sum(preferences[index] for index in witness['selected'])):
+        return witness
+    return {**candidate, 'measurement_preference_applied': True}
+
+
+def prefer_instance_match(picked, quota, observations, required, preferences):
+    """Compare against the ordinary instance witness before preferring another source."""
+    from capabilities.task_catalog.allocation import coverage_ready, instance_progress, match_instances
+
+    if len(observations) <= len(picked) or len(set(preferences)) <= 1:
+        return picked
+    order = sorted(range(len(observations)), key=lambda index: -preferences[index])
+    alternate = [order[index] for index in match_instances(
+        quota, [observations[index] for index in order],
+        required=[index for index, original in enumerate(order) if original in required])]
+    if (len(alternate) == len(picked)
+            and sum(preferences[index] for index in alternate) > sum(preferences[index] for index in picked)
+            and coverage_ready(instance_progress({'item': quota}, {'item': [observations[i] for i in alternate]}))):
+        return sorted(alternate)
+    return picked
 
 
 def constrained(contract):
@@ -210,14 +249,12 @@ def shared_supply(contract):
 
 def shard_quantity(environment, counts, actual):
     """Global bounds are checked once on the union. Shards use their own frozen rules."""
-    from capabilities.dataset_authoring.quantity import evaluate_allocation
+    from capabilities.dataset_authoring.quantity import evaluate_allocation, scoped_quantity_rules
     from capabilities.task_catalog.allocation import counts_for
 
     contract = environment.get('_requirement_contract') or {}
-    options = dict(contract.get('quantity', {}))
     inputs = environment.get('inputs', {})
-    if counts != counts_for(inputs.get('selections', [])):
-        options.pop('bounds', None)
+    options = scoped_quantity_rules(contract.get('quantity', {}), counts, counts_for(inputs.get('selections', [])))
     # Extra certified observations are spare supply. The author only binds the requested slots.
     accepted = {tid: min(actual.get(tid, 0), n) for tid, n in counts.items()}
     return evaluate_allocation(accepted, counts, **options)

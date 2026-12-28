@@ -1,16 +1,17 @@
 """Persist scene production and capture state in the BenchForge database."""
 from dataclasses import replace
 import json
+import math
 from pathlib import Path
 from threading import Lock
 import time
 import uuid
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import Float, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError
 from database.transactions import lock_entity
 from database.access import validate_scope
 from storage.access_identity import bind_existing_run
-from database.schema import request_keys, work_item_phase, work_item_queue_states
+from database.schema import request_keys, work_item_phase, work_item_queue_states, workspace_sessions
 from storage.scene_jobs.metadata import Repository
 from storage.scene_jobs.metadata import runs
 from storage.scene_jobs.metadata import tasks
@@ -29,10 +30,17 @@ from storage.scene_jobs.capture_budget import (
 def uid(prefix): return prefix+'_'+uuid.uuid4().hex[:16]
 
 
+TERMINAL_STATES = ('CANCELED', 'SUCCEEDED', 'FAILED_FINAL')
+MAX_LEASE_RECOVERIES = 2
+
+
 class Store:
     # Bind task lifecycle, working directory, and database repository, preparing an idempotent request index.
     def __init__(self, root, harness=None, database_url=None, *, lifecycle, default_view_render_mode=None,
-                 artifact_free_reserve=0):
+                 artifact_free_reserve=0, stage_timeout_seconds=3600):
+        if not math.isfinite(stage_timeout_seconds) or stage_timeout_seconds <= 0:
+            raise ValueError('Scene stage timeout must be positive and finite')
+        self.stage_timeout_seconds = stage_timeout_seconds
         if default_view_render_mode not in (None, 'hybrid', 'path_trace'):
             raise ValueError('default_view_render_mode must be hybrid or path_trace when configured')
         self.lifecycle = lifecycle
@@ -50,6 +58,10 @@ class Store:
         lock = self.__dict__.setdefault('_dirty_lock', Lock())
         with lock:
             self.__dict__.setdefault('_dirty_runs', set()).add(run_id)
+
+    def _stage_lifetime(self, unit, now):
+        return {'phase': unit['phase'], 'revision': unit['revision'],
+                'deadline_at': now + self.stage_timeout_seconds, 'lease_recoveries': 0}
 
     # Validate scenario intent and invocation context, idempotently submitting runs and work items by request key.
     def submit(self,key,intents,workflow='scene',submitted_programs=None,context=None):
@@ -137,6 +149,7 @@ class Store:
                 tid=f'{rid}.scene{i}'
                 unit={'intent':intent,'index':i,'workflow':workflow,'phase':workflow if workflow in {'asset','layout','generation'} else 'plan','revision':0}
                 unit['run_context'] = run_context.to_dict()
+                unit['stage_lifetime'] = self._stage_lifetime(unit, plan['created'])
                 if access and access.scene_assignment:
                     unit['scene_assignment'] = access.scene_assignment
                 if workflow == 'scene' and self.default_view_render_mode:
@@ -179,10 +192,15 @@ class Store:
                 raise ValueError(f'task {tid} stage lease ownership changed')
             if expected_owner is not None and (old['lease_expires_at'] or 0) <= time.time():
                 raise ValueError(f'task {tid} stage lease expired')
-            if run['state']=='CANCELED' and fields.get('state')!='CANCELED':return
+            if run['state']=='CANCELED' and fields.get('state')!='CANCELED':
+                raise RunCancelled(f"Scene run {old['run_id']} was canceled")
             if fields.get('state') == 'SUCCEEDED':
                 self.lifecycle.require_success(self.directory(tid, old['unit']['revision']), old['unit'])
-            if 'unit' in fields:fields['unit']={**old['unit'],**fields['unit']}
+            if 'unit' in fields:
+                unit = {**old['unit'], **fields['unit']}
+                if any(unit.get(key) != old['unit'].get(key) for key in ('phase', 'revision')):
+                    unit['stage_lifetime'] = self._stage_lifetime(unit, time.time())
+                fields['unit'] = unit
             if fields.get('state') not in (None, 'RUNNING'):
                 fields.setdefault('lease_owner', None)
                 fields.setdefault('lease_expires_at', None)
@@ -211,13 +229,13 @@ class Store:
     # Atomically claim pending stages or stages with expired recovery leases, ensuring only one valid owner at any given time.
     def claim_stage(self, tid, owner, lease_seconds=60):
         """Atomically claim or recover any pipeline stage for a single owner."""
-        now = time.time()
         with self.repo.transaction() as c:
             task = c.execute(select(tasks).where(tasks.c.id == tid).with_for_update()).mappings().first()
             if not task:
                 return None
             run = c.execute(select(runs).where(runs.c.id == task['run_id']).with_for_update()).mappings().one()
-            if run['state'] == 'CANCELED' or (task.get('ready_at') or 0) > now:
+            now = time.time()
+            if run['state'] in TERMINAL_STATES or (task.get('ready_at') or 0) > now:
                 return None
             available = task['state'] in {'PENDING', 'READY'}
             expired = task['state'] == 'RUNNING' and (
@@ -226,6 +244,20 @@ class Store:
             if not (available or expired):
                 return None
             unit = dict(task['unit'])
+            lifetime = unit.get('stage_lifetime')
+            if not lifetime or lifetime['phase'] != unit['phase'] or lifetime['revision'] != unit['revision']:
+                lifetime = self._stage_lifetime(unit, now)
+            reason = None
+            if now >= lifetime['deadline_at']:
+                reason = 'scene_stage_deadline_exceeded'
+            elif expired and lifetime['lease_recoveries'] >= MAX_LEASE_RECOVERIES:
+                reason = 'scene_stage_lease_recovery_exhausted'
+            if reason:
+                self._fail_lifetime(c, task, reason)
+                return None
+            if expired:
+                lifetime = {**lifetime, 'lease_recoveries': lifetime['lease_recoveries'] + 1}
+            unit['stage_lifetime'] = lifetime
             base_context = RunContext.from_record(unit.get('run_context') or run['plan'].get('context')) or RunContext()
             if not base_context.run_id:
                 base_context = base_context.for_run(run['id'])
@@ -244,7 +276,7 @@ class Store:
                     state='RUNNING',
                     unit=unit,
                     lease_owner=owner,
-                    lease_expires_at=now + lease_seconds,
+                    lease_expires_at=min(now + lease_seconds, lifetime['deadline_at']),
                     failure=None,
                 )
             )
@@ -265,17 +297,54 @@ class Store:
     def renew_stage(self, tid, owner, lease_seconds=60):
         now = time.time()
         with self.repo.transaction() as c:
-            result = c.execute(
-                tasks.update()
-                .where(
-                    tasks.c.id == tid,
-                    tasks.c.state == 'RUNNING',
-                    tasks.c.lease_owner == owner,
-                    tasks.c.lease_expires_at > now,
-                )
-                .values(lease_expires_at=now + lease_seconds)
-            )
-            return result.rowcount == 1
+            valid = (tasks.c.id == tid, tasks.c.state == 'RUNNING',
+                     tasks.c.lease_owner == owner, tasks.c.lease_expires_at > now)
+            task = c.execute(select(tasks.c.unit).where(*valid).with_for_update()).scalar_one_or_none()
+            if task is None:
+                return False
+            deadline = (task.get('stage_lifetime') or {}).get('deadline_at', now + lease_seconds)
+            if deadline <= now:
+                return False
+            return c.execute(tasks.update().where(*valid).values(
+                lease_expires_at=min(now + lease_seconds, deadline))).rowcount == 1
+
+    def _fail_lifetime(self, connection, task, reason):
+        failure = {'code': reason, 'phase': task['unit']['phase'], 'retryable': False}
+        connection.execute(tasks.update().where(tasks.c.id == task['id']).values(
+            state='FAILED_FINAL', failure=failure, lease_owner=None, lease_expires_at=None))
+        self.repo.event(connection, task['run_id'], task['id'], 'benchforge.stage_terminated', failure)
+        self._mark_run_changed(task['run_id'])
+
+    def reconcile_stage_lifetimes(self, *, limit=64):
+        """Retire expired stages even when their worker lane is unavailable."""
+        now = time.time()
+        deadline = tasks.c.unit['stage_lifetime']['deadline_at'].as_float()
+        with self.repo.transaction() as connection:
+            expired = connection.execute(select(tasks).join(runs, tasks.c.run_id == runs.c.id).where(
+                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(TERMINAL_STATES),
+                work_item_queue_states(tasks.c.state), deadline <= now,
+                tasks.c.unit['stage_lifetime']['phase'].as_string() == work_item_phase(tasks.c.unit),
+                tasks.c.unit['stage_lifetime']['revision'].as_integer() == tasks.c.unit['revision'].as_integer(),
+            ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True)).mappings()
+            for task in expired:
+                self._fail_lifetime(connection, task, 'scene_stage_deadline_exceeded')
+            # Adopt pre-upgrade queued work without assuming when the old phase began.
+            legacy = connection.execute(select(tasks.c.id, tasks.c.unit).join(runs, tasks.c.run_id == runs.c.id).where(
+                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state.notin_(TERMINAL_STATES),
+                work_item_queue_states(tasks.c.state), deadline.is_(None),
+            ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True))
+            for task in legacy:
+                unit = {**task.unit, 'stage_lifetime': self._stage_lifetime(task.unit, now)}
+                connection.execute(tasks.update().where(tasks.c.id == task.id).values(unit=unit))
+            abandoned = connection.execute(select(tasks.c.id, tasks.c.run_id).join(runs, tasks.c.run_id == runs.c.id).where(
+                runs.c.code_revision == 'benchforge-0.2.0', runs.c.state == 'CANCELED',
+                work_item_queue_states(tasks.c.state),
+            ).order_by(tasks.c.id).limit(limit).with_for_update(of=tasks, skip_locked=True))
+            for task in abandoned:
+                connection.execute(tasks.update().where(tasks.c.id == task.id).values(
+                    state='CANCELED', lease_owner=None, lease_expires_at=None,
+                    failure={'code': 'run_cancelled', 'retryable': False}))
+                self.repo.event(connection, task.run_id, task.id, 'benchforge.cancel_reconciled')
 
     def _retry_snapshot(self, tid):
         with self.repo.engine.connect() as connection:
@@ -359,6 +428,7 @@ class Store:
                 base = RunContext.from_record(unit.get('run_context') or run['plan'].get('context')) or RunContext()
                 unit['run_context'] = base.with_review_route(context).to_dict()
             phase = task['unit']['phase']
+            unit['stage_lifetime'] = self._stage_lifetime(unit, time.time())
             c.execute(runs.update().where(runs.c.id==run['id']).values(state='PENDING'))
             c.execute(tasks.update().where(tasks.c.id==tid).values(state='READY',unit=unit,failure=None,result=None,ready_at=0,lease_owner=None,lease_expires_at=None))
             self.repo.event(c,run['id'],tid,'benchforge.retry',{'phase':unit['phase'],'revision':unit['revision'],'operator_feedback':feedback,'capture_mode':capture_mode})
@@ -538,6 +608,7 @@ class Store:
             else:
                 incoming.rename(destination)
             unit = {**task['unit'], 'phase': 'review', 'capture_token': token}
+            unit['stage_lifetime'] = self._stage_lifetime(unit, time.time())
             connection.execute(tasks.update().where(tasks.c.id == tid).values(
                 state='READY', unit=unit, lease_owner=None, lease_expires_at=None))
             self.repo.event(connection, task['run_id'], tid, 'benchforge.capture_committed',
@@ -546,7 +617,7 @@ class Store:
 
     # Lock and aggregate work item statuses within a run individually, updating terminal states while avoiding loss of concurrent retries.
     def settle_runs(self):
-        terminal = {'CANCELED', 'SUCCEEDED', 'FAILED_FINAL'}
+        terminal = TERMINAL_STATES
         with self._dirty_lock:
             changed, self._dirty_runs = self._dirty_runs, set()
         now = time.monotonic()
@@ -604,14 +675,59 @@ class Store:
                 # on a later turn while independent completed runs can advance.
                 self._mark_run_changed(rid)
 
-    # Mark run cancellation and cancel unstarted work items according to unified lock order, appending cancellation events.
-    def cancel(self,rid):
-        self.snapshot(rid)
-        with self.repo.transaction() as c:
-            # Other queue writers take task locks before run locks too.
-            list(c.execute(select(tasks.c.id).where(tasks.c.run_id == rid)
-                           .order_by(tasks.c.id).with_for_update()))
-            c.execute(runs.update().where(runs.c.id==rid).values(state='CANCELED'))
-            c.execute(tasks.update().where(tasks.c.run_id == rid,
-                tasks.c.state.in_(['PENDING', 'READY'])).values(state='CANCELED', lease_owner=None, lease_expires_at=None))
-            self.repo.event(c,rid,None,'benchforge.cancel_requested')
+    def production_family(self):
+        """Verify the caller and resolve the durable conversation tree, including cold children."""
+        access = current_access()
+        if access is None:
+            raise PermissionError('Session cancellation requires a verified conversation identity')
+        sessions = workspace_sessions.c
+        family = select(sessions.session_id, sessions.workspace_id).where(
+            sessions.host_id == access.scope.host_id,
+            sessions.session_id == access.scope.session_id,
+            sessions.workspace_id == access.scope.workspace_id,
+        ).cte('production_family', recursive=True)
+        family = family.union(select(sessions.session_id, sessions.workspace_id).join(
+            family, sessions.parent_session_id == family.c.session_id).where(sessions.host_id == access.scope.host_id))
+        with self.repo.transaction() as connection:
+            validate_scope(connection, access.scope)
+            return {row.session_id: row.workspace_id for row in connection.execute(select(family))}
+
+    def cancel_session_work(self, *, before, family=None):
+        family = self.production_family() if family is None else family
+        with self.repo.engine.connect() as connection:
+            owned = list(connection.execute(select(runs.c.id).where(
+                     tuple_(runs.c.session_id, runs.c.workspace_id).in_(list(family.items())),
+                     runs.c.code_revision == 'benchforge-0.2.0',
+                     cast(runs.c.created_at, Float) <= before,
+                     runs.c.state.notin_(('SUCCEEDED', 'FAILED_FINAL')),
+                     or_(runs.c.state != 'CANCELED', select(tasks.c.id).where(
+                         tasks.c.run_id == runs.c.id, tasks.c.state.notin_(TERMINAL_STATES)).exists()))
+                         .order_by(runs.c.id)).scalars())
+        results = [self.cancel(run_id) for run_id in owned]
+        return {'state': 'canceled', 'canceled_runs': sum(row['state'] == 'CANCELED' for row in results),
+                'revoked_tasks': sum(row['revoked_tasks'] for row in results)}
+
+    def cancel(self, rid):
+        """Atomically close admission and revoke every outstanding lease in this run."""
+        if isinstance(rid, str) and rid.startswith('sf_') and '.scene' in rid:
+            raise ValueError(f'Expected run_id, received task_id {rid}')
+        with self.repo.transaction() as connection:
+            # Claim, retry and settle take task locks before run locks.
+            list(connection.execute(select(tasks.c.id).where(tasks.c.run_id == rid)
+                                    .order_by(tasks.c.id).with_for_update()))
+            run = connection.execute(select(runs.c.state, runs.c.plan).where(runs.c.id == rid)
+                                     .with_for_update()).mappings().first()
+            if run is None:
+                raise FileNotFoundError(f'Unknown run: {rid}')
+            if run['plan'].get('schema') != 'benchforge.pipeline/v1':
+                raise ValueError('not a BenchForge run')
+            if run['state'] in ('SUCCEEDED', 'FAILED_FINAL'):
+                return {'state': run['state'], 'revoked_tasks': 0}
+            revoked = connection.execute(tasks.update().where(tasks.c.run_id == rid,
+                tasks.c.state.notin_(TERMINAL_STATES)).values(
+                    state='CANCELED', lease_owner=None, lease_expires_at=None,
+                    failure={'code': 'run_cancelled', 'retryable': False})).rowcount
+            if run['state'] != 'CANCELED' or revoked:
+                connection.execute(runs.update().where(runs.c.id == rid).values(state='CANCELED'))
+                self.repo.event(connection, rid, None, 'benchforge.cancel_requested', {'revoked_tasks': revoked})
+        return {'state': 'CANCELED', 'revoked_tasks': revoked}

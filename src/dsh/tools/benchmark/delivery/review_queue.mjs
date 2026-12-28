@@ -132,7 +132,7 @@ function jobKey({dataset, item_id, omit}) {
 }
 
 export function attachReviewQueue(ctx, {review, advance, scopeFor,
-  targetFor = session => ctx.benchforgeSessions.qualityTarget?.(session),
+  targetFor = session => ctx.get('benchforgeSessions')?.qualityTarget?.(session),
   limit = 8, globalReviewLimit = 8, sealBatchSize = 4, dispatchParallel = 4, onProgress}) {
   const parents = new Map();
   const activeReviews = new Set();
@@ -176,8 +176,9 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
   }
 
   function schedule(parent, child, delayMs = scheduleDelayMs, immediate = false) {
-    const target = parent && targetFor(parent.session);
-    if (!target || lifetime.signal.aborted) return;
+    if (lifetime.signal.aborted || !parent) return;
+    const target = targetFor(parent.session);
+    if (!target) return;
     const key = JSON.stringify(target);
     let record = parents.get(parent.id);
     if (!record || record.key !== key) {

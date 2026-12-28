@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from pipelines.benchmark.execution.bindings import binding_roots
 from storage.json_io import write_jsonl
 
 
@@ -59,26 +60,6 @@ def evidence_refs(arguments: dict[str, Any]) -> list[str]:
             if isinstance(item, str) and item not in result:
                 result.append(item)
     return result
-
-
-# Recursively extract root step names from delayed binding references, preserving first-occurrence order.
-def binding_roots(value: Any) -> list[str]:
-    roots = []
-    if isinstance(value, str) and value.startswith("$"):
-        root = value[1:].split(".", 1)[0]
-        if root and root not in roots:
-            roots.append(root)
-    elif isinstance(value, dict):
-        for child in value.values():
-            for root in binding_roots(child):
-                if root not in roots:
-                    roots.append(root)
-    elif isinstance(value, list):
-        for child in value:
-            for root in binding_roots(child):
-                if root not in roots:
-                    roots.append(root)
-    return roots
 
 
 # Prioritize explicit artifact types; otherwise, infer known types based on operation semantics.

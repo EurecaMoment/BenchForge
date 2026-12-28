@@ -38,13 +38,17 @@ export function sameWorkspacePath(workspace, submitted, active) {
 
 // A status read may be the first surviving receipt after submission. Bind only
 // the reviewed plan's default run, or the exact run already recorded by the host.
-export function completedRunStatus(workspace, receipt, run, plan) {
-  if(receipt?.state!=='completed' || receipt.preflight_only || !receipt.run)return false;
+export function boundRunStatus(workspace, receipt, run, plan) {
+  if(!receipt?.run || receipt.preflight_only)return false;
   if(run)return sameWorkspacePath(workspace,receipt.run,run);
   if(receipt.production_contract!=='benchforge.production-stages/v1' ||
      !sameWorkspacePath(workspace,receipt.source_plan,plan))return false;
   const paths=/^(?:[A-Za-z]:[\\/]|\\\\)/.test(workspace) ? path.win32 : path.posix;
   return sameWorkspacePath(workspace,receipt.run,paths.join(paths.dirname(plan),'pipeline_run'));
+}
+
+export function completedRunStatus(workspace, receipt, run, plan) {
+  return receipt?.state==='completed' && boundRunStatus(workspace, receipt, run, plan);
 }
 
 export function newPlanAfterCompletion(workspace, receipt, previousPlan) {

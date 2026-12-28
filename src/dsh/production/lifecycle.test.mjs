@@ -1,7 +1,7 @@
 import {createOutputLimitRecovery, outputLimitProjection} from '../host/output_limit_recovery.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createProductionLifecycle} from './lifecycle.mjs';
+import {createProductionLifecycle, deferRecoveryQuestion} from './lifecycle.mjs';
 import {productionProjection} from './projection.mjs';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
 
@@ -92,6 +92,8 @@ test('a restored production wait resumes once at the committed retry time',async
     decision:{schema:'benchforge.decision/v2',state_rev:3,next_action:'wait',
       due_at:new Date(115000).toISOString(),certified:2,authored:0,delivered:0,target:4,
       issues:{},quantity_status:'unsatisfied'}});
+  h.event('turn/end',{reason:{kind:'completed'}});
+  assert.equal(h.view().state,'waiting');
   await runtime.resume(h.agent);
   await runtime.resume(h.agent);
   assert.deepEqual(h.timers.map(timer=>timer.ms),[15000]);
@@ -101,6 +103,9 @@ test('a restored production wait resumes once at the committed retry time',async
   h.timers[0].fn();
   assert.equal(h.sent.length,1);
   assert.match(h.sent[0].content[0].text,/Resume the same run/);
+  h.event('user/message',h.sent[0]);
+  await runtime.resume(h.agent);
+  assert.equal(h.timers.length,1);
 });
 
 test('S3 evidence repair continues after a visible report and a successful preflight is only a candidate',async()=>{
@@ -113,6 +118,36 @@ test('S3 evidence repair continues after a visible report and a successful prefl
   h.receipt('benchforge_pipeline_run',{preflight_only:true,ready:true,state:'completed',stage:'S3',run:'/workspace/run'});
   assert.equal(h.view().state,'needs_evidence');
   assert.equal(h.view().stage,'S3');
+});
+
+test('recoverable S4 and S5 receipts keep Qwen working after a visible report', async t => {
+  for (const stage of ['S4','S5']) {
+    const h=harness(),runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.plan();
+    h.receipt('benchforge_pipeline_run',{state:'needs_input',stage,run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:3,next_action:'repair',
+        due_at:null,certified:4,authored:2,delivered:0,target:4,
+        issues:{pending:{gaps:{T1:2}}},quantity_status:'unsatisfied'}});
+    h.event('assistant/message',{message:{content:[{type:'text',text:'Some items require repair.'}]}});
+    await runtime.stopping({agent:h.agent,turn:1});
+    await runtime.stopping({agent:h.agent,turn:1});
+    assert.equal(h.sent.length,1);
+    assert.match(h.sent[0].content[0].text,stage==='S4'? /question_evidence_by_step/ : /item_quality/);
+  }
+});
+
+test('S5 without an actionable receipt reports and leaves independent work alone', async t => {
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_input',stage:'S5',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:3,next_action:'needs_input',
+      due_at:null,certified:4,authored:4,delivered:0,target:4,issues:{},
+      quantity_status:'satisfied'}});
+  h.event('assistant/message',{message:{content:[{type:'text',text:'Waiting for the independent reviews.'}]}});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,0);
 });
 
 test('S3 service exceptions stop automatic continuation and preserve the original run',async t=>{
@@ -155,6 +190,57 @@ test('S3 counts each native checkpoint advance once, including new episode recei
   assert.ok(h.view().trajectoryProgress>sampled);
 });
 
+test('automatic runner start becomes the first projected execution stage', ()=>{
+  for(const [startPlan, expectedStage, compact] of [
+    ['/workspace/plan.json','S3',true],
+    ['/workspace/other.json','S1',true],
+    ['/workspace/plan.json','S1',false],
+  ]) {
+    const h=harness();
+    h.event('turn/start',{turn:1});
+    const text=createWorkbenchState({}).productionRequest({mode:'new',objective:'Make six questions.',count:6,capability:''});
+    const requestSeq=h.event('user/message',{source:{kind:'user'},content:[{type:'text',text}]}).seq;
+    const plan='/workspace/plan.json', run='/workspace/pipeline_run';
+    const receipt={state:'planned',production_contract:'benchforge.production-stages/v1',plan,total_steps:4,
+      review_revision:{kind:'new_task',user_request_seq:requestSeq},stage_review:{review_id:1,stage:'S1',
+        artifact:plan,deadline:400,state:'elapsed',continuation_mode:'automatic'},
+      runner_start:{state:'needs_evidence',stage:'S3',run,resume:{plan:startPlan,run}}};
+    h.event('tool/call',{name:'benchforge_pipeline_plan',callId:'auto-start',arguments:'{"workspace":"/workspace"}'});
+    h.event('tool/result',{message:{source:{callId:'auto-start'},content:[{type:'text',text:compact?'truncated':JSON.stringify(receipt)}]},
+      meta:{benchforgeReceipt:compact?receipt:{...receipt,runner_start:undefined}}});
+    assert.equal(h.view().stage,expectedStage);
+    assert.equal(h.view().run,expectedStage==='S3'?run:'');
+    assert.equal(h.view().lastTool,expectedStage==='S3'?'benchforge_pipeline_run':'benchforge_pipeline_plan');
+    assert.equal(h.view().state,expectedStage==='S3'?'needs_evidence':'planned');
+  }
+});
+
+test('same-run status restores a legacy S1 handoff and waits for active scene children', async()=>{
+  const h=harness(undefined,()=>h.view().stage==='S2' && h.view().state==='needs_evidence');
+  const runtime=h.create();
+  h.event('turn/start',{turn:1});
+  const plan='/workspace/plan.json', run='/workspace/pipeline_run';
+  h.receipt('benchforge_pipeline_plan',{state:'planned',production_contract:'benchforge.production-stages/v1',plan,
+    stage_review:{review_id:1,stage:'S1',artifact:plan,deadline:400,state:'elapsed',continuation_mode:'automatic'}});
+  const receipt={schema:'benchforge.pipeline-state/v1',production_contract:'benchforge.production-stages/v1',
+    source_plan:plan,run,state:'needs_evidence',steps:{accepted_scenes:{state:'needs_evidence',result:{stage:'S2'}}}};
+  for(const rejected of [{source_plan:'/workspace/other.json'}, {run:'/workspace/other_run'}, {preflight_only:true}]) {
+    h.receipt('benchforge_pipeline_status',{...receipt,...rejected});
+    assert.equal(h.view().stage,'S1');
+  }
+  h.event('tool/call',{name:'benchforge_pipeline_status',callId:'legacy-status',arguments:'{"workspace":"/workspace"}'});
+  h.event('tool/result',{message:{toolCallId:'legacy-status',content:[{type:'text',text:'truncated'}]},
+    meta:{benchforgeReceipt:receipt}});
+  assert.equal(h.view().stage,'S2');
+  assert.equal(h.view().run,run);
+  assert.equal(h.view().review,null);
+  h.receipt('benchforge_stage_review',{review_id:1,stage:'S1',artifact:plan,deadline:400,state:'elapsed'});
+  assert.equal(h.view().stage,'S2');
+  h.event('assistant/message',{message:{content:[{type:'text',text:'Waiting for scene acceptance receipts.'}]}});
+  for(let retry=0; retry<5; retry++) await runtime.stopping({agent:h.agent,turn:1});
+  assert.deepEqual(h.sent,[]);
+});
+
 test('relative plan and truncated terminal receipt close a delivered run, while another plan stays isolated',async()=>{
   const h=harness(),runtime=h.create();
   h.plan();
@@ -175,7 +261,7 @@ test('relative plan and truncated terminal receipt close a delivered run, while 
   submit('current','./operations/current/plan.json');
   assert.equal(h.view().state,'completed');
   assert.equal(h.view().completed,4);
-  h.event('deliverables/presented',{});
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   h.event('assistant/message',{message:{content:[{type:'text',text:'Delivered.'}]}});
   await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,0);
@@ -503,7 +589,7 @@ function executionRepair(overrides={}) {
 
 test('equivalent released plan repairs preserve collection progress after the active review is cleared',/** Verify that execution repair only updates plan references, retains run and progress after clearing the current review, and yields consistent results upon standard event replay. */ ()=>{
   for(const release of ['elapsed','continued']) {
-    const h=harness();enterCollection(h,release);h.event('deliverables/presented',{});
+    const h=harness();enterCollection(h,release);h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
     const before=h.view();
     assert.equal(before.review,null);
     h.receipt('benchforge_pipeline_plan',executionRepair());
@@ -514,7 +600,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,33);
+    assert.equal(productionProjection.stateVersion,36);
   }
 });
 
@@ -562,11 +648,11 @@ test('new plan receipts cannot reopen S1 after execution has entered a later sta
     ...['waiting_user','paused','needs_input','check_failed'].map(state=>({stage_review:{...base.stage_review,state,revision:10}})),
   ];
   for(const overrides of cases) {
-    const h=harness();enterCollection(h);h.event('deliverables/presented',{});
+    const h=harness();enterCollection(h);h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
     const receipt=executionRepair(overrides);h.receipt('benchforge_pipeline_plan',receipt);
     assert.equal(h.view().plan,'/workspace/plan.json');assert.equal(h.view().stage,'S3');assert.equal(h.view().state,'needs_repair');
     assert.equal(h.view().run,'/workspace/existing-run');assert.equal(h.view().completed,1);assert.equal(h.view().total,6);
-    assert.equal(h.view().delivered,true);assert.equal(h.view().review,null);
+    assert.equal(h.view().delivered,false);assert.equal(h.view().review,null);
   }
   const h=harness();enterCollection(h);
   h.receipt('benchforge_stage_review',{review_id:2,revision:3,state:'waiting_user',stage:'S2',artifact:'/workspace/scene.json',deadline:700});
@@ -1029,7 +1115,7 @@ test('a truncated run receipt completes production from compact metadata and sto
   const sent=h.sent.length;
   await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,sent);
-  h.event('deliverables/presented',{});
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,sent);
   await runtime.dispose();
@@ -1070,9 +1156,26 @@ function completeRun(h) {
   assert.equal(h.view().state,'completed');assert.equal(h.view().stage,'S5');
 }
 
+test('presenting drafts or partial packages never marks an unfinished production run delivered',()=>{
+  const h=harness();
+  enterCollection(h);
+  h.event('deliverables/presented',{files:[{path:'/workspace/draft.md'}]});
+  assert.equal(h.view().delivered,false);
+  h.receipt('benchforge_pipeline_run',{state:'needs_input',stage:'S5',run:'/workspace/existing-run',
+    steps:{package_1:{state:'completed'},package_2:{state:'needs_input'}}});
+  h.event('deliverables/presented',{files:[{path:'/workspace/partial.zip'}]});
+  assert.equal(h.view().delivered,false);
+  h.receipt('benchforge_pipeline_run',{state:'completed',stage:'S5',run:'/workspace/existing-run'});
+  assert.equal(h.view().delivered,false);
+  h.event('deliverables/presented',{files:[]});
+  assert.equal(h.view().delivered,false);
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
+  assert.equal(h.view().delivered,true);
+});
+
 test('terminal run and delivery survive late results, review controls, abort and follow-up turns',async()=>{
   const h=harness(),runtime=h.create();completeRun(h);
-  h.event('deliverables/presented',{});
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   h.receipt('benchforge_pipeline_run',{state:'needs_evidence',run:'/workspace/pipeline_run',steps:{}});
   h.receipt('benchforge_stage_review',{state:'check_failed',stage:'S3',review_id:10,artifact:'/workspace/S3.json',deadline:900});
   h.receipt('benchforge_scene_blocker',{state:'blocked',reason:'late scene job'});
@@ -1102,7 +1205,7 @@ test('reload delivers the completed original run after its uncommitted handoff w
   runtime=h.create();await runtime.resume(h.agent);await h.fire();
   assert.equal(h.sent.length,2);
   assert.equal(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);
-  h.event('deliverables/presented',{});h.agent.inbox.nextTurn=[];
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});h.agent.inbox.nextTurn=[];
   await runtime.dispose();runtime=h.create();await runtime.resume(h.agent);await h.fire();
   assert.equal(h.sent.length,2);
   await runtime.dispose();
@@ -1158,7 +1261,7 @@ test('status recovers a lost first run receipt only for the confirmed plan and i
   await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,1);
   const staleReminder=h.sent[0];
-  h.event('deliverables/presented',{});
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   const decision=await runtime.preStep({agent:h.agent,signal:new AbortController().signal},
     async()=>({kind:'enter',messages:[staleReminder]}));
   assert.deepEqual(decision.messages,[]);
@@ -1168,7 +1271,7 @@ test('status recovers a lost first run receipt only for the confirmed plan and i
 });
 
 test('completed run permits a confirmed new batch and ignores a prior in-flight receipt',()=>{
-  const h=harness();completeRun(h);h.event('deliverables/presented',{});
+  const h=harness();completeRun(h);h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   h.event('tool/call',{name:'benchforge_pipeline_run',callId:'old',arguments:'{}'});
   h.receipt('benchforge_pipeline_plan',{state:'planned',production_contract:'benchforge.production-stages/v1',plan:'/workspace/new.json',total_steps:4,
     review_revision:{kind:'new_task'},stage_review:{review_id:7,stage:'S1',state:'waiting_user',artifact:'/workspace/new.json',deadline:500}});
@@ -1210,7 +1313,7 @@ test('a delivered run receives no progress reminder or further work instruction'
   assert.match(h.sent.at(-1).content[0].text,/present/);
   assert.doesNotMatch(h.sent.at(-1).content[0].text,/Actions not yet executed/);
   h.event('user/message',h.sent.at(-1));h.agent.inbox.nextStep=[];
-  h.event('deliverables/presented',{});
+  h.event('deliverables/presented',{files:[{path:'/workspace/public.zip'}]});
   h.setTime(400000);
   const result=await h.preStep(runtime);
   assert.equal(result.messages.some(message=>message.source?.kind==='benchforge/production-progress'),false);
@@ -1370,4 +1473,74 @@ test('historical replacements leave the production projection and pending canoni
     assert.equal(completed.view.plan,'/workspace/plan.json');
     assert.equal(completed.calls.plan,undefined);
   }
+});
+
+
+test('committed work defers the question and resumes the exact scope after disconnect', async t => {
+  const fixture = harness();
+  const runtime = fixture.create();
+  t.after(() => runtime.dispose());
+  fixture.plan();
+  fixture.agent.status = 'idle';
+  for (const [index, stage, operation, binding] of [
+    [1,'S3','collect_evidence','evidence_by_step'],
+    [2,'S4','repair_questions','question_evidence_by_step'],
+    [3,'S5','supply_counterfactuals','question_quality_controls'],
+  ]) {
+    const step = 'shard_'+index;
+    fixture.receipt('benchforge_pipeline_run',{
+      state:index===3?'needs_input':'needs_evidence',stage,run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:index,next_action:'repair',due_at:null,
+        certified:1,authored:1,delivered:0,target:2,issues:{},quantity_status:'unmet',
+        recovery_work:{revision:index,progress:[index,0,0],tasks:[{
+          id:step+'/'+operation,operation,step,target_step:step,scope:{rows:[1]},checks:[],
+          completion:{tool:'benchforge_pipeline_run',binding,step},
+        }]},
+      },
+    });
+    const deferred = deferRecoveryQuestion(fixture.view());
+    assert.equal(deferred.isError,true);
+    assert.equal(deferred.meta.state,'continue_production');
+    assert.equal(deferred.meta.recovery_revision,index);
+    assert.match(deferred.content[0].text,new RegExp(operation));
+    assert.equal(deferRecoveryQuestion({...fixture.view(),review:{state:'waiting_user'}}).meta.recovery_revision,undefined);
+    assert.equal(deferRecoveryQuestion({...fixture.view(),state:'paused'}).meta.recovery_revision,undefined);
+    runtime.resumeRecovery(fixture.agent);
+    runtime.resumeRecovery(fixture.agent);
+    assert.equal(fixture.sent.length,index);
+    const message = fixture.agent.inbox.nextTurn.shift();
+    assert.match(message.content[0].text,new RegExp(binding));
+    fixture.event('user/message',message);
+  }
+});
+
+test('infrastructure failure suspends generation until the same run recovers', async t=>{
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  const run='/workspace/run';
+  h.receipt('benchforge_pipeline_run',{state:'needs_infrastructure',stage:'S3',run,next:'Restore provider'});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,0);
+  assert.equal(h.view().serviceBlock.reason,'Restore provider');
+  h.receipt('benchforge_pipeline_run',{state:'running',stage:'S3',run});
+  assert.equal(h.view().serviceBlock,null);
+});
+
+test('a checkpoint after a review schedules one same-run retry', async t=>{
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  const decision={schema:'benchforge.decision/v2',state_rev:7,next_action:'wait',
+    due_at:new Date(115000).toISOString(),certified:1,authored:0,delivered:0,target:2,
+    issues:{},quantity_status:'incomplete'};
+  h.receipt('benchforge_pipeline_run',{state:'waiting',checkpoint:'soft_timeout',
+    stage:'S3',run:'/workspace/run',decision});
+  await runtime.stopping({agent:h.agent,turn:1});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.view().review,null);
+  assert.deepEqual(h.timers.map(timer=>timer.ms),[15000]);
+  h.setTime(115000);
+  h.timers[0].fn();
+  assert.equal(h.sent.length,1);
 });

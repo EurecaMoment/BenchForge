@@ -63,8 +63,7 @@ def _plan_selection(brief, access):
     owner = access.scope.session_id
     canonical = Path(access.root_path) / 'scene-library' / 'selections' / (owner + '.json')
     declared = inputs.get('selection_path')
-    _require(inputs.get('schema') == 'benchforge.scene-selection/v1' and
-             isinstance(declared, str) and declared == scenes.get('selection_path'),
+    _require(isinstance(declared, str) and declared == scenes.get('selection_path'),
              'The plan and assessment do not identify the same frozen selection')
     if declared != str(canonical):
         # An admitted plan can retain a former checkout path after the workspace
@@ -74,6 +73,20 @@ def _plan_selection(brief, access):
         _require(previous.is_absolute() and previous.parts[-3:] == canonical.parts[-3:]
                  and not previous.exists(),
                  'The plan selection does not identify the authenticated session selection')
+    if not {'schema', 'version'} <= inputs.keys():
+        # Older planners saved only path, permission and selected identities.
+        # Recover metadata solely from the authenticated selection that already
+        # existed at plan save time. A later selection cannot stand in for it.
+        current, selection_version = _json(canonical)
+        _require(current.get('schema') == 'benchforge.scene-selection/v1'
+                 and current.get('session_id') == owner and selection_version[1] <= version[1]
+                 and current.get('allow_new_scenes') is inputs.get('allow_new_scenes')
+                 and _identities(current.get('selected')) ==
+                     _identities(inputs.get('selected_scenes', inputs.get('sources'))),
+                 'Missing selection metadata and the original authenticated selection is unavailable')
+        inputs = {'schema': current['schema'], 'version': current['version'], **inputs}
+    _require(inputs.get('schema') == 'benchforge.scene-selection/v1',
+             'Invalid schema for the frozen workbench selection')
     _require(type(inputs.get('version')) is int and inputs['version'] > 0
              and inputs['version'] == scenes.get('selection_version', inputs['version'])
              and type(inputs.get('allow_new_scenes')) is bool

@@ -24,6 +24,7 @@ export const Config = Schema.object({
   environment: Schema.dict(Schema.string()).default({}),
   forwardEnvironment: Schema.array(Schema.string()).default([]),
   maxOutputBytes: Schema.number().min(1024).default(16 * 1024 * 1024),
+  toolTimeoutMs: Schema.number().min(1).default(3600000),
   graceMs: Schema.number().min(1).default(1000),
   cleanupTimeoutMs: Schema.number().min(1).default(5000),
 });
@@ -31,10 +32,14 @@ export const Config = Schema.object({
 /** Execute Python tools via the host process service, passing workspace and request, ensuring processes are eventually confirmed as reclaimed. */
 export async function invoke(subprocess, python, workspace, configPath, tool, request, signal, options = {}) {
   signal?.throwIfAborted();
+  // This deadline belongs to the host. It also bounds a hung interpreter
+  // after the runner's cooperative checkpoint deadline.
+  const deadline = AbortSignal.timeout(options.toolTimeoutMs ?? 3600000);
+  signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const cwd = path.resolve(workspace);
-  await fs.mkdir(cwd, {recursive:true});
+  await waitWithSignal(fs.mkdir(cwd, {recursive:true}), signal);
   const env = pythonHostEnvironment({...options.environment, BENCHFORGE_MANAGED_SUBPROCESS:'1'});
-  const executable = await subprocess.resolveExecutable(python, env, signal);
+  const executable = await waitWithSignal(subprocess.resolveExecutable(python, env, signal), signal);
   signal?.throwIfAborted();
   const argv = [executable, '-m', options.module, tool, '--workspace', cwd, '--input', '-'];
   if (configPath) argv.push('--config', path.resolve(configPath));
@@ -87,6 +92,11 @@ function compactReceipt(value) {
   const receipt = scalars(value);
   for (const key of ['stage_review','review_revision'])
     if (value?.[key] && typeof value[key] === 'object') receipt[key] = scalars(value[key]);
+  if (value?.runner_start && typeof value.runner_start === 'object') {
+    const start = value.runner_start;
+    receipt.runner_start = {...scalars(start),
+      resume:scalars(start.resume), stage_review:scalars(start.stage_review)};
+  }
   if (Array.isArray(value?.issues)) receipt.issues = value.issues.slice(0, 20).map(String);
   if (value?.action === 'collect_trajectory_batch' && Array.isArray(value.routes))
     receipt.routes = value.routes.map(scalars);
@@ -176,6 +186,8 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
         if (tool === 'pipeline_plan') {
           sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ = String(ctx.benchforgeSessions.productionRequestSeq(exec.agent?.session));
           sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION = ctx.benchforgeSessions.productionRequestAction(exec.agent?.session);
+          const settings = ctx.benchforgeSessions.productionRequestSettings?.(exec.agent?.session);
+          sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_SETTINGS = settings ? JSON.stringify(settings) : '';
         }
         const access = currentAccessScope();
         if (access) {

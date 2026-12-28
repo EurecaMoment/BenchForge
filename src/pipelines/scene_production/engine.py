@@ -17,7 +17,7 @@ def _capture_handoff(unit):
     return _scheduler_capture_handoff(unit)
 
 # Assemble planning, collection, review, and resource tools according to service configuration, starting the unified scenario scheduling loop.
-def coordinate(store,stop,config=None, *, report_capacity=None):
+def coordinate(store,stop,config=None, *, report_capacity=None, dispatch_paused=None):
     from capabilities.isaac_sim.capture_stage import execute_capture
     from service_access.configuration import isaac_config
     from capabilities.isaac_sim.capacity import capture_worker_health
@@ -52,4 +52,5 @@ def coordinate(store,stop,config=None, *, report_capacity=None):
                                                   os.environ.get('BENCHFORGE_PRODUCTION_CONCURRENCY', '3'))),
             capture_concurrency=maximum,
             capture_admission=admission,
+            dispatch_paused=dispatch_paused,
         )

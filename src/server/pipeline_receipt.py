@@ -75,7 +75,8 @@ def _summary(result):
     witness = summary.get('selection_witness')
     if isinstance(witness, dict):
         summary['selection_witness'] = {key: witness[key] for key in (
-            'eligible', 'solver_status', 'upper_bound', 'deficits', 'next', 'labels_verified') if key in witness}
+            'eligible', 'solver_status', 'upper_bound', 'deficits', 'next', 'labels_verified',
+            'measurement_preference_applied') if key in witness}
     summary.pop('dispatch_budget', None)
     if isinstance(queue, dict) and 'ready_queue_summary' not in summary:
         items = queue.get('items') or {}
@@ -130,7 +131,7 @@ def limited_pipeline_receipt(summary):
     keys = ('operation_id', 'artifact_dir', 'full_receipt_in', 'receipt_detail', 'state', 'stage',
             'run', 'run_id', 'plan', 'source_plan', 'production_contract', 'preflight_only', 'ready',
             'stage_review', 'review_revision', 'next', 'issue', 'error', 'total_steps',
-            'repair_progress', 'executor_active', 'execution_state', 'waiting_for_s2', 'step',
+            'checkpoint', 'due_at', 'failure_code', 'repair_progress', 'executor_active', 'execution_state', 'waiting_for_s2', 'step',
             'missing_binding', 'evidence', 'collection_path', 'annotations_path', 'items',
             'ready_queue_summary', 'active_shard', 'active_shards', 'active_shard_context_ref',
             'active_shard_context', 'pending_shard_contexts',
@@ -144,6 +145,9 @@ def limited_pipeline_receipt(summary):
                 for key in keys if key in record}
 
     limited = {**progress(summary), 'receipt_details_omitted': True}
+    release = summary.get('release') or {}
+    if release.get('measurement'):
+        limited['release'] = {'measurement': release['measurement']}
     steps = summary.get('steps')
     if isinstance(steps, dict):
         limited['steps'] = {}
@@ -156,6 +160,9 @@ def limited_pipeline_receipt(summary):
             if isinstance(result, dict):
                 status['result'] = {name: result[name] for name in ('stage', 'state', 'issue_count', 'question_bank', 'delivery_receipt')
                                     if name in result}
+                if result.get('calibration_candidate'):
+                    status['result'].update({name: result[name] for name in ('calibration_candidate', 'dataset')
+                                             if name in result})
                 if step.get('state') != 'completed' and detail_available:
                     status['result'] = progress(result)
                     detail_available = False

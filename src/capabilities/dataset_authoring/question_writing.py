@@ -3,6 +3,7 @@
 These checks enforce an authoring contract, not an automated human-validity verdict.
 Source generators still own measurement semantics and public-information sufficiency.
 """
+import json
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -27,6 +28,7 @@ INTERNAL_REFERENCE = re.compile(
 ENGLISH_PRODUCTION_NOTES = re.compile(
     r'\b(?:this question has (?:only )?one (?:correct |unique )?answer|accepted scene|'
     r'(?:depth )?(?:gap|difference) is (?:far|much) (?:larger|greater) than)\b', re.I)
+CAPTION_PROVENANCE = re.compile(r'\baccepted\s+(?P<scene>scene)\b', re.I)
 ANSWER_DISCLOSURE = re.compile(
     f'(?:correct\\s+answer\\s*(?:is|:)|the\\s+answer\\s+is|(?:{historic.correct}|{historic.reference}|{historic.standard}|{historic.this_question}){historic.answer}\\s*(?:{historic.is_verb}|{historic.is_value}|{historic.colon}|:)|(?:{historic.answer}|{historic.correct_option})\\s*[:{historic.colon}])',
     re.I)
@@ -51,7 +53,7 @@ INSTRUCTIONS = (
     'Use schema benchforge.question-writing/v3 and include the private difficulty field. '
     'If the selected template includes a reasoning_profile, fill only seed and slot for difficulty; the solution chain, number of key steps, dependency depth, and structural tier are automatically calculated by the fixed template program. The problem statement must require the candidate to complete the spatial reasoning declared by the template, without bypassing it via extra conditions or superficial clues. '
     'Submit question_spec for each item: concise natural language stem, known facts in context, and measurement rules in conditions. '
-    'Include options, response instructions, per-item media_labels, and parameter_bindings identical to parameters. '
+    'Include options, response instructions, and parameter_bindings identical to parameters. If observation_inputs labels every bound media slot, media_labels may be omitted. Otherwise use one media label per bound media slot, excluding assets. '
     'List the images needed to answer the question in image_display.evaluation. Put supporting previews in image_display.related. Use lists and omit related when empty. '
     'Specify source (media or assets), a zero-based index and a readable label for each entry. '
     'Marked images are placed in evaluation for answering, while base images for reference are placed in related. Depth maps and valid bitmasks are placed in evaluation if used for answering. Use observation_inputs to declare ordered images and public JSON calibration cards (public_json) or sensor manifests. '
@@ -71,7 +73,12 @@ INSTRUCTIONS = (
 def contract(requirements=None):
     value = {'schema': AUTHORING_SCHEMA, 'instructions': INSTRUCTIONS,
             'evidence_field': 'question_spec',
-            'optional_fields': ['image_display', 'observation_inputs'],
+            'option_format': 'Use public text, or {id, value} with a public ID and display text. Text may also use ID: label.',
+            'optional_fields': ['image_display', 'observation_inputs', 'marker_labels', 'media_labels'],
+            'marker_labels': 'For a static calibrated distance, order or count question, map each measured '
+                             'entity ID to a distinct short name used in the question. BenchForge can publish '
+                             'the required marker image from visible certified projections. You may also '
+                             'provide your own marker image using observation_inputs.',
             'assessment_input_contract': {
                 'schema': 'benchforge.assessment-input/v1',
                 'scope': 'Frozen by the selected template version and applied by the packet projector.',
@@ -83,6 +90,14 @@ def contract(requirements=None):
             'observation_inputs': {'source': 'media or assets', 'index': 'zero-based public file index',
                                    'label': 'public observation title', 'timestamp_s': 'optional simulation time',
                                    'representation': ['image', 'public_json', 'sensor_table', 'sensor_files'],
+                                   'role': 'Use an allowed role from the selected template input contract. '
+                                           'A static depth map, marker overlay or mask is an image. '
+                                           'Use sensor_table and sensor_files only for registered sensor manifests.',
+                                   'calibration': (
+                                       'For a matching certified RGB frame, leave the calibration reference out to let S4 '
+                                       'publish it from the capture. To supply a custom calibration, bind its actual public '
+                                       'JSON file with role=calibration and the benchforge.camera-calibration/v1 schema.'
+                                   ),
                                    'camera_pose': {
                                        'scope': 'Optional raw calibration for the matching public media image. '
                                                 'Required by metric camera pose operators. '
@@ -106,7 +121,8 @@ def contract(requirements=None):
                 'evaluation': [{'source': 'assets', 'index': 0, 'label': 'Figure 1: Center Marker Diagram'}],
                 'related': [{'source': 'media', 'index': 0, 'label': 'Same-camera real-shot base image'}],
             },
-            'required_fields': ['stem', 'context', 'conditions', 'options', 'response', 'media_labels', 'parameter_bindings', 'difficulty'],
+            'required_fields': ['stem', 'context', 'conditions', 'options', 'response', 'parameter_bindings', 'difficulty'],
+            'media_labels': 'Use one label per media slot, or label all media indices in observation_inputs.',
             'example': {'schema': AUTHORING_SCHEMA, 'stem': 'Look at Figure 1: On which side of marker B is the object marked A?',
                         'context': ['Numbers in the figure are used to identify objects.'],
                         'conditions': ['Use the image as reference and determine direction based on the central marker in the figure.'],
@@ -130,12 +146,23 @@ def contract(requirements=None):
         value['required_observation_channels'] = sorted(sensors)
         value['required_evidence_fields'] = ['question_spec.observation_inputs']
         value['observation_requirements'] = deepcopy(requirements)
-        representations = requirements.get('sensor_representations') or ['sensor_table', 'sensor_files']
-        representation = next((kind for kind in representations if kind in ('sensor_table', 'sensor_files')), 'sensor_table')
-        value['example']['observation_inputs'] = [
-            {'source': 'media', 'index': 0, 'label': 'Figure 1: Scene and object center markers', 'representation': 'image'},
-            {'source': 'assets', 'index': 0, 'label': 'Synchronized sensor recording', 'representation': representation},
-        ]
+        representations = requirements.get('sensor_representations') or {}
+        if not isinstance(representations, dict):
+            # Older callers supplied an ordered list of accepted formats.
+            preferred = next((mode for mode in representations if mode in ('sensor_table', 'sensor_files')),
+                             'sensor_table')
+            representations = dict.fromkeys(sensors, preferred)
+        example = value['example']
+        entries = []
+        if 'rgb' in requirements['channels'] or 'rgb_marked' in requirements['channels']:
+            entries.append({'source': 'media', 'index': 0, 'label': example['media_labels'][0],
+                            'representation': 'image'})
+        else:
+            example['media_labels'] = []
+        for index, channel in enumerate(sorted(sensors)):
+            entries.append({'source': 'assets', 'index': index, 'label': f'Synchronized {channel} recording',
+                            'representation': representations.get(channel, 'sensor_table')})
+        example['observation_inputs'] = entries
         value['observation_inputs']['sensor_manifest'] = (
             'Copy the public manifest exported from the certified sensor episode, including its channel, '
             'clock, frame and units. Each required channel must have a corresponding declared public asset.'
@@ -222,6 +249,104 @@ def normalize_public_text(text):
     return PUBLIC_TERM_PATTERN.sub(lambda match: PUBLIC_TERMS[match[0]], text).strip()
 
 
+def _public_option_text(value, *, ordered_ids=False):
+    if isinstance(value, str) and value.lstrip().startswith('{'):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, dict) and {'id', 'value'} & decoded.keys():
+            value = decoded
+    if isinstance(value, str) and value.strip():
+        return value
+    if ordered_ids and isinstance(value, dict) and value.keys() == {'id', 'value'}:
+        ids = value['value']
+        if isinstance(ids, list):
+            if not ids or not all(isinstance(identifier, str) and identifier.strip() for identifier in ids):
+                raise ValueError('An ordered alternative needs a nonempty list of text IDs')
+            value = {**value, 'value': ', '.join(identifier.strip() for identifier in ids)}
+    if (not isinstance(value, dict) or value.keys() != {'id', 'value'}
+            or any(not isinstance(text, str) or not text.strip() for text in value.values())):
+        raise ValueError('question_spec.options must contain public text or id/value pairs with text')
+    identifier, label = value['id'].strip(), value['value'].strip()
+    if ':' in identifier or historic.colon in identifier:
+        raise ValueError('A public option ID cannot contain the ID and label separator')
+    return f'{identifier}: {label}'
+
+
+def normalize_authored_options(spec, *, ordered_ids=False):
+    """Normalize incoming choices once, before freezing evidence and controls."""
+    options = spec.get('options')
+    if not isinstance(options, list):
+        return
+    spec['options'] = [_public_option_text(option, ordered_ids=ordered_ids) for option in options]
+
+
+_ORDERED_ID_SEPARATOR = re.compile(
+    r"""\s*,?\s+separated by (?:'[^']+'|"[^"]+"|commas?|arrows?|semicolons?|spaces?)(?=\s|[,.!?]|$)""",
+    re.IGNORECASE,
+)
+_EXACT_OPTION_TEXT = re.compile(
+    r'\s*,?\s+exactly as (?:one of )?the (?:(?:\w+|[0-9]+) )?listed options?',
+    re.IGNORECASE,
+)
+
+
+def bind_ordered_response(spec):
+    """Keep authored ordering rules while making the scored representation explicit."""
+    response = spec.get('response')
+    if not isinstance(response, str):
+        return
+    from capabilities.dataset_authoring.quality import _OPTION_LETTER
+
+    # A standalone choice-format instruction carries no ordering semantics.
+    # Replace it only when the rest is punctuation or an explicit key list.
+    letter = _OPTION_LETTER.match(response)
+    if letter and re.fullmatch(r'\s*(?:\([a-z](?:(?:\s*[,]?\s*(?:or\s+|and\s+)?)[a-z])+\))?\s*[.!?]?\s*',
+                               response[letter.end():], flags=re.IGNORECASE):
+        spec['response'] = ('Return a JSON object with the field "sequence" containing the ordered ID array '
+                            'shown by your chosen alternative.')
+        return
+    revised = _ORDERED_ID_SEPARATOR.sub('', response)
+    revised = _EXACT_OPTION_TEXT.sub(' in the order shown by your chosen option', revised)
+    revised = re.sub(r'\b(?:comma|arrow|semicolon|space)[ -]separated\s+', '', revised, flags=re.IGNORECASE)
+    if revised == response:
+        return
+    revised = revised.rstrip('. ') + '.'
+    spec['response'] = revised + ' Return a JSON object with the field "sequence" containing the ordered ID array.'
+
+
+def bound_media_labels(spec, media_count):
+    """Use complete indexed media captions when the legacy caption list is redundant."""
+    labels = spec.get('media_labels')
+    if isinstance(labels, list) and len(labels) == media_count:
+        return labels
+    entries = spec.get('observation_inputs')
+    if not isinstance(entries, list) or not entries:
+        return labels
+    indexed = {}
+    for ref in entries:
+        if not isinstance(ref, dict) or ref.get('source') != 'media':
+            continue
+        index, label = ref.get('index'), ref.get('label')
+        if (type(index) is not int or not 0 <= index < media_count or index in indexed
+                or not isinstance(label, str) or not label.strip()):
+            return labels
+        indexed[index] = label
+    if len(indexed) == media_count:
+        return [indexed[index] for index in range(media_count)]
+    return labels
+
+
+def public_caption(text):
+    """Remove an internal provenance adjective from a public file caption."""
+    def replace(match):
+        scene = match['scene']
+        return scene.capitalize() if match[0][0].isupper() else scene
+
+    return normalize_public_text(CAPTION_PROVENANCE.sub(replace, text))
+
+
 def validate_spec(spec, parameters, media_count, assets=()):
     if not isinstance(spec, dict):
         raise ValueError(f'Source evidence needs question_spec; read {NAMES["pipeline_catalog"]} section=plan_template, field question_authoring')
@@ -229,6 +354,8 @@ def validate_spec(spec, parameters, media_count, assets=()):
         raise ValueError('Unsupported question_spec.schema; use ' + AUTHORING_SCHEMA)
     if spec.get('parameter_bindings') != parameters:
         raise ValueError('question_spec.parameter_bindings must preserve the exact source parameters')
+    if (labels := bound_media_labels(spec, media_count)) is not None and labels != spec.get('media_labels'):
+        spec = {**spec, 'media_labels': labels}
     for key in ('stem', 'response'):
         if not isinstance(spec.get(key), str) or not spec[key].strip():
             raise ValueError(f'question_spec.{key} needs concrete text')
@@ -238,9 +365,12 @@ def validate_spec(spec, parameters, media_count, assets=()):
     if not spec['conditions']:
         raise ValueError('question_spec.conditions must state the measurement rules')
     if len(spec['media_labels']) != media_count:
-        raise ValueError('question_spec.media_labels must describe every public media item in order')
+        raise ValueError('question_spec.media_labels must describe every public media item in order '
+                         f'(expected {media_count}, received {len(spec["media_labels"])}). '
+                         'List labels for media only; declare additional assets with observation_inputs.')
+    captions = [public_caption(label) for label in spec['media_labels']]
     main = '\n'.join([spec['stem'], *spec['context'], *spec['conditions']])
-    public = '\n'.join([main, spec['response'], *spec['options'], *spec['media_labels']])
+    public = '\n'.join([main, spec['response'], *spec['options'], *captions])
     if re.search(r'\{[A-Za-z_][\w]*\}', public):
         raise ValueError('Unbound question writing parameter')
     if INTERNAL_REFERENCE.search(public):
@@ -256,8 +386,17 @@ def validate_spec(spec, parameters, media_count, assets=()):
                     ('stem', 'context', 'conditions', 'options', 'response', 'media_labels')}}
     for key in ('stem', 'response'):
         presentation[key] = re.sub(rf'([{historic.question_mark}?])[{historic.period}.]', r'\1', normalize_public_text(presentation[key]))
-    for key in ('context', 'conditions', 'options', 'media_labels'):
+    for key in ('context', 'conditions', 'options'):
         presentation[key] = [normalize_public_text(value) for value in presentation[key]]
+    presentation['media_labels'] = captions
+    if isinstance(parameters, dict) and {'order_axis', 'query', 'facts'} <= parameters.keys():
+        from capabilities.dataset_authoring.label_domains import order_instruction
+
+        instruction = order_instruction(parameters)
+        if normalize_public_text(instruction) != instruction:
+            raise ValueError('Use public names and labels in order_axis and query')
+        if instruction not in presentation['conditions']:
+            presentation['conditions'].append(instruction)
     if len(set(presentation['options'])) != len(presentation['options']):
         raise ValueError('Question options must be distinct')
     from capabilities.dataset_authoring.observation_inputs import validate
@@ -272,7 +411,7 @@ def validate_spec(spec, parameters, media_count, assets=()):
         normalized = {'evaluation': [], 'related': []}
         legacy_observations = []
         legacy_json = False
-        seen = set()
+        seen = {}
         for group in normalized:
             if not isinstance(display.get(group, []), list):
                 raise ValueError(f'question_spec.image_display.{group} must be a list')
@@ -283,10 +422,13 @@ def validate_spec(spec, parameters, media_count, assets=()):
                 if (source not in ('media', 'assets') or type(index) is not int or not 0 <= index < counts[source]
                         or not isinstance(label, str) or not label.strip()):
                     raise ValueError('Invalid image_display public file reference or label')
-                if (source, index) in seen:
+                identity = (source, index)
+                ref = {**entry, 'label': public_caption(label)}
+                if identity in seen:
+                    if seen[identity] == (group, ref['label']):
+                        continue
                     raise ValueError('Each public file may be assigned once in image_display')
-                seen.add((source, index))
-                ref = {**entry, 'label': normalize_public_text(label)}
+                seen[identity] = (group, ref['label'])
                 suffix = Path(assets[index]).suffix.lower() if source == 'assets' else None
                 if suffix == '.json' and group == 'evaluation' and 'observation_inputs' not in spec:
                     legacy_observations.append({**ref, 'representation': 'public_json'})
@@ -306,14 +448,26 @@ def validate_spec(spec, parameters, media_count, assets=()):
     if entries is not None or 'observation_inputs' in spec:
         validate(entries, media_count, assets)
         for entry in entries:
-            entry['label'] = normalize_public_text(entry['label'])
+            entry['label'] = public_caption(entry['label'])
         if 'image_display' in presentation:
             image_order = [(entry['source'], entry['index'], entry['label']) for entry in entries
                            if entry['representation'] == 'image']
             display_order = [(entry['source'], entry['index'], entry['label'])
                              for entry in presentation['image_display']['evaluation']]
             if image_order != display_order:
-                raise ValueError('observation_inputs images must match image_display.evaluation order and labels')
+                # Typed observation inputs already drive the evaluator. A
+                # legacy display list can list its primary images only.
+                display_ids = {entry[:2] for entry in display_order}
+                shared = [entry for entry in image_order if entry[:2] in display_ids]
+                related = {(entry['source'], entry['index'])
+                           for entry in presentation['image_display']['related']}
+                if (len(shared) != len(display_order) or any(entry[:2] in related for entry in image_order)
+                        or any(observed[:2] != displayed[:2]
+                               or not (observed[2] == displayed[2] or observed[2].startswith(displayed[2] + ' '))
+                               for observed, displayed in zip(shared, display_order))):
+                    raise ValueError('observation_inputs images must match image_display.evaluation order and labels')
+                presentation['image_display']['evaluation'] = [
+                    {'source': source, 'index': index, 'label': label} for source, index, label in image_order]
         presentation['observation_inputs'] = entries
     return presentation
 
@@ -415,12 +569,12 @@ def require_no_visibility_answer_hint(presentation):
             raise ValueError('Public visibility question discloses the answer through numerical instance-mask pixel counts')
 
 
-def require_independent_visibility_reference(media, assets):
+def require_independent_visibility_reference(media, assets, *, references=()):
     """Reject target references that are evaluated frames with only a local annotation."""
     from PIL import Image, ImageChops
 
     reference_paths = [Path(path) for path in assets if Path(path).name == 'target_reference.png']
-    for reference_path in reference_paths:
+    for reference_path in dict.fromkeys([*reference_paths, *references]):
         with Image.open(reference_path) as source:
             reference = source.convert('RGB')
         for index, media_path in enumerate(media, 1):

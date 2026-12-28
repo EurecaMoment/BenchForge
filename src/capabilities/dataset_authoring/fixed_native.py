@@ -7,6 +7,7 @@ import numpy as np
 from storage.artifacts import read
 from storage.capture_arrays import load_capture_array
 from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
 from capabilities.dataset_authoring.replay_cache import cached_file
 from service_access.production_receipts import retained_references
 from capabilities.data_acquisition.measurements.public_measurements import (
@@ -36,13 +37,33 @@ class Capture:
         self.dependencies.add(file)
         return file
 
+    def native_stage_file(self):
+        """Locate the accepted simulation layer with or without a scene export."""
+        for name in ('scene.usdc', 'native_geometry.usdc'):
+            path = self.root / name
+            if path in self.approved:
+                return self.file(name)
+        raise EvidenceDependencyError(
+            'This query needs the accepted native USD from the same capture revision '
+            '(scene.usdc or native_geometry.usdc). Use a compatible accepted revision '
+            'or capture the missing native geometry.', 'native_scene_geometry')
+
+    def native_stage(self):
+        from pxr import Usd
+
+        path = self.native_stage_file()
+        return cached_file(path, 'native_stage', lambda: Usd.Stage.Open(str(path)), capacity=4)
+
     def entities(self):
         file = self.file('evidence.json')
         return cached_file(file, 'native_json', lambda: read(file))['entities']
 
     def view(self, index, *, camera_only=False):
-        if type(index) is not int or not 0 <= index < len(self.media):
+        if type(index) is not int or index < 0:
             raise ValueError('Select a zero-based index of a public image')
+        if index >= len(self.media):
+            raise EvidenceDependencyError('Select a zero-based index of a public image',
+                                          'public_view_binding', index=index, available=len(self.media))
         if index in self.views:
             return self.views[index]
         if self.references and self.references[index]:
@@ -181,12 +202,19 @@ def center(entities, identifier):
 
 
 def transform(camera):
-    matrix = np.asarray(camera['T_world_camera_usd'], dtype=float)
-    if (camera['matrix_layout'] != 'usd_row_vectors' or matrix.shape != (4, 4)
+    matrix = np.asarray(camera.get('T_world_camera_usd'), dtype=float)
+    if (camera.get('matrix_layout') != 'usd_row_vectors' or matrix.shape != (4, 4)
             or not np.isfinite(matrix).all()
-            or not np.allclose(matrix[:3, :3] @ matrix[:3, :3].T, np.eye(3), atol=1e-6)):
+            or not np.allclose(matrix[:, 3], [0, 0, 0, 1], atol=1e-6, rtol=0)
+            or np.linalg.det(matrix[:3, :3]) <= 0
+            or not np.allclose(matrix[:3, :3] @ matrix[:3, :3].T, np.eye(3), atol=1e-6, rtol=0)):
         raise ValueError('Expected a calibrated rigid USD camera transform')
     return matrix
+
+
+def optical_rotation(camera):
+    # USD stores row vectors with +Y up, -Z forward. Optical rays use +Y down, +Z forward.
+    return transform(camera)[:3, :3].T @ np.diag([1., -1., -1.])
 
 
 def center_projections(capture, index, identifiers):
@@ -342,3 +370,46 @@ NATIVE_PROGRAMS = {
     'C25-T01': viewer_direction,
     'C60-T01': displacement,
 }
+
+
+def camera_point(capture, view, pixel):
+    if (not isinstance(pixel, (list, tuple)) or len(pixel) != 2 or any(type(value) is not int for value in pixel)
+            or view['depth_kind'] != 'optical_axis_z_m'):
+        raise ValueError('Bind points as [column, row] integer pixel indices on a certified axial-depth frame')
+    x, y = pixel
+    depth = capture.array(view, 'depth')
+    valid = capture.array(view, 'valid')
+    if not 0 <= y < depth.shape[0] or not 0 <= x < depth.shape[1] or not valid[y, x]:
+        raise ValueError('The reference point needs a valid depth')
+    z = float(depth[y, x])
+    if not math.isfinite(z) or z <= 0:
+        raise ValueError('Depth must be finite and positive')
+    offset = view['camera']['pixel_center_offset_px']
+    ray = np.linalg.solve(view['camera']['K'], [x + offset[0], y + offset[1], 1])
+    camera = transform(view['camera'])
+    return (ray * [z, -z, -z]) @ camera[:3, :3] + camera[3, :3]
+
+
+def instance_mask(capture, view, prim_path):
+    codes = [int(code) for code, prim in view['instance_info']['idToLabels'].items()
+             if isinstance(prim, str) and (prim == prim_path or prim.startswith(prim_path + '/'))]
+    if not codes:
+        raise ValueError('The displayed image has no instance samples for the requested prim')
+    return np.isin(capture.array(view, 'instance'), codes)
+
+
+def trajectory_camera(row):
+    matrix = np.asarray(row['frame']['camera_world'], dtype=float)
+    if matrix.shape != (4, 4) or not np.isfinite(matrix).all() or not np.allclose(matrix[3], [0, 0, 0, 1]):
+        raise ValueError('Expected a calibrated column-vector camera pose')
+    return matrix
+
+
+def trajectory_body(row, target):
+    matches = [obj for obj in row['bodies'] if obj['prim_path'] == target]
+    if len(matches) != 1:
+        raise ValueError('The native body must be uniquely identified in every observation')
+    position = np.asarray(matches[0]['position_world_m'], dtype=float)
+    if position.shape != (3,) or not np.isfinite(position).all():
+        raise ValueError('Expected a finite native body position')
+    return position

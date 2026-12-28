@@ -5,10 +5,12 @@ from pathlib import Path
 import json
 
 from capabilities.dataset_authoring.collection_recovery import candidate_identity
+from capabilities.dataset_authoring.stock_object_views import SEMANTIC_PART_TEMPLATES, semantic_part_targets
+from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.task_catalog.allocation import counts_for, instance_quotas
 from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id
-from capabilities.task_catalog.observation_contracts import SENSOR_CHANNELS, observation_channels
+from capabilities.task_catalog.observation_contracts import SENSOR_CHANNELS, minimum_public_views, observation_channels
 from service_access.access_scope import current_access, workspace_path
 from storage.confined_files import read_bytes
 
@@ -16,12 +18,56 @@ from storage.confined_files import read_bytes
 # Reuse the physical minimums of these fixed native replay programs. Other
 # templates expose inventory without treating a generic view as a fitted slot.
 _VIEW_REQUIREMENTS = {
-    'C03-T01': (1, {'rgb'}, 'current_center', 1),
-    'C09-T01': (1, {'rgb'}, 'geometry_parts', 2),
-    'C27-T01': (2, {'rgb', 'depth'}, None, 0),
-    'C29-T01': (3, {'rgb', 'depth'}, None, 0),
+    'C03-T01': ({'rgb'}, 'current_center', 1),
+    'C09-T01': ({'rgb'}, 'geometry_parts', 2),
+    'C27-T01': ({'rgb', 'depth'}, None, 0),
+    'C29-T01': ({'rgb', 'depth'}, None, 0),
 }
 _LEDGER_LIMIT = 32 * 1024 * 1024
+
+
+def _target_values(receipt, attribute):
+    from capabilities.dataset_authoring.fixed_geometry import axis_aligned_solid_box, unique_entity_targets
+    from capabilities.dataset_authoring.fixed_native import Capture, entity
+
+    try:
+        if attribute == 'certified_local_axis_geometry':
+            from capabilities.dataset_authoring.native_axis import certified_extent_sources
+
+            _, geometry = certified_extent_sources(receipt)
+            if geometry is None:
+                return []
+            return sorted(Capture({}, Path('.'), receipt).entities())
+        capture = Capture({}, Path('.'), receipt)
+        if attribute == 'authored_semantic_part':
+            try:
+                capture.native_stage_file()
+            except ValueError:
+                return []
+            return [f'{identifier}.{part}' for identifier, part in semantic_part_targets(capture)]
+        entities = capture.entities()
+        if attribute in SPAN_SOURCE_DOMAINS:
+            return span_source_targets(attribute, entities)
+        if attribute == 'certified_surface_box':
+            from capabilities.dataset_authoring.native_primitives import certified_surface_pairs
+
+            return sorted({identifier for pair in certified_surface_pairs(entities) for identifier in pair})
+        if attribute != 'axis_aligned_solid_box':
+            return sorted(unique_entity_targets(entities, attribute))
+        eligible = []
+        unknown = False
+        for identifier in entities:
+            try:
+                axis_aligned_solid_box(entity(entities, identifier))
+            except (KeyError, TypeError, IndexError):
+                unknown = True
+            except ValueError:
+                continue
+            else:
+                eligible.append(identifier)
+        return None if unknown and len(eligible) < 2 else sorted(eligible)
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _candidate_slots(path, templates, scenes):
@@ -114,14 +160,48 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
     evidence = plan['inputs'].get('evidence')
     candidates, warning = _candidate_slots(evidence, templates, source_index) if evidence else ({}, None)
     per_template = {}
+    infeasible_templates = []
+    parameter_inventories = {}
+    from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
+
     for tid, count in counts.items():
         template = templates[tid]
         observation = template.get('observation_requirements') or {}
         channels = observation_channels(observation.get('channels', ()))
         required = episode_requirements(template, assessment.get('annotations', {}))
         base = execution_template_id(template)
-        supported = _VIEW_REQUIREMENTS.get(base)
-        views_needed, native_channels, field, object_count = supported or (1, {'rgb'}, None, 0)
+        parameter_options = None
+        domain = UNIQUE_TARGET_PARAMETERS.get(base)
+        minimum = 1
+        if base == 'C69-T01':
+            domain, minimum = ('A and B', 'axis_aligned_solid_box'), 2
+        elif base == 'C01-T02':
+            domain, minimum = ('A and B', 'certified_surface_box'), 2
+        elif base == 'C07-T01':
+            domain = ('object with certified local-axis geometry', 'certified_local_axis_geometry')
+        elif base in SEMANTIC_PART_TEMPLATES and 'operator_program' not in template:
+            domain = ('authored semantic part', 'authored_semantic_part')
+        elif base in SPAN_SOURCE_DOMAINS and 'operator_program' not in template:
+            description, minimum = SPAN_SOURCE_DOMAINS[base]
+            domain = (description, base)
+        if domain:
+            parameter, attribute = domain
+            if attribute not in parameter_inventories:
+                parameter_inventories[attribute] = [
+                    {'task_id': task, 'revision': revision, 'values': _target_values(scene, attribute)}
+                    for (task, revision), scene in source_index.items()]
+            parameter_options = {'parameter': parameter, 'sources': parameter_inventories[attribute]}
+            if minimum > 1:
+                parameter_options['minimum_distinct_values'] = minimum
+            if (not planned_new and parameter_options['sources']
+                    and all(row['values'] is not None and len(row['values']) < minimum
+                            for row in parameter_options['sources'])):
+                infeasible_templates.append({'template_id': tid, 'parameter': parameter})
+        # A planning estimate may reserve extra map coverage. S3 enforces
+        # only the fixed executable minimum for a single evidence row.
+        views_needed = max(minimum_public_views(template), 3 if base == 'C29-T01' else 1)
+        known_program = base in _VIEW_REQUIREMENTS or views_needed > 1
+        native_channels, field, object_count = _VIEW_REQUIREMENTS.get(base, ({'rgb'}, None, 0))
         if quotas.get(tid, {}).get('conditions', {}).get('multi_view'):
             views_needed = max(views_needed, 2)
         static_channels = native_channels | (channels - SENSOR_CHANNELS)
@@ -171,7 +251,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
             missing.append('planned_scene_acceptance')
         if not source_index and not planned_new:
             missing.append('accepted_scene_revision')
-        if supported is None:
+        if not known_program:
             missing.append('template_parameter_enumeration')
         missing.append('formal_question_admission')
         stats = candidates.get(tid, {})
@@ -183,17 +263,19 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
             'planned_new_scenes': planned_new, 'accepted_observations': inventory,
             'accepted_sources_without_inventory': missing_inventory,
             'observed_states': sum(bool(groups_for_state) for groups_for_state in groups.values()),
-            'estimated_observation_groups': (sum(groups.values()) if supported and inventory
+            'estimated_observation_groups': (sum(groups.values()) if known_program and inventory
                 and not (required['registered_trajectory'] or required['interactive_episode']) else None),
             'eligible_calibrated_layouts': len(layouts),
             'observation_layout_shortfall': (max(0, quotas[tid]['layouts'] - len(layouts))
-                if tid in quotas and supported and inventory
+                if tid in quotas and known_program and inventory
                 and not (required['registered_trajectory'] or required['interactive_episode']) else None),
             'instance_quota': quotas.get(tid), 'missing_evidence': missing,
             'capture_requests': requests,
+            **({'source_parameter_options': parameter_options} if parameter_options is not None else {}),
             'next': 'Validate a small template batch against the frozen sources and the formal answer program, then expand.',
         }
     return {'schema': 'benchforge.item-supply/v1', 'per_template': per_template,
             'scope': 'Accepted native capture inventory and provisional formal identities. '
                      'Only formal collection admission can certify a question.',
+            **({'infeasible_templates': infeasible_templates} if infeasible_templates else {}),
             **({'warnings': [warning]} if warning else {})}

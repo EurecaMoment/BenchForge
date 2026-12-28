@@ -1,5 +1,20 @@
 """Resolve explicit pipeline input and prior-step references."""
 
+
+def binding_roots(value):
+    """Return referenced step names in their first-occurrence order."""
+    if isinstance(value, str) and value.startswith('$'):
+        root = value[1:].split('.', 1)[0]
+        return [root] if root else []
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return []
+    return list(dict.fromkeys(root for child in children for root in binding_roots(child)))
+
+
 class MissingBinding(ValueError):
     pass
 

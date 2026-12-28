@@ -259,6 +259,8 @@ def start_scene_request(
 
         prior_reference_checker = require_prior_reference
     for intent, submission in zip(normalized, submissions):
+        if submission and submission.get('plan_split') and submission['plan_split'] != intent['split']:
+            raise ValueError('Scene split must match the frozen plan. Use capture for test or sealed scenes.')
         _bind_new_design(store, intent, submission)
         prior_reference_checker(store, intent)
     kwargs = {}
@@ -295,7 +297,7 @@ def start_capture_request(
     intent = {
         "name": value.get("name", submission["program"]["title"]),
         "description": "Capture the supplied SceneProgram.",
-        "split": "dev",
+        "split": submission.get("plan_split", "dev"),
         "capture_only": True,
         "scene_program_path": submission.get("source_path") or value["scene_program_path"],
         "execution_mode": mode,

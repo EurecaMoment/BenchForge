@@ -55,14 +55,17 @@ def test_many_nested_results_keep_all_step_states_and_the_active_repair(tmp_path
     completed = {'state': 'completed', 'result': {'stage': 'S2', 'scenes': ['large' * 500] * 20}}
     repair = {'state': 'needs_evidence',
               'result': {'stage': 'S3', 'shortfall': {'C43-T01': 5}, 'next': 'Repair candidate evidence.'}}
+    pilot = {'stage': 'S4', 'calibration_candidate': '/work/pilot/question-bank.json', 'dataset': '/work/s4'}
     value = {'artifact_dir': str(tmp_path), 'state': 'needs_evidence',
-             'steps': {**{f'scene-{i}': completed for i in range(80)}, 'collection': repair}}
+             'steps': {**{f'scene-{i}': completed for i in range(80)}, 'collection': repair,
+                       'questions': {'state': 'completed', 'result': pilot}}}
 
     model = json.loads(_operation_receipt(value, model_receipt=True))
 
     assert model['receipt_details_omitted'] is True
     assert model['steps']['collection']['result'] == repair['result']
     assert model['steps']['scene-42'] == {'state': 'completed', 'result': {'stage': 'S2'}}
+    assert model['steps']['questions']['result'] == pilot
     assert len(model['steps']) == len(value['steps'])
     assert model['full_receipt_in'] == str(tmp_path / 'result.json')
 

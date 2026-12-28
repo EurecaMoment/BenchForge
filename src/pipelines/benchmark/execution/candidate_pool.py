@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
-from storage.file_versions import file_version
+from storage.file_versions import changed_sources, file_version
 
 
 def candidate_bindings(plan, bindings):
@@ -30,6 +30,11 @@ def candidate_bindings(plan, bindings):
     return declared
 
 
+def oversized_batch(result):
+    pool = (result or {}).get('candidate_pool') or {}
+    return 'limit' in pool and pool.get('submitted', 0) > pool['limit']
+
+
 def collection_attempt(arguments, policy, previous, prior_result):
     """Reuse an unchanged waiting batch and pause a primary lane without gains."""
     lane = policy['lane']
@@ -37,16 +42,25 @@ def collection_attempt(arguments, policy, previous, prior_result):
     sources = [list(key) for key in sorted({(row['task_id'], row['revision']) for row in arguments['scene_sources']})]
     compatible = previous and previous.get('scenes') == sources
     same_lane = compatible and previous.get('lane') == lane
-    if compatible and (same_lane and previous.get('stopped') or previous['lane'] == 'fallback' and lane == 'primary'):
+    if compatible and previous['lane'] == 'fallback' and lane == 'primary':
         return prior_result, previous
-    if same_lane and previous.get('input') == [arguments['evidence'], version]:
+    if (same_lane and previous.get('input') == [arguments['evidence'], version]
+            and not changed_sources(prior_result or {})):
         return prior_result, previous
+    if same_lane and previous.get('stopped'):
+        # Existing runs may have counted an oversized submission as a failed capture.
+        if not oversized_batch(prior_result):
+            return prior_result, previous
+        previous = {**previous, 'without_gain': 0, 'stopped': False}
     return None, dict(previous if same_lane else {}, scenes=sources, lane=lane,
                       input=[arguments['evidence'], version])
 
 
 def record_candidate_attempt(result, policy, receipt):
     """Record gains from certified slots. A stalled lane cannot auto-retry."""
+    if oversized_batch(result):
+        result['candidate_pool'].update(without_gain=receipt.get('without_gain', 0), stopped=False)
+        return {**receipt, 'stopped': False}
     gain = result.get('items', 0)
     best = receipt.get('best', 0)
     coverage = result.get('instance_coverage') or {}

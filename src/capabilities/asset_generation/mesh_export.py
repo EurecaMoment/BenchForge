@@ -7,8 +7,14 @@ files. The original GLB is retained for provenance.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
+
+# Each scene already runs in a separate process. Set native pool sizes
+# before importing NumPy, only for the command-line worker.
+if __name__ == '__main__':
+    os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
 import numpy as np
 import trimesh

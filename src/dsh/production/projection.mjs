@@ -5,7 +5,7 @@ import {visible, parse, patch} from './projection_helpers.mjs';
 import {z} from 'zod';
 import {historicalReplacement} from './receipts.mjs';
 import {canonicalToolName} from '../tools/invocation/identifiers.mjs';
-import {isProductionRequest, isNewProductionRequest, isAppendProductionRequest} from './request.mjs';
+import {isProductionRequest, isNewProductionRequest, isAppendProductionRequest, productionRequestSettings} from './request.mjs';
 import {ReviewSnapshot, reviewChanges} from './review_snapshot.mjs';
 import {ProgressState,workProgress} from './work_progress.mjs';
 
@@ -17,11 +17,17 @@ export const ProductionView = z.object({
   workspace:z.string(), plan:z.string(), run:z.string(), state:z.string(), stage:z.string(),
   sceneProgress:z.object({accepted:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).optional(),
   repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
+  productionStartedAt:z.number().optional(),
   decision:z.object({state_rev:z.number(),next_action:z.string().nullable(),due_at:z.string().nullable(),
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
     release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
-    in_flight:z.array(z.string()).optional(),spent_attempts:z.number().optional()}).optional(),
+    in_flight:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
+    recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
+      tasks:z.array(z.object({id:z.string(),operation:z.string(),step:z.string(),target_step:z.string(),
+        scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
+        completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
+    }).optional()}).optional(),
   serviceBlock:z.object({tool:z.string(),reason:z.string()}).nullable().optional(),
   error:z.string(), review:ReviewSnapshot.nullable(), completed:z.number(), total:z.number(), delivered:z.boolean(),
   pendingCaptures:z.array(z.object({run:z.string(),name:z.string()})), stopReason:z.string(),
@@ -32,12 +38,14 @@ const State = z.object({...ProgressState.shape,view:ProductionView, planReview:R
   retainedProgress:z.record(z.string(),z.string()),
   trajectoryCheckpoints:z.record(z.string(), z.object({samples:z.number(),episodes:z.number()})),
   captureRun:z.string().optional(), requestSeq:z.number().int().optional(), requestAction:z.enum(['new','append']).optional(), roundStartSeq:z.number().int().optional(),
+  requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
+    quantity_contract:z.enum(['exact','minimum','best_effort'])}).optional(),
   completedSeq:z.number().int().optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:33, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:36, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
   init:header => ({calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
@@ -70,7 +78,7 @@ export const productionProjection = {
       const gate=reviewChanges(view,{review:view.review}).state;
       const status=reason?.kind==='aborted' ? 'interrupted' :
         ['waiting_user','paused','needs_input','check_failed'].includes(gate) ? gate :
-        ['waiting_user','paused','needs_input','check_failed','needs_evidence','needs_plan_revision','blocked','failed'].includes(view.state)
+        ['waiting','waiting_user','paused','needs_input','check_failed','needs_evidence','needs_plan_revision','blocked','failed'].includes(view.state)
           ? view.state : reason?.kind==='completed' && view.pendingCaptures.length ? 'waiting_capture' : 'incomplete';
       return patch({...state,...(reason?.kind==='error'?{errorTool:''}:{}),interruption:reason?.reason?.kind || '',interruptionSeq:event.seq},event,{running:false,
         stopReason:reason?.kind==='completed'?'':reason?.reason?.reason || reason?.reason?.kind || reason?.kind || '',
@@ -80,14 +88,15 @@ export const productionProjection = {
     if (event.type === 'user/message' && event.data.source?.kind === 'dsh/output-limit-continue' && view.active)
       return patch(state, event, {workflowTurn: view.turn});
     if(event.type === 'user/message' && isProductionRequest(event.data)) {
-      const {requestAction: _priorAction, requestSeq: _priorSeq, ...rest} = state;
+      const {requestAction: _priorAction, requestSeq: _priorSeq, requestSettings: _priorSettings, ...rest} = state;
       const requestAction = isNewProductionRequest(event.data) ? 'new' : isAppendProductionRequest(event.data) ? 'append' : undefined;
-      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq} : {})},event,{active:true,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
+      const requestSettings = productionRequestSettings(event.data);
+      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,decision:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
     }
     if(event.type === 'user/message' && event.data.source?.kind==='user') {
       const text=(event.data.content || []).filter(block=>block.type==='text').map(block=>block.text).join('\n').trim();
       if(state.requestSeq !== undefined && new RegExp(String.raw`^(?:${historic.resume}|${historic.resumeExecution}|continue)[${historic.period}.!${historic.exclamation}]?$`, 'i').test(text))return state;
-      const {requestSeq, requestAction, ...rest} = state;
+      const {requestSeq, requestAction, requestSettings, ...rest} = state;
       return rest;
     }
     // Progress events from old sessions may still carry audit snapshots; preserve their business state during replay.
@@ -136,7 +145,11 @@ export const productionProjection = {
       const hasText=Boolean(visible(event.data.message));
       return patch({...state,lastResponse:{seq:event.seq,visible:hasText}},event,hasText?{lastTextAt:event.time,lastTextSeq:event.seq}:{});
     }
-    if(event.type === 'deliverables/presented') return patch(state,event,{delivered:true});
+    if(event.type === 'deliverables/presented') {
+      if (view.state !== 'completed' || !Number.isSafeInteger(state.completedSeq) ||
+          event.seq <= state.completedSeq || !event.data.files?.length) return state;
+      return patch(state,event,{delivered:true});
+    }
     if(event.type === 'tool/call') {
       const {callId} = event.data, name = canonicalToolName(event.data.name), args = parse(event.data.arguments) || {};
       if(!name.startsWith('benchforge_')&&!view.active)return state;

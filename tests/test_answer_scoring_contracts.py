@@ -14,7 +14,10 @@ class AnswerScoringContracts(TestCase):
     def setUpClass(cls):
         cls.templates = {}
         for template in builtin_templates():
-            cls.templates.setdefault(template['output_kind'], template)
+            if template['id'] == 'P003-T01':
+                cls.templates['text'] = template
+            else:
+                cls.templates.setdefault(template['output_kind'], template)
 
     def examples(self):
         grid = [['free'] * 10 for _ in range(10)]

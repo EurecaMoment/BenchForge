@@ -12,12 +12,33 @@ from PIL import Image
 
 from dsh.presets.build_preset import model_patches
 from service_access.configuration import scene_review_model
-from service_access.openai_client import completion
+from service_access.openai_client import completion, recorded_completion
 from service_access.request_context import RunContext
 from service_access.runtime_config import apply_runtime_environment, load_service_config
 
 
 class ModelReasoningTests(unittest.TestCase):
+    def test_completion_uses_only_own_response_and_numbered_retries(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            for stamp, task in enumerate(('.', 'retry_1', 'retry_other', 'recovery/retry_2'), 1):
+                receipt = root / task / 'response.json'
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text(json.dumps({'done': True, 'finish_reason': 'stop',
+                                               'content': json.dumps({'task': task})}))
+                os.utime(receipt, (stamp, stamp))
+            self.assertEqual(completion('main', root), {'task': 'retry_1'})
+            self.assertEqual(recorded_completion(root / 'recovery'), {'task': 'recovery/retry_2'})
+            self.assertIsNone(recorded_completion(root / 'absent'))
+            self.assertFalse((root / 'absent').exists())
+
+    def test_completed_json_null_is_not_a_cache_miss(self):
+        with TemporaryDirectory() as temp:
+            receipt = Path(temp) / 'response.json'
+            receipt.write_text(json.dumps({'done': True, 'finish_reason': 'stop', 'content': 'null'}))
+            self.assertIsNone(completion('main', temp))
+            self.assertFalse((receipt.parent / 'retry_1').exists())
+
     def test_scene_review_sends_native_dimensions_without_changing_capture(self):
         environment = {
             'BENCHFORGE_MODEL_ID': 'review-model',
@@ -73,6 +94,20 @@ class ModelReasoningTests(unittest.TestCase):
             self.assertGreater(bodies[0]['max_tokens'], 10000)
             apply_runtime_environment({})
             self.assertNotIn('BENCHFORGE_MODEL_REASONING_EFFORT', os.environ)
+
+    def test_disabled_thinking_uses_the_qwen_template_switch(self):
+        for effort in ('none', 'off', ''):
+            env = {'BENCHFORGE_MODEL_ID': 'Qwen4', 'BENCHFORGE_MODEL_URL': 'http://127.0.0.1:8000/v1',
+                   'BENCHFORGE_MODEL_REASONING_EFFORT': effort}
+            with self.subTest(effort=effort), TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+                event = {'choices': [{'delta': {'content': '{"passed":true}'}, 'finish_reason': 'stop'}]}
+                response = io.BytesIO(('data: ' + json.dumps(event) + '\n\ndata: [DONE]\n').encode())
+                with patch('service_access.openai_client.urllib.request.urlopen', return_value=response) as send:
+                    completion('Review scene', Path(tmp), bounded_review=True)
+                body = json.loads(send.call_args.args[0].data)
+                self.assertFalse(body['chat_template_kwargs']['enable_thinking'])
+                self.assertNotIn('reasoning_effort', body)
+                self.assertNotIn('thinking_token_budget', body)
 
     def test_scene_review_uses_selected_dsh_responses_route_and_reuses_its_own_trace(self):
         registry = {
@@ -158,3 +193,30 @@ class ModelReasoningTests(unittest.TestCase):
         self.assertEqual([body['max_output_tokens'] for body in bodies], [32768, 49152])
         for key in ('input', 'reasoning', 'text'):
             self.assertEqual(bodies[0][key], bodies[1][key])
+
+
+    def test_chat_review_retries_truncated_output_on_the_same_capture(self):
+        model = {'model': 'Qwen4-35B-A3B', 'url': 'http://127.0.0.1:18035/v1',
+                 'reasoning_effort': 'medium'}
+        bodies = []
+
+        def respond(request, **_):
+            bodies.append(json.loads(request.data))
+            finished = len(bodies) > 1
+            event = {'choices': [{'delta': {'content': '{"passed":true}' if finished else '{"passed":'},
+                                  'finish_reason': 'stop' if finished else 'length'}]}
+            return io.BytesIO(('data: ' + json.dumps(event) + '\n\ndata: [DONE]\n').encode())
+
+        with TemporaryDirectory() as temporary, patch(
+                'service_access.openai_client.urllib.request.urlopen', side_effect=respond):
+            root = Path(temporary)
+            photo = root / 'view_0.png'
+            Image.new('RGB', (32, 24), 'red').save(photo)
+            trace = root / 'scene_review'
+            self.assertEqual(completion('Inspect the scene.', trace, [photo], bounded_review=True, model=model),
+                             {'passed': True})
+            self.assertEqual(json.loads((trace / 'response.json').read_text())['finish_reason'], 'length')
+            self.assertEqual(json.loads((trace / 'retry_1/response.json').read_text())['finish_reason'], 'stop')
+        self.assertEqual([body['max_tokens'] for body in bodies], [15000, 24576])
+        self.assertEqual({key: value for key, value in bodies[0].items() if key != 'max_tokens'},
+                         {key: value for key, value in bodies[1].items() if key != 'max_tokens'})

@@ -224,7 +224,7 @@ def _planned_bindings(questions, authority, templates, receipts, planned):
         }, members
 
 
-def bind_question_groups(dataset, questions, authority, templates, receipts, args):
+def bind_question_groups(dataset, questions, authority, templates, receipts, args, *, frozen=None):
     """The same source observation can be subscribed to by any verified group in this run."""
     planned = args.get('_planned_question_groups') or []
     access, run_id = current_access(), args.get('_production_run_id')
@@ -252,6 +252,9 @@ def bind_question_groups(dataset, questions, authority, templates, receipts, arg
                                          record['parameters'], observations])
         groups[(tid, *key)].append((item_id, member_id, observations, question['media']))
     versions, output = {}, []
+    unchanged = {row['group_id']: row for row in frozen.get('groups', ())} if (
+        frozen and frozen.get('schema') == 'benchforge.question-groups/v1' and frozen.get('run_id') == run_id
+    ) else {}
     bindings = planned_groups + [
         (tid, scene_version_id(task, revision), {
             'members': [{'member_id': member_id, 'item_id': item_id} for item_id, member_id, _, _ in members],
@@ -260,14 +263,19 @@ def bind_question_groups(dataset, questions, authority, templates, receipts, arg
     ]
     for tid, scene_id, recipe, members in bindings:
         template = templates[tid]
-        if tid not in versions:
-            versions[tid] = graph.freeze_template(tid, _identity(template), template)['template_version_id']
-        group_id = 'group_' + _identity([run_id, shard, versions[tid], scene_id, recipe])
-        graph.ensure_group(group_id, versions[tid], scene_id, recipe)
-        graph.bind_certified_members(group_id, scene_id, members)
-        output.append({'group_id': group_id, 'template_version_id': versions[tid],
-                       'scene_version_id': scene_id, 'item_ids': [item_id for item_id, _, _, _ in members],
-                       **({'recipe': recipe} if 'planned_id' in recipe else {})})
+        version = _identity(template)
+        version_id = template_version_id(tid, version)
+        group_id = 'group_' + _identity([run_id, shard, version_id, scene_id, recipe])
+        row = {'group_id': group_id, 'template_version_id': version_id,
+               'scene_version_id': scene_id, 'item_ids': [item_id for item_id, _, _, _ in members],
+               **({'recipe': recipe} if 'planned_id' in recipe else {})}
+        if unchanged.get(group_id) != row:
+            if tid not in versions:
+                graph.freeze_template(tid, version, template)
+                versions[tid] = version_id
+            graph.ensure_group(group_id, version_id, scene_id, recipe)
+            graph.bind_certified_members(group_id, scene_id, members)
+        output.append(row)
     if output:
         path = Path(dataset) / 'question_groups.json'
         write(path, {'schema': 'benchforge.question-groups/v1', 'run_id': run_id, 'groups': output})
@@ -322,3 +330,18 @@ def settle_question_groups(dataset, review_path, directory, *, delivery=None):
     if not path.is_file() or read(path) != report:
         write(path, report)
     return str(path.resolve())
+
+
+def measurement_controls(quality_path, *, audited=True):
+    """Index only planned, jointly audited controls for evaluation analysis."""
+    if not quality_path:
+        return []
+    controls = []
+    for group in read(quality_path)['groups']:
+        members = (group.get('recipe') or {}).get('members', ())
+        if not members or (audited and group.get('state') != 'quality_passed'):
+            continue
+        for variant in members[1:]:
+            controls.append({'baseline': members[0]['item_id'], 'variant': variant['item_id'],
+                             'relation': variant['answer_relation'], 'group_id': group['group_id']})
+    return controls

@@ -14,7 +14,7 @@ PACKAGES = ("numpy", "numpy.libs", "PIL", "pillow.libs", "scipy", "scipy.libs",
 # The caller keeps workspace and script descriptors open during execution.
 def python_command(workspace, script, *, workspace_fd, script_fd,
                    conversation_root, conversation_fd, argv=(), resource_mounts=(),
-                   resource_environment=None, resource_tmpfs=()):
+                   resource_environment=None, resource_tmpfs=(), bootstrap=()):
     """Build a command from pinned workspace/script descriptors.
 
     The caller must keep all descriptors open and pass them via Popen pass_fds.
@@ -85,5 +85,5 @@ def python_command(workspace, script, *, workspace_fd, script_fd,
                     "--setenv", "BENCHFORGE_WORKSPACE_ROOT", str(conversation_root),
                     "--setenv", "BENCHFORGE_TASK_OUTPUT_DIR", str(workspace),
                     "--setenv", "HOME", "/home/task", "--setenv", "PYTHONIOENCODING", "utf8",
-                    str(executable), "-I", "/run/benchforge-task.py", *map(str, argv)])
+                    str(executable), "-I", *bootstrap, "/run/benchforge-task.py", *map(str, argv)])
     return command

@@ -305,10 +305,15 @@ class ModelClient(ProviderTransport):
 
     def _check_failed_input(self, saved, item):
         error = saved.get('error') or {}
-        if not error.get('deterministic') or not error.get('inference_revision'):
+        if not isinstance(error, dict):
+            return
+        invalid_input = error.get('code') in ('invalid_image_size', 'invalid_input', 'invalid_parameter')
+        if not invalid_input and not error.get('deterministic'):
             return
         if saved.get('input') != self._trellis_input_identity(item):
             return
+        if not error.get('inference_revision'):
+            raise ProviderJobFailed(saved['id'], 'failed', error)
         try:
             model = self._json(f'models/{quote(self.model, safe="")}')
         except (TimeoutError, ResourceWait, GatewayUnavailable, URLError, ConnectionError, IncompleteRead) as exc:

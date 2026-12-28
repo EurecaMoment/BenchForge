@@ -23,7 +23,8 @@ def _operation_receipt(value, *, model_receipt=False):
         return raw
     keys = ('operation_id', 'artifact_dir', 'state', 'run', 'run_id', 'plan', 'production_contract',
             'stage_review', 'stage', 'next', 'total_steps', 'error', 'waiting_shards',
-            'repair_progress', 'executor_active', 'execution_state', 'decision', 'contract_rev', 'state_rev')
+            'repair_progress', 'executor_active', 'execution_state', 'decision', 'contract_rev', 'state_rev',
+            'runner_start', 'checkpoint', 'due_at', 'failure_code', 'step')
     receipt = {key: value[key] for key in keys if key in value}
     receipt['steps'] = {key: {'state': row.get('state')} for key, row in value.get('steps', {}).items()}
     receipt['result_path'] = str(Path(value['artifact_dir']) / 'result.json')

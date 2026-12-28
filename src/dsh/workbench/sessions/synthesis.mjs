@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readChildCatalog} from '../../host/session_family.mjs';
 import {buildSceneAssignments, readSceneDispatch} from './scene_dispatch.mjs';
-import {buildCollectionAssignments, readCollectionDispatch} from './collection_dispatch.mjs';
+import {buildCollectionAssignments, readCollectionDispatch, sameCollectionWork} from './collection_dispatch.mjs';
 
 const queues = new Map();
 const MAX_START_ATTEMPTS = 2;
@@ -336,7 +336,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
   }
 
   /** Verify parent plans and task lists, idempotently creating native preparation sub-sessions within mutual exclusion and concurrency budgets. */
-  async function start(request, signal, acceptedScenes, activeScenePlan) {
+  async function start(request, signal, acceptedScenes, activeScenePlan, automaticCollection = false) {
     fields(request, ['parentId', 'batchKey', 'tasks', 'planPath'], 'synthesis request');
     const {root, parent, service, access, dir} = await scope(request.parentId, true, signal);
     const batchKey = nonempty(request.batchKey, 'batchKey');
@@ -456,6 +456,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
             if (task.collection_template_id) {
               if (row.collection_template_id !== task.collection_template_id ||
                   !sameWorkspacePath(root, row.collection_run, task.collection_run)) return false;
+              if (automaticCollection && row.collection_identity === task.collection_identity) return true;
               const agent = get('agents')?.get(row.childId);
               return ['pending','starting'].includes(row.state) || row.state === 'accepted' &&
                 (agent?.status === 'running' || agent?.inbox?.nextTurn?.length || agent?.inbox?.nextStep?.length);
@@ -603,7 +604,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     });
   }
   /** Read and coordinate batch records for the specified parent session, supplementing native activity status before returning the current receipt. */
-  async function read({parentId, batchKey, onlyChild}, signal) {
+  async function read({parentId, batchKey, onlyChild, selectedChildren}, signal) {
     const {root, dir, access} = await scope(parentId, false, signal);
     let identity;
 
@@ -627,7 +628,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     });
     // A status read is also the durable refill trigger. Once a child has
     // settled, launch the next scene tasks without requiring a second start call.
-    if (!onlyChild && !batchKey.startsWith('s2-scenes:') && identity && value.tasks.some(canStart) &&
+    if (!onlyChild && !selectedChildren && !batchKey.startsWith('s2-scenes:') && identity && value.tasks.some(canStart) &&
         get('agents')?.get(parentId)) {
       value = await start({
         parentId, batchKey, tasks: identity.tasks,
@@ -637,9 +638,10 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     let catalog;
     const readCatalog = () => catalog ??= readChildCatalog(get('sessionQuery'), parentId, signal);
     const [parentNativeActivity, ...taskActivities] = await Promise.all([
-      nativeActivity(parentId),
+      selectedChildren ? undefined : nativeActivity(parentId),
       ...value.tasks.map(async task => {
         if (onlyChild && onlyChild !== task.childId) return {};
+        if (selectedChildren && !selectedChildren.has(task.childId)) return {};
         const activity = await nativeActivity(task.childId);
         return !activity.available && task.state === 'accepted'
           ? savedChildActivity(task, parentId, root, access, readCatalog, signal) : activity;
@@ -755,7 +757,8 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
       } finally { await release(); }
     });
   }
-  async function refill(parentId, signal, settledChildren = new Set(), sceneProduction, collectionProduction) {
+  async function refill(parentId, signal, settledChildren = new Set(), sceneProduction, collectionProduction,
+                        alreadyDelivered = () => false) {
     const {root, dir, parent} = await scope(parentId, true, signal);
     const dispatch = sceneProduction && await readSceneDispatch(root, parent, sceneProduction, signal);
     if (dispatch && acceptedSceneProgress) {
@@ -813,16 +816,20 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     }
     for (const record of records) {
       const {batchKey, planPath, tasks} = record.identity;
-      for (const child of record.tasks.filter(task => !task.ownerBatchKey && (settledChildren.has(task.childId) ||
+      const ready = record.tasks.filter(task => !task.ownerBatchKey && (settledChildren.has(task.childId) ||
         task.collection_template_id && task.state==='accepted' &&
-        get('agents')?.get(task.childId)?.status!=='running'))) {
-        const result = await read({parentId, batchKey, onlyChild: child.childId}, signal);
-        const exported = result.tasks.find(task=>task.childId===child.childId);
-        if (exported?.handoff?.files?.length) handoffs.push({
-          batchKey, planPath, childId:child.childId, directory:exported.handoff.directory || exported.outputDirectory,
-          revision:exported.handoff.revision, partial:exported.handoff.partial === true,
-          ...(exported.handoff.collection_shard ? {collection:exported.handoff.collection_shard} : {}),
-        });
+        get('agents')?.get(task.childId)?.status!=='running' && !alreadyDelivered(task.childId, batchKey)));
+      for (let offset = 0; offset < ready.length; offset += 4) {
+        const selectedChildren = new Set(ready.slice(offset, offset + 4).map(child => child.childId));
+        const result = await read({parentId, batchKey, selectedChildren}, signal);
+        for (const exported of result.tasks) {
+          if (!selectedChildren.has(exported.childId) || !exported.handoff?.files?.length) continue;
+          handoffs.push({
+            batchKey, planPath, childId: exported.childId, directory:exported.handoff.directory || exported.outputDirectory,
+            revision:exported.handoff.revision, partial:exported.handoff.partial === true,
+            ...(exported.handoff.collection_shard ? {collection:exported.handoff.collection_shard} : {}),
+          });
+        }
       }
       if (batchKey.startsWith('s2-scenes:')) continue;
       if (record.tasks.some(task => canStart(task) || task.state === 'starting')) {
@@ -913,20 +920,29 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
     }
     const tasks = records.filter(record=>sameWorkspacePath(root,record.planPath,dispatch.planPath)).flatMap(record=>record.tasks)
       .filter(task=>sameWorkspacePath(root,task.collection_run,dispatch.runPath));
-    const requested = automatic ? dispatch.deficits.filter(row=>!tasks.some(task=>{
-      if (task.collection_template_id!==row.template_id || task.ownerBatchKey) return false;
-      const agent=get('agents')?.get(task.childId);
-      return task.collection_identity===row.identity || ['pending','starting'].includes(task.state) ||
-        task.state==='accepted' && (agent?.status==='running' || agent?.inbox?.nextTurn?.length ||
-          agent?.inbox?.nextStep?.length);
-    })) : dispatch.deficits;
+    async function needsWorker(row) {
+      if (!row.candidate_work.some(work => work.target_new_candidates > 0)) return false;
+      for (const task of tasks) {
+        if (task.collection_template_id !== row.template_id || task.ownerBatchKey) continue;
+        if (['pending','starting'].includes(task.state)) return false;
+        const agent = get('agents')?.get(task.childId);
+        if (task.state === 'accepted' && (agent?.status === 'running' ||
+            agent?.inbox?.nextTurn?.length || agent?.inbox?.nextStep?.length)) return false;
+        if (await sameCollectionWork(root, task, row.identity)) return false;
+      }
+      return true;
+    }
+    const requested = [];
+    for (const row of dispatch.deficits) {
+      if (!automatic || await needsWorker(row)) requested.push(row);
+    }
     // A template that just released its previous owner may need another batch
     // against the same report. Give that subset its own durable batch identity.
     if (automatic && requested.length) batchKey = 's3-deficits:' + parentId + ':' + randomUUID();
     const request=await buildCollectionAssignments(root,parentId,{...dispatch,deficits:requested},{batchKey,inputFiles},signal);
     if (!request.tasks.length)
       return {...summary,parentId,batchKey:request.batchKey,state:'completed',tasks:[],acceptedCount:0,failedCount:0};
-    const result=await start(request,signal);
+    const result=await start(request, signal, undefined, undefined, automatic);
     await serialized(lockOf(dir,parentId),async()=>{
       const release=await lock(lockOf(dir,parentId));
       if (!release) return;

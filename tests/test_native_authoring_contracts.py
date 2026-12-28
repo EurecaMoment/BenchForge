@@ -7,6 +7,8 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from capabilities import legacy_input as historic
+from database.access import AccessScope
+from service_access.access_scope import TrustedAccess, access_context
 from capabilities.dataset_authoring.adapters import generate
 from capabilities.dataset_authoring.question_writing import builtin_spec
 from capabilities.task_catalog.benchmark import all_templates
@@ -63,6 +65,29 @@ class NativeAuthoringContracts(unittest.TestCase):
         with self.assertRaisesRegex(NativeInputError, "center selector"):
             self.replay("C05-T01", inputs, params, {"label": "Smaller"})
 
+    def test_frozen_native_selectors_rebind_isolated_task_mounts_to_service_artifacts(self):
+        access = TrustedAccess(AccessScope('host', 'workspace', 'session', 'owner', 1, 1), str(self.root))
+        self.receipt.update(authority='production-service-task-record', state='accepted')
+        mount = self.root / 'tasks' / 'author' / 'work' / 'capture'
+        inputs = {'camera': camera_inputs(mount / self.view.name),
+                  'objects': center_inputs(mount / self.evidence.name, ('A', 'B'))}
+        params = {'A': 'A', 'B': 'B', 'camera': 'view_0', 'epsilon': .02}
+        with access_context(access):
+            paths = self.replay('C05-T01', inputs, params, {'label': 'Smaller'})
+            self.assertTrue({self.view, self.evidence} <= paths)
+            self.assertTrue(all(not path.is_relative_to(mount) for path in paths))
+            paths = self.replay('C11-T01', {'objects': inputs['objects']},
+                                {'anchor': 'A', 'radius': 1.0}, {'value': 1})
+            self.assertIn(self.evidence, paths)
+            with self.assertRaises(ReplayMismatch):
+                self.replay('C05-T01', inputs, params, {'label': 'Larger'})
+            inputs['objects'][0]['center']['selector'] = '/entities/B/current_center'
+            with self.assertRaisesRegex(NativeInputError, 'center selector'):
+                self.replay('C11-T01', {'objects': inputs['objects']}, {'anchor': 'A', 'radius': 1.0}, {'value': 0})
+            inputs['camera'] = camera_inputs(self.root / 'unrelated' / 'capture' / self.view.name)
+            with self.assertRaisesRegex(NativeInputError, 'accepted native'):
+                self.replay('C05-T01', inputs, params, {'label': 'Smaller'})
+
     def test_radius_count_excludes_anchor_and_includes_boundary(self):
         params = {"anchor": "A", "radius": 1.0}
         inputs = {"objects": center_inputs(self.evidence, ("A", "B"))}
@@ -90,6 +115,42 @@ class NativeAuthoringContracts(unittest.TestCase):
         self.evidence.write_text(json.dumps(evidence))
         with self.assertRaisesRegex(NativeInputError, "Rotated objects"):
             validate_mesh_size_order(template, row, self.receipt, {"choice_id": "A"})
+
+    def test_publish_size_comparison_operands_from_sealed_geometry(self):
+        from capabilities.dataset_authoring.assessment_input_contracts import validate_reference_payload
+        from capabilities.dataset_authoring.measurement_publication import publish_certified_measurements
+        from capabilities.dataset_authoring.observation_inputs import references
+        from storage.artifacts import read
+
+        parameters = {'A': 'A', 'B': 'B', 'dimension': 'longest_local_span', 'epsilon': .02}
+        original = self.root / 'measurement_card.json'
+        original.write_text('{"schema":"benchforge.measurement-card/v1","note":"authored placeholder"}')
+        ref = {'source': 'assets', 'index': 0, 'label': 'Spec',
+               'representation': 'public_json', 'role': 'measurement_card'}
+        record = {'parameters': parameters, 'assets': [str(original)],
+                  'provided_information': ['Camera calibration card contains camera pose.'],
+                  'question_spec': {'stem': 'Which object has a longer local span?', 'context': [],
+                                    'conditions': ['Use the three measured local-axis spans.'],
+                                    'options': ['A', 'B'], 'response': 'Give the object ID.',
+                                    'media_labels': [], 'parameter_bindings': parameters,
+                                    'observation_inputs': [ref]}}
+        published = {}
+        original_bytes = original.read_bytes()
+        ids = {'id': 'C09-T01'}
+        deps = publish_certified_measurements(record, ids, self.receipt, self.root / 'public', published)
+        card = read(Path(record['assets'][0]))
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(deps, {self.evidence})
+        self.assertEqual([row['local_axis_spans_m'] for row in card['measurements']], [[1, 1, 2], [1, 1, 1]])
+        self.assertNotIn('choice_id', card)
+        self.assertEqual(len(record['provided_information']), 1)
+        self.assertEqual(references({**record, 'template_id': 'C09-T01',
+                                    'question_presentation': record['question_spec']})[0]['role'], 'measurement_card')
+        answer, expected_deps = validate_mesh_size_order(ids, record, self.receipt, None, derive=True)
+        self.assertEqual((answer, expected_deps), ({'choice_id': 'A'}, deps))
+        validate_reference_payload(ref, card)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            validate_reference_payload(ref, json.loads(original_bytes))
 
     def test_generic_preflight_uses_another_template_and_aggregates_errors(self):
         tid = "C43-T01"

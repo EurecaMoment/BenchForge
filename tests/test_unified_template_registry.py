@@ -37,20 +37,18 @@ def test_every_legacy_profile_is_unchanged_and_resolves_to_a_single_contract():
     }
 
 
-def test_template_projections_and_purpose_selection_keep_measurement_boundaries():
+def test_template_registry_discovery_is_independent_of_purpose():
     assert len(builtin_templates()) == 267
     assert 'synthetic' not in document()
     assert len(template_contracts()) == 587
     assert len(template_contracts(purpose='training')) == 587
-    assert {contract['contract_id'] for contract in template_contracts(purpose='evaluation')} == {
-        row['id'] for row in builtin_templates()
-    }
+    assert template_contracts(purpose='evaluation') == template_contracts()
     assert resolve_template('C01-T01', purpose='evaluation')['adapter'] == 'formal'
     assert contract_reference('N25.navigate') != contract_reference('N25.shortest_navigation')
     assert contract_reference('N22.plan') != contract_reference('N22.recovery_plan')
     assert contract_reference('N11.bbox') != contract_reference('N11.correction')
-    with pytest.raises(ValueError, match='no formal evaluation admission'):
-        resolve_template('N25.recover_closed_door.ring.v1', purpose='evaluation')
+    alias = 'N25.recover_closed_door.ring.v1'
+    assert resolve_template(alias, purpose='evaluation') == resolve_template(alias, purpose='training')
     with pytest.raises(ValueError, match='Unknown template ID'):
         resolve_template('N25.recover_closed_door.unregistered.v1')
 

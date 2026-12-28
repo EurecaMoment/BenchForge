@@ -7,7 +7,7 @@ import grpc
 import time
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
-from capabilities.isaac_sim.grpc import native_pb2
+from capabilities.isaac_sim.grpc import native_pb2, simulation_pb2
 from capabilities.isaac_sim.grpc.unified_transport import SimulationClient
 from service_access.configuration import ISAAC_PROVIDER, isaac_unified_settings
 
@@ -24,6 +24,7 @@ def capture_worker_status(endpoint, report):
 def probe_capture_worker(client, previous, now):
     try:
         report = client.call('GetCapabilities', timeout=2)
+        health = client.call('Health', simulation_pb2.HealthRequest(), timeout=1)
     except grpc.RpcError as error:
         # This standard RPC runs on the gateway independently of the native
         # scene executor. A responding gateway alone cannot admit a new render.
@@ -41,7 +42,9 @@ def probe_capture_worker(client, previous, now):
             status['last_running_jobs'] = previous['running']
         return status
     status = capture_worker_status(client.endpoint, report)
-    status.update(gateway='serving', scene_status='ready' if status['ready'] else 'unavailable')
+    status['ready'] = status['ready'] and health.status == 'ready'
+    status.update(gateway='serving', engine_status=health.status or 'unknown',
+                  scene_status='ready' if status['ready'] else 'unavailable')
     return status
 
 

@@ -20,7 +20,7 @@ from database.schema import (
     production_scene_versions as scenes,
     production_template_versions as templates,
 )
-from database.transactions import insert_statement, lock_entity, transaction
+from database.transactions import insert_statement, lock_entities, lock_entity, transaction
 from service_access.access_scope import current_access
 from storage.access_identity import workspace_namespace
 
@@ -52,6 +52,11 @@ def scene_version_id(task_id, revision):
 
 def template_version_id(template_id, version):
     return f'template:{_identity(template_id, "template_id")}:v{_identity(str(version), "version")}'
+
+
+def _capture_id(scene_id, spec):
+    identity = json.dumps([scene_id, spec], sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return 'capture_' + hashlib.blake2b(identity.encode(), digest_size=16).hexdigest()
 
 
 def _record(row):
@@ -176,22 +181,26 @@ class ProductionGraph:
 
     def certify_observations(self, scene_id, observations):
         """Register sources after formal S3 verification, before question authoring."""
-        observations = [_json(spec) for spec in observations]
-        result = []
+        batch = [(_capture_id(scene_id, spec), spec) for spec in map(_json, observations)]
         with self._transaction() as connection:
             self._require(connection, scenes, scene_version_id=scene_id)
-            for spec in observations:
-                identity = json.dumps([scene_id, spec], sort_keys=True, separators=(',', ':'), allow_nan=False)
-                key = 'capture_' + hashlib.blake2b(identity.encode(), digest_size=16).hexdigest()
-                lock_entity(connection, 'production-capture', self.namespace, key)
+            self._lock_captures(connection, (key for key, _ in batch))
+            for key, spec in batch:
                 row = self._read(connection, requests, request_id=key)
                 if row is None:
                     self._save_new(connection, requests, dict(request_id=key, scene_version_id=scene_id,
                         spec=spec, state='completed', version=1, result={'service_verified': True, **spec}))
                 elif row['state'] != 'completed' or row['spec'] != spec or row['scene_version_id'] != scene_id:
                     raise ValueError('A certified observation differs from its registered source')
-                result.append(key)
-        return result
+        return [key for key, _ in batch]
+
+    def _lock_captures(self, connection, request_ids):
+        # Certification and member binding can share captures across runs.
+        # Take all capture locks in the same order, independent of input order.
+        lock_entities(connection, (
+            ('production-capture', self.namespace, request_id)
+            for request_id in sorted(set(request_ids))
+        ))
 
     def subscribe_capture(self, group_id, spec, *, scene_version_id=None, resume_cancelled=True):
         spec = _json(spec)
@@ -200,8 +209,7 @@ class ProductionGraph:
         scene_id = scene_version_id or spec.get('scene_version_id')
         if not scene_id and spec.get('task_id') and type(spec.get('revision')) is int:
             scene_id = f"scene:{spec['task_id']}:r{spec['revision']}"
-        identity = json.dumps([scene_id, spec], sort_keys=True, separators=(',', ':'), allow_nan=False)
-        key = 'capture_' + hashlib.blake2b(identity.encode(), digest_size=16).hexdigest()
+        key = _capture_id(scene_id, spec)
         with self._transaction() as connection:
             group = None
             if group_id is not None:
@@ -399,10 +407,6 @@ class ProductionGraph:
         """Install observations already verified by S3, then bind all members atomically."""
         members = list(members)
 
-        def observation_key(version, spec):
-            identity = json.dumps([version, spec], sort_keys=True, separators=(',', ':'), allow_nan=False)
-            return 'capture_' + hashlib.blake2b(identity.encode(), digest_size=16).hexdigest()
-
         with self._transaction() as connection:
             lock_entity(connection, 'production-group', self.namespace, group_id)
             group = self._require(connection, groups, group_id=group_id)
@@ -424,14 +428,14 @@ class ProductionGraph:
             bindings = []
             for item_id, member_id, observations, media in members:
                 version = versions.get(member_id, scene_id)
-                evidence = {observation_key(version, spec): (version, spec) for spec in observations}
+                evidence = {_capture_id(version, spec): (version, spec) for spec in observations}
                 if not evidence:
                     raise ValueError('A public item must bind its accepted observation requests')
                 specs.update(evidence)
                 bindings.append((item_id, member_id, media, sorted(evidence)))
             delivered = group['state'] == 'delivered'
+            self._lock_captures(connection, specs)
             for request_id, (version, spec) in sorted(specs.items()):
-                lock_entity(connection, 'production-capture', self.namespace, request_id)
                 row = self._read(connection, requests, request_id=request_id)
                 if row is None and not delivered:
                     self._save_new(connection, requests, dict(request_id=request_id, scene_version_id=version,

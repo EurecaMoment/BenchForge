@@ -7,7 +7,8 @@ import re
 from storage.files import safe_path
 
 MODE = 'camera_observation_sequence'
-MIN_PUBLIC_FRAMES = {'C72-T01': 7, 'C73-T01': 2, 'C76-T01': 6}
+MIN_PUBLIC_FRAMES = {'C72-T01': 7, 'C72-T02': 2, 'C72-T03': 2, 'C73-T01': 2,
+                     'C76-T01': 6, 'C76-T02': 6, 'C76-T03': 6}
 TEMPLATES = frozenset(MIN_PUBLIC_FRAMES)
 
 

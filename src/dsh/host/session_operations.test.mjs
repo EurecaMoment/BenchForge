@@ -27,11 +27,11 @@ test('production host activates in Cordis and releases its domain on unload', /*
     assert.ok(service?.production, 'production host must activate with the built-in Cordis logger');
     assert.equal(typeof service.execution.dispose, 'function');
     assert.deepEqual(registered.map(({key}) => key), ['benchforgeProduction', 'dshOutputLimitRecovery']);
-    assert.equal(opened, 1);
+    assert.equal(opened, 2);
   } finally {
     await fiber.dispose();
   }
-  assert.equal(closed, 1);
+  assert.equal(closed, 2);
   assert.equal(ctx.get('benchforgeSessions'), undefined);
 });
 

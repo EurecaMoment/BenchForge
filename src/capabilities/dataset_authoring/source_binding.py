@@ -13,42 +13,135 @@ from capabilities.dataset_authoring.evidence_contract import (
 from capabilities.dataset_authoring.replay_cache import cached_file, version
 from capabilities.task_catalog.execution_support import (
     CAMERA_SELECTORS, DEPTH_LABELS, INTERACTIVE_PROGRAM_IDS, NATIVE_CENTER_COUNT,
-    TRAJECTORY_PROGRAM_INPUTS, execution_template_id, fixed_program, template_program_binding,
+    NATIVE_PROGRAM_INPUTS, PUBLIC_PROGRAM_IDS, TRAJECTORY_PROGRAM_INPUTS,
+    camera_inputs, center_inputs, execution_template_id, fixed_program, template_program_binding,
 )
 from capabilities.scene_library.registered_episode_receipts import authored_camera_id
-from service_access.access_scope import workspace_path
+from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import approved_artifact_paths, retained_references
 from storage.artifacts import read, select
 
 
+CERTIFIED_CENTER_PROGRAMS = frozenset({'C01-T01', 'C04-T01', 'C04-T02', 'C11-T01'})
+CERTIFIED_CENTER_BINDING_REVISION = 'certified-center-bindings/v1'
+
+
+def _center_bindings(tid, parameters, capture):
+    if tid == 'C11-T01':
+        candidates = parameters.get('counting_set')
+        if not isinstance(candidates, list) or not candidates:
+            return None
+        if len(candidates) != len(set(candidates)):
+            raise NativeInputError('The public counting set must list distinct accepted entity IDs')
+        identifiers = list(dict.fromkeys([parameters['anchor'], *candidates]))
+    elif tid == 'C01-T01':
+        identifiers = [parameters['A'], parameters['B']]
+    elif tid in {'C04-T01', 'C04-T02'} and isinstance(parameters.get('objects'), list):
+        identifiers = [parameters['anchor'], *parameters['objects']]
+    else:
+        return None
+    if len(identifiers) < 2 or len(set(identifiers)) != len(identifiers):
+        raise NativeInputError('The public targets must name distinct accepted entity IDs')
+    path = (capture.root / 'evidence.json').resolve()
+    if path not in capture.approved:
+        return None
+    entities = capture.entities()
+    if any(identifier not in entities or entities[identifier].get('id') != identifier for identifier in identifiers):
+        return None  # Preserve explicit bindings for templates with legacy display names.
+    return {'objects': center_inputs(path, identifiers)}
+
+
+def certified_center_inputs(template, record, base, receipt):
+    """Resolve the measured entity roles against a single accepted scene revision."""
+    tid = execution_template_id(template)
+    if tid not in CERTIFIED_CENTER_PROGRAMS or not receipt.get('source_directory'):
+        return None
+    from capabilities.dataset_authoring.fixed_native import Capture
+
+    return _center_bindings(tid, record['parameters'], Capture(record, base, receipt))
 
 
 
+def _certified_parameter_inputs(template, record, base, receipt, binding):
+    """Build only bindings that are uniquely determined by accepted inputs."""
+    tid = execution_template_id(template)
+    provenance = record['provenance']
+    if template['protocol']['interaction_required'] or tid == 'C47-T01' or 'operator_program' in template:
+        return None
+    if binding == tid.lower() + '/v1' and tid in (
+            PUBLIC_PROGRAM_IDS | NATIVE_PROGRAM_INPUTS.keys() | TRAJECTORY_PROGRAM_INPUTS.keys()):
+        return {}
+    from capabilities.dataset_authoring.fixed_native import Capture
+
+    parameters = record['parameters']
+    capture = Capture(record, base, receipt)
+    if tid in {'C03-T01', 'C06-T01', 'C07-T01', 'C07-T02'}:
+        inputs = {}
+        if tid in {'C03-T01', 'C06-T01'}:
+            inputs['frame_id'] = capture.view(0, camera_only=True)['frame_id']
+        if tid != 'C06-T01':
+            name = parameters['object']
+            entities = capture.entities()
+            matches = [key for key, entity in entities.items() if entity.get('label') == name]
+            identifier = name if name in entities else matches[0] if len(matches) == 1 else None
+            if identifier is None:
+                raise NativeInputError('Bind the public object to one exact accepted entity')
+            inputs['entity_id'] = identifier
+        return inputs
+    if tid == 'C09-T01':
+        return {}
+    if tid == 'C01-T02':
+        evidence = (capture.root / 'evidence.json').resolve()
+        if evidence in capture.approved:
+            return {}  # The two public roles select exact geometry in the accepted scene.
+    if tid == 'C05-T01':
+        if capture.references and any(capture.references):
+            if len(capture.media) == 1 or 'media_index' in (provenance.get('derivation') or {}):
+                return {}
+            raise NativeInputError('Select the retained media_index for the declared camera')
+        view = next((path for path in capture.media if path.stem == parameters['camera']), None)
+        if view is None:
+            raise NativeInputError('The declared camera must name its exact accepted public RGB frame')
+        return {'inputs': {'camera': camera_inputs(capture.file(view.stem + '.json')),
+                           'objects': center_inputs(capture.file('evidence.json'), [parameters['A'], parameters['B']])}}
+    inputs = _center_bindings(tid, parameters, capture)
+    return {'inputs': inputs} if inputs is not None else None
 
 
-
-
-
-
-
-
-
-
-
-
-
-def fill_certified_derivation_source(record, template, receipt):
-    """Bind a derived annotation to the service's exact accepted scene source."""
+def fill_certified_derivation_source(record, template, receipt, base=None):
+    """Resolve the declared program against the accepted scene source."""
     origin = record['provenance']
-    record.setdefault('oracle_version', template_program_binding(template))
-    if origin.get('path'):
+    binding = template_program_binding(template)
+    if not binding:
         return
-    source = Path(receipt['source_directory']).resolve() / 'capture' / 'evidence.json'
-    if str(source) in receipt.get('artifacts', ()):
-        origin['path'] = str(source)
+    record.setdefault('oracle_version', binding)
+    derivation = origin.get('derivation')
+    if base is not None and record['oracle_version'] == binding and (
+            derivation is None or derivation.get('oracle', binding) == binding):
+        # Preserve explicit input selectors. Only fill a missing recipe.
+        if derivation is None or not (derivation.keys() - {'schema', 'oracle', 'media_index'}):
+            inputs = _certified_parameter_inputs(template, record, base, receipt, binding)
+            if inputs is not None:
+                derivation = origin['derivation'] = {**inputs, **(derivation or {}), 'oracle': binding}
+    if isinstance(derivation, dict) and derivation.get('oracle') == binding:
+        derivation.setdefault('schema', 'benchforge.native-derivation/v1')
+    if not origin.get('path'):
+        source = Path(receipt['source_directory']).resolve() / 'capture' / 'evidence.json'
+        if str(source) in receipt.get('artifacts', ()):
+            origin['path'] = str(source)
+    if origin.get('path'):
         origin.setdefault('kind', 'simulation')
 
 
+def prepare_certified_answer(record, template, base, receipt):
+    """Use the registered oracle when the author supplies no separate answer file."""
+    if ('answer_selector' in record or record.get('derive_answer') is False
+            or template['protocol']['interaction_required'] or execution_template_id(template) == 'C47-T01'):
+        return False
+    if 'derive_answer' in record and record['derive_answer'] is not True:
+        return False
+    fill_certified_derivation_source(record, template, receipt, base)
+    return record.get('derive_answer') is True or bool(record['provenance'].get('derivation'))
 
 
 def _retained_input(node, refs, receipt, dependencies, cache):
@@ -100,6 +193,8 @@ def _radius_count(native_inputs, parameters):
         raise NativeInputError(f"inputs.objects must include parameters.anchor={parameters['anchor']!r} "
                                "with its accepted center. Replay excludes it after measuring distances.")
     anchor = centers.pop(parameters['anchor'])
+    if 'counting_set' in parameters and set(parameters['counting_set']) != centers.keys():
+        raise NativeInputError('Replayed native centers must match the complete public counting set')
     return {'value': sum(math.dist(anchor, center) <= radius for center in centers.values())}
 
 
@@ -152,10 +247,14 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     provenance = record.get('provenance') or {}
     source = Path(provenance['path'])
     source = source.resolve() if source.is_absolute() else (Path(base) / source).resolve()
+    derivation = provenance.get('derivation')
+    if derivation is None:
+        derivation = {}
+    elif not isinstance(derivation, dict):
+        raise NativeInputError('provenance.derivation must be an object')
     if 'operator_program' in template:
         from capabilities.task_catalog.composed_templates import program_binding
 
-        derivation = provenance.get('derivation') or {}
         binding = program_binding(template['id'])
         if (derivation.get('schema') != 'benchforge.native-derivation/v1'
                 or derivation.get('oracle') != binding or record.get('oracle_version') != binding):
@@ -181,7 +280,6 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     binding = fixed_program(template['id'])
     if parent:
         template = {**template, 'id': parent}
-    derivation = provenance.get('derivation') or {}
     if not binding:
         raise MissingNativeDerivation(
             f"No fixed answer program is registered for {template['id']}.")
@@ -203,6 +301,16 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             f"Answer requires fixed replay for {template['id']} even when covered by the service acceptance. "
             f"Set provenance.derivation with schema "
             f"benchforge.native-derivation/v1 and oracle={binding}.")
+    if template['id'] == 'C01-T02':
+        from capabilities.dataset_authoring.native_primitives import solid_box_surface_gap, surface_capture
+
+        if (capture := surface_capture(record, base, receipt)) is not None:
+            replayed = solid_box_surface_gap(capture, record['parameters'])
+            if answer is _DERIVE_ANSWER:
+                return replayed, {source} | capture.dependencies
+            if replayed != canonical_answer(template['id'], answer):
+                raise ReplayMismatch(f"Answer differs from fixed surface replay for {template['id']}")
+            return {source} | capture.dependencies
     if binding == template['id'].lower() + '/v1':
         from capabilities.dataset_authoring.fixed_constraints import PROGRAMS
         from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS
@@ -212,6 +320,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         task_id = template['id']
         if task_id in INTERACTIVE_PROGRAM_IDS:
             from capabilities.dataset_authoring.pipeline_interaction import answer_from_trace, interaction_turn
+            from capabilities.task_catalog.interactive_programs import SYMBOLIC_EPISODES
 
             if task_id == 'C77-T01' and provenance.get('native_episode_id'):
                 from capabilities.dataset_authoring.scene_navigation import validate_native_reference
@@ -238,10 +347,14 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                     record, base, receipt, derivation, requirements=template.get('observation_requirements'))
                 dependencies.update(native_dependencies)
                 replayed = answer_from_trace(task_id, result, derivation.get('turn'))
-            elif task_id in ('C80-T01', 'P006-T01', 'P005-T01') and (template.get('observation_requirements') or {}).get('require_physical_interaction'):
+            elif task_id in SYMBOLIC_EPISODES and (template.get('observation_requirements') or {}).get('require_physical_interaction'):
                 raise MissingNativeDerivation('Physical inquiry requires native registered movement and observed facts')
             else:
                 replayed = interaction_turn(task_id, parameters, derivation)
+                if task_id in ('C77-T02', 'C80-T03'):
+                    from capabilities.dataset_authoring.grid_episodes import validate_grid_views
+
+                    dependencies.update(validate_grid_views(task_id, record, base, receipt, derivation['seed']))
         elif task_id == 'C47-T01':
             from capabilities.dataset_authoring.physx_episodes import release_outcome
 
@@ -261,7 +374,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                 raise ValueError('Public history differs from the registered native full object inventories')
             replayed = PROGRAMS[task_id]({**parameters, 'history': inventories})
             dependencies.add(trajectory.path)
-        elif task_id == 'C74-T01' and provenance.get('native_episode_id') and (
+        elif task_id in ('C74-T01', 'C74-T03') and provenance.get('native_episode_id') and (
                 provenance.get('require_physical_interaction') or
                 (template.get('observation_requirements') or {}).get('require_physical_interaction')):
             from capabilities.dataset_authoring.fixed_native import Capture
@@ -270,6 +383,17 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             trajectory = Trajectory(record, receipt)
             capture = Capture(record, base, receipt)
             replayed = native_region_history(trajectory, capture, parameters)
+            if task_id == 'C74-T03':
+                replayed = PROGRAMS[task_id](parameters)
+            dependencies.update(capture.dependencies | {trajectory.path})
+        elif task_id in {'C72-T02', 'C72-T03', 'C74-T02'}:
+            from capabilities.dataset_authoring.fixed_native import Capture
+            from capabilities.dataset_authoring.fixed_temporal import Trajectory
+            from capabilities.dataset_authoring.historical_views import PROGRAMS as HISTORY_PROGRAMS
+
+            trajectory = Trajectory(record, receipt)
+            capture = Capture(record, base, receipt)
+            replayed = HISTORY_PROGRAMS[task_id](trajectory, capture, parameters)
             dependencies.update(capture.dependencies | {trajectory.path})
         elif task_id == 'C72-T01' and provenance.get('native_episode_id'):
             from capabilities.dataset_authoring.fixed_native import Capture
@@ -309,20 +433,34 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     cache = {}
     derive = answer is _DERIVE_ANSWER
 
-    def accepted_path(name):
+    def accepted_path(name, capture_file=None):
         path = Path(name)
-        resolved = (Path(base) / path).resolve()
-        if not path.is_absolute() and resolved not in approved:
-            resolved = (Path(receipt['source_directory']) / path).resolve()
-        if resolved not in approved:
-            raise ValueError('Derived answer inputs must be covered by the service acceptance')
-        return resolved
+        requested = Path(base) / path
+        resolved = requested.resolve()
+        if resolved in approved:
+            return resolved
+        if not path.is_absolute():
+            service_path = (Path(receipt['source_directory']) / path).resolve()
+            if service_path in approved:
+                return service_path
+        access = current_access()
+        if (capture_file and access and receipt.get('authority') == 'production-service-task-record'
+                and receipt.get('state') == 'accepted' and path.parts[-2:] == ('capture', capture_file)):
+            # An isolated task may mount this capture path only for the life of
+            # its worker. Read the certified source, never the task-local copy.
+            canonical = Path(receipt['source_directory']).resolve() / 'capture' / capture_file
+            tasks = Path(access.root_path).resolve() / 'tasks'
+            if canonical in approved and resolved.is_relative_to(tasks):
+                if workspace_path(requested, must_exist=False).is_relative_to(tasks):
+                    return canonical
+        raise NativeInputError('Derived answer inputs must reference accepted native fields. '
+                               'Use capture-relative paths or original_source_path from the scene evidence receipt.')
 
-    def resolve(node):
+    def resolve(node, capture_file=None):
         if isinstance(node, dict) and set(node) == {'media_index', 'artifact', 'selector'}:
             return _retained_input(node, refs, receipt, dependencies, cache)
         if isinstance(node, dict) and set(node) == {'path', 'selector'}:
-            path = accepted_path(node['path'])
+            path = accepted_path(node['path'], capture_file)
             dependencies.add(path)
             if path not in cache:
                 cache[path] = cached_file(path, 'native_json', lambda: read(path))
@@ -331,10 +469,35 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             except (KeyError, IndexError, TypeError) as error:
                 raise NativeInputError(f"Selector {node['selector']!r} is absent or invalid in {path.name}") from error
         if isinstance(node, dict) and node:
-            return {key: resolve(value) for key, value in node.items()}
+            return {key: resolve(value, capture_file) for key, value in node.items()}
         if isinstance(node, list) and node:
-            return [resolve(value) for value in node]
-        raise ValueError('Every derived oracle input must reference an accepted native JSON field')
+            return [resolve(value, capture_file) for value in node]
+        raise NativeInputError('Each derived oracle input needs a native JSON selector with path and selector. '
+                               'For an automatically bound program, provide public parameters and omit explicit selectors.')
+
+    def native_object_centers(nodes):
+        if not isinstance(nodes, list):
+            raise NativeInputError('inputs.objects must be a list of accepted entity ID and center bindings')
+        path = Path(receipt['source_directory']).resolve() / 'capture' / 'evidence.json'
+        result = []
+        for node in nodes:
+            if not isinstance(node, dict) or set(node) != {'id', 'center'}:
+                raise NativeInputError('Each inputs.objects entry needs an accepted id and center selector')
+            if any(not isinstance(leaf, dict) or set(leaf) != {'path', 'selector'} for leaf in node.values()):
+                raise NativeInputError('Each entity ID and center needs a path and selector')
+            identifier = resolve(node['id'], path.name)
+            if not isinstance(identifier, str) or not identifier:
+                raise NativeInputError('Center selectors must refer to an accepted entity ID')
+            expected, = center_inputs(path, [identifier])
+            if node['id']['selector'] != expected['id']['selector']:
+                accepted_path(node['id']['path'])  # Only an approved source can use a legacy ID selector.
+            center = node['center']
+            if accepted_path(center['path'], path.name) != path:
+                raise NativeInputError('Entity center bindings must use the accepted scene capture')
+            if center['selector'] != expected['center']['selector']:
+                raise NativeInputError(f'center selector for {identifier!r} must be {expected["center"]["selector"]!r}')
+            result.append({'id': identifier, 'center': resolve(center, path.name)})
+        return result
 
     def native_field(name):
         inputs = derivation.get('inputs')
@@ -429,30 +592,36 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             if any(not isinstance(node, dict) or set(node) != {'path','selector'} for node in camera.values()):
                 raise NativeInputError("Each inputs.camera field requires {path, selector} in the public frame JSON")
             camera_nodes = camera.values()
-            if not selected_view or any(accepted_path(node['path']) != expected_camera for node in camera_nodes):
+            if not selected_view or any(accepted_path(node['path'], expected_camera.name) != expected_camera
+                                        for node in camera_nodes):
                 raise ValueError('Optical-depth truth must use the public image’s calibrated native observation')
             for key, selector in CAMERA_SELECTORS.items():
                 if camera[key]['selector'] != selector:
                     raise NativeInputError(f"inputs.camera.{key}.selector must be {selector!r}")
-            for node in derivation['inputs']['objects']:
-                center=node['center']
-                entity_id=resolve(node['id'])
-                entity_path=Path(receipt['source_directory']).resolve()/'capture/evidence.json'
-                expected_center = f'/entities/{entity_id}/current_center'
-                if accepted_path(center['path']) != entity_path:
-                    raise NativeInputError("Depth comparison centers must come from the accepted scene's capture/evidence.json")
-                if center.get('selector') != expected_center:
-                    raise NativeInputError(f"Depth comparison center selector for {entity_id!r} must be {expected_center!r}")
-            replayed = _camera_depth_order(resolve(derivation['inputs']), record['parameters'])
-        elif native_count:
-            replayed = _radius_count(resolve(derivation['inputs']), record['parameters'])
-        else:
-            native_inputs = resolve(derivation.get('inputs'))
-            if analytic_fields:
-                public_inputs = {key: record['parameters'][key] for key in analytic_fields}
-                if native_inputs != public_inputs:
-                    raise NativeInputError('Resolved analytic inputs must match the public quantities')
-            replayed = oracle(template['id'], native_inputs)
+            native_inputs = {'camera': resolve(camera, expected_camera.name),
+                             'objects': native_object_centers(derivation['inputs']['objects'])}
+            replayed = _camera_depth_order(native_inputs, record['parameters'])
+        elif native_count or builtin:
+            native_inputs = None
+            binding_inputs = certified_center_inputs(template, record, base, receipt)
+            if binding_inputs is not None:
+                native_inputs = resolve(binding_inputs)
+            if native_inputs is None:
+                declared = derivation.get('inputs')
+                try:
+                    native_inputs = resolve(declared)
+                except NativeInputError:
+                    if not native_count or not isinstance(declared, dict) or set(declared) != {'objects'}:
+                        raise
+                    native_inputs = {'objects': native_object_centers(declared['objects'])}
+            if native_count:
+                replayed = _radius_count(native_inputs, record['parameters'])
+            else:
+                if analytic_fields:
+                    public_inputs = {key: record['parameters'][key] for key in analytic_fields}
+                    if native_inputs != public_inputs:
+                        raise NativeInputError('Resolved analytic inputs must match the public quantities')
+                replayed = oracle(template['id'], native_inputs)
     except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise NativeInputError(f"{template['id']} cannot replay provenance.derivation.inputs with "
                                f"record.parameters: {type(error).__name__} {error}") from error

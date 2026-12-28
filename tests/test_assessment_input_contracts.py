@@ -14,6 +14,7 @@ from capabilities.dataset_authoring.assessment_input_contracts import (
     input_role,
     project_interaction_observation,
     project_presentation,
+    project_provided_information,
     project_references,
     project_public_json,
     validate_reference_payload,
@@ -21,6 +22,112 @@ from capabilities.dataset_authoring.assessment_input_contracts import (
 
 
 class AssessmentInputContractTests(unittest.TestCase):
+    def test_generated_metric_grids_require_all_three_public_projections(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from capabilities.dataset_authoring.production import produce
+        from capabilities.dataset_authoring.observation_inputs import references
+        from storage.artifacts import rows
+
+        ids = [f'{task}-T0{variant}' for task in ('C01', 'C04') for variant in (1, 2, 3)]
+        with (
+            TemporaryDirectory() as path,
+            patch('capabilities.dataset_authoring.production.claim_partitions'),
+            patch('capabilities.dataset_authoring.production.load_policy',
+                  return_value={'execution_mode': 'development'}),
+            patch('capabilities.dataset_authoring.production.SceneReceipts') as receipts,
+        ):
+            receipts.return_value.receipts = {}
+            args = {'selections': [{'template_ids': [tid], 'count': 1} for tid in ids], '_workspace': path}
+            report = produce(args, path)
+            self.assertEqual(report['accepted'], len(ids))
+            for row in rows(Path(path) / 'dataset/questions.jsonl'):
+                self.assertEqual([r['index'] for r in references(row)], [0, 1, 2])
+                with self.assertRaisesRegex(ValueError, 'three generated'):
+                    references({**row, 'media': row['media'][:2]})
+                with self.assertRaisesRegex(ValueError, 'three generated'):
+                    references({**row, 'scene_group_id': 'native'})
+
+    def test_stock_siblings_bind_only_their_explicit_observation_policies(self):
+        from capabilities.task_catalog.benchmark import builtin_templates
+
+        for template in builtin_templates():
+            tid = template['id']
+            with self.subTest(template=tid):
+                bound = bind_presentation({}, tid)
+                if contract_required(tid):
+                    policy = bound['assessment_input_contract']
+                    self.assertEqual(policy['template_id'], tid)
+                    self.assertTrue(set(policy['required_roles']) <= set(policy['allowed_roles']))
+                    if policy['required_roles']:
+                        with self.assertRaisesRegex(ValueError, 'missing required target evidence'):
+                            project_references({'template_id': tid}, [])
+        self.assertNotIn('sensor_data', contract_for_template('C62-T01')['allowed_roles'])
+        self.assertIn('sensor_data', contract_for_template('C66-T01')['required_roles'])
+        for unknown in ('C62-T99', 'C66-X-unknown', 'C15-T02-extra'):
+            with self.assertRaisesRegex(ValueError, 'No registered'):
+                bind_presentation({}, unknown)
+
+    def test_detection_requires_point_cloud_and_excludes_box_answers(self):
+        from capabilities.dataset_authoring.observation_inputs import DETECTION_VOCABULARY
+
+        ref = {'role': 'sensor_data', 'representation': 'sensor_files'}
+        validate_reference_payload(ref, {'sensor': 'rgbd_point_cloud'}, template_id='C66-T01')
+        with self.assertRaisesRegex(ValueError, 'rgbd_point_cloud'):
+            validate_reference_payload(ref, {'sensor': 'imu'}, template_id='C66-T01')
+        vocab = {'role': 'detection_vocabulary', 'representation': 'public_json'}
+        data = {'schema': DETECTION_VOCABULARY, 'allowed_classes': ['sphere']}
+        validate_reference_payload(vocab, data)
+        with self.assertRaisesRegex(ValueError, 'detection_vocabulary'):
+            validate_reference_payload(vocab, {**data, 'boxes': []})
+
+    def test_world_rotation_is_optical_and_excludes_translation(self):
+        pose = [[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 1, 0], [2, 3, 4, 1]]
+        contract = contract_for_template('C24-T01')
+        public, _ = project_public_json({'T_world_camera_usd': pose}, 'calibration', contract)
+        self.assertEqual(public, {'camera_rotation_to_world_3x3': [[0, 1, 0], [1, 0, 0], [0, 0, -1]]})
+        for column, value in ((3, 1), (1, -1)):
+            malformed = [row[:] for row in pose]
+            malformed[0][column] = value
+            with self.assertRaisesRegex(ValueError, 'rigid USD'):
+                project_public_json({'T_world_camera_usd': malformed}, 'calibration', contract)
+
+    def test_planned_composition_uses_its_own_inputs_only_within_scope(self):
+        from capabilities.task_catalog.benchmark import builtin_templates
+        from capabilities.task_catalog.template_admission import planned_template_scope
+        from tests.test_template_proposal_v3 import proposal
+
+        design = proposal({'task_id': 'C01', 'base_template_id': 'C01-T01'})
+        tid = 'C01-X-views'
+        with planned_template_scope([{'design': design, 'candidate_key': 'views'}], builtin_templates()):
+            policy = contract_for_template(tid)
+            self.assertEqual(policy['template_id'], tid)
+            self.assertEqual(policy['required_roles'], ['rgb'])
+            self.assertIn('camera_pose', policy['allowed_roles'])
+            self.assertNotIn('depth', policy['allowed_roles'])
+            pose = {'position_world_m': [0, 0, 0], 'entity_centers_world_m': {'a': [1, 2, 3]}}
+            ref = {'source': 'media', 'index': 0, 'representation': 'image', 'label': 'View', 'camera_pose': pose}
+            projected, _ = project_references({'template_id': tid, 'media': ['view_0.png']}, [ref])
+            self.assertEqual(projected[0]['camera_pose'], {'position_world_m': [0, 0, 0]})
+            with self.assertRaisesRegex(ValueError, 'frozen template policy'):
+                bind_presentation({'assessment_input_contract': contract_for_template('C01-T01')}, tid)
+        with self.assertRaisesRegex(ValueError, 'No registered'):
+            bind_presentation({}, tid)
+        self.assertFalse(contract_required('N06-T01'))
+        self.assertTrue(contract_required('N06-X-imu-peak-delta-v4'))
+
+    def test_registered_wording_version_inherits_only_its_own_parent(self):
+        from unittest.mock import patch
+
+        tid = 'C04-T02-V-reworded'
+        approved = {'id': tid, 'base_template_id': 'C04-T02'}
+        with patch('capabilities.task_catalog.template_admission.approved_templates', return_value=[approved]):
+            policy = contract_for_template(tid)
+            self.assertEqual(policy['template_id'], tid)
+            self.assertEqual(policy['required_roles'], contract_for_template('C04-T02')['required_roles'])
+            row = {'template_id': tid, 'media': ['view_0.png', 'view_1.png']}
+            self.assertIn('T_world_camera_usd', contract_for_row(row)['calibration_fields'])
+
     def test_policy_is_frozen_by_exact_template_version(self):
         contract = contract_for_template('C73-T01')
         self.assertEqual(contract['schema'], SCHEMA)
@@ -67,6 +174,19 @@ class AssessmentInputContractTests(unittest.TestCase):
             input_role(row, {'source': 'assets', 'index': 0, 'representation': 'public_json',
                              'label': 'Calibration', 'role': 'rgb'})
 
+    def test_typed_json_role_uses_payload_for_custom_filenames(self):
+        reference = {'source': 'assets', 'index': 0, 'representation': 'public_json',
+                     'label': 'Camera calibration', 'role': 'calibration'}
+        row = {'assets': ['left_camera_metadata.json']}
+        self.assertEqual(input_role(row, reference), 'calibration')
+        validate_reference_payload(reference, {'K': [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                               'T_world_camera_usd': [[1, 0, 0, 0], [0, 1, 0, 0],
+                                                                      [0, 0, 1, 0], [0, 0, 0, 1]]})
+        with self.assertRaisesRegex(ValueError, 'does not match declared assessment role'):
+            validate_reference_payload(reference, {'schema': 'public-temporal-goal/v1'})
+        with self.assertRaisesRegex(ValueError, 'conflicts with file type'):
+            input_role({'assets': ['measurement_card.json']}, reference)
+
     def test_answer_bearing_inputs_must_be_declared_as_targets(self):
         from capabilities.dataset_authoring import assessment_input_contracts as contracts
 
@@ -83,6 +203,80 @@ class AssessmentInputContractTests(unittest.TestCase):
                 contracts._POLICIES.pop(template_id, None)
             else:
                 contracts._POLICIES[template_id] = original
+
+    def test_public_availability_flags_follow_the_immutable_roles(self):
+        facts = {'public_camera_calibration': True, 'public_object_labels': True, 'scene_state': 'static'}
+        visible = project_provided_information('C63-T03', facts)
+        self.assertEqual(visible, {'public_object_labels': True, 'scene_state': 'static'})
+        self.assertEqual(project_provided_information('C01-T01', facts), facts)
+        prose = ['Use the camera calibration provided with Figure 1.']
+        self.assertEqual(project_provided_information('C63-T03', prose), prose)
+        from capabilities.dataset_authoring.observation_inputs import required_rgbd_roles
+        presentation = {'stem': 'Which views show the table?', 'context': [], 'conditions': []}
+        self.assertEqual(required_rgbd_roles(presentation, facts), {'calibration'})
+        self.assertEqual(required_rgbd_roles(presentation, {**facts, 'public_camera_calibration': False}), set())
+
+    def test_public_input_role_lists_follow_projection_without_deleting_prose(self):
+        declarations = ['rgb_view', 'camera_calibration', 'depth_map', 'pixel coordinates', 'scene_state']
+        self.assertEqual(project_provided_information('C06-T01', declarations),
+                         ['depth_map', 'pixel coordinates', 'scene_state'])
+        self.assertEqual(project_provided_information('C01-T01', declarations), declarations)
+
+    def test_depth_ordering_retains_raster_interpretation_after_projection(self):
+        row = {'template_id': 'C06-T01', 'media': ['view_0.png'],
+               'assets': ['calibration.json', 'depth_mm.png']}
+        presentation = {
+            'stem': 'In Figure 1, the marked points are P and R. Sort by optical depth.',
+            'context': [],
+            'conditions': ['Use the camera calibration card and depth map to compare the pixels.'],
+            'observation_inputs': [
+                {'source': 'media', 'index': 0, 'representation': 'image', 'label': 'RGB'},
+                {'source': 'assets', 'index': 0, 'representation': 'public_json', 'label': 'Calibration'},
+                {'source': 'assets', 'index': 1, 'representation': 'image', 'label': 'Depth'},
+            ],
+        }
+        projected, _ = project_presentation(presentation, 'C06-T01', row)
+        self.assertEqual(projected['stem'], 'The marked points are P and R. Sort by optical depth.')
+        self.assertIn('larger values indicating greater depth', projected['conditions'][0])
+        self.assertEqual([ref['role'] for ref in projected['observation_inputs']], ['depth'])
+
+    def test_intrinsics_only_question_omits_world_center_claims(self):
+        from capabilities.dataset_authoring.assessment_input_contracts import _role_terms
+
+        role = _role_terms()['camera_pose']
+        for text in ('Published world centers (metres)', 'World-frame centres for each target',
+                     'Object center world coordinates are provided'):
+            self.assertRegex(text, role)
+        self.assertNotRegex('Compare the centres in the camera optical frame.', role)
+
+    def test_public_evidence_claims_handle_string_and_structured_metadata(self):
+        from capabilities.dataset_authoring.observation_inputs import (
+            claimed_calibration_fields, required_named_attachment_files, required_rgbd_roles,
+        )
+
+        spec = {'stem': 'Which view shows the object?', 'context': [], 'conditions': []}
+        self.assertEqual(required_named_attachment_files(spec, 'Public attachment pose.json'),
+                         {'pose.json'})
+        self.assertEqual(required_rgbd_roles(spec, {'public_depth_map': True,
+                                                   'public_camera_calibration': False}),
+                         {'depth image'})
+        self.assertEqual(claimed_calibration_fields(spec, {'provided T_world_camera_usd': False}),
+                         set())
+
+    def test_authored_option_records_keep_the_public_identifier(self):
+        from capabilities.dataset_authoring.quality import validate_choice
+        from capabilities.dataset_authoring.question_writing import normalize_authored_options, validate_spec
+        spec = {'stem': 'Which route can reach the target?', 'context': [],
+                'conditions': ['Use only the edges shown.'], 'response': 'Give a route ID.',
+                'media_labels': [], 'parameter_bindings': {},
+                'options': [{'id': 'R2', 'value': 'Across the room'},
+                            '{"id":"R1","value":"Around the table"}']}
+        normalize_authored_options(spec)
+        result = validate_spec(spec, {}, 0)
+        self.assertEqual(result['options'], ['R2: Across the room', 'R1: Around the table'])
+        validate_choice({'output_kind': 'choice'}, {'choice_id': 'R1'}, result)
+        with self.assertRaisesRegex(ValueError, 'id/value pairs with text'):
+            normalize_authored_options({**spec, 'options': [{'id': 'R2', 'value': 'Across the room', 'answer': True}]})
 
     def test_wire_allowlist_rejects_roles_outside_the_frozen_contract(self):
         row = {

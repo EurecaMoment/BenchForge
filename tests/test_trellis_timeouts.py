@@ -107,6 +107,33 @@ class TrellisTimeoutTests(unittest.TestCase):
         self.client.trellis(self.request, self.work, self.stop)
         self.assertEqual(self.client._json.call_args.args[:2], ('objects/generations', 'POST'))
 
+    def test_permanent_failure_without_revision_requires_changed_input(self):
+        from capabilities.asset_generation.model_client import ProviderJobFailed
+
+        item = self.request['objects'][0]
+        self.client._json = Mock(return_value={'id': 'new-job'})
+        self.client._collect_mesh = Mock(return_value={})
+        for error in ({'deterministic': True}, {'code': 'invalid_image_size'}):
+            saved = {'id': 'original', 'state': 'failed', 'input': self.client._trellis_input_identity(item),
+                     'error': error}
+            (self.work / 'cup.job.json').write_text(json.dumps(saved))
+            with self.assertRaises(ProviderJobFailed):
+                self.client.trellis(self.request, self.work, self.stop)
+            self.client._json.assert_not_called()
+        item['seed'] += 1
+        self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual(self.client._json.call_args.args[:2], ('objects/generations', 'POST'))
+
+    def test_transient_failure_can_retry_same_input(self):
+        item = self.request['objects'][0]
+        saved = {'id': 'original', 'state': 'failed', 'input': self.client._trellis_input_identity(item),
+                 'error': {'code': 'service_restarted'}}
+        (self.work / 'cup.job.json').write_text(json.dumps(saved))
+        self.client._json = Mock(return_value={'id': 'new-job'})
+        self.client._collect_mesh = Mock(return_value={})
+        self.client.trellis(self.request, self.work, self.stop)
+        self.assertEqual(self.client._json.call_args.args[:2], ('objects/generations', 'POST'))
+
     def test_truncated_mesh_download_keeps_previous_file(self):
         target = self.work / 'cup.glb'
         target.write_bytes(b'original')

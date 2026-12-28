@@ -4,12 +4,34 @@ from datetime import datetime, timezone
 
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
+from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+
+def recovery_work(tasks, previous, *, certified, validated, packaged):
+    """Version actionable work by its scope and verified progress, not runner ticks."""
+    if not tasks:
+        return None
+    work = {
+        'progress': [certified, validated, packaged],
+        'tasks': [{
+            'id': task['id'],
+            'operation': task['operation'],
+            'step': task['step'],
+            'target_step': task['target_step'],
+            'scope': task['scope'],
+            'checks': task['checks'],
+            'completion': task['completion'],
+        } for task in tasks],
+    }
+    unchanged = work == {key: previous.get(key) for key in work}
+    work['revision'] = previous.get('revision', 0) + int(not unchanged)
+    return work
 
 
 def transition(plan, state):
     contract = plan['requirement_contract']
     expected = counts_for(plan['inputs']['selections'])
-    accepted, authored = Counter(), Counter()
+    accepted, authored, validated = Counter(), Counter(), Counter()
     receipts, issues, retry_times = {}, {}, []
     delivered = 0
     queue = state.get('ready_queue', {}).get('items', {})
@@ -22,17 +44,23 @@ def transition(plan, state):
             retry_times.append(entry['retry_at'])
         if op == 'collection.validate':
             accepted.update(result.get('per_template', {}))
-        if op == 'templates.produce' and row.get('state') == 'completed':
-            authored.update(result.get('per_template', {}))
+        if op == 'templates.produce':
+            if row.get('state') == 'completed':
+                authored.update(result.get('per_template', {}))
+            validated.update(result.get('per_template', {}))
         if op == 'data.package' and row.get('state') == 'completed':
             delivered += result.get('accepted', 0)
         if row.get('state') != 'completed':
             witness = result.get('selection_witness', {})
             gaps = witness.get('deficits') or result.get('shortfall')
-            if gaps or result.get('issue') or result.get('instance_coverage'):
+            checks = result.get('issues_by_check', {}) if op == 'data.package' else {}
+            repairable_checks = {key: value for key, value in checks.items()
+                                 if key != 'independent_review'}
+            if gaps or result.get('issue') or result.get('instance_coverage') or repairable_checks:
                 issues[name] = {'gaps': gaps, 'issue': result.get('issue'),
                                 'coverage': result.get('instance_coverage', {}),
-                                'repair': witness.get('next', [])}
+                                'repair': witness.get('next', []),
+                                **({'checks': checks} if checks else {})}
         if row or entry:
             receipts[name] = {'state': entry.get('state', row.get('state')),
                               'execution_id': entry.get('execution_id'),
@@ -41,17 +69,32 @@ def transition(plan, state):
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
+    recovery_tasks = readiness_tasks(plan, state)
+    last_decision = state.get('decision') or {}
+    previous = last_decision.get('recovery_work') or {'revision': last_decision.get('recovery_revision', 0)}
+    work = recovery_work(
+        recovery_tasks, previous, certified=sum(accepted.values()),
+        validated=sum(validated.values()), packaged=delivered,
+    )
     quantity = evaluate_allocation(authored, expected, **contract['quantity'])
     if state.get('release'):
         action = 'released'
-    elif state.get('state') in ('budget_exhausted', 'failed', 'plan_superseded', 'cancelled'):
+    elif state.get('state') in ('budget_exhausted', 'failed', 'plan_superseded', 'cancelled', 'needs_infrastructure'):
         action = state['state']
     elif (state.get('stage_review') or {}).get('can_continue') is False:
         action = 'stage_review'
     elif active:
         action = 'await_receipt'
+    elif state.get('state') == 'waiting' and state.get('checkpoint') == 'soft_timeout':
+        retry_times = [state['due_at']]
+        action = 'wait'
     elif ready:
         action = 'dispatch'
+    elif recovery_tasks:
+        # The workbench resumes actionable input waits using the existing repair action.
+        action = 'repair' if state.get('state') == 'needs_input' else 'dispatch_recovery'
+    elif retry_times and state.get('state') == 'waiting':
+        action = 'wait'
     elif issues:
         action = 'repair'
     else:
@@ -60,13 +103,22 @@ def transition(plan, state):
     view = {'schema': 'benchforge.decision/v2', 'contract_rev': state['contract_rev'],
             'state_rev': revision, 'workflow_state': state.get('state'),
             'certified': sum(accepted.values()), 'authored': sum(authored.values()),
+             'validated_questions': sum(validated.values()),
             'packaged': delivered, 'delivered': delivered if state.get('release') else 0,
             'target': sum(expected.values()), 'quantity_status': quantity['quantity_status'],
             'remaining': dict(expected - authored), 'issues': issues,
+             'question_shortfall': dict(expected - validated), 'recovery_tasks': recovery_tasks,
             'next_action': action, 'ready': ready, 'in_flight': active,
             'due_at': min(retry_times, default=None), 'spent_attempts': ledger['spent'],
             'reserved_attempts': len(active), 'limits': ledger['limits'],
             'release_status': 'released' if state.get('release') else 'pending'}
+    if work is not None:
+        # Keep the same scope identity if a rejected repair only replaces a
+        # candidate file. DSH can resume the committed tasks after a turn ends.
+        view['recovery_work'] = work
+    view['recovery_revision'] = work['revision'] if work else last_decision.get('recovery_revision', 0)
+    if plan.get('measurement_feedback'):
+        view['measurement_feedback'] = plan['measurement_feedback']
     state.update(state_rev=revision, decision=view)
     return {'decision': view, 'nodes': receipts, 'created_at': datetime.now(timezone.utc).isoformat(),
             'release': state.get('release')}

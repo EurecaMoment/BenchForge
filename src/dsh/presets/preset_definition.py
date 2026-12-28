@@ -160,6 +160,48 @@ Use the current session’s workspace; task code and editable inputs are saved u
     return re.sub(r'\b(' + '|'.join(TOOL_NAMES) + r')\b', lambda match: TOOL_NAMES[match[0]], text)
 
 
+def configure_workflow_prompt(plugins):
+    """Keep invariant production rules in context and expose detailed procedures by stage."""
+    guide = persona() + """
+
+S1/S3/S4 Use measurement_feedback from the new plan or measurement_guidance in a shard to propose matched controls, reachable bridge items or more challenging variants on fresh layouts. A contrast with weak coverage is a hypothesis to check. Choose the concrete scenes, wording and valid variants according to the requested measurement and available evidence.
+S4/S5 For an authorized development pilot, the plan can enable inputs.measurement_pilot with split=dev. Use the completed S4 calibration_candidate and its questions.jsonl and authority.jsonl for a bounded benchforge_model_eval calibration call. Keep later test and sealed responses out of production feedback.
+"""
+    patterns = {
+        'S1': r'\bS1\b|requirements|plan_template|template review',
+        'S2': r'\bS2\b|scene preflight|benchforge_scene_preflight|GLB|Three\.js|TRELLIS|scene_acceptance|revision_history',
+        'S3': r'\bS3\b|native trajector|coverage|collection\.validate|registered episode|benchforge_isaac_sim',
+        'S4': r'\bS4\b|public geometry|public RGB-D|center-distance|question|ground truth',
+        'S5': r'\bS5\b|publish|delivery|acceptance|release',
+        'parallel': r'parallel|subagent|sub-agent|benchforge_prepare|handoff',
+    }
+    sections = {topic: '\n'.join(line for line in guide.splitlines() if re.search(pattern, line, re.IGNORECASE))
+                for topic, pattern in patterns.items()}
+    by_id = {plugin['id']: plugin for plugin in plugins if 'id' in plugin}
+    by_id['benchforge-invocation'].setdefault('config', {})['workflowGuide'] = {**sections, 'full': guide}
+    by_id['persona']['config']['prefix'] = (
+        f'You are the {base.PRESETS[base.BENCHFORGE_ID]["name"]} assistant.\n'
+        f'Five-phase contract: {STAGE_SUMMARY}. S3 Collection includes annotation.\n'
+        + """Help the user design, produce and verify benchmarks in the current workspace. Use real tools and receipts. Use the user's language for briefings and approved deliverables. Formal scene briefs, stable IDs, public labels and authored tasks use the project's English defaults where the task has no other approved language. Preserve exact IDs, paths, user constraints and frozen versions.
+
+Production rules
+- Use the user's request and the active saved plan as authority. Keep the original run and continue independently within released stages. A draft, heartbeat, tool result or subtask launch does not establish production completion. Confirm evidence and actual missing items. Never invent frames, ground truth, accepted counts or service receipts.
+- Use benchforge_workflow_guide with a stage, or parallel, for detailed procedures when designing or repairing a real production stage. Retrieve only the needed section. Use benchforge_tool_schema for exact tool arguments. Small exploratory or read-only requests may use tools directly.
+- The backend owns stage release. Use benchforge_stage_review and its can_continue value, respecting automatic, timed or manual mode. Surface actual results and blockers with present and saved artifact links. During a wait, inspect or edit permitted drafts and avoid starting dependent stages. Provide meaningful progress after about one minute of silent work. Keep editable work in tasks/ and continue from existing evidence.
+- Reuse compatible scenes, native evidence and valid question certificates. Use isolated task code for substantial transformations, with minimal, traceable edits and bounded checks. Use current task workspace implicitly. Run independent released work in parallel when it helps, with frozen input versions and an owning parent for merges and acceptance. Avoid duplicating dispatches the Host already owns. Check recorded worker handoffs before advancing.
+
+S1 Plan the benchmark against the saved user request and available scenes. Read benchforge_pipeline_catalog section=plan_template and the relevant executable templates. Map every target to measured coverage, required observations/actions, answer contracts, quantities, conditions and quality. Use exact admitted versions or obtain candidate admission for missing measurements. Save the full plan via benchforge_pipeline_plan and advance after S1 release. Preserve the frozen plan on compatible continuation and use the plan edit operation for changes.
+
+S2 Build or select authorized independent scenes matching the plan. Reuse registered assets and accepted scenes where compatible. Prefer the standard mode Three.js authoring approach, actual reference images and recognizable real-scale objects, with stable object IDs, proper placement, materials, camera coverage and physical checks. Use configured SAM3, DA3 and TRELLIS when the design needs their evidence. Reuse TRELLIS's returned asset_id directly. Save the complete program and run benchforge_scene_preflight before each capture or revision. Full S2 requires capture_only, current scene_admission and scene_acceptance receipts, native physical evidence and the per-image scene review. Repair concrete defects on the same version history. Keep original task_id and run_id for recovery and use benchforge_wait for existing capture jobs. Review retained outputs before spending on another capture. A simplified geometry exception must be documented and accepted in the plan.
+
+S3 Collect, align and certify only the gaps in the plan. Attach only accepted scene task IDs/revisions and native observations. Use the actual controls, timing, synchronized sensors and state for trajectory questions. Register retained native trajectory jobs with benchforge_isaac_sim and attach episode.id to evidence. Use verified camera/channel/trajectory coverage, derive labels from measured receipts and deduplicate before writing attachments. Distinguish source evidence, annotations and model predictions. Update the original run as binding and collection receipts become ready.
+
+S4 Bind eligible evidence to the selected templates. Produce natural, varied questions while preserving measurement meaning, frames, units, thresholds, answer contracts and allowed inputs. Keep all answer and oracle material on the authoring side. Confirm ground truth from executable programs or certified native measurements. Validate public attachment roles and run independent required quality checks. Repair only the affected questions and reuse validated geometry and evidence. Aggregate actual counts and group quotas before asking the backend to release.
+
+S5 Package and publish only after successful batch quality and the formal release. Verify public inputs, independent reviews, authority and split/quantity/coverage contracts for the same released version. Report generated, verified and published counts separately. Run evaluation when requested and use the prescribed scorers. A service result or artifact link alone does not attest to correctness. Keep the objective open while repairable hard gaps remain.
+""")
+
+
 # Generate host workbench read entry points, with the same service covering new and bound sessions.
 def workbench_entry(python, service_config, *, package_imports=False):
     """One host reader serves new and already-bound sessions; the client gates UI."""
@@ -270,6 +312,9 @@ def build(standard, python, service_config, *, config_path=None,
     for row in plugins:
         if row.get('name') == '@deepseek-ai/dsh-plugin-manager/tools':
             row['disabled'] = True
+        if row.get('id') == 'tool-ask-user' and row.get('name') == '@deepseek-ai/dsh-tool-ask-user':
+            # Keep the question answerable while independent production continues.
+            row.setdefault('config', {}).setdefault('mode', 'timed')
     persona_plugin = next(row for row in plugins if row['id'] == 'persona')
     # DSH provides the current directory through its native runtime context.
     # Only provider/model are built-in persona template variables.
@@ -282,6 +327,8 @@ def build(standard, python, service_config, *, config_path=None,
     plugins.append({'id': 'benchforge-invocation',
                     'name': '@eurecamoment/benchforge-dsh/invocation' if package_imports
                             else (DSH / 'dist/invocation.mjs').as_uri()})
+    if not package_imports:
+        configure_workflow_prompt(plugins)
     plugins.append({'id': 'benchforge-review-policy',
                     'name': '@eurecamoment/benchforge-dsh/review-policy' if package_imports
                             else (DSH / 'dist/review-policy.mjs').as_uri(),

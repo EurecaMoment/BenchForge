@@ -36,6 +36,32 @@ from storage.files import safe_path, write_json
 from storage.native_jobs import NativeJobs
 
 
+def _registration_request(value):
+    """Resolve a single camera and distinguish inherited poses from new edit jobs."""
+    if not isinstance(value, dict) or not isinstance(value.get('samples'), list):
+        return value
+    rows = value['samples']
+    if not 2 <= len(rows) <= 64 or not all(isinstance(row, dict) for row in rows):
+        return value
+    paths = [row['camera_path'] for row in [value, *rows] if 'camera_path' in row]
+    if not paths:
+        return value
+    if any(path != paths[0] for path in paths):
+        raise ValueError('All samples must refer to the same camera_path as the trajectory')
+    samples = []
+    previous_edit = None
+    for sample in rows:
+        row = dict(sample)
+        row.pop('camera_path', None)
+        if ('camera_observation_sequence' not in value and previous_edit
+                and row.get('camera_edit') == previous_edit
+                and not {'body_edit', 'lifecycle_edit'}.intersection(row)):
+            del row['camera_edit']
+        previous_edit = sample.get('camera_edit')
+        samples.append(row)
+    return {**value, 'camera_path': paths[0], 'samples': samples}
+
+
 def _validate(value):
     required = {'task_id', 'revision', 'import_job_id', 'samples'}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'camera_path', 'body_path', 'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id', 'reference_body_paths', 'camera_observation_sequence'}:
@@ -54,10 +80,13 @@ def _validate(value):
     samples = value['samples']
     required_roles = {'physics_step', 'state_observation'}
     allowed_roles = set(ROLES) | {'body_edit', 'lifecycle_edit'}
-    if (not isinstance(samples, list) or not 2 <= len(samples) <= 64
-            or any(not isinstance(row, dict) or not required_roles <= set(row)
-                   or set(row) - allowed_roles for row in samples)):
+    if not isinstance(samples, list) or not 2 <= len(samples) <= 64:
         raise ValueError('Provide 2..64 ordered native steps and observations with any edits and keyframe jobs')
+    for index, row in enumerate(samples):
+        if not isinstance(row, dict) or not required_roles <= set(row):
+            raise ValueError(f'Sample {index} requires physics_step and state_observation job IDs')
+        if extra := set(row) - allowed_roles:
+            raise ValueError(f'Sample {index} contains unknown job roles: {sorted(extra)}')
     if 'camera_path' not in value and any('sensor_capture' in row and 'camera_edit' not in row for row in samples):
         raise ValueError('Specify camera_path to capture a fixed or inherited camera')
     if 'camera_observation_sequence' in value:
@@ -303,6 +332,7 @@ def _check_edits(requests, client, submitted, session, last, *, window_start=Non
 
 
 def register_native_trajectory(store, config, value, *, validate_only=False):
+    value = _registration_request(value)
     _validate(value)
     with _registration(store, config, value) as registration:
         return _register_episode(*registration, value, validate_only=validate_only)
@@ -318,6 +348,7 @@ def register_native_trajectories(store, config, value):
     if not isinstance(entries, list) or not 1 <= len(entries) <= 32:
         raise ValueError('Provide 1..32 original trajectory registration requests')
     fields = ('task_id', 'revision', 'import_job_id')
+    entries = [_registration_request(entry) for entry in entries]
     for entry in entries:
         _validate(entry)
         if any(entry[field] != entries[0][field] for field in fields):

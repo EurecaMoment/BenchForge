@@ -251,3 +251,48 @@ def test_native_imu_reports_angular_velocity_in_radians_per_second(tmp_path):
     np.testing.assert_allclose(observed['angular_velocity_body_rad_s'], [0, 0, np.pi], atol=.01)
     np.testing.assert_allclose(observed['specific_force_body_m_s2'], [0, 0, 0], atol=.02)
     assert 'sensor_history' not in result
+
+
+def test_sparse_detection_replays_the_registered_dense_source(tmp_path):
+    from types import SimpleNamespace
+    from PIL import Image
+    from capabilities.dataset_authoring.sparse_detections import sparse_detections
+    from capabilities.dataset_authoring.answer_scoring import score
+    from capabilities.scene_library.sensor_publication import publish_sensors, validate_public_request
+    from capabilities.task_catalog.benchmark import builtin_templates
+
+    def artifact(path):
+        stat = path.stat()
+        return {'path': str(path), 'version': [stat.st_size, stat.st_mtime_ns], 'artifact_id': path.name}
+
+    annotation = tmp_path / 'frame.npz'
+    depth = np.ones((4, 4)) * 2
+    depth[2, 2] = 3
+    np.savez(annotation, depth_m=depth, valid=np.ones_like(depth, dtype=bool))
+    rgb = tmp_path / 'rgb.png'
+    Image.new('RGB', (4, 4), 'red').save(rgb)
+    frame = {'job_id': 'capture', 'view_id': 'view_0', 'physics_tick': 2,
+             'frame': {'camera_world': np.eye(4).tolist(), 'K': [[2, 0, 2], [0, 2, 2], [0, 0, 1]],
+                       'resolution': [4, 4], 'pixel_center_offset_px': [.5, .5]},
+             'rgb': artifact(rgb), 'private_inputs': {'annotations.npz': artifact(annotation)}}
+    request = {'rgbd_point_cloud': {'depth_kind': 'axial_depth', 'include_rgb': True, 'pixel_stride': 2}}
+    validate_public_request(request, camera_path='/World/Camera', body_path=None)
+    delivered = publish_sensors(tmp_path, request, [{'step': 2, 'timestamp_sim': .02}], [frame], None, None, None)
+    record = {'template_id': 'C66-T03', 'provenance': {'native_episode_id': 'episode'},
+              'assets': delivered[0]['assets'], 'observation_inputs': [
+                  {'source': 'assets', 'index': 0, 'role': 'sensor_data',
+                   'representation': 'sensor_files', 'label': 'Colored points'}]}
+    receipt = {'native_episodes': [{'id': 'episode', 'succeeded': True, 'path': str(tmp_path / 'episode.json'),
+                                    'public_sensors': delivered}]}
+    capture = SimpleNamespace(record=record, base=tmp_path, receipt=receipt, dependencies=set())
+    params = {'pointcloud': {'pixel_stride': 2, 'boxes': 'visible point AABB in camera optical metres',
+                             'groups': '4-connected sampled pixels, dominant channel margin >=64'}, 'classes': ['red']}
+    answer = sparse_detections(capture, params)
+    assert answer == {'detections': [{'center': [-.375, -.375, 2.5], 'size': [2.25, 2.25, 1.],
+                                      'class': 'red', 'confidence': 1.}]}
+    template = next(row for row in builtin_templates() if row['id'] == 'C66-T03')
+    assert score({'answer': answer, 'parameters': params}, answer, template)['success']
+    assert sparse_detections(capture, {**params, 'classes': ['blue']}) == {'detections': []}
+    rgb.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='changed'):
+        sparse_detections(capture, params)

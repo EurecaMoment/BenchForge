@@ -1,11 +1,11 @@
 """Reconcile frozen library selections and the remaining scene supply before opening S1."""
-from capabilities.benchmark_design.scene_quotas import quota_progress
+from capabilities.benchmark_design.scene_quotas import question_group_scene_supply, quota_progress
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
-from pipelines.benchmark.execution.scene_handoff import read_scene_candidates
+from pipelines.benchmark.execution.scene_handoff import read_scene_candidates, scene_partition_conflicts
 from service_access.production_receipts import SceneReceipts
 
 
-def reconcile_scene_supply(scenes, config, *, include_receipts=False):
+def reconcile_scene_supply(scenes, config, *, include_receipts=False, expected_split=None, question_groups=()):
     selected = scenes.get('selected_scenes') or []
     references = list({
         (row.get('task_id', row.get('id')), row['revision']): {
@@ -14,6 +14,14 @@ def reconcile_scene_supply(scenes, config, *, include_receipts=False):
     }.values())
     rejected = []
     accepted = read_scene_candidates(SceneReceipts(config), references, rejected) if references else []
+    partition_conflicts, compatible = [], []
+    for receipt in accepted:
+        if scene_partition_conflicts(receipt, expected_split):
+            partition_conflicts.append({'task_id': receipt['task_id'], 'revision': receipt['revision'],
+                                        'accepted_split': receipt['split'], 'planned_split': expected_split})
+        else:
+            compatible.append(receipt)
+    accepted = compatible
     designs = scenes.get('designs', []) if scenes.get('allow_new_scenes') else []
     quotas = scenes.get('theme_quotas') or []
     count = len({receipt_layout(row) if quotas else row['scene_group_id'] for row in accepted})
@@ -22,7 +30,8 @@ def reconcile_scene_supply(scenes, config, *, include_receipts=False):
     if required is None:
         required = 0 if quotas else (len(references) or len(designs) or 1)
     warnings = [f"Scene {row['task_id']} revision {row['revision']} cannot be reused. {row['reason']}" for row in rejected]
-    issues = []
+    issues = [f"Scene {row['task_id']} revision {row['revision']} is certified for {row['accepted_split']}; "
+              f"inputs.split is {row['planned_split']}." for row in partition_conflicts]
     if maximum < required:
         issues.append(f'S2 requires {required} scenarios, {count} verified, {len(designs)} planned for creation, still missing {required - maximum}. Retain the quota and supplement sources.')
     for quota, progress in zip(quotas, quota_progress(accepted, quotas)):
@@ -47,7 +56,23 @@ def reconcile_scene_supply(scenes, config, *, include_receipts=False):
                                 + min(planned.values()))
         if maximum_for_theme < quota['layout_count']:
             issues.append(f"Theme {theme} requires {quota['layout_count']} complete layouts; the current supply limit is {maximum_for_theme}.")
+    # Optimistically place pending designs on a compatible layout. The states
+    # already needed from the library must coexist on one accepted layout.
+    planned_states = {design.get('state_key', 'default') for design in designs}
+    existing_groups = [
+        {**group, 'members': [member for member in group['members'] if member['state_key'] not in planned_states]}
+        for group in question_groups
+    ]
+    group_plan_gaps = {}
+    for row in question_group_scene_supply(accepted, existing_groups):
+        if row['shortfall']:
+            missing = row['missing_state_keys']
+            group_plan_gaps[row['group_id']] = missing
+            issues.append(f"Question group {row['group_id']} lacks compatible scene states for: "
+                          + ', '.join(missing) + '.')
     result = {'verified_selected': len(accepted), 'planned_new': len(designs),
             'maximum': maximum, 'required': required, 'issues': issues, 'warnings': warnings,
-            'can_add_scenes': bool(scenes.get('allow_new_scenes'))}
+            'can_add_scenes': bool(scenes.get('allow_new_scenes')),
+            **({'question_group_plan_gaps': group_plan_gaps} if group_plan_gaps else {}),
+            **({'partition_conflicts': partition_conflicts} if partition_conflicts else {})}
     return (result, accepted) if include_receipts else result

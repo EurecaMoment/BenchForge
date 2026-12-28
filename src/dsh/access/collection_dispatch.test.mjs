@@ -81,7 +81,10 @@ test('S3 deficits enter the existing native preparation queue concurrently and r
   assert.equal(restarted.batchKey,first.batchKey);
   assert.deepEqual(restarted.tasks.map(row=>row.childId),first.tasks.map(row=>row.childId));
   assert.equal(h.starts.length,2);
-  await fs.writeFile(h.report,await fs.readFile(h.report));
+  const rewritten = JSON.parse(await fs.readFile(h.report));
+  rewritten.evidence_version = [510, 301];
+  rewritten.issues[0].record = 9;
+  await fs.writeFile(h.report, JSON.stringify(rewritten));
   const unchanged=await handle(args,{agent:h.parent});
   assert.equal(unchanged.batchKey,first.batchKey);
   assert.equal(h.starts.length,2);
@@ -164,6 +167,25 @@ test('all frozen collection shards contribute deficits while completed shards st
   assert.equal(dispatch.report.question_authoring_required,true);
 });
 
+test('a failed S4 answer replay cannot reopen a completed S3 collection', async t => {
+  const h = await harness(t);
+  const plan = JSON.parse(await fs.readFile(h.plan));
+  plan.steps = [
+    {id:'collection', uses:'collection.validate', arguments:{evidence_template:'C01-T01'}, question_group_count:10},
+    {id:'questions', uses:'templates.produce', arguments:{evidence:'$collection.evidence'}},
+  ];
+  const state = JSON.parse(await fs.readFile(h.state));
+  const schema = 'benchforge.collection-stage/v1';
+  state.steps.collection = {state:'completed', result:{schema, stage:'S3', state:'completed', per_template:{'C01-T01':10}}};
+  state.steps.questions = {state:'needs_input', result:{schema, stage:'S4', shortfall:{'C01-T01':10},
+    issues:[{template_id:'C01-T01', check:'oracle_replay', issue:'Answer differs from fixed replay'}]}};
+  await fs.writeFile(h.plan, JSON.stringify(plan));
+  await fs.writeFile(h.state, JSON.stringify(state));
+  const dispatch = await readCollectionDispatch(h.root, h.parent, {planPath:h.plan,run:h.run,automatic:true});
+  assert.deepEqual(dispatch.reports.map(report => report.step), ['collection']);
+  assert.deepEqual(dispatch.deficits, []);
+});
+
 test('S3 preflight dispatch works before formal S3 and retains completed shard receipts',async t=>{
   const h=await harness(t);
   const template='C04-T01';
@@ -188,6 +210,7 @@ test('S3 preflight dispatch works before formal S3 and retains completed shard r
   assert.deepEqual(dispatch.report.scene_sources,[h.source]);
   assert.deepEqual(dispatch.deficits.map(row=>[row.template_id,row.missing,row.accepted]),[[template,2,2]]);
   assert.deepEqual(dispatch.deficits[0].shards.map(row=>row.missing),[2,0]);
+  assert.equal(dispatch.deficits[0].candidate_work[1].target_new_candidates, 0);
   await fs.writeFile(h.report,JSON.stringify({schema:'benchforge.collection-stage/v1',
     state:'completed',per_template:{[template]:2},evidence}));
   state.steps.collection_1={state:'completed',result:{schema:'benchforge.collection-stage/v1',collection_path:h.report}};
@@ -222,6 +245,66 @@ test('automatic refill adds new deficits and replaces only the changed idle temp
   await refill();
   assert.equal(h.starts.length,4);
   assert.equal(h.starts[3].label,'S3 C04-T01');
+});
+
+test('automatic S3 retries require new work, even after restart and a rewritten ledger', async t => {
+  const h = await harness(t, {activationTarget: 1});
+  const plan = JSON.parse(await fs.readFile(h.plan));
+  plan.collection_dispatch = 'template-deficits/v1';
+  plan.inputs = {split: 'test'};
+  await fs.writeFile(h.plan, JSON.stringify(plan));
+  const report = JSON.parse(await fs.readFile(h.report));
+  const id = 'C01-T01';
+  report.shortfall = {[id]: 2};
+  report.issues = [{template_id: id, check: 'source', record: 1, issue: 'bad row 1'}];
+  const refill = () => h.factory().refill(h.parent.id, undefined, new Set(), undefined, {plan:h.plan, run:h.run});
+  const update = async () => {
+    for (const agent of h.agents.values()) if (agent !== h.parent) agent.status = 'idle';
+    await fs.writeFile(h.report, JSON.stringify(report));
+    await refill();
+  };
+  await update();
+  assert.equal(h.starts.length, 1);
+  report.evidence_version = [500, 12];
+  report.submitted_evidence = path.join(h.root, 'tasks', 'replacement.jsonl');
+  await fs.writeFile(report.submitted_evidence, '');
+  report.issues[0].record++;
+  report.issues[0].issue = 'same check at row 2';
+  await update();
+  assert.equal(h.starts.length, 1);
+  report.instance_coverage = {[id]: {missing_layouts: 2}};
+  await update();
+  report.instance_coverage[id].missing_layouts = 1;
+  await update();
+  assert.equal(h.starts.length, 3);
+  report.scene_sources[0].revision++;
+  await update();
+  assert.equal(h.starts.length, 4);
+});
+
+test('a compact S2 partition conflict blocks collection before worker startup', async t => {
+  const h = await harness(t);
+  const plan = JSON.parse(await fs.readFile(h.plan));
+  const state = JSON.parse(await fs.readFile(h.state));
+  plan.inputs = {split:'test'};
+  state.steps.scene = {state:'completed', result:{schema:'benchforge.scene-stage/v1', state:'completed',
+    scenes:[{...h.source, state:'accepted', authority:'production-service-task-record', split:'dev'}]}};
+  await fs.writeFile(h.plan, JSON.stringify(plan));
+  await fs.writeFile(h.state, JSON.stringify(state));
+  await assert.rejects(h.factory().deficits({parentId:h.parent.id, planPath:h.plan, run:h.run}), /partition/);
+  assert.equal(h.starts.length, 0);
+});
+
+test('a simultaneous automatic refill has a single template owner', async t => {
+  const h = await harness(t, {activationTarget: 1});
+  const plan = JSON.parse(await fs.readFile(h.plan));
+  await fs.writeFile(h.plan, JSON.stringify({...plan, collection_dispatch:'template-deficits/v1'}));
+  const report = JSON.parse(await fs.readFile(h.report));
+  await fs.writeFile(h.report, JSON.stringify({...report, issues:[], shortfall:{'C01-T01':1}}));
+  const production = {plan:h.plan, run:h.run};
+  const refill = () => h.factory().refill(h.parent.id, undefined, new Set(), undefined, production);
+  await Promise.all([refill(), refill()]);
+  assert.equal(h.starts.length, 1);
 });
 
 test('18 template deficits fill eight slots and keep the remaining ten queued',async t=>{

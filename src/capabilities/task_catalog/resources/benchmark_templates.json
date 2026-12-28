@@ -1208,7 +1208,7 @@
           "measurement_variant": "Basic version excludes equidistant points; no missing or duplicate points allowed.",
           "output_kind": "ordered_groups",
           "output_schema": {
-            "groups": "ordered array of unordered ID groups"
+            "groups": "array of two ordered ID arrays, nearer followed by farther"
           },
           "protocol_id": "D89-C06-v1",
           "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions apply simultaneously.",
@@ -1249,7 +1249,7 @@
           "measurement_variant": "Intra-group sorting applies only to front/back groups; same-depth groups are evaluated as sets.",
           "output_kind": "ordered_groups",
           "output_schema": {
-            "groups": "ordered array of unordered ID groups"
+            "groups": "array of three ID arrays, nearer and farther ordered, same-depth unordered"
           },
           "protocol_id": "D89-C06-v1",
           "protocol_inheritance": "Task protocol + common; variant measurement conditions and answer definitions apply simultaneously.",
@@ -6544,7 +6544,7 @@
           "id": "C33-T02",
           "task_id": "C33",
           "title": "Free description of observation segments",
-          "prompt_template": "Describe in one sentence the movement direction and speed change of {object} in {video} during {interval}.",
+          "prompt_template": "Describe the movement of {object} from the calibrated track in {video} during {interval}. Report the dominant signed world axis and whether speed is increasing, decreasing or constant.",
           "parameters": [
             {
               "name": "video",
@@ -6580,7 +6580,7 @@
           "id": "C33-T03",
           "task_id": "C33",
           "title": "Static trajectory graph recognition",
-          "prompt_template": "Based on the {trajectory_plot} with arrows and time markers, select the motion description from {descriptions}.",
+          "prompt_template": "Follow the time order in {trajectory_plot}. Which description in {descriptions} matches the dominant signed world axis and the speed trend?",
           "parameters": [
             {
               "name": "trajectory_plot",
@@ -8426,7 +8426,7 @@
           "id": "C43-T02",
           "task_id": "C43",
           "title": "Calibrate motion speed",
-          "prompt_template": "Based on timestamps and scales in {video}, what is the average speed of {object} in {interval} in meters per second?",
+          "prompt_template": "Use the calibrated samples in {video} to compute the average speed of {object} in {interval} in meters per second. Add the distances between consecutive observed centers and divide by elapsed time.",
           "parameters": [
             {
               "name": "video",
@@ -8444,7 +8444,7 @@
               "binding_type": "runtime_parameter_not_filled_sample"
             }
           ],
-          "measurement_variant": "Rate uses distance/duration; if speed is asked, it must use displacement/duration.",
+          "measurement_variant": "Average speed uses the sum of consecutive observed center distances divided by elapsed time. Net displacement cannot replace distance traveled.",
           "output_kind": "numeric",
           "output_schema": {
             "value": "finite number",

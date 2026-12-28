@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from capabilities.dataset_authoring.legacy_answers import canonical_parameter
-from capabilities.dataset_authoring.fixed_constraints import unique_choice
+from capabilities.dataset_authoring.route_graph import unique_choice
 from capabilities.task_catalog.execution_support import NATIVE_EPISODES, native_interaction_parameters
 
 

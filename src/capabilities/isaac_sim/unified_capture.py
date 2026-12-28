@@ -24,6 +24,18 @@ from service_access.request_context import check_cancelled
 from storage.files import write_json
 
 
+def record_native_geometry(store, task):
+    import os
+
+    if not os.environ.get('BENCHFORGE_BACKEND_REVISION_FILE'):
+        return True
+    from service_access.backend_revision import current_backend_revision
+    from service_access.task_access import task_access
+
+    access = task_access(store.repo.engine, task['id'])
+    return current_backend_revision(access) == 'current'
+
+
 def try_unified(store, task, stop, directory, attempt, program, settings, scope, token, previous,
                 client=None, preview=False):
     from service_access.configuration import isaac_unified_settings
@@ -146,6 +158,8 @@ def publish(store, task, stop, incoming, attempt, program, scope, plan, job, res
     evidence = {'schema': 'benchforge.evidence/v1', 'truth_domain': 'synthetic_world',
         'origin': 'isaacsim_rpc', 'token': token, 'protocol': PROTOCOL, 'mode': 'shared_snapshot',
         'job_ids': job_ids, 'physics': physics, 'entities': entities, 'frames': frames,
+        **({'native_geometry_export': {'file': geometry.name, 'job_id': job.id}}
+           if record_native_geometry(store, task) else {}),
         'native_mesh_intersections': mesh_intersections,
         'render_settings': render, 'capture_scope': scope,
         'capture_plan': plan['capture'], 'asset_dependencies': [

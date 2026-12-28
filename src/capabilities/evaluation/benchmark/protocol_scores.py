@@ -218,11 +218,8 @@ def normalized_shorthand(answer, gold, template):
     return None
 
 
-def evaluate(
-    args: Mapping[str, Any], directory: str | Path, config: Mapping[str, Any] | None = None,
-    *, model_api_calls: int = 0
-) -> dict[str, Any]:
-    """Validate a prediction submission and write deterministic per-item scores."""
+def evaluation_scope(args, *, allow_pilot=False):
+    """Resolve a publication and authorized item membership before model inference."""
     from capabilities.dataset_authoring.dataset_bank import resolve_bank, select_items
     from storage.dataset_partitions import canonical_partition
 
@@ -234,10 +231,20 @@ def evaluate(
         partition = args.get('partition')
         if partition is not None:
             partition = canonical_partition(partition)
+        purpose = 'calibration' if allow_pilot and bank['acceptance'] == 'formal_s4_pilot' else 'evaluation'
         selected = {row['id']: row for row in select_items(
-            bank, purpose='evaluation', template_ids=args.get('template_ids', ()),
+            bank, purpose=purpose, template_ids=args.get('template_ids', ()),
         ) if partition is None or row['partition'] == partition}
     development = _development_items(dataset, args.get('partition')) if bank is None else None
+    return bank, dataset, selected, development
+
+
+def evaluate(
+    args: Mapping[str, Any], directory: str | Path, config: Mapping[str, Any] | None = None,
+    *, model_api_calls: int = 0, prepared=None, sample_ids=None, template_contracts=None,
+) -> dict[str, Any]:
+    """Validate a prediction submission and write deterministic per-item scores."""
+    bank, dataset, selected, development = prepared if prepared is not None else evaluation_scope(args)
     acceptance = bank['acceptance'] if bank is not None else 'development'
     authority = _index_records(
         rows(dataset / 'authority.jsonl'),
@@ -259,6 +266,10 @@ def evaluate(
         authority = {item_id: {**authority[item_id], 'contract_id': item['contract_id'],
                                'contract_version': item['contract_version']}
                      for item_id, item in selected.items()}
+    if sample_ids is not None:
+        if not sample_ids <= authority.keys():
+            raise ValueError('Evaluation sample must be part of the authorized scoring cohort')
+        authority = {item_id: gold for item_id, gold in authority.items() if item_id in sample_ids}
     if not authority:
         raise ValueError('Authority dataset must contain at least one item')
     if 'interaction_item' in args:
@@ -291,8 +302,9 @@ def evaluate(
     if unknown:
         sample = ', '.join(sorted(unknown)[:10])
         raise ValueError(f'Unknown prediction item_id ({len(unknown)}): {sample}')
-    templates = evaluation_templates(dataset, {gold['template_id'] for gold in authority.values()},
-                                     frozen=selected is not None or (dataset / 'protocols.json').is_file())
+    templates = template_contracts if template_contracts is not None else evaluation_templates(
+        dataset, {gold['template_id'] for gold in authority.values()},
+        frozen=selected is not None or (dataset / 'protocols.json').is_file())
     contracts = {}
     for item_id, gold in authority.items():
         template = templates.get(gold['template_id'])
@@ -324,13 +336,16 @@ def evaluate(
             if failure is None:
                 value = {'success': False, 'metric': 'missing', 'missing': True}
             else:
-                unsupported = failure.get('kind') == 'input_unsupported'
-                infrastructure = not unsupported and failure.get('kind') != 'model_output'
-                metric = 'input_unsupported' if unsupported else 'infrastructure_failure' if infrastructure else 'model_output'
+                kind = failure.get('kind')
+                unsupported = kind == 'input_unsupported'
+                illegal = kind == 'illegal_action'
+                infrastructure = kind not in ('input_unsupported', 'model_output', 'illegal_action')
+                metric = 'infrastructure_failure' if infrastructure else kind
                 value = {'success': False, 'metric': metric,
                          'failure_detail': failure.get('error'), 'infrastructure_error': infrastructure,
                          **({'input_unsupported': True} if unsupported else {}),
-                         'format_error': not (infrastructure or unsupported), 'scored': not (infrastructure or unsupported),
+                         **({'illegal_action': True} if illegal else {}),
+                         'format_error': kind == 'model_output', 'scored': not (infrastructure or unsupported),
                          **({'execution_id': failure['execution_id']} if failure.get('execution_id') else {}),
                          **({'task_progress': failure['task_progress']} if failure.get('task_progress') else {})}
                 progress = failure.get('task_progress') or {}
@@ -359,6 +374,8 @@ def evaluate(
         row = {'item_id': item_id, 'template_id': gold['template_id'],
                'protocol_id': gold['protocol_id'],
                'claim_evidence': claim_evidence(scored_template, verified=verified),
+               **({'item_measurement': claim_evidence(scored_template, verified=True)}
+                  if acceptance == 'formal_s5' and not verified else {}),
                'difficulty': (gold['difficulty'].get('structural_band', 'unmeasured')
                               if isinstance(gold.get('difficulty'), dict) else 'unmeasured'),
                'dataset_acceptance': acceptance,
@@ -366,6 +383,7 @@ def evaluate(
                'score': value.get('score', float(value['success'])),
                'present': prediction is not None,
                **({'execution_mode': source['execution_mode']} if source.get('execution_mode') else {}),
+               **{k: source[k] for k in ('format_retries', 'normalized_actions') if k in source},
                **({'model_ref': args['model_ref']} if args.get('model_ref') else {}), **value}
         outcomes.append(row)
         grouped[gold['template_id']].append(row)
@@ -414,6 +432,12 @@ def evaluate(
     from capabilities.evaluation.benchmark.measurement import score_summary
 
     report['execution'] = score_summary(outcomes)
+    if any(row.get('execution_mode') == 'feedback_steps' for row in outcomes):
+        report['execution'].update(
+            illegal_actions=sum(row.get('illegal_action', False) for row in outcomes),
+            format_retries=sum(row.get('format_retries', 0) for row in outcomes),
+            normalized_actions=sum(row.get('normalized_actions', 0) for row in outcomes),
+        )
     report['execution']['answered'] = len(predictions)
     report['execution']['successful'] = sum(row['success'] for row in outcomes if row.get('scored', True))
     jsonl(Path(directory)/'scores.jsonl', outcomes)

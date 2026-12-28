@@ -111,12 +111,12 @@ class PipelineStageTests(unittest.TestCase):
         return review(self.root, self.session, 'continue')
 
     def packaging_after_quality_sample(self):
-        # This fixture supplies only one native item. Verify the independent
-        # review requirement, then isolate the runner's final packaging path.
+        # One native item cannot supply its own contrast. Both quality
+        # requirements are reported together before isolating package recovery.
         result = self.advance()
         self.assertEqual(result['state'], 'needs_input')
         issues = result['steps']['package']['result']['issues_by_check']
-        self.assertEqual(issues, {'independent_review': 1})
+        self.assertEqual(issues, {'independent_review': 1, 'template_controls': 1})
         from capabilities.evaluation.benchmark.delivery_quality import quality_work
 
         def preaudited_sample(*args, **kwargs):
@@ -127,6 +127,81 @@ class PipelineStageTests(unittest.TestCase):
         with patch('capabilities.evaluation.benchmark.delivery_quality.quality_work',
                    side_effect=preaudited_sample):
             return self.advance()
+
+    def test_new_workbench_plan_starts_formal_runner_in_automatic_mode(self):
+        from database.engine import engine_for
+        from pipelines.reviews.service import gate
+        from server.operations import OPERATIONS
+        from server.operations_runtime import Runtime
+        from service_access.access_scope import TrustedAccess, access_context
+        from storage.access_identity import register_session_workspace
+        from storage.operation_outputs import logical_path, publish_current
+
+        artifacts = self.enterContext(tempfile.TemporaryDirectory())
+        session = 'workbench-parent'
+        scope = register_session_workspace(engine_for(self.database_url), host_id='host',
+                                           session_id=session, owner_id='owner', root_path=self.root)
+        request_environment = {
+            'BENCHFORGE_DSH_SESSION_ID': session,
+            'BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ': '12',
+            'BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION': 'new',
+            'BENCHFORGE_DSH_PRODUCTION_REQUEST_SETTINGS':
+                '{"execution_mode":"production","quantity_contract":"minimum"}',
+        }
+        flags = {'reuse': False}
+        plan_receipts = []
+
+        def save(args, directory, config):
+            if args.get('validate_only'):
+                return {'state': 'validated'}
+            if flags['reuse']:
+                return plan_receipts[-1]
+            target = directory / 'plan.json'
+            path = str(logical_path(target))
+            value = json.loads(self.plan.read_text())
+            value['stage_review_key'] = path
+            value['inputs']['service_config'] = 'test-client.json'
+            value['user_production_request_seq'] = args['_dsh_context']['production_request_seq']
+            write(target, value)
+            publish_current([target])
+            activate(self.root, session, path)
+            released = gate(self.root, session, 'S1', path, path)
+            result = {'state': 'planned', 'plan': path,
+                      'production_contract': value['production_contract'], 'stage_review': released,
+                      'review_revision': {'kind': 'new_task',
+                                          'user_request_seq': value['user_production_request_seq']}}
+            plan_receipts.append(result)
+            return result
+
+        with access_context(TrustedAccess(scope, str(self.root), 'fixture-key')), \
+                patch.dict('os.environ', request_environment), patch.dict(OPERATIONS, {'pipeline_plan': save}):
+            runtime = Runtime(self.root, {'database_url': self.database_url,
+                                         'artifacts': artifacts})
+            set_continuation(self.root, session, 'manual')
+            self.assertNotIn('runner_start', runtime.call('pipeline_plan', {'validate_only': True}))
+            manual = runtime.call('pipeline_plan', {})
+            self.assertEqual(manual['stage_review']['state'], 'waiting_user')
+            self.assertNotIn('runner_start', manual)
+
+            set_continuation(self.root, session, 'automatic')
+            with patch.dict('os.environ', {'BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ': '13'}):
+                runtime = Runtime(self.root, {'database_url': self.database_url,
+                                              'artifacts': artifacts})
+                set_continuation(self.root, session, 'automatic')
+                saved = runtime.call('pipeline_plan', {})
+                self.assertEqual(saved['stage_review']['state'], 'elapsed')
+                started = saved['runner_start']
+                self.assertEqual(started['state'], 'needs_evidence')
+                self.assertEqual(started['stage'], 'S3')
+                self.assertEqual(started['resume'], {'plan': saved['plan'], 'run': started['run']})
+                execution = runtime.call('pipeline_status', {'run': started['run']})
+                self.assertEqual(execution['source_plan'], saved['plan'])
+                self.assertTrue(any(step['result'].get('stage') == 'S2' and step['state'] == 'completed'
+                                    for step in execution['steps'].values()), execution['steps'])
+                flags['reuse'] = True
+                self.assertNotIn('runner_start', runtime.call('pipeline_plan', {}))
+                operations = runtime.call('status', {})['operations']
+                self.assertEqual(sum(row['tool'] == 'pipeline_run' for row in operations), 1)
 
     # Verify that full five-stage runs preserve recovery bindings, review each stage, and package real files.
     def test_full_five_stage_review_retains_bindings_and_packages_real_files(self):
@@ -177,6 +252,43 @@ class PipelineStageTests(unittest.TestCase):
     def test_best_effort_can_deliver_a_reviewed_partial_batch(self):
         self.requirement_batch('best_effort', 2)
 
+    def test_s5_wording_repair_signs_against_the_original_s4_binding(self):
+        from capabilities.dataset_authoring.item_bindings import verify_binding
+        from capabilities.evaluation.benchmark import delivery_quality
+
+        plan = json.loads(self.plan.read_text())
+        plan['requirement_contract'] = {'revision': 1, 'limits': {}, 'quantity': {'mode': 'exact'},
+                                        'budget': {'attempts': 12}}
+        write(self.plan, plan)
+        for bindings in ({'service_config': 'test-client.json'}, None, {'evidence': str(self.evidence)}, None):
+            self.advance(bindings)
+            self.continue_review()
+
+        defect = delivery_quality.QualityWorkRequired('answer_instructions', [], 'Specify the public unit.')
+        with patch.object(delivery_quality, 'check_item', side_effect=defect):
+            pending = self.advance()
+        self.assertEqual(pending['steps']['package']['result']['issues_by_check'], {'answer_instructions': 1})
+        original = pending['steps']['questions']['result']
+        repairs = {'item_repairs': {'questions': {'item_00000000': {'response': 'Return the elapsed time in seconds.'}}}}
+        quality_work = delivery_quality.quality_work
+
+        def preaudited_fixture(*args, **kwargs):
+            return {item: {**checks, 'review': False, 'control': False}
+                    for item, checks in quality_work(*args, **kwargs).items()}
+
+        with patch.object(delivery_quality, 'quality_work', side_effect=preaudited_fixture):
+            ready = self.advance(repairs)
+        shipped = ready['steps']['package']['result']
+        self.assertEqual(shipped['repaired_items'], ['item_00000000'])
+        self.assertTrue(Path(shipped['public_bundle']).is_file())
+        binding = verify_binding(shipped['dataset'], shipped['production_binding'])
+        self.assertEqual(binding['derived_from'], original['production_binding']['revision'])
+        self.assertEqual(verify_binding(original['dataset'], original['production_binding'])['scope'], binding['scope'])
+        self.continue_review()
+        done = self.advance()
+        self.assertEqual(done['state'], 'completed')
+        self.assertEqual(done['release']['production_bindings'], [binding['revision']])
+
     def test_plan_activation_between_final_verification_and_signing(self):
         self.requirement_batch('exact', 1, replace_during_signing=True)
 
@@ -200,6 +312,22 @@ class PipelineStageTests(unittest.TestCase):
         result = self.advance({'evidence_by_step': {'collection': str(self.evidence)}})
         self.assertEqual(result['stage_review']['stage'], 'S3')
         self.assertEqual(result['decision']['certified'], 1)
+
+    def test_frozen_candidate_budget_waits_for_first_ledger_before_counting_attempts(self):
+        plan = json.loads(self.plan.read_text())
+        plan['candidate_supply'] = {'collection': {
+            'template_id': self.record['template_id'], 'required': 1, 'pilot': 1,
+            'primary_candidates': 2, 'fallback_candidates': 1, 'max_batches_without_gain': 2}}
+        write(self.plan, plan)
+        self.advance({'service_config': 'test-client.json'})
+        self.continue_review()
+        self.advance()
+        self.continue_review()
+        waiting = self.advance()
+        self.assertEqual(waiting['state'], 'needs_evidence')
+        self.assertNotIn('collection', waiting.get('candidate_progress', {}))
+        result = self.advance({'evidence_by_step': {'collection': str(self.evidence)}})
+        self.assertEqual(result['stage_review']['stage'], 'S3')
 
     def test_approved_budget_edit_resumes_without_reaccepting_scenes(self):
         from pipelines.benchmark.execution.runner import execute_step
@@ -279,6 +407,13 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(complete['decision']['quantity_status'],
                          'partial_by_agreement' if target > 1 else 'satisfied')
         self.assertEqual(complete['release']['state_rev'], complete['state_rev'])
+        authored = complete['steps']['questions']['result']['production_binding']
+        shipped = complete['steps']['package']['result']
+        self.assertEqual(shipped['production_binding'], authored)
+        self.assertEqual(complete['release']['production_bindings'], [authored['revision']])
+        for receipt in ('delivery_receipt', 'item_quality'):
+            self.assertEqual(json.loads(Path(shipped[receipt]).read_text())['item_binding_revision'],
+                             authored['revision'])
         self.assertEqual(open_bank(bank_path)[0]['acceptance'], 'formal_s5')
         self.assertEqual(self.advance()['state_rev'], complete['state_rev'])
 

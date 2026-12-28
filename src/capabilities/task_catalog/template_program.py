@@ -315,7 +315,8 @@ def program_profile(program):
 def validate_evidence_roles(roles, parameters, *, interactive=False):
     """Validate versioned role declarations without accepting caller-owned paths."""
     if not isinstance(roles, dict) or not 1 <= len(roles) <= 16:
-        raise ValueError('Declare one to sixteen typed evidence roles')
+        raise ValueError('Declare one to sixteen typed evidence roles in an object keyed by role name, '
+                         'e.g. {"image":{"kind":"view","parameter":"view_index"}} for a static view')
     bindings = set()
     for name, role in roles.items():
         if (not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(role, dict)
@@ -443,10 +444,15 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
         sources.add(op.source)
         steps[name], uses[name] = op.returns, refs
     result = program['result']
-    if (not isinstance(result, dict) or set(result) != set(answer_fields)
-            or any(not isinstance(ref, str) or ref not in steps or not _compatible(steps[ref], answer_fields[key])
-                   for key, ref in result.items())):
-        raise ValueError('Program result must bind every declared answer field to a compatible step')
+    if not isinstance(result, dict) or set(result) != set(answer_fields):
+        raise ValueError(f'Program result must bind every declared answer field to a compatible step. '
+                         f'Expected fields and result types: {answer_fields}')
+    for field, ref in result.items():
+        actual = steps.get(ref) if isinstance(ref, str) else None
+        if actual is None or not _compatible(actual, answer_fields[field]):
+            raise ValueError('Program result must bind every declared answer field to a compatible step. '
+                             f'program.result.{field} requires {answer_fields[field]}, '
+                             f'got {actual or "an unknown step"}. Available steps: {steps}')
     reachable = set(result.values())
     for name in reversed(steps):
         if name in reachable:
@@ -454,7 +460,9 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
     episode_source = 'evidence' if evidence_roles is not None else 'episode'
     if (len(reachable) != len(steps) or (interactive and episode_source not in sources)
             or not sources & {'parameter', 'capture', 'trajectory', 'episode', 'evidence'}):
-        raise ValueError('Every step must contribute to the answer, using live episode, capture or public inputs')
+        unused = sorted(set(steps) - reachable)
+        raise ValueError('Every step must contribute to the answer, using live episode, capture or public inputs'
+                         + (f'. Unused steps: {unused}' if unused else ''))
     return program
 
 

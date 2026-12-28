@@ -43,7 +43,7 @@ function normalizeRevisions(patches) {
 
 /** One manifest publishes both preset definitions and the shared Host services. */
 export default class LiveBenchForgePreset {
-  static inject = ['hmr', 'profileContext'];
+  static inject = ['hmr', 'profileContext', 'agents'];
   static Config = Schema.object({overlayPath: Schema.string().required(), hostOnly: Schema.boolean().default(false),
     receiptPath: Schema.string().default('')});
 
@@ -58,7 +58,7 @@ export default class LiveBenchForgePreset {
     const {ctx, overlayPath} = this;
     if (!isAbsolute(overlayPath)) throw new Error('BenchForge overlay path must be absolute');
     const profile = ctx.profileContext;
-    const presetRows = components.preset.map(component => component.id);
+    const presetRows = ['persona', ...components.preset.map(component => component.id)];
     const ids = this.hostOnly ? hostRows : [...hostRows, rowId, ...presetRows];
     const presetPluginRow = (patches, id) => {
       const matches = (presetRow(patches).config.plugins || []).filter(row => row.id === id);
@@ -90,18 +90,21 @@ export default class LiveBenchForgePreset {
           const row = lookup(after, id), next = lookup(replacement, id);
           Object.assign(row, {name: next.name, config: structuredClone(next.config)});
         }
+        const retiredIds = changed.filter(id => hostRows.includes(id));
         const domainOwners = components.host.filter(component =>
           component.storage_domain && changed.includes(component.id));
         const publish = overlays => publishHostGeneration({ctx, root, profile, overlays, domainOwners,
-          requiredIds: ids, retiredIds: changed.filter(id => id !== rowId),
+          requiredIds: ids, retiredIds,
           readPatches: readProfilePatches, reconcile: reconcileProfilePatches});
-        await boundary(async () => {
+        const adopt = async () => {
           try { await publish(after); }
           catch (error) {
             await publish(before);
             throw error;
           }
-        });
+        };
+        if (retiredIds.length) await boundary(adopt);
+        else await adopt();
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins
             ?.filter(row => row.id?.startsWith('benchforge') || row.id === 'spatial-learning-tools')

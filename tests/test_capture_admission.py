@@ -43,6 +43,21 @@ class CaptureAdmissionTests(unittest.TestCase):
         item.availability = native_pb2.UNAVAILABLE
         self.assertFalse(capture_worker_status('localhost:1234', report)['ready'])
 
+    def test_advertised_capture_requires_ready_engine_and_recovers(self):
+        from capabilities.isaac_sim.capacity import probe_capture_worker
+        from capabilities.isaac_sim.grpc import native_pb2, simulation_pb2
+
+        report = native_pb2.Capabilities()
+        report.capabilities.add(name='extension.scene.capture', availability=native_pb2.AVAILABLE)
+        client = Mock(endpoint='local')
+        for state in ('initializing', 'failed', 'ready'):
+            client.call.side_effect = [report, simulation_pb2.HealthResponse(status=state)]
+            worker = probe_capture_worker(client, None, self.now)
+            self.assertEqual(worker['engine_status'], state)
+            self.workers = [worker]
+            self.assertEqual(self.admission.limit(0, 5) > 0, state == 'ready')
+            self.now += 20
+
     def test_capability_timeout_preserves_distinct_gateway_and_scene_states(self):
         import grpc
         from grpc_health.v1 import health_pb2

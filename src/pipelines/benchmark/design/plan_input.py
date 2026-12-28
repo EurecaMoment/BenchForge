@@ -7,14 +7,14 @@ FIELDS = {
     'assessment', 'assessment_path', 'objective', 'pipeline_id', 'capability',
     'capabilities', 'template_ids', 'task_ids', 'target_items', 'selections',
     'steps', 'inputs', 'evidence', 'seed', 'split', 'service_config',
-    'applies_edit', 'user_markdown', 'markdown_resolution', 'new_task',
+    'applies_edit', 'user_markdown', 'markdown_resolution', 'new_task', 'measurement_feedback_id',
 }
 CONTROL_FIELDS = {'validate_only'}
 PLAN_DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 REVISION_INPUTS = ('execution_mode', 'quantity_contract', 'scene_selection',
                    'preserve_source_splits', 'purpose', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
-                   'observation_requirements')
+                   'observation_requirements', 'measurement_pilot')
 
 
 # Revisions of the same task inherit omitted production constraints and equivalent template assignments; explicit inputs must still undergo full contract validation.
@@ -44,6 +44,28 @@ def inherit_revision_inputs(args, previous):
         value['selections'] = deepcopy(selections)
         inherited.append('selections')
     return value, inherited
+
+
+def complete_scene_selection(inputs, workspace, session):
+    """Save workbench-provided selection identity even if the model omits its metadata."""
+    selection = inputs.get('scene_selection')
+    if not session or not isinstance(selection, dict) or {'schema', 'version'} <= selection.keys():
+        return
+    from service_access.access_scope import current_access
+    from service_access.resource_files import read_owned_resource
+
+    access = current_access()
+    if access is None or access.scope.session_id != session:
+        return
+    canonical = Path(workspace) / 'scene-library' / 'selections' / (session + '.json')
+    if selection.get('selection_path') != str(canonical):
+        return
+    raw, _ = read_owned_resource(canonical, limit=16 * 1024 * 1024)
+    saved = json.loads(raw.decode('utf-8-sig'))
+    if saved.get('session_id') != session or saved.get('schema') != 'benchforge.scene-selection/v1':
+        raise ValueError('The workbench selection does not identify this production session')
+    for key in ('schema', 'version'):
+        selection.setdefault(key, saved[key])
 
 
 # Read bounded JSON request files from the workspace; require file existence and object body.

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
+from pipelines.benchmark.execution.documents import RunDocuments
 
 
 OPERATORS = {
@@ -68,7 +69,8 @@ def repair_plan(args, directory=None, config=None):
 
 # Locate the specified or most recently rejected artifact, generate a repair plan, and append it to the run repair ledger.
 def _repair_plan(args):
-    graph = ArtifactGraph(args['run'])
+    state = RunDocuments(args['run'], project=False).load('state.json', {})
+    graph = ArtifactGraph(args['run'], committed=state)
     rows = graph.find(args.get("artifact_id"))
     artifact = rows[-1] if rows else None
     if args.get("artifact_id") and artifact is None:
@@ -77,6 +79,23 @@ def _repair_plan(args):
         rejected = [row for row in graph.records if row.get("status") == "rejected"]
         artifact = rejected[-1] if rejected else {}
     metadata = artifact.get("metadata", {})
+    # A committed recoverable step already has an authoritative resume
+    # contract. A caller's diagnostic code can help explain the problem.
+    step_id = metadata.get('step_id')
+    if step_id and artifact.get('receipt_committed'):
+        step = state.get('steps', {}).get(step_id, {})
+        result = step.get('result') or {}
+        if (step.get('artifact', {}).get('artifact_id') == artifact.get('artifact_id')
+                and step.get('state') == 'needs_input' and result.get('next')
+                and result.get('stage') == 'S4' and artifact.get('producer') == 'templates.produce'):
+            plan = create_plan(run=args['run'], artifact=artifact,
+                               failure_code=args.get('failure_code') or 'question_evidence_rejected',
+                               reason=result.get('issue') or result['next'])
+            plan.update(operator='candidate_resynthesis', requires_new_run=False,
+                        recovery={'step': step_id, 'binding': 'question_evidence_by_step',
+                                  'next': result['next']})
+            graph.append_repair(plan)
+            return plan
     plan = create_plan(run=args["run"], artifact=artifact,
                        failure_code=args.get("failure_code") or metadata.get("failure_code"),
                        reason=args.get("reason") or metadata.get("error"))

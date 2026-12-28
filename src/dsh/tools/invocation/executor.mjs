@@ -1,11 +1,14 @@
 import {ToolExecutionPipeline, executeToolBatch} from '@deepseek-ai/dsh-tools/pipeline';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
+import {defineTool} from '@deepseek-ai/dsh-tools';
+import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
 import {resolveReadArguments} from './workspace.mjs';
 import {compactToolSchema, fullToolSchema, registerToolSchema} from './tool_schemas.mjs';
 
 export const name = 'benchforge-invocation';
 export const inject = ['tools'];
+export const Config = Schema.object({workflowGuide: Schema.dict(Schema.string())});
 
 /** Normalize references before native validation, policy, scheduling and dispatch. */
 export class BenchForgeExecutor {
@@ -96,7 +99,16 @@ function inputCorrection({requested, resolved}) {
 }
 
 /** Install the BenchForge executor into the tool service of the current scope. */
-export function apply(ctx) {
+export function apply(ctx, {workflowGuide} = {}) {
   registerToolSchema(ctx);
+  if (workflowGuide?.full) {
+    ctx.tools.register(defineTool({
+      name: 'benchforge_workflow_guide',
+      description: 'Read the detailed BenchForge production instructions for one stage or parallel work.',
+      parameters: {section: {type: 'string', enum: Object.keys(workflowGuide), required: true}},
+      output: {schema: {type: 'string'}, render: (_, value) => [{type: 'text', text: value}]},
+      execute: ({section}) => workflowGuide[section],
+    }));
+  }
   ctx.tools.setExecutor(new BenchForgeExecutor(ctx));
 }

@@ -167,6 +167,23 @@ def _world_splits(selected, seed, count, heldout, workspace):
     return {group: groups[group] for group in groups.keys() - excluded}, explicit, excluded, unverified
 
 
+GENERATOR_REVISION = 'world-v2'
+
+
+def _item_identity(template, number, condition):
+    capability = template['primary_capabilities'][0]
+    updated = (
+        capability in ('N05', 'N14') and template['scene_profile'] == 'turning'
+        or capability == 'N08' and template['query'] in ('overlapping', 'intersection_area')
+        or capability == 'N12' and template['query'] in (
+            'horizontal_fact', 'vertical_fact', 'all_pair_facts', 'target_facts',
+            'scene_facts', 'bounded_description',
+        )
+    )
+    version = f'.{GENERATOR_REVISION}' if updated else ''
+    return f"{template['id']}{version}.{number}.{condition}"
+
+
 def _gold_submission(gold):
     if gold['scorer'] == 'environment':
         return [step['action'] for step in gold['demonstration']['trajectory']]
@@ -223,7 +240,7 @@ def generate(args,directory,config=None):
                     chosen_conditions=[condition for condition in chosen_conditions if condition == 'natural']
                 for condition in dict.fromkeys(chosen_conditions):
                     public,private=apply_condition(base,truth,condition)
-                    item_id=f'{template["id"]}.{number}.{condition}'
+                    item_id=_item_identity(template, number, condition)
                     public.update(id=item_id,partition=partition,holdout='structural_profile' if group in explicit else 'world',
                                   **reference)
                     private.update(id=item_id,template_id=template['id'],scene_group=group,**reference)
@@ -255,7 +272,8 @@ def generate(args,directory,config=None):
     bank=publish_bank(root,root,questions,source='synthetic')
     report={'templates':len(selected),'excluded_template_ids':sorted(excluded_ids),'per_capability_templates':dict(Counter(t['primary_capabilities'][0] for t in selected)),
         'items':dict(counts),'scene_groups':len(groups),'group_partitions':groups,'template_counts':dict(template_counts),
-        'failed_demonstrations':failures,'source':'program','model_api_calls':0,'rendered':render_media,
+        'failed_demonstrations':failures,'source':'program','generator_revision':GENERATOR_REVISION,
+        'model_api_calls':0,'rendered':render_media,
         'conditions':conditions,'structural_heldout_profiles':sorted(heldout),
         'partition_ledger_version':2 if workspace is not None else None,
         'partition_schema':'benchforge.source-partitions/v2','excluded_source_groups':sorted(excluded_worlds),

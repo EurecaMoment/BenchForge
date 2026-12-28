@@ -127,6 +127,17 @@ def normalize_review_checks(review):
     return review, issues
 
 
+def scene_brief_check_targets(brief, native_checks):
+    """Enumerate the saved contract indices used by reviewers and the acceptance gate."""
+    from capabilities.scene_authoring.contracts.requirements import scene_requirements
+
+    return {
+        'requirement_checks': {row['index']: row for row in scene_requirements(brief)},
+        'relation_checks': {i: {**brief['relations'][i], 'index': i}
+                            for i in sorted(visual_relation_indices(brief, native_checks))},
+    }
+
+
 def normalize_review_views(review, frames):
     """Resolve equivalent captured-view names without guessing picture order."""
     names = {name for name in frames if isinstance(name, str)}
@@ -205,6 +216,21 @@ def admit_program(root, program, *, allow_generated=False, execution_mode=None,
 def _capture_versions(capture, evidence, issues):
     """Collect accepted native dependencies and verify exported geometry."""
     files = [Path(capture).parent/'program.json',Path(capture)/'report.json',Path(capture)/'evidence.json']
+    export = evidence.get('native_geometry_export')
+    if export is not None:
+        name = export.get('file') if isinstance(export, dict) else None
+        job = export.get('job_id') if isinstance(export, dict) else None
+        public_export = name == 'scene.usdc' and evidence.get('capture_scope', {}).get('scene_export_requested')
+        if (evidence.get('mode') not in ('persistent_scene', 'shared_snapshot')
+                or (name != 'native_geometry.usdc' and not public_export)
+                or not isinstance(job, str) or not job or job not in evidence.get('job_ids', ())):
+            issues.append('Native geometry export must belong to the settled capture job roster')
+        else:
+            file = Path(capture) / name
+            if not file.is_file() or file.is_symlink():
+                issues.append('Native geometry export is missing from the settled capture')
+            else:
+                files.append(file)
     for entity in evidence.get('entities', {}).values():
         geometry = entity.get('geometry_evidence') or {}
         if geometry.get('source') != 'native_flattened_usd':
@@ -544,7 +570,7 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             index for index, relation in enumerate(brief_relations)
             if object_ids & set(support_path(by_id, relation['source'], relation['target'])
                                 if relation['type'] == 'supported_by' else [relation['source'], relation['target']])]
-    visual_indices = visual_relation_indices(brief, native_relation_checks) if brief else set()
+    check_targets = scene_brief_check_targets(brief, native_relation_checks) if brief else {}
     physical_issues=list(issues)
     source_issue = source_receipt and source_receipt['status'] not in {'verified', 'not_applicable'}
     if source_issue:
@@ -611,9 +637,8 @@ def capture_acceptance(root, program, report, evidence, review, capture, executi
             issues.append('Scene brief alignment needs actual per-view observations')
         if not expected <= {row['view'] for row in observed if captured_observation(row,frames)}:
             issues.append('Scene brief alignment must account for every captured camera view')
-        from capabilities.scene_authoring.contracts.requirements import scene_requirements
-        for key, expected_indices in (('requirement_checks', {row['index'] for row in scene_requirements(brief)}),
-                                     ('relation_checks', visual_indices)):
+        for key, targets in check_targets.items():
+            expected_indices = set(targets)
             checks = alignment.get(key, [])
             # Native support and attachment findings are recorded separately.
             # A brief requirement for actual contact still needs positive evidence here.

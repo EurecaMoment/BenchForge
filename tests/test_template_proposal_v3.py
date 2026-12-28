@@ -13,6 +13,7 @@ from capabilities.task_catalog.template_admission import (
 from capabilities.task_catalog.template_program import ROLE_PROGRAM_SCHEMA
 from database.access import AccessScope
 from pipelines.benchmark.design.planner import plan
+from pipelines.benchmark.execution.template_review import design_guide, review_design
 from service_access.access_scope import TrustedAccess, access_context
 
 
@@ -56,6 +57,42 @@ def proposal(anchor):
 
 
 class OptionalParentComposition(TestCase):
+
+    def test_review_reports_actionable_errors_without_issuing_an_identity(self):
+        value = proposal({'task_id': 'C01'})
+        value.pop('output_kind')
+        value.pop('output_schema')
+        value['parameters'][2]['type'] = 'id_set'
+        result = review_design({'design': value})
+        self.assertEqual(result['state'], 'needs_template_revision')
+        self.assertNotIn('template_id', result)
+        for field in ['candidate_key', 'output_kind', 'output_schema', 'parameters[2].type']:
+            self.assertIn(field, ' '.join(result['issues']))
+
+    def test_review_requires_actual_step_ids_and_compatible_answer_program(self):
+        value = proposal({'task_id': 'C01'})
+        request = {'candidate_key': 'trial_1', 'design': value}
+        value['program']['result']['value'] = 'baseline'
+        response = review_design(request)
+        self.assertIn('program.result.value requires boolean', response['issues'][0])
+        value['program']['result']['value'] = 'answer'
+        value['reasoning_contract']['critical_steps'] = [{'id': 'absent'}]
+        response = review_design(request)
+        self.assertIn('baseline', response['issues'][0])
+        self.assertNotIn('template_id', response)
+        value['reasoning_contract']['critical_steps'] = ['baseline']
+        response = review_design(request)
+        self.assertEqual(response['state'], 'design_ready')
+        self.assertEqual(response['template_id'], 'C01-X-trial_1')
+        self.assertEqual(response['candidate_design'], value)
+
+    def test_guide_separates_parameter_types_and_answer_types(self):
+        guide = design_guide()
+        self.assertIn('output_schema', guide['static_required_fields'])
+        self.assertIn('id_set', guide['static_answer_fields'])
+        self.assertNotIn('id_set', guide['parameter_types'])
+        self.assertEqual(guide['static_answer_fields']['choice'], {'choice_id': 'string'})
+
     def test_task_anchor_can_compile_without_a_parent(self):
         bases = builtin_templates()
         design = proposal({'task_id': 'C01'})

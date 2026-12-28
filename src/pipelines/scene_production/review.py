@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from storage.files import write_json
 from storage.capture_arrays import capture_array_path
-from service_access.openai_client import ModelOutputLimitError, completion
+from service_access.openai_client import ModelOutputLimitError, completion, recorded_completion
 from service_access.configuration import scene_review_model, sketch_review_model
 from service_access.request_context import RunContext
 from capabilities.dataset_authoring.scene_capture.products import produce
@@ -12,15 +12,14 @@ from capabilities.scene_authoring.validation import visual_fidelity
 from service_access.progress import record_progress
 from capabilities.capture.quality import captured_exposure
 from capabilities.scene_authoring.geometry.preview import compact_preview
-from capabilities.scene_authoring.validation.support_relations import visual_relation_indices
 from capabilities.scene_authoring.validation.acceptance import (
     MISSING_TRELLIS_REVIEW, SCENE_ACCEPTANCE_POLICY_VERSION, VISUAL_CHECKS, captured_observation, capture_acceptance,
-    native_capture, verify_capture_versions, normalize_review_views,
+    native_capture, verify_capture_versions, normalize_review_views, normalize_review_checks,
+    scene_brief_check_targets,
 )
 from capabilities.scene_authoring.validation.review_reference import review_spatial_context
 from capabilities.scene_authoring.validation.review_reference import GUIDANCE as REFERENCE_GUIDANCE
 from capabilities.scene_authoring.validation.review_reference import FACING_GUIDANCE
-from capabilities.scene_authoring.contracts.requirements import scene_requirements
 from capabilities.scene_authoring.contracts.scene_design import scene_review_task
 
 
@@ -199,6 +198,111 @@ def complete_life_observations(review, images, trace_dir, *, context, model, sto
             original['issue'] = row.get('issue') or 'Captured-view evidence failed: ' + check
 
 
+def complete_visual_fidelity(review, names, objects, assess, *, retries=0):
+    """Recheck incomplete rosters while retaining the evidence behind each decision."""
+    current = review.get('visual_fidelity')
+    if isinstance(current, dict) and any(key in current for key in visual_fidelity.CRITERIA):
+        return
+    history = []
+    for attempt in range(retries + 1):
+        findings, incomplete = visual_fidelity.view_findings(current, names, objects, names)
+        if findings or not incomplete:
+            return
+        try:
+            repair = assess(incomplete, attempt)
+        except (URLError, TimeoutError, ModelOutputLimitError):
+            return
+        if not isinstance(repair, dict):
+            continue
+        if set(repair) == {'views'}:
+            repair = {'visual_fidelity': repair}
+        elif 'views' in repair:
+            continue
+        recovered = normalize_review_views(repair, names).get('visual_fidelity')
+        if not isinstance(recovered, dict) or any(key in recovered for key in visual_fidelity.CRITERIA):
+            continue
+        rows = recovered.get('views')
+        if not isinstance(rows, list) or not rows:
+            continue
+        confirmed, unresolved = visual_fidelity.view_findings(recovered, names, objects, names)
+        if unresolved and not confirmed and {row.get('view') for row in rows
+                                              if isinstance(row, dict) and isinstance(row.get('view'), str)} != names:
+            continue
+        history.append(current)
+        review['visual_fidelity_history'] = history
+        review['visual_fidelity'] = current = recovered
+
+
+def complete_brief_checks(review, images, targets, assess):
+    """Recover omitted indexed checks using the same capture and preserve prior findings."""
+    normalized, conflicts = normalize_review_checks(review)
+    alignment = normalized.get('brief_alignment')
+    if conflicts or not isinstance(alignment, dict) or not images:
+        return
+    names = {image.name for image in images}
+    missing = {}
+    for key, expected in targets.items():
+        rows = alignment.get(key, [])
+        if not isinstance(rows, list):
+            continue
+        # Preserve explicit verdicts, even with incomplete evidence.
+        indices = {row['index'] for row in rows
+                   if isinstance(row, dict) and type(row.get('index')) is int}
+        if needed := [row for index, row in expected.items() if index not in indices]:
+            missing[key] = needed
+    if not missing:
+        return
+    # Keys belong to a focused request, so transport order and model-generated
+    # integer positions cannot change which frozen requirement gets the verdict.
+    requested = {f'{key}/{row["index"]}': (key, row) for key, rows in missing.items() for row in rows}
+    prompt = (
+        'Verify only these missing scene checks using the attached current capture images, in the listed order. '
+        'Return {"checks_by_id": {"<request key>": {"passed": true or false, "view": "<filename>", '
+        '"observation": "<specific visual evidence>"}}}. Copy the request keys exactly. '
+        'Report a failure issue when appropriate and keep a negative or uncertain finding as passed=false. '
+        'Check the declared reference frame and functional-front evidence where applicable. '
+        'For a facing relation also return front_cue and front_to_target (toward, away, or unclear). '
+        + json.dumps({'views': [image.name for image in images],
+                      'checks': {identity: row for identity, (_, row) in requested.items()}}, ensure_ascii=False)
+    )
+    try:
+        recovered = assess(prompt, images)
+    except (URLError, TimeoutError, ModelOutputLimitError):
+        return
+    if not isinstance(recovered, dict):
+        return
+    recovered = normalize_review_views(recovered, names)
+    by_id = recovered.get('checks_by_id')
+    for identity, (key, target) in requested.items():
+        index = target['index']
+        if isinstance(by_id, dict):
+            match = by_id.get(identity)
+        else:
+            candidates = recovered.get(key)
+            if not isinstance(candidates, list):
+                continue
+            rows = [row for row in candidates if isinstance(row, dict) and type(row.get('index')) is int]
+            matches = [row for row in rows if row['index'] == index]
+            # A one-check request has no competing target. Older replies may
+            # label its only verdict with position zero instead of its index.
+            if not matches and len(requested) == 1 and len(rows) == len(candidates) == 1:
+                if rows[0]['index'] == 0:
+                    matches = rows
+            match = matches[0] if len(matches) == 1 else None
+        if not captured_observation(match, names) or type(match.get('passed')) is not bool:
+            continue
+        alignment[key] = [*alignment.get(key, []), {**match, 'index': index}]
+        if key in review:
+            review[key] = alignment[key]
+    review['brief_alignment'] = alignment
+
+
+def review_brief_context(brief):
+    context = {key: brief[key] for key in ('name', 'summary', 'object_roles')}
+    context['physical_assumptions'] = brief.get('physical_assumptions', [])
+    return context
+
+
 # Inspect collection reports, real evidence, and scene quality, saving acceptance receipts or repair feedback and responding to cancellations.
 def review_scene(store,task,stop,*,capture_only=False,model_config=None):
     if stop.is_set():
@@ -278,12 +382,12 @@ Model opinions are not written into GT and are not equivalent to human review, p
             if asset_fidelity:
                 prompt += '\nCheck reference forms, surfaces, and material features by object:' + json.dumps(
                     asset_fidelity, ensure_ascii=False)
+        brief_check_targets = {}
         if strict_policy:
             admission = physical_precheck
             if admission.get('scene_brief'):
                 brief=admission['scene_brief']
-                context={k:brief[k] for k in ('name','summary','object_roles','physical_assumptions')}
-                context['scene_requirements']=scene_requirements(brief)
+                context = review_brief_context(brief)
                 context['evaluation_task'] = amendment['evaluation_task'] if amendment else scene_review_task(brief)
                 if source_receipt and source_receipt['status'] != 'not_applicable':
                     context['scene_source_receipt'] = source_receipt
@@ -291,9 +395,10 @@ Model opinions are not written into GT and are not equivalent to human review, p
                 spatial_context=review_spatial_context(brief,evidence,physical_precheck.get('native_relation_checks',[]))
                 write_json(directory/'scene_spatial_context.json',spatial_context)
                 prompt+='\nExplicit references and native direction/support facts for this session (cannot replace actual per-image life checks):'+json.dumps(spatial_context,ensure_ascii=False)
-                native_checks = physical_precheck.get('native_relation_checks', [])
-                context['visual_relations'] = [{**brief['relations'][i], 'index': i}
-                                               for i in sorted(visual_relation_indices(brief, native_checks))]
+                brief_check_targets = scene_brief_check_targets(
+                    brief, physical_precheck.get('native_relation_checks', []))
+                context['scene_requirements'] = list(brief_check_targets['requirement_checks'].values())
+                context['visual_relations'] = list(brief_check_targets['relation_checks'].values())
                 if any(r['type'] == 'facing' for r in context['visual_relations']):
                     prompt += FACING_GUIDANCE
                 prompt += '\nScene title, design summary, roles, S2 hard requirements, and spatial relationships:' + json.dumps(context, ensure_ascii=False)
@@ -304,7 +409,7 @@ Model opinions are not written into GT and are not equivalent to human review, p
                            'Propose specific revisions when summaries have omissions or internal contradictions, retaining user hard requirements; do not excuse existing defects by rewriting summaries.'
                            'Revision suggestions are pending designs; do not treat them as repair evidence without re-collected acceptance.')
                 prompt += ('\nbrief_alignment Additionally, fully return the requirement_checks and relation_checks arrays:'
-                           'Check item by item according to the original index of scene_requirements and visual_relations, each entry {index:integer, passed:boolean, view:"view_0.png",observation:"Specific basis"}. '
+                           'Copy the exact index field from each listed scene requirement or visual relation. The list can omit native-verified indices; if its first listed index is 6, return 6, never 0. Each entry is {index:integer, passed:boolean, view:"view_0.png",observation:"Specific basis"}. '
                            'New permissions, reuse decisions, and collection revision identities are based on the scene_source_receipt verified by the service. When status=verified, reference the selected version, task, and revision in observation; view only identifies the camera position for that capture.'
                            'Photos cannot prove authorization; do not require photos or submitter self-declarations to prove provenance. Register passed revisions only after acceptance; S2 pipeline verifies registration results.'
                            'If the same item has visible, physical, or measurement requirements, real shots and native data must still be verified separately.'
@@ -496,36 +601,37 @@ Model opinions are not written into GT and are not equivalent to human review, p
                 trace_dir, context=context, model=model, stop=stop,
                 scene_brief=physical_precheck.get('scene_brief'),
                 geometry_exception=physical_precheck.get('geometry_exception'))
+            if brief_check_targets:
+                complete_brief_checks(
+                    review, [image for image in review_images if image.parent == capture],
+                    brief_check_targets,
+                    lambda prompt, images: completion(
+                        prompt, trace_dir/'brief_check_recovery', images, 3500, bounded_review=True,
+                        stop=stop, context=context, model=model, transport_timeout=120))
         if fidelity_images and not physical_issues:
             names = {image.name for image in fidelity_images}
             objects = {obj['id'] for obj in program['objects']}
-            current = review.get('visual_fidelity')
-            findings, incomplete = visual_fidelity.view_findings(current, names, objects, names)
-            legacy = isinstance(current, dict) and any(name in current for name in visual_fidelity.CRITERIA)
-            if incomplete and not findings and not legacy:
-                # Recover missing review evidence from the same images, at most once.
+            retries = unit.get('review_transport_resumes', 0) if transport_versions else 0
+
+            def assess_fidelity(incomplete, attempt):
+                task = 'visual_fidelity_recovery' if not attempt else f'visual_fidelity_recheck_{attempt}'
+                if attempt < retries:
+                    return recorded_completion(trace_dir / task, model=model, stop=stop)
                 render_context = {row['frame_id'] + '.png': {
                     key: row[key] for key in ('render_settings', 'visual_alignment_fallback') if key in row
                 } for row in camera_receipts if isinstance(row['frame_id'], str)}
-                repair_prompt = ('Return only visual_fidelity.' + visual_fidelity.FIDELITY_GUIDANCE
+                repair_prompt = ('Return only a JSON object with the key visual_fidelity. Reconcile prior conflicts using the images. ' + visual_fidelity.FIDELITY_GUIDANCE
                                  + '\\nOrder of real-world photo files and corresponding rendering records for this session:'
                                  + json.dumps([{'view': image.name, **render_context.get(image.name, {})}
                                                for image in fidelity_images], ensure_ascii=False)
                                  + '\\nProgram object ID:' + json.dumps(sorted(objects), ensure_ascii=False)
                                  + '\\nObservations and fields requiring re-verification against the original images:'
                                  + json.dumps(incomplete, ensure_ascii=False))
-                try:
-                    repair = completion(repair_prompt, trace_dir/'visual_fidelity_recovery', fidelity_images,
-                                        5000, bounded_review=True, stop=stop, context=context, model=model,
-                                        transport_timeout=120)
-                except (URLError, TimeoutError, ModelOutputLimitError):
-                    # Keep the original incomplete verdict and allow review-only recovery.
-                    repair = {}
-                repair = normalize_review_views(repair, names)
-                recovered = repair.get('visual_fidelity')
-                recovered_findings, unresolved = visual_fidelity.view_findings(recovered, names, objects, names)
-                if recovered_findings or not unresolved:
-                    review['visual_fidelity'] = recovered
+                return completion(repair_prompt, trace_dir / task, fidelity_images,
+                                  5000, bounded_review=True, stop=stop, context=context, model=model,
+                                  transport_timeout=120)
+
+            complete_visual_fidelity(review, names, objects, assess_fidelity, retries=retries)
         if (strict_policy and mesh_usage and mesh_usage['other_geometry']
                 and physical_precheck.get('scene_style') != 'simplified_geometry'
                 and not isinstance(review.get('trellis_substitutions'), list)):

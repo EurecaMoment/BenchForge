@@ -1,4 +1,5 @@
 """Persist feature operations in the selected workspace."""
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -27,6 +28,14 @@ class WorkspaceJobs:
             action = os.environ.get('BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION')
             if action in {'new', 'append'}:
                 self.dsh_context['production_request_action'] = action
+                raw_settings = os.environ.get('BENCHFORGE_DSH_PRODUCTION_REQUEST_SETTINGS')
+                if raw_settings:
+                    settings = json.loads(raw_settings)
+                    if (not isinstance(settings, dict) or set(settings) != {'execution_mode', 'quantity_contract'}
+                            or settings['execution_mode'] not in ('production', 'exploration')
+                            or settings['quantity_contract'] not in ('exact', 'minimum', 'best_effort')):
+                        raise ValueError('Invalid workbench production settings')
+                    self.dsh_context['production_request_settings'] = settings
         self.database_url = resolve_workspace_url(
             self.root, configured_database_url(self.config))
         self.engine = engine_for(self.database_url)

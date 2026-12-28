@@ -12,6 +12,8 @@ CONTRACT_FIELDS = ('schema', 'pipeline_id', 'objective', 'inputs', 'steps', 'sel
 # Extract the task contract determining production review identity, excluding execution paths and fix descriptions that do not alter measurement requirements.
 def _contract(plan):
     value = {key: deepcopy(plan[key]) for key in CONTRACT_FIELDS if key in plan}
+    if measurement := plan.get('requirement_contract', {}).get('measurement'):
+        value['measurement_feedback'] = deepcopy(measurement)
     # Collected receipts and output locations are execution bindings. Their
     # contents still need S2/S3 validation; none of these paths grant acceptance.
     for key in ('evidence', 'scene_sources'):

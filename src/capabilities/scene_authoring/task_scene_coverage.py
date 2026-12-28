@@ -1,8 +1,14 @@
 """Check camera coverage against the triangle scene used by the first render."""
 import itertools
 import math
+from pathlib import Path
 
 import numpy as np
+
+if Path(__file__).parent == Path("/run"):
+    from benchforge_vectors import numbers
+else:
+    from capabilities.scene_authoring.validation.vectors import numbers
 
 
 def _bounds(record):
@@ -47,7 +53,6 @@ def boundary_issues(program):
     connected = {portal.get(key) for portal in _valid_portals(program)
                  for key in ('from_room', 'to_room')
                  if portal.get('from_room') != portal.get('to_room')}
-    from capabilities.scene_authoring.validation.program import numbers
 
     issues = []
     for index, portal in enumerate(program.get('portals', [])):
@@ -65,9 +70,14 @@ def boundary_issues(program):
     issues.extend({'code': 'open_room_without_portal', 'room_id': room['id']}
                   for room in rooms if room.get('enclosure', 'closed') == 'open' and room['id'] not in connected)
     outdoor_rooms = [room for room in program.get('rooms', []) if room['id'] not in room_ids]
-    if (outdoor_rooms or not rooms) and not has_sky(program):
+    if outdoor_rooms and not has_sky(program):
         issues.append({'code': 'outdoor_sky_missing',
-                       'message': 'Outdoor environments require a visible sky or environment light.'})
+                       'message': 'Declared outdoor environments require a visible sky or environment light.'})
+    elif not rooms and not has_sky(program):
+        issues.append({'code': 'environment_scope_missing',
+                       'message': 'Declare rooms with bounds and linked enclosure geometry for an indoor scene. '
+                                  'For an outdoor scene, declare an enabled environment light in SceneProgram. '
+                                  'Renderer lighting and natural-language assumptions do not declare this scope.'})
     if rooms:
         bounds = [_bounds(room['bounds']) for room in rooms]
         outdoor_bounds = [_bounds(room['bounds']) for room in outdoor_rooms]

@@ -14,6 +14,7 @@ from capabilities.task_catalog.benchmark import selected_templates
 from pipelines.catalog import pipeline_files
 from capabilities.task_catalog.benchmark import relevance
 from capabilities.task_catalog.execution_support import supports, episode_requirements, event_requirement
+from capabilities.task_catalog.observation_contracts import default_observation_requirements
 from capabilities.benchmark_design.assessment import validate_assessment
 from pipelines.benchmark.design.plan_versions import current
 from pipelines.benchmark.design.plan_versions import activate
@@ -162,8 +163,9 @@ def _plan(args, directory, config, authoring_sources):
 def _plan_with_templates(args, directory, config, authoring_sources, session, active):
     workspace = operation_workspace(directory)
     previous = read(active['plan']) if active else None
-    request_seq = args.get('_dsh_context', {}).get('production_request_seq')
-    request_action = args.get('_dsh_context', {}).get('production_request_action')
+    request_context = args.get('_dsh_context', {})
+    request_seq = request_context.get('production_request_seq')
+    request_action = request_context.get('production_request_action')
     prior_seq = (previous or {}).get('user_production_request_seq', -1)
     append_request = bool(previous and request_action == 'append' and request_seq is not None
                           and request_seq > prior_seq and not args.get('_plan_edit') and not args.get('applies_edit'))
@@ -178,6 +180,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     args, inherited = inherit_revision_inputs(args, previous)
     catalog = {t['id']: t for t in all_templates()}
     objective = args.get('objective', '')
+    if objective is None:
+        objective = ''
+    if not isinstance(objective, str):
+        raise ValueError('objective must be a text string')
     selectors = {k: args[k] for k in ('capability', 'capabilities', 'template_ids', 'task_ids') if args.get(k)}
     selections = deepcopy(args.get('selections', []))
     if not selectors and not selections:
@@ -201,7 +207,16 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     if recipe not in definitions:
         raise ValueError(f'Unknown pipeline {recipe}')
     inputs = deepcopy(args.get('inputs', {}))
+    if new_user_round or append_request:
+        inputs.update(request_context.get('production_request_settings', {}))
+    from pipelines.benchmark.design.plan_input import complete_scene_selection
+
+    complete_scene_selection(inputs, workspace, session)
     inputs.update({k: args[k] for k in ('evidence', 'seed', 'split', 'service_config') if k in args})
+    if (type(inputs.get('measurement_pilot', False)) is not bool or inputs.get('measurement_pilot')
+            and (inputs.get('split') != 'dev' or inputs.get('preserve_source_splits')
+                 or inputs.get('purpose') == 'training' or not args.get('assessment'))):
+        raise ValueError('inputs.measurement_pilot requires a structured, development-only plan with split=dev')
     if 'target_items' in args:
         inputs.setdefault('target_items', args['target_items'])
     if not inputs.get('service_config') and environment_value('BENCHFORGE_SERVICE_CONFIG'):
@@ -220,6 +235,13 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                 if pending:
                     approved = {row['id'] for row in approved_templates(builtin_templates())}
                     chosen = [row for row in chosen if row['id'] not in pending or row['id'] in approved]
+                from capabilities.dataset_authoring.answer_contracts import production_binding_issue
+
+                runnable = [row for row in chosen if production_binding_issue(row, supports(row['id'])) is None]
+                if chosen and not runnable:
+                    raise ValueError('Matching tasks have no executable templates. Inspect their production readiness '
+                                     'in the template catalog, or admit a new executable version.')
+                chosen = runnable
             if not chosen:
                 raise ValueError('No document templates match the explicit selection')
             ids = [t['id'] for t in chosen]
@@ -230,6 +252,12 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             from capabilities.task_catalog.measurement_claims import claim_evidence, driver_kind
 
             candidates = []
+            if not objective.strip():
+                return {'state': 'needs_template_selection', 'objective': objective, 'candidates': [],
+                        'retrieval_status': 'missing_objective', 'catalog_count': len(catalog),
+                        'next': qualify('No search was run. Supply the user measurement objective in objective or '
+                                'inspect pipeline_catalog and pass explicit selections=[{template_ids,count,reason}] '
+                                'to pipeline_plan.')}
             for template in catalog.values():
                 rank = relevance(template, objective)
                 if not rank:
@@ -240,10 +268,29 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                                    'title': template['title'], 'conditions': template['effective_measurement_conditions'],
                                    'execution': execution, 'binding_issue': issue, 'relevance': rank,
                                    'driver': driver_kind(template), 'measurement': claim_evidence(template)})
+            if not candidates:
+                return {'state': 'needs_template_selection', 'objective': objective, 'candidates': [],
+                        'retrieval_status': 'no_lexical_match', 'catalog_count': len(catalog),
+                        'next': qualify('No lexical matches. Inspect pipeline_catalog for the requested capability and '
+                                'verify its measurement conditions before passing selections=[{template_ids,count,reason}] '
+                                'to pipeline_plan. Preserve the original objective.')}
             candidates.sort(key=lambda row: (bool(row['binding_issue']), -row['relevance']))
+            candidates = candidates[:12]
+            if inputs.get('split') != 'train' and inputs.get('purpose') != 'training':
+                from pipelines.benchmark.design.measurement_feedback import feedback_for_plan, feedback_summary
+
+                executable = {row['id']: catalog[row['id']] for row in candidates if not row['binding_issue']}
+                if executable:
+                    measurement = feedback_for_plan(executable)
+                    if measurement:
+                        by_template = feedback_summary(measurement)['template_guidance']
+                        for row in candidates:
+                            guidance = by_template.get(row['id'])
+                            if guidance:
+                                row['measurement_guidance'] = guidance
             # The caller is the DSH semantic agent; lexical search only retrieves candidates.
             return {'state': 'needs_template_selection', 'objective': objective,
-                    'candidates': candidates[:12],
+                    'candidates': candidates,
                     'next': 'DSH interprets the objective, reads exact template contracts and calls pipeline_plan again with selections=[{template_ids,count,reason}]. Retrieval scores do not define capability or authorize a measurement substitute.'}
         for selection in selections:
             if not selection.get('reason'):
@@ -297,6 +344,8 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                     'effective_measurement_conditions', 'output_schema', 'catalog_capability_links')}
         template_requirements = template.get('observation_requirements')
         declared = declared_observations.get(tid, template_requirements)
+        if not previous or new_user_round or not prior:
+            declared = default_observation_requirements(tid, declared)
         if 'composition_anchor' in template:
             for key in ('composition_anchor', 'controller_id', 'evidence_roles'):
                 if key in template:
@@ -323,22 +372,24 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         if event_requirement(template) not in (None, event):
             raise ValueError(f'{tid}: plan observation requirements cannot replace the template native event')
         if declared is not None:
-            from capabilities.dataset_authoring.observation_inputs import observation_channels, sensor_channels
+            from capabilities.dataset_authoring.observation_inputs import sensor_channels
 
             declared = deepcopy(declared)
             channels = sensor_channels(declared.get('channels', ()))
-            raw_sensor_channels = observation_channels(declared.get('channels', ())) & {
-                'depth_m', 'range_m', 'normal_world', 'instance_id', 'semantic_id'}
             prior_observations = prior.get('observation_requirements') or {}
             from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 
             new_sensor_contract = not previous or new_user_round or not prior
-            if (channels or raw_sensor_channels) and (
-                    new_sensor_contract or prior_observations.get('sensor_mount_contract') == MOUNT_CONTRACT):
+            # Rendered depth, segmentation and normals also come from calibrated
+            # fixed cameras. Modalities alone do not request embodied motion.
+            explicit_mount = (declared.get('sensor_mount') == 'rigid_camera_carrier'
+                              or declared.get('sensor_mount_contract') == MOUNT_CONTRACT)
+            prior_mount = prior_observations.get('sensor_mount_contract') == MOUNT_CONTRACT
+            if explicit_mount or (prior_mount and not new_sensor_contract) or (channels and new_sensor_contract):
                 declared['sensor_mount'] = 'rigid_camera_carrier'
                 declared['sensor_mount_contract'] = MOUNT_CONTRACT
-                if channels:
-                    _check_sensor_endpoint(declared, channels, config, tid)
+            if channels:
+                _check_sensor_endpoint(declared, channels, config, tid)
             live_channels = declared.get('retained_sensor_channels', ())
             if live_channels:
                 live_input = {'sensor_representations': dict.fromkeys(live_channels, 'sensor_table')}
@@ -356,6 +407,9 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     if args.get('assessment') is not None:
         try:
             value['assessment'] = validate_assessment(args['assessment'], selections, inputs)
+            # Materialize the optional brief default for readers from earlier releases.
+            for design in value['assessment']['scenes'].get('designs', []):
+                design.setdefault('physical_assumptions', [])
             annotation_requirements(objective, value['assessment'].setdefault('annotations', {}))
             # Normalize the derived quantity on both initial plans and revisions.
             # Missing redundant inputs must not change the review identity.
@@ -397,7 +451,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                         **episode_requirements(template, value['assessment']['annotations']),
                     }
                 if unavailable:
-                    raise ValueError('S1 cannot allocate templates without an executable answer and scorer: '
+                    raise ValueError('S1 cannot allocate templates with incomplete production bindings: '
                                      + ', '.join(unavailable)
                                      + '. Select an executable template of the same task, or admit a new version.')
             from capabilities.scene_authoring.contracts.requirements import validate_asset_requirements
@@ -481,6 +535,23 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     applied_edit = bool(active and active['pending'] and args.get('applies_edit') == active['plan'])
     base_plan = value.get('edit_revision', {}).get('base_plan') if applied_edit else active['plan'] if active else None
     previous = read(base_plan) if base_plan else None
+    if value.get('requirement_contract') and inputs.get('split') != 'train' and inputs.get('purpose') != 'training':
+        from pipelines.benchmark.design.measurement_feedback import feedback_for_plan, feedback_summary, retain_feedback
+
+        observations = inputs.get('observation_requirements', {})
+        selected_templates_by_id = {tid: {**catalog[tid], **(
+            {'observation_requirements': observations[tid]} if tid in observations else {})} for tid in template_ids}
+        feedback_id = args.get('measurement_feedback_id')
+        if feedback_id is not None or not previous or new_user_round or args.get('new_task'):
+            measurement = feedback_for_plan(selected_templates_by_id, feedback_id)
+        else:
+            measurement = retain_feedback(previous.get('requirement_contract', {}).get('measurement', {}),
+                                          selected_templates_by_id)
+        if measurement:
+            value['requirement_contract']['measurement'] = measurement
+            value['measurement_feedback'] = feedback_summary(measurement)
+    elif args.get('measurement_feedback_id') is not None:
+        raise ValueError('Measurement feedback requires a structured evaluation production plan')
     value['stage_review_key'], value['review_revision'] = revision_review(
         value, logical_path(target), previous, base_plan, new_task=args.get('new_task', False), applied_edit=applied_edit,
         draft_edit=bool(edit))
@@ -508,11 +579,26 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     scene_plan = value.get('assessment', {}).get('scenes')
     if (session and not edit and scene_plan and
             (scene_plan.get('selection_path') or scene_plan.get('selected_scenes')
-             or scene_plan.get('theme_quotas') or scene_plan.get('target_scene_count') is not None)):
+             or scene_plan.get('theme_quotas') or scene_plan.get('target_scene_count') is not None
+             or inputs.get('question_groups'))):
         from pipelines.benchmark.design.scene_supply import reconcile_scene_supply
+        expected_split = None if inputs.get('preserve_source_splits') else inputs.get('split')
         supply, accepted = reconcile_scene_supply(scene_plan, inputs.get('service_config'),
-                                                     include_receipts=True)
-        if supply['issues'] and not supply['can_add_scenes']:
+                                                 include_receipts=True, expected_split=expected_split,
+                                                 question_groups=inputs.get('question_groups', ()))
+        if supply.get('partition_conflicts'):
+            return {'state': 'needs_plan_revision', 'issues': supply['issues'],
+                    'scene_supply': supply, 'authoring_sources': authoring_sources,
+                    'next': 'If the user left the partition open, use a compatible selected-scene partition. '
+                            'If the user fixed it, resolve the scene selection against that partition '
+                            'before requesting S1 review. Never relabel an accepted scene.'}
+        if supply.get('question_group_plan_gaps'):
+            return {'state': 'needs_plan_revision', 'issues': supply['issues'],
+                    'scene_supply': supply, 'authoring_sources': authoring_sources,
+                    'next': 'Bind each planned question-group state to an allowed accepted source, or set '
+                            'assessment.scenes.designs[].state_key for its planned capture. Group members must '
+                            'share a layout and partition. Retain the requested measurement and question count.'}
+        if supply['issues'] and (not supply['can_add_scenes'] or not scene_plan.get('designs')):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
                     'scene_supply': supply, 'authoring_sources': authoring_sources,
                     'next': 'Preserve the requested quota. Repair the listed scene references or add planned supply before S1 review.'}
@@ -522,6 +608,14 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         item_supply = estimate_item_supply(value, catalog, accepted,
                                            len(scene_plan.get('designs') or ())
                                            if scene_plan.get('allow_new_scenes') else 0)
+        if item_supply.get('infeasible_templates'):
+            issues = [f"{row['template_id']} has no admissible {row['parameter']} value in the selected scenes."
+                      for row in item_supply['infeasible_templates']]
+            return {'state': 'needs_plan_revision', 'issues': issues, 'item_supply': item_supply,
+                    'scene_supply': supply, 'authoring_sources': authoring_sources,
+                    'next': 'Preserve the user requirements and quantity. Where the template is discretionary, '
+                            'choose an executable template for the intended capability. Otherwise use an '
+                            'authorized source with a valid target, or plan an eligible new scene if allowed.'}
     if args.get('validate_only'):
         next_step = 'Submit the same file path with validate_only=false. Execution repairs retain the current review and production stage.'
         if value['review_revision']['kind'] == 'contract_change':
@@ -530,6 +624,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         return {'state': 'validated', 'authoring_sources': authoring_sources,
                 'inherited_fields': inherited, 'review_revision': value['review_revision'],
                 'target_items': value['assessment']['dataset']['target_items'],
+                **({'measurement_feedback': value['measurement_feedback']} if 'measurement_feedback' in value else {}),
                 'candidate_supply': value.get('candidate_supply', {}),
                 **({'scene_supply': supply} if supply is not None else {}),
                 **({'item_supply': item_supply} if item_supply is not None else {}),
@@ -587,6 +682,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     unsupported = [t['id'] for t in value['template_contracts'] if not t['execution']['program_generator']]
     return {'state': 'planned', 'plan': str(target.resolve()), 'pipeline_id': recipe,
             'production_contract': value.get('production_contract'), 'total_steps': len(value['steps']),
+            **({'measurement_feedback': value['measurement_feedback']} if 'measurement_feedback' in value else {}),
             'candidate_supply': value.get('candidate_supply', {}),
             'stage_review': review,
             **({'scene_supply': supply} if supply is not None else {}),

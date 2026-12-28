@@ -126,6 +126,14 @@ class FirstBuildReviewTests(unittest.TestCase):
         self.enterContext(patch('capabilities.asset_generation.generation.GenerationTools.source_path',
                                 side_effect=Path))
 
+    def test_aggregate_view_list_requires_renderer_manifest(self):
+        path = self.build / 'manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['views'] = [{'camera_id': manifest.pop('camera_id'), 'rgb': 'rgb.png'}]
+        write_json(path, manifest)
+        with self.assertRaisesRegex(ValueError, r'missing camera_id.*manifest\.json'):
+            review.review_first_build(self.store, self.request)
+
     def test_empty_and_unreviewed_tool(self):
         result = review.review_first_build(self.store, {**self.request, 'defects': []})
         self.assertEqual([], result['approved_refinements'])

@@ -121,9 +121,10 @@ def completion(
     model=None,
     transport_timeout=None,
 ):
-    """Recover from malformed JSON and one exhausted Responses review budget."""
-    response_limit = (_REVIEW_RESPONSE_TOKENS
-                      if bounded_review and model and model.get('api') == 'openai-responses' else None)
+    """Recover from malformed JSON and one exhausted review output budget."""
+    responses = bool(model and model.get('api') == 'openai-responses')
+    initial_limit = _REVIEW_RESPONSE_TOKENS if bounded_review and responses else None
+    output_limit = initial_limit
     for attempt in range(3):
         check_cancelled(stop, 'model request')
         try:
@@ -136,16 +137,63 @@ def completion(
                 stop=stop,
                 context=context,
                 model=model,
-                response_limit=response_limit,
+                output_limit=output_limit,
                 transport_timeout=transport_timeout,
             )
         except ModelOutputLimitError:
-            if response_limit != _REVIEW_RESPONSE_TOKENS or attempt == 2:
+            if not bounded_review or output_limit != initial_limit or attempt == 2:
                 raise
-            response_limit = _REVIEW_RESPONSE_RETRY_TOKENS
+            output_limit = (_REVIEW_RESPONSE_RETRY_TOKENS if responses
+                            else max(24576, 2 * max_tokens))
         except json.JSONDecodeError:
             if attempt == 2:
                 raise
+
+
+def _model_route(model, suffix):
+    route = None
+    if model:
+        selected_endpoint = urlsplit(llm_base_url(model['url']) + suffix)
+        route = {
+            'provider': model.get('provider'), 'model': model['model'],
+            'api': model.get('api'), 'reasoning_effort': model.get('reasoning_effort'),
+            'endpoint': selected_endpoint._replace(
+                netloc=selected_endpoint.netloc.rsplit('@', 1)[-1], query='', fragment='').geturl(),
+        }
+    return route
+
+
+_NO_RECEIPT = object()
+
+
+def _saved_completion(trace_dir, model, stop):
+    # Nested tasks (e.g. visual fidelity) have independent prompts and receipts.
+    previous = [path for path in trace_dir.glob('retry_*/response.json')
+                if path.parent.name.removeprefix('retry_').isdigit() and path.is_file()]
+    direct = trace_dir / 'response.json'
+    if direct.is_file():
+        previous.append(direct)
+    invalid_json=False
+    responses = bool(model and model.get('api') == 'openai-responses')
+    suffix = '/responses' if responses else '/chat/completions'
+    route = _model_route(model, suffix)
+    for path in sorted(previous,key=lambda p:p.stat().st_mtime,reverse=True):
+        check_cancelled(stop, 'model response recovery')
+        if not _recorded_model_matches(path, route):
+            continue
+        saved=json.loads(path.read_text(encoding='utf8'))
+        if saved.get('done') and saved.get('finish_reason')=='stop':
+            try:
+                return _parse_saved(saved, path), True, invalid_json
+            except json.JSONDecodeError:
+                invalid_json = True
+    return _NO_RECEIPT, bool(previous), invalid_json
+
+
+def recorded_completion(trace_dir, *, model=None, stop=None):
+    """Read a prior task without issuing a request if no matching receipt exists."""
+    saved = _saved_completion(Path(trace_dir), model, stop)[0]
+    return None if saved is _NO_RECEIPT else saved
 
 
 # Execute a single cancellable multimodal model request, reusing valid receipts and logging request/response for recovery support.
@@ -159,32 +207,17 @@ def _completion_once(
     stop=None,
     context=None,
     model=None,
-    response_limit=None,
+    output_limit=None,
     transport_timeout=None,
 ):
     check_cancelled(stop, 'model request')
     trace_dir=Path(trace_dir); trace_dir.mkdir(parents=True,exist_ok=True)
-    previous=list(trace_dir.rglob('response.json'))
-    invalid_json=False
+    saved, previous, invalid_json = _saved_completion(trace_dir, model, stop)
+    if saved is not _NO_RECEIPT:
+        return saved
     responses = bool(model and model.get('api') == 'openai-responses')
     suffix = '/responses' if responses else '/chat/completions'
-    route = None
-    if model:
-        selected_endpoint = urlsplit(llm_base_url(model['url']) + suffix)
-        route = {
-            'provider': model.get('provider'), 'model': model['model'],
-            'api': model.get('api'), 'reasoning_effort': model.get('reasoning_effort'),
-            'endpoint': selected_endpoint._replace(
-                netloc=selected_endpoint.netloc.rsplit('@', 1)[-1], query='', fragment='').geturl(),
-        }
-    for path in sorted(previous,key=lambda p:p.stat().st_mtime,reverse=True):
-        check_cancelled(stop, 'model response recovery')
-        if not _recorded_model_matches(path, route):
-            continue
-        saved=json.loads(path.read_text(encoding='utf8'))
-        if saved.get('done') and saved.get('finish_reason')=='stop':
-            try:return _parse_saved(saved,path)
-            except json.JSONDecodeError:invalid_json=True
+    route = _model_route(model, suffix)
     if previous or (trace_dir/'request.json').exists():
         attempt=1
         while (trace_dir/f'retry_{attempt}').exists():attempt+=1
@@ -222,10 +255,10 @@ def _completion_once(
             {'type':'input_image', 'image_url':item['image_url']['url']} for item in content[1:]
         )]
         input_field = 'input'
-        token_limit = max(token_limit, response_limit or 0)
+        token_limit = max(token_limit, output_limit or 0)
         body = {'model': model_id, 'input': [{'role':'user', 'content':items}],
                 'max_output_tokens': token_limit, 'stream': True}
-        if response_limit:
+        if output_limit:
             body['text'] = {'format': {'type': 'json_object'}}
             body['instructions'] = (
                 'Complete all requested checks in one pass and return only the JSON object. '
@@ -247,12 +280,16 @@ def _completion_once(
             body.update(reasoning_effort=effort or 'xhigh', thinking_token_budget=thinking_budget,
                         temperature=.7, top_p=.9,
                         chat_template_kwargs={'enable_thinking':True,'preserve_thinking':True})
-            if effort == 'none' or bounded_review and not effort:
-                # Bound legacy review latency without overriding explicit reasoning.
-                body.update(reasoning_effort='none', max_tokens=max_tokens, temperature=.2,
+            if effort in ('off', 'none') or bounded_review and not effort:
+                # Qwen accepts the template switch directly. The string "none"
+                # is not a supported reasoning effort on every compatible endpoint.
+                body.pop('reasoning_effort', None)
+                body.update(max_tokens=max_tokens, temperature=.2,
                             chat_template_kwargs={'enable_thinking':False})
                 body.pop('thinking_token_budget',None)
                 token_limit = max_tokens
+        token_limit = max(token_limit, output_limit or 0)
+        body['max_tokens'] = token_limit
     run_context = RunContext.from_record(context)
     url = llm_base_url(model_url) + suffix
     endpoint=urlsplit(url)
@@ -277,8 +314,8 @@ def _completion_once(
     provider_response_id = None
     progress_at = time.monotonic()
     wall_start = progress_at
-    wall_seconds = (720 if response_limit == _REVIEW_RESPONSE_RETRY_TOKENS else
-                    480 if response_limit else 420 if bounded_review else 900)
+    wall_seconds = (720 if output_limit == _REVIEW_RESPONSE_RETRY_TOKENS else
+                    480 if output_limit else 420 if bounded_review else 900)
     try:
         socket_timeout = transport_timeout or (90 if bounded_review else 600)
         with (trace_dir/'stream.jsonl').open('w',encoding='utf8') as trace, urllib.request.urlopen(request,timeout=socket_timeout) as response:
@@ -357,8 +394,9 @@ def _completion_once(
             pass
     if error:raise error
     text=''.join(pieces)
-    if responses and finish == 'max_output_tokens':
-        reasoning = (usage.get('output_tokens_details') or {}).get('reasoning_tokens')
+    if (responses and finish == 'max_output_tokens') or (bounded_review and not responses and finish == 'length'):
+        reasoning_details = usage.get('output_tokens_details') or usage.get('completion_tokens_details') or {}
+        reasoning = reasoning_details.get('reasoning_tokens')
         raise ModelOutputLimitError(
             f'Model output budget exhausted ({token_limit} tokens, reasoning_tokens={reasoning}); '
             'the scene review JSON was incomplete'

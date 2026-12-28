@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%")
 PATH_ENVIRONMENT = {
+    'dispatch_pause_file': 'BENCHFORGE_DISPATCH_PAUSE_FILE',
     'artifacts': 'BENCHFORGE_ARTIFACTS',
     'harness': 'BENCHFORGE_HARNESS',
     'models_config': 'BENCHFORGE_MODELS_CONFIG',

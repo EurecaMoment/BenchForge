@@ -18,20 +18,13 @@ from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native import NATIVE_MATERIALS
 from capabilities.scene_authoring.catalog.native_reference import validate_native_reference
 from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
-# Throw a clear contract validation error when the condition is not met.
-def require(ok, message):
-    if not ok: raise ValueError(message)
+from capabilities.scene_authoring.validation.vectors import numbers, require
+
 # Validate scene identifiers starting with a letter or underscore and containing only alphanumerics and underscores.
 def ident(value):
     require(isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', value),
             f'invalid ID {value!r}: use letters, digits and underscores, starting with a letter or underscore')
     return value
-# Validate fixed-length numeric lists, requiring finite values within a specified closed interval.
-def numbers(value, length, lo, hi, context='vector'):
-    label = 'invalid vector' if context == 'vector' else context
-    require(isinstance(value, list) and len(value) == length, f'{label}: expected {length} numbers; got {value!r}')
-    require(all(type(v) in (float, int) and math.isfinite(v) and lo <= v <= hi for v in value),
-            f'{label}: expected finite numbers in [{lo}, {hi}]; got {value!r}')
 # Validate three positive dimensions and limit their maximum range.
 def dimensions(value, context='size'):
     numbers(value, 3, 0, 1000, context)

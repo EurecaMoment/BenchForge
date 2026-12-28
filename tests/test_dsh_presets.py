@@ -33,6 +33,17 @@ def persona(profile):
 
 
 class DshPresetTests(unittest.TestCase):
+    def test_benchforge_questions_can_remain_pending_without_blocking_other_work(self):
+        source = standard()
+        ask = {'id': 'tool-ask-user', 'name': '@deepseek-ai/dsh-tool-ask-user'}
+        source[0]['insert'][0]['config']['plugins'].append(ask)
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'missing-config.json'
+            generated = build(source, 'python3', config, config, package_imports=True)
+        self.assertNotIn('config', ask)
+        tool = next(row for row in plugins(generated) if row['id'] == 'tool-ask-user')
+        self.assertEqual(tool['config']['mode'], 'timed')
+
     def test_benchforge_preserves_bash_and_disables_host_plugin_management(self):
         """Regular tools are retained; host management is disabled only for BenchForge presets; this applies after upgrades as well."""
         source = standard()
@@ -143,6 +154,16 @@ class DshPresetTests(unittest.TestCase):
         for portable in (False, True):
             with self.subTest(portable=portable):
                 self.assert_renderable(self.generated(portable))
+
+    def test_measurement_hints_are_in_the_on_demand_stage_guides(self):
+        profile = self.generated(False)
+        invocation = next(row for row in plugins(profile) if row['id'] == 'benchforge-invocation')
+        guide = invocation['config']['workflowGuide']
+        for stage in ('S1', 'S3', 'S4'):
+            self.assertIn('measurement_feedback', guide[stage])
+        self.assertIn('calibration_candidate', guide['S4'])
+        self.assertIn('calibration_candidate', guide['S5'])
+        self.assertNotIn('measurement_feedback', persona(profile)['prefix'])
 
     # Verify that published bundled preset prompts can also be rendered with built-in variables.
     def test_published_bundle_needs_only_builtin_prompt_variables(self):

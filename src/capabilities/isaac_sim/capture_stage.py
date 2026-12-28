@@ -150,6 +150,9 @@ def _first_build_source(store, unit):
 
 # Organize native scene creation, simulation, rendering, and downloads via persistent receipts, supporting cancellation and recovery after interruption.
 def execute_capture(store, task, stop, *, config, client=None):
+    from capabilities.isaac_sim.unified_capture import record_native_geometry
+
+    publish_geometry = record_native_geometry(store, task)
     unit = task['unit']
     directory = store.directory(task['id'], unit['revision'])
     generation = unit.get('capture_generation', 0)
@@ -475,6 +478,7 @@ def execute_capture(store, task, stop, *, config, client=None):
             incoming.mkdir(exist_ok=True)
             frames = restore_frames(prior_source, incoming, retained) if retained else []
             native_jobs = [physics_job.job_id]
+            geometry_export = None
             downloaded_jobs = list(exposure['job_ids']) if exposure else []
             downloaded_jobs.extend(renderer_probes)
             rendered_sources = dict(prior_checkpoint.get('rendered_sources', {})) if retained else {}
@@ -489,6 +493,8 @@ def execute_capture(store, task, stop, *, config, client=None):
                 link_or_copy(resolve_artifact(exported['scene'], files), source_geometry)
                 entities.update(exported_entities(source_geometry, native))
                 native_jobs.append(job.job_id)
+                if publish_geometry:
+                    geometry_export = {'file': source_geometry.name, 'job_id': job.job_id}
             if new_views:
                 check_cancelled(stop, 'native capture submission')
                 try:
@@ -573,6 +579,7 @@ def execute_capture(store, task, stop, *, config, client=None):
                 files = requests.download(export_key, job)
                 downloaded_jobs.append(job.job_id)
                 link_or_copy(resolve_artifact(exported['scene'], files), incoming / 'scene.usdc')
+                geometry_export = {'file': 'scene.usdc', 'job_id': job.job_id}
                 link_or_copy(resolve_artifact(exported['package'], files), incoming / 'scene.usdz')
                 (incoming / 'scene.usda').write_text('#usda 1.0\n(subLayers = [@scene.usdc@])\n')
                 native_jobs.append(job.job_id)
@@ -584,9 +591,12 @@ def execute_capture(store, task, stop, *, config, client=None):
             intersection_pairs = list(candidate_pairs(entities, program))
             mesh_intersections = []
             if needs_mesh_support or intersection_pairs:
-                support_source = incoming / 'scene.usdc'
-                if not support_source.is_file():
-                    support_source = incoming / 'native_geometry.usdc'
+                if publish_geometry:
+                    support_source = incoming / (geometry_export['file'] if geometry_export else 'native_geometry.usdc')
+                else:
+                    support_source = incoming / 'scene.usdc'
+                    if not support_source.is_file():
+                        support_source = incoming / 'native_geometry.usdc'
                 if not support_source.is_file():
                     job, exported = requests.extension('support-geometry', 'scene.export',
                         {'session_id': identity, 'format': 'usd'})
@@ -594,6 +604,8 @@ def execute_capture(store, task, stop, *, config, client=None):
                     downloaded_jobs.append(job.job_id)
                     link_or_copy(resolve_artifact(exported['scene'], files), support_source)
                     native_jobs.append(job.job_id)
+                    if publish_geometry:
+                        geometry_export = {'file': support_source.name, 'job_id': job.job_id}
                 retained_support, retained_intersections = reusable_geometry(
                     prior_source, prior_checkpoint, program, mesh_inputs, entities, intersection_pairs)
                 missing_support = {obj['id'] for obj in program['objects']} - retained_support.keys()
@@ -648,6 +660,7 @@ def execute_capture(store, task, stop, *, config, client=None):
                 'session_id': identity, 'job_ids': native_jobs, 'physics': physics,
                 'entities': entities, 'frames': frames, 'render_settings': render, 'capture_scope': scope,
                 'reused_frames': reused_frames, 'native_mesh_intersections': mesh_intersections,
+                **({'native_geometry_export': geometry_export} if geometry_export is not None else {}),
                 **appearance_evidence(compiled, json.loads((attempt / 'asset.json').read_text()),
                                       prims, rendered_sources),
                 'realism': {'mass_and_contact_properties': 'uncalibrated synthetic priors',

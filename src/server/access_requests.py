@@ -1,5 +1,7 @@
 """Authorize model-facing service requests before domain handlers read files."""
 
+import math
+
 from service_access.access_scope import current_access, workspace_path
 from service_access.request_context import REVIEW_ROUTE_FIELDS
 from service_access.run_access import require_run
@@ -18,13 +20,19 @@ _ROUTE_FIELDS = {
 }
 _START = {"/start", "/capture", "/layout", "/asset", "/diffusion", "/sam3",
           "/trellis", "/depth", "/mesh-import", "/extend", "/refine"}
+def production_dispatch_route(route, value):
+    if route == '/task-code':
+        return value.get('action', 'run') not in {'screen', 'status', 'artifacts', 'project'}
+    return route in _START or route in {'/retry', '/capture/retained-view', '/production/register-trajectory'}
+
+
 _SCENE_WRITES = {"/start", "/capture", "/layout", "/refine", "/extend", "/retry"}
 
 
 _ROUTES = set(_ROUTE_FIELDS) | _START | {
     '/session-search/query', '/session-search/replace', '/stage-review/read', '/catalog',
     '/scene/first-build-review', '/scene-preflight', '/task-code', '/capture/retained-view',
-    '/production/register-trajectory', '/production/scene-progress', '/production/acceptance',
+    '/production/register-trajectory', '/production/scene-progress', '/production/acceptance', '/production/cancel-session',
 }
 
 
@@ -54,11 +62,17 @@ def creates_run(route):
 def authorize_request(store, route, value):
     access = current_access()
     if access is None:
-        if route == "/task-code":
-            raise PermissionError("Task code requires a verified conversation identity")
+        if route == '/task-code':
+            raise PermissionError('Task code requires a verified conversation identity')
+        if route == '/production/cancel-session':
+            raise PermissionError('Session cancellation requires a verified conversation identity')
         return value
     if not isinstance(value, dict):
         raise ValueError("Request must be an object")
+    if route == '/production/cancel-session':
+        before = value.get('before')
+        if set(value) != {'before'} or type(before) not in (int, float) or not math.isfinite(before) or before <= 0:
+            raise ValueError('Session cancellation requires a finite cutoff and uses the verified scope')
     if access.scene_assignment:
         if route in ('/start', '/extend', '/production/register-trajectory'):
             raise PermissionError('A scene worker uses capture and refine for its assigned S2 scene')

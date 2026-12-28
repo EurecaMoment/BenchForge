@@ -45,6 +45,94 @@ class ItemSupplyTests(unittest.TestCase):
         self.assertIsNone(missing_inventory['estimated_observation_groups'])
         self.assertIn('accepted_capture_inventory', missing_inventory['missing_evidence'])
 
+    def test_s1_and_replay_share_the_unique_native_target_domain(self):
+        self.tid = 'C12-T01'
+        self.plan['template_contracts'] = [{'id': self.tid}]
+        self.plan['selections'] = [{'count': 4, 'template_ids': [self.tid]}]
+        with TemporaryDirectory() as work:
+            evidence = Path(work) / 'capture' / 'evidence.json'
+            evidence.parent.mkdir()
+            evidence.write_text(json.dumps({'entities': {
+                'upper': {'kind': 'mesh'}, 'lower': {'kind': 'mesh'}}}), encoding='utf-8')
+            accepted = {**scene([1, 1]), 'source_directory': work, 'artifacts': [str(evidence)]}
+            report = estimate_item_supply(self.plan, self.catalog, [accepted], 0)
+            self.assertEqual(report['infeasible_templates'],
+                             [{'template_id': self.tid, 'parameter': 'category'}])
+            self.assertEqual(report['per_template'][self.tid]['source_parameter_options']['sources'][0]['values'], [])
+            self.assertNotIn('infeasible_templates', estimate_item_supply(self.plan, self.catalog, [accepted], 1))
+            self.assertNotIn('infeasible_templates', estimate_item_supply(
+                self.plan, self.catalog, [accepted, {**scene([]), 'revision': 3}], 0))
+            evidence.write_text(json.dumps({'entities': {
+                'upper': {'kind': 'mesh'}, 'lower': {'kind': 'mesh'}, 'stand': {'kind': 'box'}}}),
+                encoding='utf-8')
+            report = estimate_item_supply(self.plan, self.catalog, [accepted], 0)
+            self.assertNotIn('infeasible_templates', report)
+            self.assertEqual(report['per_template'][self.tid]['source_parameter_options']['sources'][0]['values'], ['box'])
+
+    def test_native_referring_selectors_share_the_accepted_label_inventory(self):
+        self.plan['template_contracts'] = [{'id': tid} for tid in ('C13-T01', 'C14-T01')]
+        self.plan['selections'] = [{'count': 2, 'template_ids': [tid]} for tid in ('C13-T01', 'C14-T01')]
+        with TemporaryDirectory() as work:
+            evidence = Path(work) / 'capture' / 'evidence.json'
+            evidence.parent.mkdir()
+            evidence.write_text(json.dumps({'entities': {
+                'left': {'label': 'chair'}, 'right': {'label': 'chair'}, 'near': {'label': 'low table'},
+            }}))
+            accepted = {**scene([1]), 'source_directory': work, 'artifacts': [str(evidence)]}
+            report = estimate_item_supply(self.plan, self.catalog, [accepted], 0)
+            for tid in ('C13-T01', 'C14-T01'):
+                domain = report['per_template'][tid]['source_parameter_options']
+                self.assertEqual(domain['parameter'], 'referring')
+                self.assertEqual(domain['sources'][0]['values'], ['low table'])
+
+    def test_solid_box_domain_uses_the_same_accepted_geometry_as_replay(self):
+        self.tid = 'C69-T01'
+        self.plan['template_contracts'] = [{'id': self.tid}]
+        self.plan['selections'] = [{'count': 2, 'template_ids': [self.tid]}]
+        with TemporaryDirectory() as work:
+            evidence = Path(work) / 'capture' / 'evidence.json'
+            evidence.parent.mkdir()
+            box = {'id': 'first', 'geometry_parts': {'parts': [{'shape': 'box', 'rotation_deg_xyz': [0, 0, 0]}]},
+                   'world_transform': [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                   'world_aabb': {'min': [0, 0, 0], 'max': [1, 1, 1]}}
+            sphere = {'id': 'second', 'geometry_parts': {'parts': [{'shape': 'sphere'}]}}
+            snapshot = {**scene([1]), 'source_directory': work, 'artifacts': [str(evidence)]}
+            evidence.write_text(json.dumps({'entities': {'first': box, 'second': sphere}}))
+            # Without the second object's settled transform, the inventory is incomplete.
+            self.assertIsNone(self.estimate([snapshot])['source_parameter_options']['sources'][0]['values'])
+            sphere['world_transform'] = box['world_transform']
+            evidence.write_text(json.dumps({'entities': {'first': box, 'second': sphere}}))
+            report = estimate_item_supply(self.plan, self.catalog, [snapshot], 0)
+            self.assertEqual(report['infeasible_templates'], [{'template_id': self.tid, 'parameter': 'A and B'}])
+            evidence.write_text(json.dumps({'entities': {'first': box, 'second': {**box, 'id': 'second'}}}))
+            report = estimate_item_supply(self.plan, self.catalog, [snapshot], 0)
+            self.assertNotIn('infeasible_templates', report)
+            self.assertEqual(report['per_template'][self.tid]['source_parameter_options']['sources'][0]['values'],
+                             ['first', 'second'])
+
+    def test_surface_distance_supply_requires_one_nonpenetrating_pair(self):
+        self.tid = 'C01-T02'
+        self.plan['template_contracts'] = [{'id': self.tid}]
+        self.plan['selections'] = [{'count': 2, 'template_ids': [self.tid]}]
+        with TemporaryDirectory() as work:
+            evidence = Path(work) / 'capture' / 'evidence.json'
+            evidence.parent.mkdir()
+            box = {'world_aabb': {'min': [0, 0, 0], 'max': [1, 1, 1]},
+                   'world_transform': [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                   'geometry_parts': {'source': 'executed_primitive_construction',
+                                      'parts': [{'shape': 'box', 'rotation_deg_xyz': [0, 0, 0]}]}}
+            second = deepcopy(box)
+            snapshot = {**scene([1]), 'source_directory': work, 'artifacts': [str(evidence)]}
+            evidence.write_text(json.dumps({'entities': {'first': box, 'second': second}}))
+            report = estimate_item_supply(self.plan, self.catalog, [snapshot], 0)
+            self.assertEqual(report['infeasible_templates'], [{'template_id': self.tid, 'parameter': 'A and B'}])
+            second['world_aabb'] = {'min': [1, 0, 0], 'max': [2, 1, 1]}
+            evidence.write_text(json.dumps({'entities': {'first': box, 'second': second}}))
+            report = estimate_item_supply(self.plan, self.catalog, [snapshot], 0)
+            self.assertNotIn('infeasible_templates', report)
+            self.assertEqual(report['per_template'][self.tid]['source_parameter_options']['sources'][0]['values'],
+                             ['first', 'second'])
+
     def test_only_frozen_revisions_and_distinct_candidates_count_provisionally(self):
         with TemporaryDirectory() as workspace:
             path = Path(workspace) / 'ledger.jsonl'

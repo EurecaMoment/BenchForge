@@ -1,0 +1,313 @@
+"""Formal partial receipts schedule scoped work and preserve native replay."""
+from pathlib import Path
+import json
+
+import pytest
+
+from capabilities.dataset_authoring.evidence_dependency import evidence_finding
+from capabilities.dataset_authoring.fixed_native import Capture
+from capabilities.dataset_authoring.production import package, question_asset_paths
+from capabilities.dataset_authoring.quantity import evaluate_allocation, scoped_quantity_rules
+from capabilities.dataset_authoring.replay_cache import CollectionReplay
+from pipelines.benchmark.design.supply_solver import shard_quantity
+from pipelines.benchmark.execution.decision_state import transition
+from pipelines.benchmark.execution.production_stages import validate_collection
+from pipelines.benchmark.execution.recovery_tasks import step_tasks
+from pipelines.benchmark.execution.ready_queue import refresh_ready_queue
+from pipelines.benchmark.execution.source_collection import observation_identity, require_collected_question_sources
+from pipelines.benchmark.execution.targeted_replay import prepare_replay
+from storage.file_versions import file_version
+
+
+def test_partial_questions_schedule_only_missing_bindings():
+    plan = {
+        'requirement_contract': {'quantity': {'mode': 'exact'}},
+        'inputs': {'selections': [{'template_ids': ['shape'], 'count': 5}]},
+        'steps': [{'id': 'collect', 'uses': 'collection.validate'},
+                  {'id': 'write', 'uses': 'templates.produce'}],
+    }
+    state = {
+        'contract_rev': 1, 'state': 'needs_input',
+        'dispatch_budget': {'reserved': {}, 'spent': 1, 'limits': {}},
+        'steps': {
+            'collect': {'state': 'completed', 'result': {'per_template': {'shape': 5}}},
+            'write': {'state': 'needs_input', 'result': {
+                'state': 'needs_input', 'per_template': {'shape': 4},
+                'shortfall': {'shape': 1}, 'accepted_collection': 'observations.jsonl',
+                'issues': [{'check': 'derived_annotation', 'record': 5, 'evidence_row_id': 'fifth',
+                            'dependency': {'kind': 'public_view_binding', 'index': 1, 'available': 1}}],
+            }},
+        },
+    }
+    decision = transition(plan, state)['decision']
+    assert decision['certified'] == 5 and decision['validated_questions'] == 4
+    assert decision['authored'] == 0 and decision['delivered'] == 0
+    assert decision['question_shortfall'] == {'shape': 1}
+    assert decision['next_action'] == 'repair'
+    task, = decision['recovery_tasks']
+    assert task['operation'] == 'resolve_question_evidence'
+    assert task['scope']['evidence_rows'] == ['fifth']
+    assert task['scope']['rows'] == [5]
+    assert task['completion']['binding'] == 'question_evidence_by_step'
+    work = decision['recovery_work']
+    assert work['revision'] == 1
+    state['steps']['write']['result']['submitted_evidence'] = 'new-filename.jsonl'
+    assert transition(plan, state)['decision']['recovery_work'] == work
+    state['stage_review'] = {'can_continue': False}
+    blocked = transition(plan, state)['decision']
+    assert blocked['recovery_tasks'] == []
+    assert 'recovery_work' not in blocked
+    state.pop('stage_review')
+    assert transition(plan, state)['decision']['recovery_work']['revision'] == 2
+
+
+def test_collection_does_not_wait_for_question_outputs():
+    step = {'id': 'collect', 'uses': 'collection.validate'}
+    task, = step_tasks(step, {'state': 'needs_evidence', 'shortfall': {'shape': 1}})
+    assert task['completion']['binding'] == 'evidence_by_step'
+    assert task['sources'] == {}
+
+
+def test_initial_collection_deficit_uses_the_frozen_shard_quota(tmp_path):
+    step = {'id': 'collect', 'uses': 'collection.validate'}
+    arguments = {'evidence_template': 'shape', 'question_group_count': 3,
+                 'validation_contract': 'benchforge.observation-collection/v1'}
+    environment = {'inputs': {'selections': [{'template_ids': ['shape'], 'count': 5}]}}
+    receipt = validate_collection(arguments, tmp_path, environment, None)
+    assert receipt['schema'] == 'benchforge.observation-collection/v1'
+    assert receipt['required_items'] == 3
+    assert receipt['items'] == 0 and receipt['wait_for'] == 'input_revision'
+    task, = step_tasks(step, receipt)
+    assert task['scope']['missing'] == {'shape': 3}
+    assert task['dispatch'] == {'tool': 'benchforge_prepare', 'action': 'deficits'}
+    assert task['completion']['binding'] == 'evidence_by_step'
+
+
+def test_scoped_quantity_preserves_group_bounds_until_union():
+    batch = {'route': 6, 'cost': 2}
+    selection = [{'template_ids': [tid], 'count': count} for tid, count in batch.items()]
+    rules = {'mode': 'minimum', 'bounds': {'floor': 8, 'cap': 8},
+             'per_template': {'route': {'mode': 'minimum', 'floor': 6, 'cap': 6}}}
+    environment = {'inputs': {'selections': selection}, '_requirement_contract': {'quantity': rules}}
+    shard = {'route': 3}
+    assert shard_quantity(environment, shard, shard)['delivery_satisfied']
+    assert not shard_quantity(environment, shard, {'route': 2})['delivery_satisfied']
+    assert scoped_quantity_rules(rules, shard, batch) == {
+        'mode': 'minimum', 'per_template': {'route': {'mode': 'minimum'}}}
+    assert scoped_quantity_rules(rules, {'route': 6}, batch)['per_template'] == rules['per_template']
+    assert evaluate_allocation(batch, batch, **scoped_quantity_rules(rules, batch, batch))['delivery_satisfied']
+    assert not evaluate_allocation({'route': 5, 'cost': 2}, batch, **rules)['delivery_satisfied']
+
+
+def test_attachment_input_normalizes_ordered_path_descriptors():
+    assert question_asset_paths({
+        'assets': ['accepted.png'],
+        'question_assets': [{'path': 'graph.json', 'label': 'Graph'}, 'legend.png'],
+    }) == ['accepted.png', 'graph.json', 'legend.png']
+    with pytest.raises(ValueError, match='nonempty public file path'):
+        question_asset_paths({'question_assets': [{'label': 'Unbound'}]})
+
+
+def test_scoped_repair_preserves_new_validation_findings():
+    receipt = {'state': 'needs_input', 'accepted_collection': 'observations.jsonl',
+               'shortfall': {'route': 1}, 'issues': [
+                   {'check': 'question_assets', 'record': 2, 'evidence_row_id': 'route-view'},
+               ]}
+    repair, = step_tasks({'id': 'write', 'uses': 'templates.produce'}, receipt)
+    assert repair['scope']['rows'] == [2]
+    assert repair['scope']['evidence_rows'] == ['route-view']
+    assert repair['checks'] == ['question_assets']
+
+
+def test_malformed_question_ledger_row_preserves_valid_siblings(tmp_path):
+    record = {'template_id': 'route', 'media': ['view.png'],
+              'provenance': {'task_id': 'scene', 'revision': 0}}
+    ledger = tmp_path / 'draft.jsonl'
+    row = json.dumps(record)
+    ledger.write_text(f'{row}\n{{\n[]\n{row}\n', encoding='utf-8')
+    collection = {'collected_observations': [observation_identity(record, tmp_path)]}
+    excluded = []
+    accepted = require_collected_question_sources(ledger, collection, excluded=excluded)
+    assert [index for index, _ in accepted] == [1, 4]
+    assert [finding['record'] for finding in excluded] == [2, 3]
+    with pytest.raises(ValueError, match='S4 record 2'):
+        require_collected_question_sources(ledger, collection)
+
+
+def test_production_rejections_expose_template_deficit_and_report():
+    item = 'item_00000002'
+    receipt = {'state': 'needs_input', 'accepted_collection': 'observations.jsonl',
+               'shortfall': 1, 'requested_per_template': {'route': 3}, 'per_template': {'route': 2},
+               'report': 'quality_report.json',
+               'rejections': [{'reason': 'question_evidence_rejected', 'item_id': item}]}
+    task, = step_tasks({'id': 'write', 'uses': 'templates.produce'}, receipt)
+    assert task['scope']['missing'] == {'route': 1}
+    assert task['scope']['items'] == [item]
+    assert task['checks'] == ['question_evidence_rejected']
+    assert task['sources']['report'] == 'quality_report.json'
+
+
+def test_counterfactual_work_identifies_item_keyed_completion():
+    step = {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}}
+    item = 'item_00000002'
+    receipt = {'state': 'needs_input', 'quality_findings': [
+        {'check': 'template_controls', 'item_id': item, 'required': ['changed', 'invariant']}]}
+    task, = step_tasks(step, receipt)
+    assert task['scope']['items'] == [item]
+    assert task['completion']['binding'] == 'question_quality_controls'
+    assert task['completion']['key'] == 'item_id'
+
+
+@pytest.mark.parametrize('cause', ['dependency', 'supply', 'source_receipt'])
+def test_committed_observation_dependency_authorizes_evidence_only_repair(tmp_path, cause):
+    class Documents:
+        def save(self, name, value):
+            pass
+
+        def load(self, name, default=None):
+            return {'question_evidence': 'previous_questions.jsonl'}
+
+    plan = {
+        'assessment': {'annotations': {}},
+        'requirement_contract': {'quantity': {'mode': 'exact'}},
+        'steps': [
+            {'id': 'collect', 'uses': 'collection.validate'},
+            {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}},
+            {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}},
+            {'id': 'sibling', 'uses': 'collection.validate'},
+        ],
+    }
+    state = {'steps': {
+        'collect': {'state': 'completed'},
+        'write': {'state': 'needs_evidence', 'result': {
+            'state': 'needs_evidence', 'stage': 'S4',
+            'issues': [{'check': 'derived_annotation', 'dependency': {'kind': 'public_view_binding'}}],
+        }},
+        'sibling': {'state': 'completed'},
+    }}
+    if cause == 'supply':
+        result = state['steps']['write']['result']
+        result.pop('issues')
+        result['selection_witness'] = {'deficits': {'shape': 1}}
+    if cause == 'source_receipt':
+        report = tmp_path / 'item_quality.json'
+        report.write_text(json.dumps({'issues': [{'check': 'source_receipt'}]}))
+        state['steps']['write'] = {'state': 'completed'}
+        state['steps']['package'] = {'state': 'needs_input', 'result': {'item_quality': str(report)}}
+    evidence = tmp_path / 'observations.jsonl'
+    evidence.write_text('{}\n')
+    changed = prepare_replay(plan, state, {'step': 'collect', 'evidence': str(evidence)},
+                             tmp_path, Documents())
+    assert changed == {'evidence_by_step': {'collect': str(evidence)}}
+    assert state['steps'] == {'sibling': {'state': 'completed'}}
+
+
+def test_illegal_presentation_revision_returns_a_scoped_s5_task(tmp_path, monkeypatch):
+    from capabilities.dataset_authoring import production
+
+    root = tmp_path / 'dataset'
+    root.mkdir()
+    (root / 'quality_report.json').write_text(json.dumps({'execution_mode': 'production', 'shortfall': {}}))
+    (root / 'protocols.json').write_text(json.dumps({'templates': [{'id': 'test-template'}]}))
+    public = {'item_id': 'item-1', 'template_id': 'test-template', 'media': [], 'assets': [],
+              'question_presentation': {
+                  'stem': 'Describe the object.', 'response': 'Give a shape name.',
+                  'context': [], 'conditions': ['Use the given shape.'], 'options': [], 'media_labels': [],
+              }}
+    authority = {'item_id': 'item-1', 'quality_input': {}, 'parameters': {}, 'answer': 'cube'}
+    (root / 'questions.jsonl').write_text(json.dumps(public) + '\n')
+    (root / 'authority.jsonl').write_text(json.dumps(authority) + '\n')
+    monkeypatch.setattr(production, 'bind_frozen_public_query', lambda *args: None)
+    output = tmp_path / 'package'
+    output.mkdir()
+    args = {'dataset': str(root), '_item_repairs': {'item-1': {'stem': 'Use /shared/run/view.png.'}}}
+    result = package(args, output)
+    assert result['state'] == 'needs_input'
+    quality = json.loads(Path(result['item_quality']).read_text())
+    assert quality['issues_by_check'] == {'item_presentation_rejected': 1}
+    assert quality['issues'][0]['item_id'] == 'item-1'
+    assert 'Internal paths' in quality['issues'][0]['issue']
+    assert not (output / 'repaired-dataset').exists()
+    step = {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}}
+    result['quality_findings'] = quality['issues']
+    task, = step_tasks(step, result)
+    assert task['completion']['binding'] == 'item_repairs'
+    assert task['target_step'] == 'write'
+    assert task['scope']['items'] == ['item-1']
+
+
+def test_counterfactual_and_presentation_have_distinct_targets():
+    step = {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}}
+    tasks = step_tasks(step, {'state': 'needs_input', 'quality_findings': [
+        {'check': 'template_controls', 'item_id': 'control', 'required': ['invariant']},
+        {'check': 'blind_answer_disagreement', 'item_id': 'wording'},
+        {'check': 'public_binding', 'item_id': 'stale', 'recovery': 'replay_certified_s4'},
+        {'check': 'review_finding', 'item_id': 'view', 'recovery': 'revise_question_evidence'},
+    ]})
+    targets = {task['operation']: (task['completion']['binding'], task['scope']['items']) for task in tasks}
+    assert targets == {'supply_counterfactuals': ('question_quality_controls', ['control']),
+                       'repair_item_presentation': ('item_repairs', ['wording']),
+                       'replay_questions': ('replay_deficient_step', ['stale']),
+                       'revise_question_evidence': ('replay_deficient_step', ['view'])}
+    assert next(task for task in tasks if task['operation'] == 'supply_counterfactuals')['required'] == {
+        'control': ['invariant'],
+    }
+    assert all(task['target_step'] == 'write' for task in tasks)
+
+
+def test_control_revision_only_unblocks_its_package(tmp_path):
+    def package(shard):
+        return {'id': 'package_' + shard, 'uses': 'data.package',
+                'arguments': {'dataset': '$write_' + shard + '.dataset'}}
+
+    plan = {'requirement_contract': {}, 'steps': [
+        {'id': 'write_a', 'uses': 'templates.produce'},
+        {'id': 'write_b', 'uses': 'templates.produce'}, package('a'), package('b'),
+    ]}
+    state = {'steps': {
+        f'write_{shard}': {'state': 'completed', 'result': {'item_ids': [shard]}}
+        for shard in 'ab'
+    }}
+    path = tmp_path / 'plan.json'
+    refresh_ready_queue(plan, state, path)
+    for shard in 'ab':
+        name = 'package_' + shard
+        entry = state['ready_queue']['items'][name]
+        entry.update(state='waiting', last_attempt_input_version=entry['input_version'])
+        state['steps'][name] = {'state': 'needs_input', 'result': {'wait_for': 'input_revision'}}
+    state['bindings'] = {'question_quality_controls': {'b': {'invariant': {'item_id': 'a'}}}}
+    refresh_ready_queue(plan, state, path)
+    queue = state['ready_queue']['items']
+    assert queue['package_a']['state'] == 'waiting'
+    assert queue['package_b']['state'] == 'ready'
+    assert queue['write_b']['state'] == 'completed'
+
+
+def test_out_of_range_view_returns_a_dependency_without_guessing_camera_number():
+    capture = object.__new__(Capture)
+    capture.media = [Path('view_0.png')]
+    try:
+        capture.view(3)
+    except ValueError as error:
+        assert evidence_finding(error) == {
+            'dependency': {'kind': 'public_view_binding', 'index': 3, 'available': 1},
+        }
+    else:
+        raise AssertionError('An unbound public view must not be used')
+
+
+def test_derived_replay_only_reuses_the_same_certified_dependency(tmp_path):
+    public = tmp_path / 'public.png'
+    native = tmp_path / 'geometry.json'
+    public.write_text('same observation')
+    native.write_text('native volume')
+    before = {str(public): file_version(public)}
+    receipt = {'artifacts': [str(native), str(public)]}
+    replay = CollectionReplay(tmp_path, {})
+    replay.remember('a', before, {str(native): file_version(native)}, {'truth': 3},
+                    certified=replay.certified_files(receipt))
+    assert replay.get('a', before) == {'truth': 3}
+    native.write_text('new geometry revision')
+    assert replay.get('a', before) is None
+    replay.remember('untrusted', before, {str(native): file_version(native)}, {'truth': 4})
+    assert replay.get('untrusted', before) is None

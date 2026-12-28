@@ -10,7 +10,7 @@ export const definitions = {
   "evidence": "Import evidence JSONL. provenance.path references one JSON source document; selectors are JSON pointers into it. All relative paths resolve against the input JSONL directory. media contains public images only; assets retains private raw depth, labels and oracle code. Derive JSON oracle outputs from binary simulation inputs in task code.",
   "build": "Build model-visible items/media plus separate authority sources and private assets, deriving answers from source JSON and reporting coverage. Keep raw depth and authority labels in the evidence side of the bundle.",
   "evaluate": "Score saved predictions with exact match; report missing answers. Does not call model APIs.",
-  "pipeline_catalog": "Resolve candidate capabilities to exact admitted template versions, conditions and execution support. Read section=plan_template for the assessment schema. Read contracts_in for the shared execution and question-authoring contracts, or request include_contracts=true to receive them inline.",
+  "pipeline_catalog": "Resolve candidate capabilities to exact admitted template versions, conditions and execution support. Section template_inventory searches all templates in one library and shows binding status. Read section=plan_template for the assessment schema. Read contracts_in for the shared execution and question-authoring contracts, or request include_contracts=true to receive them inline.",
   "pipeline_plan": "Save a durable S1 request with request_path, or use assessment_path with matching selections and inputs. Use saved requirements, exact template and source records, and declared defaults. Register executable composed candidates in inputs.template_candidates and complete independent admission from accepted samples before S4. Record unresolved values instead of guessing IDs, evidence or hard requirements. Validate the current draft with validate_only=true, apply the returned issues together in place and submit the same file with false. Omitted production inputs and equivalent allocations inherit from the active plan. For a user edit, read edit_revision.base_plan and user_markdown and follow applies_edit and markdown_resolution. While S2–S5 is unfinished, needs_execution_repair returns resume arguments for the active run. Repair its inputs and preserve its review. A material contract change follows review_revision; independent production requires a separate authorized request.",
   "pipeline_run": "Execute or resume the frozen S1–S5 plan. Omit run for the stable managed run, or supply it for an intentionally separate run. Use existing receipts and returned resume arguments. After S2 review, bind collected, annotated evidence to S3 collection.validate; submit independent template ledgers with bindings.evidence_by_step={collection_step: JSONL path} or bindings.question_evidence_by_step={question_step: JSONL path}. Completed steps keep their accepted ledger. To screen and cap a new candidate pool, use bindings.candidate_evidence_by_step. Use bindings.candidate_fallback_by_step after the primary path stops without certified gains. Read pipeline_status for the current stage and artifact paths.",
   "pipeline_status": "Read the persisted pipeline step states and artifacts without submitting or retrying work.",
@@ -26,7 +26,7 @@ export const definitions = {
   "research_review": "Bind literature claims to exact passages in downloaded text; reject fabricated or absent quotations.",
   "design": "Validate benchmark intent, capability definitions, source/template/metric bindings and emit Q-matrix plus specification.",
   "score": "Score saved predictions with declared deterministic metrics and stratified reports; missing score zero, duplicate/unknown IDs fail.",
-  "model_eval": "Run configured models on declared public observations, including supported sensors and retained scene actions. Save actual input and outcome receipts.",
+  "model_eval": "Run configured models on registered public observations and save real outcome receipts. An audited development run produces calibration and next-production feedback. Use a bounded calibration sample for an authorized pilot.",
   "baselines": "Run first-choice and seeded random-choice controls without reading gold in the responder. Results are proxy diagnostics.",
   "package": "Create public and authority packages with media and questions. Optionally include a caller-provided reproducibility bundle.",
   "report": "Merge real/proxy score files into a model-item matrix and evaluation report, rejecting duplicate responses.",
@@ -38,7 +38,7 @@ export const schemas = {
     "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download","capture_views","open_scene","collect_trajectories","collect_trajectory_batch","sync_jobs","register_trajectories","register_trajectory"],"required":true},
     "operation":{"type":"string","description":"For guide only: exact live capability name, such as extension.asset.import, to read its full schema and scope."},
     "feature_id":{"type":"string","description":"Catalog feature ID for guide/catalog filtering or invoke. This is not an extension operation name."},
-    "request":{"type":"object","additionalProperties":true,"description":"open_scene takes {task_id,revision} for a formally accepted scene in this conversation. collect_trajectories advances a checkpointed multi-camera plan; submit with {plan_path} and resume with the same request_id alone. For distinct imported worlds, use collect_trajectory_batch with {routes:[{request_id,plan_path}]} (up to eight). The Host resumes each pending route independently. register_trajectories accepts {requests:[...]} or {requests_path} for original completed job tuples sharing one import. sync_jobs takes {job_ids} and returns compact native states. register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 3–64 ordered samples using original native job IDs. Batched captures require camera_path; body_path is required only for a measured rigid body. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional render_mode uses the configured renderer by default. Optional size and spp default to the published source quality. Optional channels declares required channels from rgb, depth_m, range_m, normal_world, instance_id, semantic_id and valid. Every ZIP carries the full verified native bundle. A pending response includes resume arguments that preserve the original batch identity. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."},
+    "request":{"type":"object","additionalProperties":true,"description":"open_scene takes {task_id,revision} for a formally accepted scene in this conversation. collect_trajectories advances a checkpointed multi-camera plan; submit with {plan_path} and resume with the same request_id alone. For distinct imported worlds, use collect_trajectory_batch with {routes:[{request_id,plan_path}]} (up to eight). The Host resumes each pending route independently. register_trajectories accepts {requests:[...]} or {requests_path} for original completed job tuples sharing one import. sync_jobs takes {job_ids} and returns compact native states. register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 2–64 ordered samples with distinct original step, observation and capture jobs. Use the template minimum (normally at least 3 for trajectory evidence). Set camera_path once at request level for batched or inherited cameras. Omit camera_edit while inheriting a fixed pose. Only set body_path for a measured rigid body. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional render_mode uses the configured renderer by default. Optional size and spp default to the published source quality. Optional channels declares required channels from rgb, depth_m, range_m, normal_world, instance_id, semantic_id and valid. Every ZIP carries the full verified native bundle. A pending response includes resume arguments that preserve the original batch identity. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."},
     "request_id":{"type":"string","description":"Stable identity for this exact native submission. Omit to use the DSH session/tool-call identity."},
     "compact":{"type":"boolean","description":"Return native job status and keep full receipts on the Host."},
     "job_id":{"type":"string"},
@@ -91,7 +91,8 @@ export const schemas = {
     }
   },
   "pipeline_catalog": {
-    "executable_only": {"type":"boolean","description":"For templates, return only versions with a formal answer program and scorer. Combine with task_ids to find runnable alternatives."},
+    "executable_only": {"type":"boolean","description":"Return only templates with runnable bindings. Combine with task_ids to find runnable alternatives."},
+    "include_generation_profiles": {"type":"boolean","description":"In template_inventory, include generation configurations inside each matching canonical template."},
     "include_contracts": {"type":"boolean","description":"Include full shared execution and question-authoring contracts inline; otherwise read contracts_in."},
     "section": {
       "type": "string",
@@ -100,6 +101,7 @@ export const schemas = {
         "capabilities",
         "tasks",
         "templates",
+        "template_inventory",
         "protocol",
         "plan_template"
       ]
@@ -135,6 +137,10 @@ export const schemas = {
     }
   },
   "pipeline_plan": {
+    "measurement_feedback_id": {
+      "type": "string",
+      "description": "Optional completed development model_eval operation ID from this conversation. A new production round automatically reuses compatible development diagnostics when available. Review the suggested variants and preserve user constraints."
+    },
     "request_path": {
       "type": "string",
       "description": "JSON request file relative to workspace or absolute. Preferred for large plans and edits: save once, submit its path. File cannot be combined with inline plan fields. validate_only may be stored in the file; an explicit tool argument overrides it. Host session context is preserved."
@@ -340,7 +346,8 @@ export const schemas = {
     },
     "inputs": {
       "type": "object",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "description": "For an authorized S4 calibration pilot on development items, set split=dev and measurement_pilot=true. The pilot adds an eligible dataset receipt. It does not launch model calls."
     },
     "evidence": {
       "type": "string"
@@ -362,6 +369,14 @@ export const schemas = {
     }
   },
   "pipeline_run": {
+    "soft_timeout_seconds": {
+      "type": "integer",
+      "description": "Optional checkpoint budget in seconds (1 to 1800, default 300). Resume the same run after its due time."
+    },
+    "resume_infrastructure": {
+      "type": "boolean",
+      "description": "Resume a deferred run only after its failed service is available again."
+    },
     "plan": {
       "type": "string",
       "required": true
@@ -684,6 +699,25 @@ export const schemas = {
     },
     "items": {
       "type": "string"
+    },
+    "partition": {
+      "type": "string",
+      "description": "Select an authorized partition of the authority dataset before model calls. Development calibration uses dev, curriculum_dev or selection_dev."
+    },
+    "baseline_model": {"type": "string", "description": "Baseline configured model for a paired test or sealed progress comparison."},
+    "candidate_model": {"type": "string", "description": "Candidate configured model for the same paired progress comparison."},
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional small pilot on a committed S4 development candidate or an audited development partition. Specify high and low for independently chosen model cohorts. Omit them for descriptive rates. Complete matched controls are sampled together.",
+      "properties": {
+        "max_items": {"type": "integer", "default": 24, "description": "Positive maximum question count in the pilot."},
+        "high": {"type": "array", "items": {"type": "string"}},
+        "low": {"type": "array", "items": {"type": "string"}},
+        "anchors": {"type": "array", "items": {"type": "string"}, "description": "Optional existing development item IDs to include with their control groups."},
+        "families": {"type": "object", "additionalProperties": true, "description": "Map configured model names to family IDs to group related checkpoints."},
+        "min_gap": {"type": "number", "description": "Meaningful cohort difference, greater than zero and at most one."}
+      }
     },
     "models": {
       "type": "array",

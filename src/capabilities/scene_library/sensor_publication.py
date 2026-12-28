@@ -46,7 +46,9 @@ def validate_public_request(value, *, body_path=None, camera_path=None, mount_co
                     or len(set(labels.values())) != len(labels)):
                 raise ValueError('Public contact sensing requires distinct stable object labels for exact native paths')
         if sensor == 'rgbd_point_cloud':
-            if (not camera_path or not isinstance(settings, dict) or set(settings) != {'depth_kind', 'include_rgb'}
+            if (not camera_path or not isinstance(settings, dict) or set(settings) - {'pixel_stride'} != {'depth_kind', 'include_rgb'}
+                    or type(settings.get('pixel_stride', 1)) is not int
+                    or settings.get('pixel_stride', 1) not in (1, 2, 4, 8, 16)
                     or settings['depth_kind'] not in ('axial_depth', 'euclidean_range')
                     or type(settings['include_rgb']) is not bool):
                 raise ValueError('Public RGB-D points require a bound camera and frozen depth and color options')
@@ -176,6 +178,12 @@ def _point_samples(frame, settings, time):
             depth = np.load(depth_stream, allow_pickle=False)
             valid = np.load(valid_stream, allow_pickle=False)
     points, (y, x) = backproject_rgbd(depth, valid, calibration, depth_kind=kind, reference=False)
+    stride = settings.get('pixel_stride', 1)
+    if stride > 1:
+        selected = (y % stride == 0) & (x % stride == 0)
+        if not selected.any():
+            raise ValueError('Pixel stride removed every valid native point')
+        points, y, x = points[selected], y[selected], x[selected]
     values = [np.full(len(points), time), *points.T]
     if settings['include_rgb']:
         with Image.open(_artifact_version(frame['rgb'])) as image:
@@ -183,6 +191,8 @@ def _point_samples(frame, settings, time):
         values.extend(rgb[y, x].T)
     source = {**{key: raw[key] for key in ('path', 'version', 'artifact_id')}, 'job_id': frame['job_id'],
               'view_id': frame['view_id'], 'rgb': frame['rgb'] if settings['include_rgb'] else None}
+    if stride > 1:
+        source['pixel_stride'] = stride
     return calibration, (frame['physics_tick'], time, np.column_stack(values), source)
 
 

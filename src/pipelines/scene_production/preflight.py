@@ -171,6 +171,21 @@ def read_capture_submission(root, source_path, *, execution_mode=None, settings=
                 raise ValueError('Scene source admission failed: ' + selection['reason'] + '. ' + recovery)
             submission['workbench_selection'] = selection
         brief = report['scene_brief']
+        if brief.get('plan_path'):
+            from service_access.resource_files import read_owned_resource
+
+            raw, version = read_owned_resource(brief['plan_path'], limit=16 * 1024 * 1024)
+            if version != brief['plan_version']:
+                raise ValueError('The S1 plan changed during capture admission. Retry the current design.')
+            plan = json.loads(raw)
+            split = plan.get('inputs', {}).get('split')
+            expected = (plan.get('requirement_contract') or {}).get('split')
+            if expected and split and expected != split:
+                raise ValueError('The S1 plan and requirement contract specify different partitions')
+            if split or expected:
+                if (split or expected) not in ('train', 'dev', 'test', 'sealed'):
+                    raise ValueError('Invalid S1 capture partition')
+                submission['plan_split'] = split or expected
         previous = previous_capture(brief)
         if previous:
             from service_access.resource_files import resolve_owned_resource

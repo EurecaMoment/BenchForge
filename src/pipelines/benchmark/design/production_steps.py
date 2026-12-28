@@ -129,8 +129,22 @@ def execution_contract():
             'Match accepted inventory rows (s3_provenance) by task, revision, batch, job and view. '
             'Bind existing annotations with their exact template_id. '
             'For missing annotations, complete the source record against the same frames before scheduling new views. '
-            'Request compatible capture_views together. Optional request.channels selects requirements from '
-            'rgb, depth_m, range_m, normal_world, instance_id, semantic_id, valid. The native bundle includes all seven.'
+            'Request compatible capture_views together. Optional request.channels selects rgb, depth_m, range_m, '
+            'normal_world, instance_id, semantic_id and valid from a calibrated static or moving camera. '
+            'Request a rigid movable carrier only when the task measures an embodied sensor or camera trajectory.'
+        ),
+        'question_authoring': (
+            'Read the selected template question_authoring.assessment_input_contract before authoring. '
+            'Reference the frozen S3 row_id as evidence_row_id in the S4 record to inherit its accepted sources, '
+            'or supply the complete observation binding. When referencing an S3 row, omit inherited media. '
+            'Put marker overlays and other new public files in question_assets; they cannot replace the S3 media. '
+            'Use observation_inputs as the ordered evaluation list of images and attachments with their roles. '
+            'If every base media slot is labeled there, media_labels may be omitted. '
+            'image_display is optional; compatible primary captions are inherited. Required roles must be visible '
+            'in the evaluation packet even when their raw channels exist in the private capture. '
+            'Validate the first source binding, model-visible attachments and response unit against the official '
+            'template before expanding the same recipe across the shard. For supported static programs set '
+            'derive_answer=true with accepted replay inputs; this computes the private answer in BenchForge.'
         ),
         'question_groups': (
             'For cross-state comparisons, set inputs.question_groups to a list of {id, template_id, members}. '
@@ -146,6 +160,8 @@ def execution_contract():
             'and retain existing review receipts for unchanged items. '
             'S5 automatically reuses accepted changed/invariant evidence. If template_controls remains, '
             'bind existing S4 items as {item_id} or accepted replay records as {path} in bindings.question_quality_controls. '
+            'A replay file uses the S4 source record format, including provenance.kind, task_id, revision and path. '
+            'Use the certified inputs and the fixed answer derivation or selector. '
             'For camera motion, precheck direction with native poses; another crop or window of the same '
             'forward-only episode cannot supply a different direction. Collect only missing real motion if needed. '
             'Program-approved challenge templates require executable fact-level shortcut checks, and sampled challenge items '

@@ -16,10 +16,49 @@ from capabilities.scene_authoring.validation.acceptance import (
 )
 from capabilities.scene_authoring.validation.support_relations import support_check, support_path
 from pipelines.scene_production.lifecycle import SceneLifecycle, retryable_review_failure
-from pipelines.scene_production.review import review_scene
+from pipelines.scene_production.review import complete_brief_checks, review_brief_context, review_scene
 
 
 class AcceptancePolicyTests(unittest.TestCase):
+    def test_brief_review_recovers_the_original_index_without_overwriting_failed_findings(self):
+        picture = Path('view_1.png')
+        first = {'index': 0, 'passed': True, 'view': picture.name, 'observation': 'The chair is visible.'}
+        failure = {'index': 5, 'passed': False, 'view': picture.name, 'observation': 'The aisle is blocked.'}
+        rows = [first, failure]
+        review = {'brief_alignment': {'relation_checks': rows}, 'relation_checks': rows}
+        requested = {'relation_checks': {5: {'index': 5}, 6: {'index': 6, 'type': 'near'}}}
+        positive = {**first, 'index': 6}
+        assess = Mock(return_value={'relation_checks': [{**failure, 'passed': True}, positive]})
+        complete_brief_checks(review, [picture], requested, assess)
+        self.assertIn('"index": 6', assess.call_args.args[0])
+        self.assertNotIn('"index": 5', assess.call_args.args[0])
+        self.assertEqual(review['relation_checks'], [first, failure, positive])
+        self.assertEqual(review['brief_alignment']['relation_checks'], review['relation_checks'])
+        complete_brief_checks(review, [picture], requested, assess)
+        self.assertEqual(assess.call_count, 1)
+
+    def test_focused_review_resolves_saved_indices_and_does_not_guess_across_checks(self):
+        picture = Path('view_1.png')
+        review = {'brief_alignment': {'relation_checks': []}}
+        finding = {'index': 0, 'passed': True, 'view': picture.name, 'observation': 'The chair is beside the desk.'}
+        targets = {'relation_checks': {6: {'index': 6, 'type': 'near'}, 8: {'index': 8, 'type': 'near'}}}
+        complete_brief_checks(review, [picture], targets, Mock(return_value={'relation_checks': [finding]}))
+        self.assertEqual(review['brief_alignment']['relation_checks'], [])
+        complete_brief_checks(review, [picture], {'relation_checks': {6: targets['relation_checks'][6]}},
+                              Mock(return_value={'relation_checks': [finding]}))
+        self.assertEqual(review['brief_alignment']['relation_checks'], [{**finding, 'index': 6}])
+        complete_brief_checks(review, [picture], targets, Mock(return_value={
+            'checks_by_id': {'relation_checks/8': {**finding, 'passed': False}}}))
+        self.assertEqual(review['brief_alignment']['relation_checks'][-1], {**finding, 'index': 8, 'passed': False})
+
+    def test_missing_room_metadata_is_distinct_from_declared_outdoor_lighting(self):
+        from capabilities.scene_authoring.task_scene_coverage import boundary_issues
+
+        self.assertEqual(boundary_issues({})[0]['code'], 'environment_scope_missing')
+        self.assertEqual(boundary_issues({'rooms': [{'id': 'garden', 'semantic_role': 'outdoor'}]})[0]['code'],
+                         'outdoor_sky_missing')
+        self.assertEqual(boundary_issues({'lights': [{'kind': 'environment'}]}), [])
+
     def test_visual_fidelity_uses_one_finding_record_per_view(self):
         from capabilities.scene_authoring.validation.visual_fidelity import review_issues, incomplete_only
 
@@ -468,6 +507,16 @@ class AcceptancePolicyTests(unittest.TestCase):
         for code, expected in [(503, True), (429, True), (422, False), (403, False)]:
             failure = {'error': 'HTTPError', 'detail': f'HTTP Error {code}: upstream'}
             self.assertEqual(retryable_review_failure(failure), expected)
+
+    def test_review_consumes_optional_physical_assumptions(self):
+        for assumptions in (None, ['The cabinet is fixed to the floor.']):
+            with self.subTest(assumptions=assumptions):
+                if assumptions is None:
+                    self.brief.pop('physical_assumptions', None)
+                else:
+                    self.brief['physical_assumptions'] = assumptions
+                context = {key: self.brief[key] for key in ('name', 'summary', 'object_roles')}
+                self.assertEqual(review_brief_context(self.brief), {**context, 'physical_assumptions': assumptions or []})
 
     def test_review_only_consumes_original_evidence_and_preserves_prior_receipt(self):
         self.write_old_review()

@@ -26,6 +26,8 @@ class ItemRepairTests(TestCase):
                                'export': {'state': 'needs_input', 'result': {'item_quality': str(audit)}}}}
             repair = {'questions': {'item_00000001': {'stem': 'Read the labeled route.'}}}
             self.assertEqual(check_item_repairs(plan, state, repair, {}), repair)
+            write(audit, {'issues': [{'item_id': 'item_00000001', 'check': 'answer_instructions'}]})
+            self.assertEqual(check_item_repairs(plan, state, repair, {}), repair)
             with self.assertRaisesRegex(ValueError, 'current check'):
                 check_item_repairs(plan, state, {'questions': {'item_00000000': {'stem': 'Other'}}}, repair)
             state['steps']['export'].update(state='failed', error='temporary delivery failure')
@@ -33,6 +35,18 @@ class ItemRepairTests(TestCase):
             state['steps']['export']['state'] = 'completed'
             with self.assertRaisesRegex(ValueError, 'unfinished S5'):
                 check_item_repairs(plan, state, repair, {})
+
+    def test_public_preview_wrapper_keeps_only_editable_presentation(self):
+        original = {'stem': 'Read the original view.', 'parameter_bindings': {'anchor': 'A'}}
+        change = {'question': 'Pre-rendered preview', 'question_presentation': {
+            'stem': 'Read the calibrated view.', 'parameter_bindings': {'anchor': 'B'},
+            'difficulty': {'slot': 42},
+        }}
+        self.assertEqual(repaired_question_spec(original, change),
+                         {**original, 'stem': 'Read the calibrated view.'})
+        for bad in ({**change, 'answer': 4}, {'question_presentation': {'stem': 'New', 'answer': 4}}):
+            with self.assertRaises(ValueError):
+                repaired_question_spec(original, bad)
 
     def test_fields_cannot_change_choice_meanings_or_calibration(self):
         reference = {'source': 'media', 'index': 0, 'label': 'View', 'representation': 'image'}
@@ -139,7 +153,7 @@ class ItemRepairTests(TestCase):
             source = {'question_spec': original, 'parameters': {}, 'media': [str(native)], 'assets': []}
             repair = {'context': ['The axis is measured in metres.']}
             presentation = validate_spec(repaired_question_spec(original, repair), {}, 1, [])
-            question = {'question_presentation': presentation, 'question': question_text(presentation),
+            question = {'template_id': 'T', 'question_presentation': presentation, 'question': question_text(presentation),
                         'media': ['media/published.png'], 'assets': []}
             self.assertEqual(verify_public_binding(root, question, source, presentation_repair=repair), {public})
             with self.assertRaisesRegex(ValueError, 'wording differs'):
@@ -159,3 +173,28 @@ class ItemRepairTests(TestCase):
             public.write_bytes(b'changed-observation')
             with self.assertRaisesRegex(ValueError, 'differs from the admitted source'):
                 verify_public_binding(root, question, source, presentation_repair=repair)
+
+
+class RepairPlanReceiptTests(TestCase):
+    def test_committed_s4_input_rejection_resumes_current_shard(self):
+        from pipelines.benchmark.execution.artifact_graph import ArtifactGraph, make_record
+        from pipelines.benchmark.execution.repair import _repair_plan
+        from storage.artifacts import write
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = make_record(graph=ArtifactGraph(root), run_id='run', step_id='questions',
+                                   operation='templates.produce', arguments={}, result={}, parent_ids=[],
+                                   status='rejected')
+            args = {'run': str(root), 'artifact_id': artifact['artifact_id'],
+                    'failure_code': 'derived_annotation_oracle_unsupported'}
+            value = {'state': 'needs_input', 'artifact': artifact, 'result': {
+                'stage': 'S4', 'issue': 'Invalid native input', 'next': 'Repair and resubmit the affected row.'}}
+            write(root / 'state.json', {'steps': {'questions': value}})
+            result = _repair_plan(args)
+            self.assertFalse(result['requires_new_run'])
+            self.assertEqual(result['operator'], 'candidate_resynthesis')
+            self.assertEqual(result['recovery']['binding'], 'question_evidence_by_step')
+            value['artifact'] = {**artifact, 'artifact_id': 'superseded'}
+            write(root / 'state.json', {'steps': {'questions': value}})
+            self.assertTrue(_repair_plan(args)['requires_new_run'])

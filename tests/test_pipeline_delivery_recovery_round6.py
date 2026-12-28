@@ -136,6 +136,52 @@ class GroupedRunner(TestCase):
     def advance(self, bindings=None):
         return run({**self.args, 'bindings': bindings or {}}, self.root)
 
+    def test_frozen_shard_starts_early_reviews_without_executing_a_package(self):
+        from capabilities.task_catalog.benchmark import all_templates
+        from storage.artifacts import jsonl
+
+        self.plan_value['requirement_contract'] = {
+            'blind_review_fraction': 1, 'quantity': {'mode': 'minimum'}, 'limits': {},
+        }
+        write(self.plan, self.plan_value)
+        templates = {row['id']: row for row in all_templates()}
+        for number, tid in enumerate(('C01-T01', 'C01-T02'), 1):
+            folder = self.root / f'questions_{number}'
+            folder.mkdir()
+            item = f'item_{number:08}'
+            presentation = {'stem': 'Measure the distance.', 'context': [], 'conditions': []}
+            jsonl(folder / 'questions.jsonl', [{
+                'item_id': item, 'template_id': tid, 'split': 'test', 'question_presentation': presentation,
+            }])
+            jsonl(folder / 'authority.jsonl', [{
+                'item_id': item, 'template_id': tid, 'parameters': {}, 'answer': {'value': 1},
+            }])
+            write(folder / 'protocols.json', {'templates': [templates[tid]]})
+        self.ready = {'collection_1'}
+        first = self.advance()
+        self.assertIn('questions_1', self.calls)
+        self.assertNotIn('package_1', self.calls)
+        pending = first['steps']['package_1']['result']
+        self.assertTrue(pending['review_preflight'])
+        report = read(pending['item_quality'])
+        self.assertEqual((report['stage'], report['issues'][0]['item_id']), ('S4', 'item_00000001'))
+        self.assertEqual(first['ready_queue']['items']['package_1']['attempt'], 0)
+        self.assertNotIn('release', first)
+
+        self.ready.add('collection_2')
+
+        def execute_with_package_receipt(step, *args):
+            result = self.execute(step, *args)
+            if step['uses'] == 'data.package':
+                result['delivery_receipt'] = f"{step['id']}.json"
+            return result
+
+        with patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute_with_package_receipt), \
+             patch('pipelines.benchmark.execution.runner.verify_delivery', return_value={'C01-T01': 1, 'C01-T02': 1}):
+            advance = self.advance({'evidence_by_step': {'collection_2': str(self.ledger)}})
+        self.assertIn('package_1', self.calls)
+        self.assertEqual(advance['steps']['package_1']['state'], 'completed')
+
     def test_05_ordinary_io_failure_allows_sibling_to_finish(self):
         import errno
         self.ready = {'collection_1', 'collection_2'}
@@ -144,6 +190,30 @@ class GroupedRunner(TestCase):
         self.assertEqual(first['state'], 'waiting', first)
         self.assertEqual(first['steps']['package_2']['state'], 'completed')
         self.assertIn('temporary output mount quota', first['waiting_shards']['package_1']['issue'])
+
+    def test_certified_truth_replays_only_its_undelivered_shard_once(self):
+        self.ready = {'collection_1', 'collection_2'}
+        report = self.root / 'certified-repair.json'
+        write(report, {'issues': [{'item_id': 'item_00000000', 'check': 'program_check',
+                                   'recovery': 'replay_certified_s4'}]})
+        execute = self.execute
+        with patch('pipelines.benchmark.execution.runner.execute_step',
+                   side_effect=lambda step, *args: (
+                       {'state': 'needs_input', 'item_quality': str(report)}
+                       if step['id'] == 'package_1' else execute(step, *args))):
+            first = self.advance()
+            self.assertEqual(first['steps']['package_2']['state'], 'completed')
+            self.calls.clear()
+            second = self.advance()
+            self.assertEqual(self.calls, ['questions_1'])
+            self.assertEqual(second['steps']['package_2'], first['steps']['package_2'])
+            self.assertEqual(second['steps']['collection_1'], first['steps']['collection_1'])
+            self.assertEqual(len(second['targeted_replays']), 1)
+            self.assertTrue(second['targeted_replays'][0]['automatic'])
+            self.calls.clear()
+            third = self.advance()
+            self.assertNotIn('questions_1', self.calls)
+            self.assertEqual(len(third['targeted_replays']), 1)
 
     def test_06_identical_frozen_evidence_is_idempotent_in_a_batch(self):
         self.ready = {'collection_1'}

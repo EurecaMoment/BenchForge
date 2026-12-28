@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from threading import Barrier
+from threading import Barrier, local
 import unittest
 from unittest.mock import patch
 import uuid
@@ -177,6 +177,104 @@ class PostgresIntegrationTests(unittest.TestCase):
         store.settle_runs()
         self.assertEqual(store.snapshot(rid)['state'], 'CANCELED')
 
+
+    def test_scene_owner_is_fenced_on_session_cancellation(self):
+        from service_access.access_scope import TrustedAccess, access_context
+        from storage.access_identity import register_session_workspace
+
+        store = Store(self.root / 'scene-cancel', database_url=self.url,
+                      lifecycle=SimpleNamespace(admit=lambda *args: None, submission_identity=lambda value: value))
+        key = uuid.uuid4().hex
+
+        def submit(label, *, parent=None, clock=100):
+            path = self.root / label
+            path.mkdir()
+            scope = register_session_workspace(self.engine, host_id='test-host', owner_id='test-owner',
+                                               session_id=f'{label}-{key}', parent_session_id=parent, root_path=path)
+            access = TrustedAccess(scope, str(path), parent_session_id=parent)
+            with access_context(access), patch('storage.scene_jobs.store.time.time', return_value=clock):
+                return access, store.submit(f'{label}-{key}', [{'name': label}], workflow='asset')
+
+        parent, root = submit('parent')
+        _, child = submit('child', parent=parent.scope.session_id)
+        _, unrelated = submit('unrelated')
+        _, new_child = submit('new-child', parent=parent.scope.session_id, clock=120)
+        task = child + '.scene0'
+        with patch('storage.scene_jobs.store.time.time', return_value=105):
+            self.assertIsNotNone(store.claim_stage(task, 'old-worker'))
+            with access_context(parent):
+                closed = store.cancel_session_work(before=110)
+                self.assertEqual(closed, {'state': 'canceled', 'canceled_runs': 2, 'revoked_tasks': 2})
+                self.assertEqual(store.cancel_session_work(before=110)['canceled_runs'], 0)
+            self.assertIsNone(store.claim_stage(task, 'replacement'))
+            self.assertFalse(store.renew_stage(task, 'old-worker'))
+            with self.assertRaisesRegex(ValueError, 'ownership changed'):
+                store.update(task, state='READY', expected_owner='old-worker')
+        after = store.snapshot(child)['tasks'][0]
+        self.assertEqual((after['state'], after['lease_owner'], after['lease_expires_at']),
+                         ('CANCELED', None, None))
+        for rid, state in ((root, 'CANCELED'), (unrelated, 'PENDING'), (new_child, 'PENDING')):
+            self.assertEqual(store.run_state(rid), state)
+        store.cancel(unrelated)
+        store.cancel(new_child)
+
+    def test_scene_stage_deadline_survives_renewal_and_unavailable_workers(self):
+        store = Store(self.root / 'deadline', database_url=self.url, stage_timeout_seconds=50,
+                      lifecycle=SimpleNamespace(admit=lambda *args: None, submission_identity=lambda value: value))
+        with patch('storage.scene_jobs.store.time.time', return_value=100):
+            rid = store.submit('deadline-' + uuid.uuid4().hex,
+                               [{'name':'running'}, {'name':'queued'}], workflow='asset')
+            task = rid + '.scene0'
+            owner = store.claim_stage(task, 'healthy-worker', lease_seconds=40)
+        self.assertEqual(owner['lease_expires_at'], 140)
+        with patch('storage.scene_jobs.store.time.time', return_value=130):
+            self.assertTrue(store.renew_stage(task, 'healthy-worker', lease_seconds=40))
+            self.assertEqual(store.snapshot(rid)['tasks'][0]['lease_expires_at'], 150)
+        with patch('storage.scene_jobs.store.time.time', return_value=150):
+            self.assertFalse(store.renew_stage(task, 'healthy-worker'))
+            store.reconcile_stage_lifetimes()
+        store.settle_runs()
+        result = store.snapshot(rid)
+        self.assertEqual(result['state'], 'FAILED_FINAL')
+        self.assertEqual([row['failure']['code'] for row in result['tasks']],
+                         ['scene_stage_deadline_exceeded', 'scene_stage_deadline_exceeded'])
+
+    def test_scene_adopts_legacy_waiting_phase_and_expires_without_a_worker(self):
+        store = Store(self.root / 'legacy-deadline', database_url=self.url, stage_timeout_seconds=50,
+                      lifecycle=SimpleNamespace(admit=lambda *args: None, submission_identity=lambda value: value))
+        with patch('storage.scene_jobs.store.time.time', return_value=100):
+            rid = store.submit('legacy-stage-' + uuid.uuid4().hex, [{'name': 'waiting'}], workflow='asset')
+        tid = rid + '.scene0'
+        unit = store.snapshot(rid)['tasks'][0]['unit']
+        unit.pop('stage_lifetime')
+        with self.engine.begin() as connection:
+            connection.execute(work_items.update().where(work_items.c.id == tid).values(unit=unit))
+        with patch('storage.scene_jobs.store.time.time', return_value=105):
+            store.reconcile_stage_lifetimes()
+        self.assertEqual(store.snapshot(rid)['tasks'][0]['unit']['stage_lifetime']['deadline_at'], 155)
+        with patch('storage.scene_jobs.store.time.time', return_value=155):
+            store.reconcile_stage_lifetimes()
+        store.settle_runs()
+        result = store.snapshot(rid)
+        self.assertEqual(result['state'], 'FAILED_FINAL')
+        self.assertEqual(result['tasks'][0]['failure']['code'], 'scene_stage_deadline_exceeded')
+
+    def test_scene_lease_recovery_budget_terminates_same_stage(self):
+        store = Store(self.root / 'lease-recovery', database_url=self.url,
+                      lifecycle=SimpleNamespace(admit=lambda *args: None, submission_identity=lambda value: value))
+        with patch('storage.scene_jobs.store.time.time', return_value=100):
+            rid = store.submit('lease-recovery-' + uuid.uuid4().hex, [{'name': 'scene'}], workflow='asset')
+        tid = rid + '.scene0'
+        for second, worker in ((100, 'first'), (110, 'second'), (120, 'third')):
+            with patch('storage.scene_jobs.store.time.time', return_value=second):
+                self.assertIsNotNone(store.claim_stage(tid, worker, lease_seconds=10))
+        with patch('storage.scene_jobs.store.time.time', return_value=130):
+            self.assertIsNone(store.claim_stage(tid, 'fourth', lease_seconds=10))
+        store.settle_runs()
+        result = store.snapshot(rid)
+        self.assertEqual(result['state'], 'FAILED_FINAL')
+        self.assertEqual(result['tasks'][0]['failure']['code'], 'scene_stage_lease_recovery_exhausted')
+
     # Verify that submitting different request keys does not wait for transaction locks of unrelated requests.
     def test_submitting_another_request_does_not_wait_for_unrelated_key(self):
         from storage.scene_jobs.store import Store
@@ -188,6 +286,36 @@ class PostgresIntegrationTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 rid = pool.submit(store.submit, 'key_' + uuid.uuid4().hex, [{'name': 'test'}]).result(timeout=3)
             self.assertTrue(rid.startswith('sf_'))
+
+    def test_concurrent_certification_uses_one_capture_lock_order(self):
+        graph = ProductionGraph(self.root, database_url=self.url)
+        scene_id = graph.register_scene('capture-lock-order', 0, {})['scene_version_id']
+        left, right = {'kind': 'left'}, {'kind': 'right'}
+        start, first_lock = Barrier(2), Barrier(2)
+        acquired = local()
+
+        def coordinate_single_lock(connection, domain, *identity):
+            lock_entity(connection, domain, *identity)
+            if domain == 'production-capture' and not getattr(acquired, 'first_capture', False):
+                acquired.first_capture = True
+                # Expose the legacy deadlock after both transactions take different first locks.
+                first_lock.wait(timeout=5)
+
+        def certify(specs):
+            start.wait(timeout=5)
+            return graph.certify_observations(scene_id, specs)
+
+        with patch('storage.question_groups.lock_entity', side_effect=coordinate_single_lock):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                forwards, backwards = pool.map(certify, ([left, right], [right, left]))
+        self.assertEqual(forwards, backwards[::-1])
+        self.assertEqual(len(set(forwards)), 2)
+        self.assertEqual(graph.certify_observations(scene_id, [left, left, right]), [forwards[0], *forwards])
+        for request_id, spec in zip(forwards, (left, right)):
+            row = graph.capture_request(request_id)
+            self.assertEqual(row['state'], 'completed')
+            self.assertEqual(row['spec'], spec)
+            self.assertEqual(row['version'], 1)
 
     def test_capture_lease_expiry_and_reclaim_fence_old_owner(self):
         graph = ProductionGraph(self.root, database_url=self.url)

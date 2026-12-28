@@ -47,9 +47,10 @@ def scene():
     return stage
 
 
-def sliding_panel(stage, surface, origin, size):
+def sliding_panel(stage, surface, origin, size, *, hinged=False):
     box(stage, surface, DOOR, origin, size, mass=.35)
-    slide = UsdPhysics.PrismaticJoint.Define(stage, ROOT + '/Slide')
+    kind = UsdPhysics.RevoluteJoint if hinged else UsdPhysics.PrismaticJoint
+    slide = kind.Define(stage, ROOT + '/Slide')
     anchor = [origin[0], origin[1], origin[2] + .5]
     box(stage, surface, ROOT + '/Anchor', anchor, [.02, .02, .02], mass=.2)
     fixed = UsdPhysics.FixedJoint.Define(stage, ROOT + '/FixedBase')
@@ -58,11 +59,13 @@ def sliding_panel(stage, surface, origin, size):
     UsdPhysics.ArticulationRootAPI.Apply(fixed.GetPrim())
     slide.CreateBody0Rel().SetTargets([ROOT + '/Anchor'])
     slide.CreateBody1Rel().SetTargets([DOOR])
-    slide.CreateLocalPos0Attr(Gf.Vec3f(0, 0, -.5))
-    slide.CreateAxisAttr('X')
+    offset = -.5 * size[0] if hinged else 0
+    slide.CreateLocalPos0Attr(Gf.Vec3f(offset, 0, -.5))
+    slide.CreateLocalPos1Attr(Gf.Vec3f(offset, 0, 0))
+    slide.CreateAxisAttr('Z' if hinged else 'X')
     slide.CreateLowerLimitAttr(0)
-    slide.CreateUpperLimitAttr(.34)
-    drive = UsdPhysics.DriveAPI.Apply(slide.GetPrim(), 'linear')
+    slide.CreateUpperLimitAttr(75 if hinged else .34)
+    drive = UsdPhysics.DriveAPI.Apply(slide.GetPrim(), 'angular' if hinged else 'linear')
     drive.CreateStiffnessAttr(3500)
     drive.CreateDampingAttr(130)
     drive.CreateMaxForceAttr(180)
@@ -71,22 +74,35 @@ def sliding_panel(stage, surface, origin, size):
 
 class ManipulationWorld:
     def __init__(self, template_id):
+        self.variant = template_id
+        self.safe = True
+        template_id = template_id.split('-')[0] + '-T01'
         self.template_id = template_id
         self.target = np.array([.45, 0])
         self.center = np.array([0., 0., .04])
+        if self.variant == 'C83-T02':
+            self.center = np.array([.45, 0., .24])
+            self.target = np.zeros(2)
         self.half_gap = .085
         self.door_origin = np.array([.45, 0., .16])
         self.trace = []
         stage = scene()
         surface = material(stage)
         box(stage, surface, ROOT + '/Floor', [0, 0, -.04], [2, 2, .08])
+        if self.variant == 'C81-T02':
+            self.anchor = np.array([.62, 0., .05])
+            box(stage, surface, ROOT + '/Post', self.anchor.tolist(), [.05, .05, .1])
+            self.target = self.anchor[:2] - [.17, 0]
         if template_id != 'C82-T01':
-            box(stage, surface, OBJECT, [0, 0, .0305], [.06, .06, .06], mass=.08)
+            start_x = .45 if self.variant == 'C83-T02' else 0
+            box(stage, surface, OBJECT, [start_x, 0, .0305], [.06, .06, .06], mass=.08)
             for sign, path in zip((-1, 1), FINGERS):
                 position = self.center + [sign * self.half_gap, 0, 0]
                 box(stage, surface, path, position, [.022, .075, .065], mass=.05, kinematic=True)
         if template_id in ('C82-T01', 'C83-T01'):
-            sliding_panel(stage, surface, self.door_origin.tolist(), [.23, .23, .025])
+            hinged = self.variant == 'C82-T02'
+            sliding_panel(stage, surface, self.door_origin.tolist(), [.23, .025 if hinged else .23, .025],
+                          hinged=hinged)
         if template_id == 'C83-T01':
             for index, offset in enumerate((-.115, .115)):
                 box(stage, surface, f'{ROOT}/Side{index}', [.45 + offset, 0, .073], [.01, .24, .146])
@@ -94,7 +110,9 @@ class ManipulationWorld:
         self.stage = stage
         self.attached = False
         self.start_sim()
-        if template_id == 'C83-T01':
+        if self.variant == 'C82-T02':
+            self.drive(1.)
+        if self.variant == 'C83-T01':
             self.drive(.32)
         self.physics.step(72, DT)
 
@@ -169,7 +187,10 @@ class ManipulationWorld:
             result['object_position_world_m'] = self.read_body(OBJECT).tolist()
             result['gripper_center_world_m'] = self.center.tolist()
             result['gripper_opening_m'] = 2 * self.half_gap - .022
-        if self.template_id in ('C82-T01', 'C83-T01'):
+        if self.variant == 'C82-T02':
+            x, y, _ = self.read_body(DOOR) - self.door_origin
+            result['angle_rad'] = math.atan2(y, x + .115)
+        elif self.template_id in ('C82-T01', 'C83-T01'):
             result['joint_position_m'] = float(self.read_body(DOOR)[0] - self.door_origin[0])
         return result
 
@@ -193,11 +214,19 @@ class ManipulationWorld:
             rectangle(self.read_body(OBJECT), .06, .06, '#df8640')
             for path in FINGERS:
                 rectangle(self.read_body(path), .022, .065, '#4c6478')
-            draw.line((int(75 + 360 * .395), 198, int(75 + 360 * .505), 198), fill='#16a34a', width=3)
+            if self.variant == 'C81-T02':
+                rectangle(self.anchor, .05, .1, '#4a6695')
+            else:
+                x = self.target[0]
+                draw.line((int(75 + 360 * (x-.055)), 198, int(75 + 360 * (x+.055)), 198), fill='#16a34a', width=3)
         if self.template_id == 'C83-T01':
             for x in (.335, .565):
                 rectangle((x, 0, .073), .01, .146, '#64748b')
-        if self.template_id in ('C82-T01', 'C83-T01'):
+        if self.variant == 'C82-T02':
+            angle = self.observe()['angle_rad']
+            draw.line((120, 160, 120 + 140 * math.cos(angle), 160 - 140 * math.sin(angle)), fill='#4a6695', width=12)
+            draw.ellipse((112, 152, 128, 168), fill='#344052')
+        elif self.template_id in ('C82-T01', 'C83-T01'):
             rectangle(self.read_body(DOOR), .23, .025, '#4a6695')
         stream = BytesIO()
         image.save(stream, format='PNG')
@@ -223,12 +252,27 @@ class ManipulationWorld:
         self.center, self.half_gap = new_center, new_gap
         self.physics.step(24, DT)
 
+    def hold(self):
+        if self.variant == 'C82-T02':
+            self.max_angle = 0.
+            for _ in range(120):
+                self.physics.step(1, DT)
+                self.max_angle = max(self.max_angle, abs(self.observe()['angle_rad']))
+            return
+        if self.variant != 'C82-T03':
+            self.physics.step(120, DT)
+            return
+        for _ in range(120):
+            self.physics.step(1, DT)
+            self.safe &= bool(self.read_body(DOOR)[0] - self.door_origin[0] < .27)
+
     def drive(self, target):
-        if not hasattr(self, 'joint') or type(target) not in (int, float) or not 0 <= target <= .32:
-            raise ValueError('Use a native linear joint target within 0–0.32 m')
+        upper = 1.2 if self.variant == 'C82-T02' else .32
+        if not hasattr(self, 'joint') or type(target) not in (int, float) or not 0 <= target <= upper:
+            raise ValueError('Joint target lies outside the public control range')
         self.joint_value.fill(target)
         self.joint.write(self.joint_value)
-        self.physics.step(120, DT)
+        self.hold()
 
     def apply(self, action):
         name = action['action']
@@ -246,10 +290,13 @@ class ManipulationWorld:
         elif name == 'open' and set(action) == {'action'}:
             self.latch(False)
             self.move_gripper(self.center, .085)
-        elif name == 'joint' and set(action) == {'action', 'position_m'}:
-            self.drive(action['position_m'])
+        elif name == 'joint':
+            field = 'angle_rad' if self.variant == 'C82-T02' else 'position_m'
+            if set(action) != {'action', field}:
+                raise ValueError('Use the declared joint control units')
+            self.drive(action[field])
         elif name == 'wait' and set(action) == {'action'}:
-            self.physics.step(120, DT)
+            self.hold()
         else:
             raise ValueError('Unknown action for the native episode')
 
@@ -258,8 +305,14 @@ class ManipulationWorld:
         return np.linalg.norm(position[:2] - self.target) <= .055 and .018 < position[2] < .055
 
     def run(self, parameters, actions):
-        if self.template_id == 'C82-T01':
+        if self.variant == 'C82-T02':
             threshold = parameters['threshold']
+            if type(threshold) not in (float, int) or not .01 <= threshold <= .2:
+                raise ValueError('Require a residual angle threshold in [0.01, 0.2] radians')
+            if self.observe()['angle_rad'] < .8:
+                raise ValueError('The initial door must be open')
+        elif self.template_id == 'C82-T01':
+            threshold = .18 if self.variant == 'C82-T03' else parameters['threshold']
             if type(threshold) not in (float, int) or not .05 <= threshold <= .30:
                 raise ValueError('Drawer threshold must be within the native opening range')
         budget = parameters['budget']
@@ -268,30 +321,50 @@ class ManipulationWorld:
         insertion = False
         lifted = False
         door_after_insertion = False
+        opened = False
         for action in actions:
             before = self.observe()
             self.apply(action)
+            if self.variant == 'C81-T03' and len(self.trace) == 1:
+                self.target[0] = .35
             after = self.observe()
+            if self.variant == 'C83-T02':
+                if action['action'] == 'joint' and after['joint_position_m'] > .25:
+                    opened = True
+                if after['object_position_world_m'][2] > .11 and not opened:
+                    self.safe = False
+            if self.variant == 'C83-T03':
+                if action['action'] == 'joint':
+                    opened |= after['joint_position_m'] > .25
+                    if after['joint_position_m'] < before['joint_position_m'] - .01:
+                        self.safe &= insertion and self.center[2] > .21
+                if self.placed(after) and not opened:
+                    self.safe = False
             if self.template_id != 'C82-T01':
                 lifted |= (after['gripper_opening_m'] < .07
                            and after['object_position_world_m'][2] > .11)
                 if self.template_id == 'C83-T01':
                     if insertion and action['action'] == 'joint' and after['joint_position_m'] <= .02:
                         door_after_insertion = True
-                    insertion |= (self.placed(after) and after['gripper_opening_m'] > .1
+                    insertion |= (lifted and self.placed(after) and after['gripper_opening_m'] > .1
                                   and after['joint_position_m'] > .25)
             self.trace.append({'observation': before, 'action': action, 'response': after,
                                'public_response': self.public_observation()})
         first = self.observe()
-        self.physics.step(120, DT)
+        self.hold()
         final = self.observe()
-        if self.template_id == 'C82-T01':
+        if self.variant == 'C82-T02':
+            success = max(abs(first['angle_rad']), self.max_angle) <= threshold
+        elif self.template_id == 'C82-T01':
             success = min(first['joint_position_m'], final['joint_position_m']) >= threshold
         else:
             success = (lifted and self.placed(first) and self.placed(final) and final['gripper_opening_m'] > .1
                        and math.dist(first['object_position_world_m'], final['object_position_world_m']) < .005)
+            if self.variant == 'C83-T02':
+                success = success and opened
             if self.template_id == 'C83-T01':
                 success = success and insertion and door_after_insertion and final['joint_position_m'] <= .02
+        success = success and self.safe
         return {'success': bool(success), 'done': bool(success) or len(actions) == budget, 'steps': len(actions),
                 'trajectory': self.trace, 'final_observation': final, 'backend': 'ovphysx_cpu'}
 
@@ -325,10 +398,16 @@ def drop_world(parameters):
 
 def main():
     request = json.load(sys.stdin)
-    if request['template_id'] == 'C47-T01':
+    if request['template_id'] in ('C47-T02', 'C47-T03'):
+        from capabilities.dataset_authoring.stock_support_removal import run_worker
+
+        result = run_worker(request['template_id'], request['parameters'], sys.modules[__name__])
+    elif request['template_id'] == 'C47-T01':
         result = drop_world(request['parameters'])
     else:
-        if request['template_id'] not in {'C81-T01', 'C82-T01', 'C83-T01'}:
+        from capabilities.task_catalog.interactive_programs import NATIVE_EPISODES
+
+        if request['template_id'] not in NATIVE_EPISODES:
             raise ValueError('Unknown native interaction fixture')
         world = ManipulationWorld(request['template_id'])
         try:

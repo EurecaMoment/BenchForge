@@ -40,6 +40,7 @@ class SceneReviewRetryTests(unittest.TestCase):
         self.write_transaction = False
         self.read_connection = False
         self.store = Store.__new__(Store)
+        self.store.stage_timeout_seconds = 3600
         self.store.repo = Mock()
         self.store.repo.engine.connect.side_effect = self.connect
         self.store.repo.transaction.side_effect = self.transaction

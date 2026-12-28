@@ -184,6 +184,33 @@ class CrossStateQuestionGroupTests(TestCase):
     def bind(self):
         return list(_planned_bindings(self.questions, self.gold, self.templates, self.receipts, self.recipe))
 
+    def test_s2_checks_cross_state_supply_before_authorizing_collection(self):
+        from pipelines.benchmark.execution.production_stages import scene_acceptance
+        from storage.access_documents import summarize_step_result
+
+        scenes = list(self.receipts.receipts.values())
+        sources = [{key: scene[key] for key in ('task_id', 'revision')} for scene in scenes]
+        for scene in scenes:
+            scene['scene_group_id'] = 'scene-group-1'
+        environment = {'inputs': {'question_groups': self.recipe, 'split': 'train'}}
+        with TemporaryDirectory() as directory:
+            with patch('pipelines.benchmark.execution.production_stages.read_scene_candidates') as read_scenes:
+                read_scenes.return_value = [scenes[0], {**scenes[1], 'layout_id': 'other-layout'}, scenes[2]]
+                blocked = scene_acceptance({'scene_sources': sources}, directory, environment, None)
+                self.assertEqual(blocked['state'], 'needs_evidence')
+                self.assertEqual(blocked['scene_sources'], sources)
+                self.assertEqual(blocked['question_group_supply'][0]['missing_state_keys'], ['moved'])
+                self.assertEqual(summarize_step_result(blocked)['question_group_supply'],
+                                 blocked['question_group_supply'])
+                read_scenes.return_value = [
+                    scenes[0], {**scenes[1], 'state_fingerprint': scenes[0]['state_fingerprint']}, scenes[2]]
+                blocked = scene_acceptance({'scene_sources': sources}, directory, environment, None)
+                self.assertEqual(blocked['question_group_supply'][0]['shortfall'], 1)
+                read_scenes.return_value = scenes
+                ready = scene_acceptance({'scene_sources': sources}, directory, environment, None)
+                self.assertEqual(ready['state'], 'completed')
+                self.assertEqual(ready['question_group_supply'][0]['shortfall'], 0)
+
     def test_complete_group_links_every_scene_and_existing_item_identity(self):
         self.assertEqual(planned_question_groups(self.recipe, {'count': 3}), self.recipe)
         tid, scene_id, recipe, members = self.bind()[0]

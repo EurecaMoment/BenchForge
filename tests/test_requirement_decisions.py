@@ -348,13 +348,16 @@ def test_protocol_roundtrip_with_real_program_and_public_feedback(tmp_path):
     jsonl(tmp_path/'questions.jsonl', questions)
     jsonl(tmp_path/'authority.jsonl', gold)
     with patch('capabilities.evaluation.benchmark.reports._model_request',
-               side_effect=['A', {'choice_id': 'A'}, *actions]) as request:
+               side_effect=['A', {'choice_id': 'A'}, *((action, False) for action in actions)]) as request:
         model_eval({'public_items': str(tmp_path/'questions.jsonl'), 'items': str(tmp_path/'authority.jsonl')},
                    tmp_path/'out', {'models': {'respondent': {'url': 'http://fixture', 'model': 'fixture',
                                                                'evaluation_concurrency': 1}}})
     assert 'choice_id' in request.call_args_list[0].args[0][0]['content'][0]['text']
     feedback = request.call_args_list[3].args[0][0]['content'][-1]['text']
-    assert '"steps": 1' in feedback and 'derivation' not in feedback
+    from json import JSONDecoder
+
+    packet, _ = JSONDecoder().raw_decode(feedback)
+    assert packet['observation']['steps'] == 1 and 'derivation' not in feedback
     bare, full, interaction = rows(tmp_path/'out/model_0/scores.jsonl')
     assert bare['format_error'] and bare['normalized_success'] and not bare['success']
     assert full['success'] and interaction['success'] and interaction['execution_mode'] == 'feedback_steps'

@@ -76,7 +76,42 @@ def _source_collision_findings(plan, state, members, target, question):
     return findings, occupied
 
 
-def prepare_replay(plan, state, request, workspace, documents):
+def certified_replays(plan, state):
+    """Schedule one repair per shard when S5 proved that its frozen S4 truth is stale."""
+    if not plan.get('assessment') or state.get('execution_mode') != 'production':
+        return []
+    steps = state['steps']
+    question_steps = {step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce'}
+    prior = {row['request']['step'] for row in state.get('targeted_replays', [])
+             if row.get('automatic') or (set(row['request']) == {'step'} and
+                state.get('replay_step_revisions', {}).get(row['request']['step']) == row['revision'])}
+    requests = []
+    for step in plan['steps']:
+        if step['uses'] != 'data.package':
+            continue
+        entry = steps.get(step['id'], {})
+        report = (entry.get('result') or {}).get('item_quality')
+        if entry.get('state') not in ('needs_input', 'failed') or not report:
+            continue
+        sources = question_steps.intersection(binding_roots(step.get('arguments', {})))
+        if len(sources) != 1:
+            continue
+        target, = sources
+        if target in prior or steps.get(target, {}).get('state') != 'completed':
+            continue
+        try:
+            issues = read(physical_path(report))['issues']
+        except (OSError, KeyError, ValueError, TypeError):
+            continue
+        if isinstance(issues, list) and any(
+                isinstance(issue, dict) and issue.get('check') in ('program_check', 'public_binding')
+                and issue.get('recovery') == 'replay_certified_s4' for issue in issues):
+            requests.append({'step': target})
+            prior.add(target)
+    return requests
+
+
+def prepare_replay(plan, state, request, workspace, documents, *, automatic=False):
     """Return isolated input changes and record the prior receipts before invalidation."""
     if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
         raise ValueError('Replay requires step and optional evidence or question_evidence JSONL')
@@ -90,8 +125,16 @@ def prepare_replay(plan, state, request, workspace, documents):
     if any(entry['request'] == request and state.get('replay_step_revisions', {}).get(target) == entry['revision']
            for entry in previous):
         return {}
-    if state['steps'].get(target, {}).get('state') != 'completed':
-        raise ValueError('Use ordinary evidence recovery for an unfinished upstream shard')
+    current = state['steps'].get(target, {})
+    if current.get('state') != 'completed':
+        if (operation == 'templates.produce' and current.get('state') in {'needs_input', 'needs_evidence'}
+                and set(request) == {'step', 'question_evidence'}):
+            value = request['question_evidence']
+            # The ordinary binding handler validates the path and invalidates
+            # only this unfinished shard when the submitted inputs change.
+            return {'question_evidence_by_step': {target: value}}
+        binding = 'question_evidence_by_step' if operation == 'templates.produce' else 'evidence_by_step'
+        raise ValueError(f'Submit the revised ledger as bindings.{binding}.{target} for this unfinished shard')
     affected = {target}
     for step in plan['steps']:
         if affected.intersection(binding_roots(step.get('arguments', {}))):
@@ -124,13 +167,16 @@ def prepare_replay(plan, state, request, workspace, documents):
     occupied = None
     if not report:
         findings = []
-        if operation in COLLECTION_OPERATIONS and request.get('evidence') and request.get('question_evidence'):
+        if operation in COLLECTION_OPERATIONS and request.get('evidence'):
             findings, occupied = _source_collision_findings(plan, state, members, target, question)
             if not findings and plan.get('requirement_contract'):
                 result = state['steps'].get(question, {}).get('result') or {}
                 witness = result.get('selection_witness') or {}
-                if result.get('stage') == 'S4' and result.get('state') == 'needs_input' and witness.get('deficits'):
-                    findings = [{'check': 'question_supply', 'stage': 'S4', 'deficits': witness['deficits']}]
+                if result.get('stage') == 'S4' and result.get('state') in ('needs_input', 'needs_evidence'):
+                    findings = [row for row in result.get('issues', ())
+                                if isinstance(row.get('dependency'), dict)]
+                    if not findings and witness.get('deficits'):
+                        findings = [{'check': 'question_supply', 'stage': 'S4', 'deficits': witness['deficits']}]
         if not findings:
             raise ValueError('Replay requires a formal S5 finding, S4 supply deficit or verified S3 episode collision')
     else:
@@ -142,8 +188,14 @@ def prepare_replay(plan, state, request, workspace, documents):
                                       (operation not in COLLECTION_OPERATIONS or request.get('evidence')))
         findings = [issue for issue in issues
                     if issue.get('check') in eligible or
-                    supplied_review_repair and review_requires_evidence_repair(issue)]
+                    supplied_review_repair and (
+                        review_requires_evidence_repair(issue)
+                        or operation == 'templates.produce' and issue.get('check') == 'blind_answer_disagreement')]
         if not findings:
+            if operation in COLLECTION_OPERATIONS and any(
+                    issue.get('check') == 'blind_answer_disagreement' for issue in issues):
+                raise ValueError('Blind disagreement permits a corrected S4 question ledger against the same S3 observations. '
+                                 'Replace S3 evidence only when a formal audit identifies a source defect.')
             raise ValueError('The recorded delivery finding does not authorize upstream replay')
     if operation in COLLECTION_OPERATIONS and not request.get('evidence'):
         raise ValueError('An S3 replay requires a newly submitted evidence ledger')
@@ -168,9 +220,8 @@ def prepare_replay(plan, state, request, workspace, documents):
         changes['evidence_by_step'] = {target: replacement}
     if request.get('question_evidence'):
         changes['question_evidence_by_step'] = {question: validate_path(request['question_evidence'])}
-    elif old := documents.load(f'steps/{question}/request.json', {}).get('question_evidence'):
-        if operation in COLLECTION_OPERATIONS:
-            raise ValueError('Supply the matching question ledger for the revised S3 observations')
+    elif operation == 'templates.produce' and (old := documents.load(
+            f'steps/{question}/request.json', {}).get('question_evidence')):
         changes['question_evidence_by_step'] = {question: str(logical_path(old))}
     revision = max([0, *(entry['revision'] for entry in previous),
                     *state.get('replay_step_revisions', {}).values(),
@@ -181,7 +232,7 @@ def prepare_replay(plan, state, request, workspace, documents):
             documents.save(f'replays/{revision}/{name}.json', {
                 'step_receipt': prior, 'request': documents.load(f'steps/{name}/request.json')})
     history = {'revision': revision, 'request': request, 'affected_steps': sorted(affected),
-               'findings': findings}
+               'findings': findings, **({'automatic': True} if automatic else {})}
     state.setdefault('targeted_replays', []).append(history)
     revisions = state.setdefault('replay_step_revisions', {})
     for name in affected:

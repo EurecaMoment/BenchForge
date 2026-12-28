@@ -151,6 +151,7 @@ class BoundedSceneQueueTests(TestCase):
             self.addCleanup(substitution.stop)
         store = self.store = object.__new__(scene_store.Store)
         store.root, store.lifecycle = self.root, Mock()
+        store.stage_timeout_seconds = 3600
         store.repo = SimpleNamespace(engine=self.engine, transaction=self.engine.begin, event=Mock())
         store._dirty_runs, store._dirty_lock = set(), Lock()
         store._settle_after, store._queue_cursors = float('inf'), {}

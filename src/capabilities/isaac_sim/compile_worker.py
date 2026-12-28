@@ -2,9 +2,16 @@
 import hashlib
 from contextlib import ExitStack
 import json
+import os
 import sys
 from tempfile import TemporaryDirectory
 from pathlib import Path
+
+# Each scene already runs in a separate process. Set native pool sizes
+# before importing NumPy or OpenUSD, only for the command-line worker.
+if __name__ == '__main__':
+    os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+    os.environ.setdefault('PXR_WORK_THREAD_LIMIT', '4')
 
 from capabilities.isaac_sim.asset_bundle import capture_layer, write_mesh_layer
 from capabilities.isaac_sim.compile_layers import CompileLayers
@@ -44,7 +51,6 @@ def compiler_failure(attempt, error=None):
 
 
 def publish_compiled(attempt, compiled):
-    import os
     import tempfile
     import numpy as np
 

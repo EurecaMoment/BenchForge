@@ -1,5 +1,7 @@
 """Production item checks between question generation and bundle publication."""
 from collections import Counter, defaultdict
+from copy import deepcopy
+from functools import partial
 import hmac
 import json
 import os
@@ -10,18 +12,26 @@ from random import Random
 
 from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.answer_contracts import AnswerContractError, validate_answer
-from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query, prepare_parameters
+from capabilities.dataset_authoring.evidence_contract import ReplayMismatch
+from capabilities.dataset_authoring.production import project_assessment_packet
 from capabilities.dataset_authoring.item_index import indexed_item
 from capabilities.dataset_authoring.replay_cache import cached_file, version, with_replay_cache
 from capabilities.dataset_authoring.question_controls import (
-    OBSERVATION_FIELDS, apply_public_control, changed_parameters, control_identity, question_controls,
+    NATIVE_CONTROL_FIELDS, OBSERVATION_FIELDS, apply_public_control, changed_parameters, control_identity,
+    question_controls,
     valid_control_pair, valid_control_record,
 )
 from capabilities.dataset_authoring.question_writing import (
     internal_reference_mentions, question_text, requires_wording_review, validate_spec,
 )
-from capabilities.dataset_authoring.quality import validate_choice
-from capabilities.dataset_authoring.source_binding import observation_sources, validate_source_binding
+from capabilities.dataset_authoring.quality import (
+    AnswerInstructionError, choice_shortcut_issues, constant_choice_shortcuts, validate_choice,
+)
+from capabilities.dataset_authoring.source_binding import (
+    CERTIFIED_CENTER_PROGRAMS, certified_center_inputs, observation_sources, validate_source_binding,
+)
+from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
 from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.task_catalog.template_admission import _sign
@@ -100,20 +110,10 @@ def extend_blind_sample(work, fraction):
 
 
 def constant_choice_positions(questions, answers):
-    """Detect an exact position-only shortcut within a sizable template group."""
-    positions = defaultdict(Counter)
-    for question in questions:
-        if question.get('output_kind') != 'choice':
-            continue
-        choice = answers[question['item_id']]['answer'].get('choice_id')
-        if not isinstance(choice, str):
-            continue
-        options = question['question_presentation']['options']
-        ids = [option.replace(historic.colon, ':', 1).partition(':')[0].strip() for option in options]
-        if choice in ids:
-            positions[(question['template_id'], len(ids))][ids.index(choice)] += 1
-    return {key: counts.most_common(1)[0] for key, counts in positions.items()
-            if len(counts) == 1 and sum(counts.values()) >= 8}
+    """Retain the historical single-position result for existing callers."""
+    return {key: (values[0], count)
+            for key, (kind, values, count) in constant_choice_shortcuts(questions, answers).items()
+            if kind == 'position' and len(values) == 1}
 
 
 def challenge(authority):
@@ -437,6 +437,11 @@ def item_review(request, seal=False, *, config=None):
     if question is None or authority is None:
         raise ValueError('Select an existing item from S4')
     template = next(row for row in read(root / 'protocols.json')['templates'] if row['id'] == question['template_id'])
+    from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation, project_presentation
+
+    presentation = bind_presentation(question['question_presentation'], template['id'])
+    presentation, _ = project_presentation(presentation, template['id'], question)
+    validate_choice(template, authority['answer'], presentation, parameters=authority['parameters'])
     omitted = request.get('omit')
     if omitted is not None and not challenge(authority):
         raise ValueError('Omission reviews apply to challenge items')
@@ -571,9 +576,17 @@ def item_review(request, seal=False, *, config=None):
 
 def replay(template, record, base, receipts, policy, *, require_registered=False, require_robot_locomotion=False,
            validated_truth=False, config=None, public_projection=None):
-    from capabilities.dataset_authoring.production import bind_record
+    from capabilities.dataset_authoring.production import bind_record, question_asset_paths, validate_public_assets
     from capabilities.scene_library.source_policy import check_source
 
+    answer_missing = 'answer_selector' not in record
+    if answer_missing:
+        if validated_truth:
+            raise ValueError('Verified collection replay needs its frozen answer selector')
+        record = deepcopy(record)
+    question_assets = 'question_assets' in record
+    if question_assets:
+        record = {**record, 'assets': question_asset_paths(record)}
     receipt = receipts.for_record(record)
     origin = record['provenance']
     check_source(policy, task_id=origin['task_id'], run_id=origin.get('run_id'),
@@ -581,19 +594,65 @@ def replay(template, record, base, receipts, policy, *, require_registered=False
     prepare_parameters(template, record)
     if record.get('split') and receipt.get('split') and record['split'] != receipt['split']:
         raise ValueError('Replay input uses a different split from the accepted scene')
-    if public_projection is None:
-        sample = bind_record(template, record, base, receipt)
-    else:
-        from capabilities.dataset_authoring.source_binding import derive_source_answer
+    derived_dependencies = None
+    if answer_missing or public_projection is not None:
+        from capabilities.dataset_authoring.source_binding import derive_source_answer, prepare_certified_answer
+        from capabilities.dataset_authoring.evidence_contract import capture_observation, static_view
+        from service_access.production_receipts import retained_references
 
+        if 'media' not in record and (static_view(record, origin) is not None
+                                      or 'view_indices' in record or retained_references(origin)):
+            observation = capture_observation(record, base, receipt, origin=origin)
+            record = {**record, 'media': observation['media']}
+    if public_projection is not None:
         if validated_truth:
             raise ValueError('Projected controls must replay the registered answer program')
-        record = apply_public_control(record, template, public_projection)
-        answer, _ = derive_source_answer(template, record, base, receipt)
+        record = apply_public_control(record, template, public_projection, receipt=receipt)
+        from capabilities.task_catalog.execution_support import template_program_binding
+
+        # A system intervention reuses certified inputs under the registered program.
+        # The author label on an otherwise replayable legacy row may be descriptive.
+        record['oracle_version'] = template_program_binding(template)
+        from capabilities.dataset_authoring.fixed_programs import PUBLIC_CONTROL_TRIALS
+
+        intervention = public_projection[1]
+        if (execution_template_id(template) in PUBLIC_CONTROL_TRIALS or intervention in NATIVE_CONTROL_FIELDS
+                or execution_template_id(template) == 'C53-T01' and intervention == 'routes'
+                or execution_template_id(template) == 'C71-T01'):
+            presentation = validate_spec(record['question_spec'], record['parameters'], len(record.get('media', ())),
+                                         record.get('assets', ()))
+        if intervention == 'view_substitution':
+            from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
+            from capabilities.dataset_authoring.observation_inputs import references
+            from capabilities.dataset_authoring.question_writing import require_independent_visibility_reference
+
+            references({'template_id': template['id'], 'media': record['media'], 'assets': record['assets'],
+                        'question_presentation': bind_presentation(presentation, template['id'])})
+            reference = base / record['assets'][0]
+            access = current_access()
+            if access and str(reference.resolve()) not in receipt.get('artifacts', ()):
+                reference = workspace_path(reference)
+            require_independent_visibility_reference(record['media'], [], references=[reference])
+        if intervention in {'target_order', 'candidate_order'}:
+            if certified_center_inputs(template, record, base, receipt) is None:
+                raise ValueError('The permuted public targets must be bound to exact certified entity IDs')
+            public_projection = None
+        elif intervention in {'option_order', 'counting_set_order'}:
+            public_projection = None
+    derive_answer = answer_missing and prepare_certified_answer(record, template, base, receipt)
+    if derive_answer or public_projection is not None:
+        answer, derived_dependencies = derive_source_answer(template, record, base, receipt)
         validate_answer(template, answer)
-        sample = bind_record(template, record, base, receipt, derived_answer=answer)
+        sample = bind_record(template, record, base, receipt, derived_answer=answer,
+                             projected_control=public_projection is not None)
+    else:
+        sample = bind_record(template, record, base, receipt)
     check_source(policy, source_path=sample['source_provenance']['path'])
+    if question_assets:
+        validate_public_assets(sample['assets'], sample['source_provenance']['path'])
     files, dependencies = observation_sources(record, base, receipt)
+    if derived_dependencies is not None:
+        dependencies.update(derived_dependencies)
     retained = record.get('retained_interaction')
     if retained:
         from capabilities.dataset_authoring.retained_interaction import CONTROL_EVIDENCE_VERSION, validate_control_evidence
@@ -601,10 +660,11 @@ def replay(template, record, base, receipts, policy, *, require_registered=False
         admitted = record.get('_collection_admission', {}).get('retained_control_validation')
         if not validated_truth or admitted != CONTROL_EVIDENCE_VERSION:
             validate_control_evidence(record, template, receipt, sample['oracle'], config)
-    elif (not validated_truth or (template.get('base_template_id', template['id']) == 'C15-T01'
-                                 and 'segment' in record['parameters'])
-          or (template['id'] in ('C77-T01', 'C74-T01') and
-              (template.get('observation_requirements') or {}).get('require_physical_interaction'))):
+    elif derived_dependencies is None and (
+            not validated_truth or execution_template_id(template) in CERTIFIED_CENTER_PROGRAMS
+            or (template.get('base_template_id', template['id']) == 'C15-T01' and 'segment' in record['parameters'])
+            or (template['id'] in ('C77-T01', 'C74-T01') and
+                (template.get('observation_requirements') or {}).get('require_physical_interaction'))):
         dependencies.update(validate_source_binding(template, record, base, receipt, sample['oracle'], require_replay=True))
     episode_options = item_episode_options(
         template, retained=bool(retained), require_registered=require_registered,
@@ -649,7 +709,8 @@ def _matches_frozen_wording(presentation, published):
     return False
 
 
-def verify_public_binding(root, question, source, *, presentation_repair=None, projection_version=None):
+def verify_public_binding(root, question, source, *, presentation_repair=None, projection_version=None,
+                          template=None):
     presentation = validate_spec(source['question_spec'], source['parameters'], len(source['media']), source['assets'])
     if presentation_repair is not None:
         from capabilities.dataset_authoring.production import repaired_question_spec
@@ -658,8 +719,13 @@ def verify_public_binding(root, question, source, *, presentation_repair=None, p
         # unfinished shard. Reapply it to the frozen source before comparing.
         # Native truth, metadata, and every published file remain source-bound.
         inputs = {**presentation, 'parameter_bindings': source['parameters']}
-        presentation = validate_spec(repaired_question_spec(inputs, presentation_repair, projection_version=projection_version),
-                                     source['parameters'], len(source['media']), source['assets'])
+        revised = repaired_question_spec(inputs, presentation_repair, projection_version=projection_version)
+        if template is not None:
+            bind_frozen_public_query(template, source['parameters'], revised)
+        presentation = validate_spec(revised, source['parameters'], len(source['media']), source['assets'])
+    from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
+
+    presentation = bind_presentation(presentation, question['template_id'])
     if presentation != question['question_presentation'] or not _matches_frozen_wording(presentation, question['question']):
         raise ValueError('Published question wording differs from the admitted question specification')
     expected_metadata = source
@@ -746,126 +812,32 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
     pair = variants.get(item_id) if work['control'] else None
     if pair is not None and not valid_control_pair(pair, template['id']):
         raise QualityWorkRequired('template_controls', ['changed', 'invariant'])
-    from capabilities.dataset_authoring.assessment_input_contracts import (
-        audit_packet, bind_presentation, project_presentation, raw_references,
-    )
-    from capabilities.dataset_authoring.question_writing import question_text
+    from capabilities.dataset_authoring.observation_inputs import public_file
 
-    presentation = bind_presentation(question['question_presentation'], template['id'])
-    source_question = {**question, 'question_presentation': presentation}
-    input_contract = audit_packet(source_question, raw_references(source_question))
-    presentation, decisions = project_presentation(presentation, template['id'], source_question)
-    question = {**source_question, 'question_presentation': presentation,
-                'question': question_text(presentation)}
-    if input_contract and not input_contract['passed']:
-        raise ValueError('Assessment input contract is missing required target evidence: '
-                         + ', '.join(input_contract.get('missing_roles', ())))
-
-    leakage_audit = None
-    if input_contract:
-        from collections import Counter
-        from capabilities.dataset_authoring.assessment_input_contracts import (
-            _forbidden_json_fields, _role_terms, audit_wire_references, contract_for_row,
-            input_role, project_public_json,
-        )
-        from capabilities.dataset_authoring.observation_inputs import public_file
-        from capabilities.dataset_authoring.production import observation_bundles
-
-        contract = contract_for_row(source_question)
-        wire_audit = audit_wire_references(
-            source_question, presentation.get('observation_inputs', ()))
-        if not wire_audit or not wire_audit['passed']:
-            missing = sorted(set((wire_audit or {}).get('missing_roles', ()))
-                             | set((wire_audit or {}).get('missing_target_roles', ())))
-            raise ValueError(
-                'S5 leakage gate found a candidate packet missing contracted target inputs: '
-                + ', '.join(missing))
-        bundles = list(observation_bundles(
-            question, lambda value: public_file(root, value),
-            lambda file, **_kwargs: file.read_bytes()))
-        actual_roles = Counter(input_role(source_question, reference)
-                               for reference, _path, _data, _linked in bundles)
-        expected_roles = Counter(entry['role'] for entry in decisions if entry['visible'])
-        declared_references = Counter(
-            (reference['source'], reference['index'],
-             input_role(source_question, reference), reference['representation'])
-            for reference in presentation.get('observation_inputs', ()))
-        declared_roles = Counter(
-            input_role(source_question, reference)
-            for reference in presentation.get('observation_inputs', ()))
-        actual_references = Counter(
-            (reference['source'], reference['index'],
-             input_role(source_question, reference), reference['representation'])
-            for reference, _path, _data, _linked in bundles)
-        if (actual_roles != expected_roles or declared_roles != expected_roles or
-                actual_references != declared_references):
-            raise ValueError('S5 leakage gate found model packet inputs outside the frozen capability contract')
-
-        removed_json_fields = []
-        for reference, _path, data, linked in bundles:
-            payloads = []
-            if reference['representation'] == 'public_json':
-                payloads.append((reference['label'], input_role(source_question, reference), data))
-            for file in linked:
-                if file.suffix.lower() != '.json':
-                    continue
-                child = json.loads(file.read_text(encoding='utf-8-sig'))
-                child_row = {'assets': [file.name]}
-                child_ref = {'source': 'assets', 'index': 0,
-                             'representation': 'public_json', 'label': file.name}
-                payloads.append((file.name, input_role(child_row, child_ref), child))
-            for label, role, payload in payloads:
-                projected_json, removed = project_public_json(payload, role, contract)
-                removed_json_fields.extend(
-                    {'input': label, 'field': field} for field in removed)
-                forbidden = set(contract.get('forbidden_json_fields', ()))
-                if forbidden and _forbidden_json_fields(projected_json, forbidden):
-                    raise ValueError('S5 leakage gate found a forbidden answer-bearing JSON field')
-
-        excluded_names = [
-            Path(str(source_question.get(entry['source'], [])[entry['index']])).name
-            for entry in decisions if not entry['visible']
-        ]
-        packet_text = '\n'.join([
-            question.get('question', ''),
-            presentation.get('stem', ''),
-            *presentation.get('context', ()),
-            *presentation.get('conditions', ()),
-            *presentation.get('options', ()),
-            presentation.get('response', ''),
-        ])
-        if any(name and name in packet_text for name in excluded_names):
-            raise ValueError('S5 leakage gate found an excluded attachment named in the candidate question')
-        role_terms = _role_terms()
-        excluded_roles = {entry['role'] for entry in decisions if not entry['visible']}
-        leaked_roles = sorted(
-            role for role in excluded_roles
-            if role in role_terms and role_terms[role].search(packet_text))
-        if leaked_roles:
-            raise ValueError(
-                'S5 leakage gate found excluded evidence roles in candidate question text: '
-                + ', '.join(leaked_roles))
-        leakage_audit = {
-            'schema': input_contract['schema'],
-            'target_capability': input_contract['target_capability'],
-            'allowed_roles': input_contract['allowed_roles'],
-            'required_roles': input_contract['required_roles'],
-            'target_roles': input_contract['target_roles'],
-            'support_roles': input_contract['support_roles'],
-            'answer_bearing_roles': input_contract['answer_bearing_roles'],
-            'visible_roles': input_contract['visible_roles'],
-            'excluded_inputs': input_contract['excluded_inputs'],
-            'removed_json_fields': removed_json_fields,
-            'actual_model_bundle_roles': dict(actual_roles),
-            'passed': True,
-        }
+    published_question = question
+    question, input_contract, leakage_audit = project_assessment_packet(
+        question, template['id'], lambda value: public_file(root, value))
     if 'quality_input' not in authority:
         raise ValueError('Regenerate S4 from its accepted collection to record the replay inputs')
     frozen = authority['quality_input']
     episode_requirements = {key: frozen.get(key, False)
                             for key in ('require_registered', 'require_robot_locomotion')}
-    source = replay(template, frozen['record'], Path(frozen['base']), receipts, policy,
-                    validated_truth=validated_evidence is not None, config=config, **episode_requirements)
+    try:
+        source = replay(template, frozen['record'], Path(frozen['base']), receipts, policy,
+                        validated_truth=validated_evidence is not None, config=config, **episode_requirements)
+    except ReplayMismatch as error:
+        from capabilities.dataset_authoring.production import DERIVED_ANSWER_SELECTOR
+
+        if (validated_evidence is None or execution_template_id(template) not in CERTIFIED_CENTER_PROGRAMS
+                or frozen['record'].get('answer_selector') != DERIVED_ANSWER_SELECTOR):
+            raise
+        raise QualityWorkRequired(
+            'program_check', [],
+            'The frozen program answer disagrees with the oracle over the accepted public targets. '
+            'Replay the S4 shard from its saved S3 observations and existing question evidence. '
+            'The same oracle and S5 quality checks apply to the new authority row.',
+            recovery='replay_certified_s4',
+        ) from error
     accepted = source['receipt']
     origin = authority.get('source_provenance') or {}
     if ((origin.get('task_id'), origin.get('revision')) != (accepted['task_id'], accepted['revision'])
@@ -888,8 +860,8 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         if expected_tolerance and actual_tolerance.get('status') in ('source_declared', 'frozen_for_this_generated_dataset; not official-source thresholds') and actual_tolerance != expected_tolerance:
             raise ValueError('Published angle tolerance does not match the declared source measurement tolerance')
     dependencies = source['quality_dependencies'] | verify_public_binding(
-        root, question, source, presentation_repair=presentation_repair,
-        projection_version=authority.get('navigation_public_projection'))
+        root, published_question, source, presentation_repair=presentation_repair,
+        projection_version=authority.get('navigation_public_projection'), template=template)
     presentation = question['question_presentation']
     if template.get('base_template_id', template['id']) in ('C28-T03', 'C63-T03'):
         from capabilities.dataset_authoring.question_writing import (
@@ -898,25 +870,15 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         require_no_visibility_answer_hint(presentation)
         require_independent_visibility_reference(
             [root / path for path in question['media']], [root / path for path in question['assets']])
-    from capabilities.dataset_authoring.observation_inputs import (
-        public_file, require_claimed_rgbd, required_rgbd_roles, required_named_attachment_files,
-        require_claimed_named_attachments, require_consistent_public_calibration,
-    )
-    vocabulary = template.get('base_template_id', template['id']) == 'C66-T01' and 'class_dictionary' in source['parameters']
-    provided_information = question.get('provided_information', ())
-    has_calibration = any(Path(name).name == 'calibration.json' for name in question.get('assets', ()))
-    if (vocabulary or has_calibration or required_rgbd_roles(presentation, provided_information)
-            or required_named_attachment_files(presentation, provided_information)):
-        from capabilities.dataset_authoring.production import observation_bundles
-        bundles = list(observation_bundles(question, lambda value: public_file(root, value),
-                                      lambda file, **_: file.read_bytes()))
-        require_claimed_rgbd(presentation, bundles, provided_information)
-        require_claimed_named_attachments(presentation, bundles, provided_information)
-        require_consistent_public_calibration(bundles)
-        if vocabulary:
-            from capabilities.dataset_authoring.observation_inputs import require_public_detection_vocabulary
-            require_public_detection_vocabulary(source['parameters'], bundles)
-    validate_choice(template, source['oracle'], presentation)
+    from capabilities.dataset_authoring.observation_inputs import public_file
+    from capabilities.dataset_authoring.production import validate_visible_input_claims
+
+    vocabulary = (source['parameters'] if template.get('base_template_id', template['id']) == 'C66-T01'
+                  and 'class_dictionary' in source['parameters'] else None)
+    validate_visible_input_claims(question, lambda value: public_file(root, value), vocabulary=vocabulary)
+    validate_choice(template, source['oracle'], published_question['question_presentation'],
+                    parameters=source['parameters'])
+    validate_choice(template, source['oracle'], presentation, parameters=source['parameters'])
     if template.get('reasoning_contract'):
         from capabilities.dataset_authoring.composed_execution import REASONING_AUDIT_VERSION, audit_reasoning_shortcuts
 
@@ -969,58 +931,21 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
                 'C77-T01', 'C80-T01', 'P005-T01', 'P006-T01'},
         }
     if pair is not None:
-        evidence = []
-        for role in ('changed', 'invariant'):
-            record = pair[role]
-            base = (control_bases or {}).get(role, variant_base)
-            projection = (projections or {}).get(role)
-            variant = replay(template, record, base, receipts, policy, config=config,
-                             public_projection=projection, **episode_requirements)
-            dependencies.update(variant['quality_dependencies'])
-            baseline = source['receipt']
-            if (variant['receipt'].get('split') or record.get('split')) not in (None, question['split']):
-                raise ValueError('Counterfactual controls must stay in the item dataset partition')
-            from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
-            from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
-
-            public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
-            if not public_program and (baseline['task_id'] != variant['receipt']['task_id']
-                    and receipt_layout(baseline) != receipt_layout(variant['receipt'])):
-                raise ValueError('Counterfactual controls must preserve the baseline layout or scene lineage')
-            changed_fields = changed_parameters(template, source['parameters'], variant['parameters'])
-            if public_program:
-                original_options = source['question_spec'].get('options', [])
-                variant_options = variant['question_spec'].get('options', [])
-                reordered = original_options != variant_options and sorted(original_options) == sorted(variant_options)
-                if not changed_fields and (role == 'changed' or not reordered):
-                    raise ValueError('A public-program control needs an actual public input or option-order intervention')
-                if len(changed_fields) > 1:
-                    intervention = record.get('intervention') or {}
-                    if (set(intervention.get('parameters', [])) != changed_fields
-                            or not isinstance(intervention.get('reason'), str) or not intervention['reason'].strip()):
-                        raise ValueError('A control changing coupled inputs must declare the exact intervention parameters and reason')
-            elif (baseline['task_id'], baseline['revision']) != (variant['receipt']['task_id'], variant['receipt']['revision']):
-                if changed_fields - OBSERVATION_FIELDS:
-                    raise ValueError('A changed scene state control must preserve the measured question parameters')
-            if template['protocol']['interaction_required']:
-                # Measure whether the original action sequence still works after
-                # the intervention. A static turn label cannot judge an episode.
-                actions = frozen['record']['provenance']['derivation']['actions']
-                variant_gold = {**authority, 'parameters': variant['parameters'],
-                                'source_provenance': variant['source_provenance'],
-                                'answer': variant['oracle']}
-                preserved = score(variant_gold, {'actions': actions}, template)['success']
-            else:
-                preserved = agrees(variant['oracle'])
-            if preserved != (role == 'invariant'):
-                raise ValueError(f'The {role} control does not have the expected effect on the answer')
-            # The control must vary the accepted source state, selected native inputs,
-            # template parameters or public observation, not merely its answer file.
-            evidence.append(control_identity({**record, 'parameters': variant['parameters']}))
-        original = control_identity(frozen['record'])
-        if original in evidence or evidence[0] == evidence[1]:
-            raise ValueError('Counterfactual controls need distinct evidence or parameter bindings')
-        result.update(changed='answer_changed', invariant='answer_preserved')
+        bases = {role: (control_bases or {}).get(role, variant_base) for role in pair}
+        dependencies.update(verify_control_pair(authority, template, question['split'], source, pair, bases,
+                                                projections or {}, receipts=receipts, policy=policy,
+                                                config=config))
+        result.update(changed='answer_changed', invariant='answer_preserved',
+                      counterfactual_controls={
+                          role: {'binding': (projections or {}).get(role, ('', 'certified_source'))[1],
+                                 'task_id': pair[role]['provenance']['task_id'],
+                                 'revision': pair[role]['provenance']['revision'],
+                                 'source_item_id': pair[role].get('item_id'),
+                                 **({'public_intervention': {'parameter': projections[role][1],
+                                                             'value': projections[role][2]}}
+                                    if role in (projections or {}) and projections[role][1] in (
+                                        NATIVE_CONTROL_FIELDS | {'margin', 'opening', 'step', 'box_size'}) else {})}
+                          for role in ('changed', 'invariant')})
     full_review = review_receipt(root, question, None, authority)
     if _review_needs_format_repair(question, full_review):
         full_review = None
@@ -1051,8 +976,12 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         if answer['status'] != 'answerable' or not agrees(answer['answer']):
             raise QualityWorkRequired(
                 'blind_answer_disagreement', [],
-                'Compare the sealed blind evidence with the verified source and official scorer. '
-                'Resolve insufficient public information, ambiguity or a reviewer error before delivery.',
+                'Inspect the existing sealed response and cited evidence against this exact public packet. '
+                'Repair wording in place if the public evidence is unchanged. For a corrected evidence binding '
+                'or answer contract, replay its S4 shard with bindings.replay_deficient_step and the revised '
+                'question_evidence ledger against the same admitted S3 observations. '
+                'The repaired public packet must pass replay and independent review before delivery. '
+                'Keep the explanation of any review decision in the private repair record.',
             )
         essential = [index for index, proof in enumerate(omissions)
                      if proof['result']['status'] == 'underdetermined']
@@ -1084,9 +1013,9 @@ def item_origins(authority, pair):
 
 
 class QualityWorkRequired(ValueError):
-    def __init__(self, check, required, detail=None, *, findings=None):
+    def __init__(self, check, required, detail=None, *, findings=None, recovery=None):
         self.check, self.required = check, required
-        self.findings = findings
+        self.findings, self.recovery = findings, recovery
         super().__init__(detail or f'{check}: {required}')
 
 
@@ -1096,12 +1025,191 @@ def recoverable_receipt_error(error):
     return isinstance(error, (ValueError, PermissionError))
 
 
+def intervention_issue(record, changed_fields):
+    if len(changed_fields) <= 1:
+        return None
+    intervention = record.get('intervention')
+    fields = intervention.get('parameters') if isinstance(intervention, dict) else None
+    reason = intervention.get('reason') if isinstance(intervention, dict) else None
+    if (isinstance(fields, (list, dict)) and all(isinstance(field, str) for field in fields)
+            and len(fields) == len(changed_fields) and set(fields) == changed_fields
+            and isinstance(reason, str) and reason.strip()):
+        return None
+    return ('Coupled solver inputs changed: ' + ', '.join(sorted(changed_fields))
+            + '. Set intervention.parameters to exactly these template parameter names and provide intervention.reason. '
+              'Evidence and presentation edits belong outside intervention.parameters.')
+
+
+COUNTERFACTUAL_PREFLIGHT = 'benchforge.counterfactual-preflight/v1'
+
+
+def replay_projected_answer(gold, template, projection, receipts, policy, config):
+    frozen = gold['quality_input']
+    result = replay(template, deepcopy(frozen['record']), Path(frozen['base']), receipts, policy,
+                    config=config, public_projection=projection,
+                    require_registered=frozen.get('require_registered', False),
+                    require_robot_locomotion=frozen.get('require_robot_locomotion', False))
+    return result['oracle']
+
+
+def try_projected_answer(gold, template, projection, *, receipts, policy, config):
+    try:
+        return replay_projected_answer(gold, template, projection, receipts, policy, config)
+    except HTTPError as error:
+        if not recoverable_receipt_error(error):
+            raise
+    except (ValueError, KeyError, TypeError, OSError):
+        pass
+    return None
+
+
+def try_control_receipt(receipts, record):
+    try:
+        return receipts.for_record(record)
+    except (ValueError, KeyError, PermissionError, FileNotFoundError):
+        return None
+    except HTTPError as error:
+        if not recoverable_receipt_error(error):
+            raise
+        return None
+
+
+def control_preserves(gold, template, variant, config):
+    if not template['protocol']['interaction_required']:
+        return review_agrees(gold, variant['oracle'], template, config)
+    actions = gold['quality_input']['record']['provenance']['derivation']['actions']
+    variant_gold = {**gold, 'parameters': variant['parameters'],
+                    'source_provenance': variant['source_provenance'],
+                    'answer': variant['oracle']}
+    return score(variant_gold, {'actions': actions}, template)['success']
+
+
+
+
+def verify_control_pair(gold, template, split, source, pair, bases, projections, *, receipts, policy,
+                        config=None, authored=()):
+    """Replay the complete pair with the same checks at admission and publication."""
+    frozen = gold['quality_input']
+    episode = {key: frozen.get(key, False) for key in ('require_registered', 'require_robot_locomotion')}
+    evidence, dependencies = [], set()
+    baseline = source['receipt']
+    from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
+
+    for role in ('changed', 'invariant'):
+        record = pair[role]
+        try:
+            variant = replay(template, deepcopy(record), bases[role], receipts, policy, config=config,
+                             public_projection=projections.get(role), **episode)
+            if role in authored:
+                from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation
+                from capabilities.dataset_authoring.production import validate_visible_input_claims
+
+                presentation = validate_spec(variant['question_spec'], variant['parameters'], len(variant['media']),
+                                             variant['assets'])
+                packet = {'template_id': template['id'], 'scene_group_id': variant['receipt']['scene_group_id'],
+                          'question_presentation': bind_presentation(presentation, template['id']),
+                          'provided_information': variant['provided_information'],
+                          'reference_frame': variant['reference_frame'],
+                          'media': [str(path) for path in variant['media']],
+                          'assets': [str(path) for path in variant['assets']]}
+                validate_visible_input_claims(packet, Path)
+            if (variant['receipt'].get('split') or record.get('split')) not in (None, split):
+                raise ValueError('Counterfactual controls must stay in the item dataset partition')
+            public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
+            if not public_program and (baseline['task_id'] != variant['receipt']['task_id']
+                    and receipt_layout(baseline) != receipt_layout(variant['receipt'])):
+                raise ValueError('Counterfactual controls must preserve the baseline layout or scene lineage')
+            changed_fields = changed_parameters(template, source['parameters'], variant['parameters'])
+            if public_program:
+                original_options = source['question_spec'].get('options', [])
+                variant_options = variant['question_spec'].get('options', [])
+                reordered = original_options != variant_options and sorted(original_options) == sorted(variant_options)
+                if not changed_fields and (role == 'changed' or not reordered):
+                    raise ValueError('A public-program control needs an actual public input or option-order intervention')
+                if (detail := intervention_issue(record, changed_fields)) is not None:
+                    raise ValueError(detail)
+            elif (baseline['task_id'], baseline['revision']) != (variant['receipt']['task_id'], variant['receipt']['revision']):
+                if changed_fields - OBSERVATION_FIELDS:
+                    raise ValueError('A changed scene state control must preserve the measured question parameters')
+            if control_preserves(gold, template, variant, config) != (role == 'invariant'):
+                raise ValueError(f'The {role} control does not have the expected effect on the answer')
+        except HTTPError as error:
+            if not recoverable_receipt_error(error):
+                raise
+            raise QualityWorkRequired('template_controls', [role], f'{role}: {error}') from error
+        except (ValueError, KeyError, TypeError, FileNotFoundError, PermissionError) as error:
+            raise QualityWorkRequired('template_controls', [role],
+                                      f"{role}: {str(error).rstrip('.')}. Bind a frozen S4 item with item_id "
+                                      'or supply a complete source-bound replay record.') from error
+        dependencies.update(variant['quality_dependencies'])
+        evidence.append(control_identity({**record, 'parameters': variant['parameters'],
+                                           'question_spec': variant['question_spec'],
+                                           'provenance': variant['source_provenance']}))
+    original = control_identity(frozen['record'])
+    if original in evidence or evidence[0] == evidence[1]:
+        raise QualityWorkRequired('template_controls', ['changed', 'invariant'],
+                                  'Counterfactual controls need distinct evidence or parameter bindings')
+    return dependencies
+
+
+def check_control_trial(gold, template, split, pair, bases, projections, *, receipts, policy, config, authored=()):
+    frozen = gold['quality_input']
+    try:
+        baseline = {'receipt': receipts.for_record(frozen['record']), 'parameters': gold['parameters'],
+                    'question_spec': frozen['record']['question_spec']}
+    except HTTPError as error:
+        if not recoverable_receipt_error(error):
+            raise
+        raise QualityWorkRequired('template_controls', ['changed', 'invariant'], str(error)) from error
+    except (ValueError, KeyError, TypeError, FileNotFoundError, PermissionError) as error:
+        raise QualityWorkRequired('template_controls', ['changed', 'invariant'], str(error)) from error
+    return verify_control_pair(gold, template, split, baseline, pair, bases, projections,
+                               receipts=receipts, policy=policy, config=config, authored=authored)
+
+
+@with_replay_cache
+def preflight_counterfactuals(questions, answers, templates, receipts, policy, config):
+    """Record only pairs that meet the publication checks on certified S4 evidence."""
+    projections = {}
+    replay_trial = partial(try_projected_answer, receipts=receipts, policy=policy, config=config)
+    pairs = question_controls(questions, answers, templates, projections=projections,
+                              replay_trial=replay_trial, receipt_for=partial(try_control_receipt, receipts))
+    entries = {question['item_id']: question for question in questions}
+    bases = {item: Path(gold['quality_input']['base']) for item, gold in answers.items() if gold.get('quality_input')}
+    issues = []
+    for item, pair in list(pairs.items()):
+        gold = answers[item]
+        template = templates[gold['template_id']]
+        planned = projections.get(item, {})
+        original = gold['quality_input']['record']
+        proposed = {**pair, **dict.fromkeys(planned, original)}
+        try:
+            check_control_trial(gold, template, entries[item]['split'], proposed,
+                                {role: bases.get(record.get('item_id'), bases[item]) for role, record in proposed.items()},
+                                planned, receipts=receipts, policy=policy, config=config)
+        except QualityWorkRequired as error:
+            issues.append({'item_id': item, 'template_id': template['id'], 'owner_stage': 'S4',
+                           'check': error.check, 'required': error.required, 'issue': str(error)})
+            projections.pop(item, None)
+            del pairs[item]
+        else:
+            pairs[item] = proposed
+    return {'schema': COUNTERFACTUAL_PREFLIGHT, 'pairs': pairs, 'projections': projections, 'issues': issues}
+
+
 @with_replay_cache
 def control_inputs(root, questions, answers, templates, submitted, submitted_bases, *,
-                   projections=None, review_variants=None):
+                   projections=None, review_variants=None, candidate_questions=(), replay_trial=None, receipt_for=None,
+                   control_issues=None, validate_trial=None):
     automatic = root / 'question_controls.json'
     stored = read(automatic) if automatic.is_file() else {}
-    variants = dict(stored)
+    if stored.get('schema') == COUNTERFACTUAL_PREFLIGHT:
+        variants = dict(stored['pairs'])
+        if projections is not None:
+            projections.update({item: {role: tuple(values) for role, values in pair.items()}
+                                for item, pair in stored['projections'].items()})
+    else:
+        variants = dict(stored)
     sources = defaultdict(list)
     for gold in answers.values():
         frozen = gold.get('quality_input')
@@ -1109,31 +1217,65 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
             sources[frozen['record'].get('item_id')].append(frozen)
 
     bases = {}
-    for item, pair in submitted.items():
-        if item not in answers or not isinstance(pair, dict):
-            continue
-        merged = {**variants.get(item, {}), **pair}
-        if valid_control_pair(merged, answers[item]['template_id']):
-            variants[item] = merged
-            bases[item] = submitted_bases[item].copy()
-    if review_variants is not None and automatic.is_file():
-        review_variants.update(variants)
+
+    def base_for(record):
+        return next((Path(source['base']) for source in sources[record.get('item_id')]
+                     if source['record'] == record), root)
+
     covered = {(row['template_id'], row['split']) for row in questions
                if valid_control_pair(variants.get(row['item_id']), row['template_id'])}
-    variants.update(question_controls(questions, answers, templates, covered=covered, projections=projections))
-    if review_variants is not None and not automatic.is_file():
+    generated = question_controls(questions, answers, templates, covered=covered, projections=projections,
+                                  candidate_questions=candidate_questions, replay_trial=replay_trial, receipt_for=receipt_for)
+    for item, pair in generated.items():
+        projected = (projections or {}).get(item, {})
+        original = answers[item]['quality_input']['record']
+        variants[item] = {**pair, **dict.fromkeys(projected, original)}
+    if review_variants is not None:
         review_variants.update(variants)
-    if projections:
-        for item, pair in projections.items():
-            variants[item] = dict.fromkeys(pair, answers[item]['quality_input']['record'])
+    splits = {row['item_id']: row['split'] for row in questions}
+    for item, pair in submitted.items():
+        if item not in answers or not isinstance(pair, dict) or (validate_trial and item not in splits):
+            continue
+        gold = answers[item]
+        template = templates.get(gold['template_id'])
+        merged = {**variants.get(item, {}), **pair}
+        if not pair or template is None:
+            continue
+        if not valid_control_pair(merged, gold['template_id']):
+            if control_issues is not None:
+                control_issues.setdefault(item, []).append(
+                    'The control revision needs both a changed and an invariant replay record.')
+            continue
+        proposed_bases = {role: submitted_bases.get(item, {}).get(role, root) if role in pair else base_for(record)
+                          for role, record in merged.items()}
+        proposed_projections = {role: value for role, value in (projections or {}).get(item, {}).items()
+                                if role not in pair}
+        try:
+            if validate_trial and gold.get('quality_input'):
+                validate_trial(gold, template, splits[item], merged, proposed_bases, proposed_projections,
+                               authored=pair.keys())
+            elif execution_template_id(template) in PUBLIC_PROGRAM_IDS:
+                for role, record in pair.items():
+                    trial = deepcopy(record)
+                    prepare_parameters(template, trial)
+                    fields = changed_parameters(template, gold['parameters'], trial['parameters'])
+                    if detail := intervention_issue(record, fields):
+                        raise QualityWorkRequired('template_controls', [role], f'{role}: {detail}')
+        except (ValueError, TypeError, KeyError) as error:
+            if control_issues is not None:
+                control_issues.setdefault(item, []).append(str(error))
+            continue
+        variants[item] = merged
+        bases[item] = proposed_bases
+        if projections is not None and item in projections:
+            projections[item] = proposed_projections
     for item, pair in variants.items():
         if item not in answers or not valid_control_pair(pair, answers[item]['template_id']):
             continue
         role_bases = bases.setdefault(item, {})
         for role, record in pair.items():
             if role not in role_bases:
-                role_bases[role] = next((Path(source['base']) for source in sources[record.get('item_id')]
-                                         if source['record'] == record), root)
+                role_bases[role] = base_for(record)
     return variants, bases
 
 
@@ -1158,6 +1300,8 @@ def load_submitted_controls(value, root, issues=None, *, answers=None):
     def resolve_record(value, parent):
         if isinstance(value, dict) and set(value) == {'path'}:
             value = value['path']
+            if not isinstance(value, str) or not value:
+                raise ValueError('Control path must name a workspace JSON file')
         if isinstance(value, str):
             return from_reference(parent / value)
         return value, parent
@@ -1185,25 +1329,43 @@ def load_submitted_controls(value, root, issues=None, *, answers=None):
             if role not in pair:
                 continue
             candidate = pair[role]
+            claimed_origin = {}
+            if isinstance(candidate, dict) and candidate.keys() <= {'item_id', 'path', 'kind', 'task_id', 'revision'}:
+                handles = candidate.keys() & {'item_id', 'path'}
+                if len(handles) != 1:
+                    report(item, role, 'control reference requires exactly one of item_id or path')
+                    continue
+                if candidate.get('kind', role) != role:
+                    report(item, role, 'reference kind must agree with its changed or invariant role')
+                    continue
+                claimed_origin = {key: candidate[key] for key in ('task_id', 'revision') if key in candidate}
+                handle, = handles
+                candidate = {handle: candidate[handle]}
             if isinstance(candidate, dict) and set(candidate) == {'item_id'}:
                 source_id = candidate['item_id']
                 frozen = ((answers or {}).get(source_id) or {}).get('quality_input') if isinstance(source_id, str) else None
                 if not frozen:
                     report(item, role, 'item_id must name an S4 item with frozen replay input in this dataset')
                     continue
-                controls[item][role] = frozen['record']
-                bases[item][role] = Path(frozen['base'])
-                continue
-            try:
-                record, record_base = resolve_record(candidate, pair_base)
-            except (OSError, ValueError, PermissionError) as error:
-                report(item, role, error)
-                continue
-            if isinstance(record, dict):
-                controls[item][role] = record
-                bases[item][role] = record_base
+                record, record_base = frozen['record'], Path(frozen['base'])
             else:
+                try:
+                    record, record_base = resolve_record(candidate, pair_base)
+                except (OSError, ValueError, PermissionError) as error:
+                    report(item, role, error)
+                    continue
+            if not isinstance(record, dict):
                 report(item, role, 'expected a native replay record or a JSON file reference')
+                continue
+            if claimed_origin:
+                origin = record.get('provenance')
+                if not isinstance(origin, dict) or any(
+                        type(value) is not type(origin.get(field)) or value != origin.get(field)
+                        for field, value in claimed_origin.items()):
+                    report(item, role, 'reference provenance must match the resolved native replay record')
+                    continue
+            controls[item][role] = record
+            bases[item][role] = record_base
     return controls, bases
 
 
@@ -1214,13 +1376,23 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
     control_root = args.get('_unchanged_item_audit_root', root)
     value = args.get('_quality_controls')
     control_issues = {}
-    submitted, submitted_bases = (load_submitted_controls(value, control_root, control_issues, answers=answers)
+    batch_pool = args.get('_batch_control_pool') or {}
+    local = set(answers)
+    pool_answers = {**batch_pool.get('answers', {}), **answers}
+    candidates = [row for row in batch_pool.get('questions', ()) if row['item_id'] not in local]
+    submitted, submitted_bases = (load_submitted_controls(value, control_root, control_issues, answers=pool_answers)
                                   if value else ({}, {}))
     policy = load_policy(args['_workspace'], config)
     templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
+    replay_trial = partial(try_projected_answer, receipts=receipts, policy=policy, config=config)
+    control_receipt = partial(try_control_receipt, receipts)
+    validate_trial = partial(check_control_trial, receipts=receipts, policy=policy, config=config)
     projections, review_variants = {}, {}
-    variants, control_bases = control_inputs(control_root, questions, answers, templates, submitted, submitted_bases,
-                                             projections=projections, review_variants=review_variants)
+    variants, control_bases = control_inputs(control_root, questions, pool_answers, templates, submitted, submitted_bases,
+                                             projections=projections, review_variants=review_variants,
+                                             candidate_questions=candidates, replay_trial=replay_trial,
+                                             receipt_for=control_receipt, control_issues=control_issues,
+                                              validate_trial=validate_trial)
     from capabilities.task_catalog.catalog_source import builtin_templates
     from capabilities.task_catalog.composed_templates import SCHEMA as COMPOSED_SCHEMA
     from capabilities.task_catalog.template_admission import approved_templates
@@ -1249,8 +1421,11 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
         if item not in work or not work[item]['control'] or item in variants:
             continue
         for role, record in pair.items():
-            if record.get('template_id') != answers[item]['template_id']:
-                control_issues.setdefault(item, []).append(f'{role}: template_id must match the item template')
+            expected_template = answers[item]['template_id']
+            if record.get('template_id') != expected_template:
+                control_issues.setdefault(item, []).append(
+                    f"{role}: template_id must match the item template {expected_template} (got {record.get('template_id')!r})"
+                )
             elif not valid_control_record(record, answers[item]['template_id']):
                 control_issues.setdefault(item, []).append(
                     f'{role}: expected native replay provenance with task_id, integer revision and path')
@@ -1267,7 +1442,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
     collection_ledgers = frozen_collection_ledgers(args.get('_validated_collections', ()), answers.values())
     position_shortcuts = args.get('_batch_positions')
     if position_shortcuts is None or args.get('_repaired_items'):
-        position_shortcuts = constant_choice_positions(questions, answers)
+        shortcut_issues = choice_shortcut_issues(questions, answers)
     path = Path(directory) / 'item_quality.json'
     cache_path = Path(directory) / '.item-quality-resume.jsonl'
     previous = {}
@@ -1288,6 +1463,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 except (ValueError, KeyError, TypeError):
                     continue  # A process may terminate between journal writes.
     checked, issues = [], []
+    verified_sources = {}
     count = 0
     with cache_path.open('a', encoding='utf-8', newline='\n') as journal:
         for question in questions:
@@ -1303,16 +1479,8 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
             repaired = key in args.get('_repaired_items', ())
             item_root = root if repaired else args.get('_unchanged_item_audit_root', root)
             presentation_repair = (args.get('_item_repairs') or {}).get(key) if repaired else None
-            shortcut = None
-            if question.get('output_kind') == 'choice':
-                shortcut = position_shortcuts.get(
-                    (question['template_id'], len(question['question_presentation']['options'])))
-            if shortcut:
-                position, instances = shortcut
-                issues.append({'item_id': key, 'template_id': question['template_id'],
-                               'check': 'option_position_shortcut',
-                               'issue': f'All {instances} single-choice items of this template and option count '
-                                        f'use correct position {position + 1}. Repair option ordering in the S4 shard.'})
+            if key in shortcut_issues:
+                issues.append(shortcut_issues[key])
                 continue
             try:
                 verified = verified_collection_record(authority, template, collection_ledgers)
@@ -1329,7 +1497,11 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 declared_rgbd = required_rgbd_roles(question['question_presentation'], question.get('provided_information', ()))
                 declared_names = required_named_attachment_files(
                     question['question_presentation'], question.get('provided_information', ()))
-                binding = blake2b(json.dumps([QUALITY_POLICY, question, authority, template, variants.get(key),
+                binding = blake2b(json.dumps([QUALITY_POLICY, 'public-answer-instructions/v2',
+                                              *(['public-label-options/v1'] if template['output_kind'] == 'label'
+                                                and (question['question_presentation'].get('options')
+                                                     or execution_template_id(template) == 'C25-T01') else []),
+                                              question, authority, template, variants.get(key),
                                               {role: str(base) for role, base in control_bases.get(key, {}).items()},
                                               policy, work[key], str(verified),
                                               *([projections[key]] if key in projections else []),
@@ -1339,7 +1511,9 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                               *(['native-region-history/audit-v1'] if
                                                 template['id'] == 'C74-T01' and authority.get('source_provenance', {}).get('require_physical_interaction') else []),
                                               *([presentation_repair] if presentation_repair is not None else []),
-                                              *(['public-observation-roles/v2'] if declared_rgbd else []),
+                                              *(['public-observation-roles/v3'] if declared_rgbd else []),
+                                              *(['certified-center-bindings/v1'] if
+                                                execution_template_id(template) in CERTIFIED_CENTER_PROGRAMS else []),
                                               *(['named-public-attachments/v1'] if declared_names else []),
                                               *(['usd-camera-depth-sign/v1'] if any(
                                                   Path(name).name == 'calibration.json' for name in question.get('assets', ())) else []),
@@ -1366,7 +1540,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                     # behind cache hits; isolate the current item's scene receipts.
                     receipts.require(item_origins(authority, variants.get(key)))
                 if reuse:
-                    result = saved['result']
+                    result, versions = saved['result'], saved['versions']
                 else:
                     result = check_item(item_root, question, authority, template, receipts, policy, variants, control_root,
                                         work[key], verified, control_bases.get(key), config=config,
@@ -1378,6 +1552,12 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                     if count % 128 == 0:
                         journal.flush()
                         os.fsync(journal.fileno())
+                if args.get('_item_binding_revision'):
+                    if any(file in verified_sources and verified_sources[file] != value
+                           for file, value in versions.items()):
+                        raise ValueError('An audit source changed between items')
+                    verified_sources.update(versions)
+                    result = {**result, 'verified_input': binding}
                 checked.append(result)
             except QualityWorkRequired as error:
                 detail = str(error)
@@ -1385,7 +1565,16 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                     detail += ' | ' + ' | '.join(control_issues[key])
                 issues.append({'item_id': key, 'template_id': question['template_id'], 'check': error.check,
                                'required': error.required, 'issue': detail,
-                               **({'findings': error.findings} if error.findings else {})})
+                               **({'findings': error.findings} if error.findings else {}),
+                               **({'recovery': error.recovery} if error.recovery else {})})
+                if error.check == 'independent_review' and work[key]['control'] and variants.get(key) is None:
+                    # A missing blind packet and unavailable controls can be prepared concurrently.
+                    issues.append({
+                        'item_id': key, 'template_id': template['id'], 'check': 'template_controls',
+                        'required': ['changed', 'invariant'],
+                        'issue': 'Supply changed and invariant native controls for this item.'
+                                 + (' ' + ' | '.join(control_issues[key]) if key in control_issues else ''),
+                    })
             except HTTPError as error:
                 if not recoverable_receipt_error(error):
                     raise
@@ -1393,6 +1582,9 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                'check': 'source_receipt', 'issue': str(error)})
             except (URLError, TimeoutError, ConnectionError):
                 raise
+            except AnswerInstructionError as error:
+                issues.append({'item_id': key, 'template_id': template['id'],
+                               'check': 'answer_instructions', 'issue': str(error)})
             except (ValueError, KeyError, TypeError, OSError) as error:
                 issues.append({'item_id': key, 'template_id': template['id'],
                                'check': 'program_check', 'issue': str(error)})
@@ -1406,11 +1598,13 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
             validated_collection({'_validated_collection': collection}, evidence)
     report = {'schema': QUALITY_POLICY, 'state': 'needs_input' if issues else 'passed',
               'checked': checked, 'issues': issues,
-              'issues_by_check': dict(Counter(row['check'] for row in issues))}
+              'issues_by_check': dict(Counter(row['check'] for row in issues)),
+              **({'item_binding_revision': args['_item_binding_revision'],
+                   'verified_sources': verified_sources} if args.get('_item_binding_revision') else {})}
     try:
         previous_report = read(path)
     except (OSError, ValueError):
         previous_report = None
     if previous_report != report:
         write(path, report)
-    return path, len(issues)
+    return path, len({issue['item_id'] for issue in issues})

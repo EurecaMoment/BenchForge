@@ -7,7 +7,8 @@ import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
 import {sameWorkspacePath} from '../production/receipts.mjs';
 import {productionProjection} from '../production/projection.mjs';
-import {createProductionLifecycle} from '../production/lifecycle.mjs';
+import {createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
+import {autonomousSessions, autonomousToolDecision, dispatchIsPaused, isQuestionTool} from './production_autonomy.mjs';
 import {createStageReviewReader,reviewReadConfig} from '../production/reviews.mjs';
 import {createStageReviewClient} from './stage_reviews.mjs';
 import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
@@ -16,12 +17,17 @@ import {createServiceClient, loadServiceConfig, signAccessScope} from '../tools/
 import {runWithAccessScope} from '../access/context.mjs';
 import {outputLimitProjection, createOutputLimitRecovery} from './output_limit_recovery.mjs';
 import {ApiError} from './session_scope.mjs';
+import {createProductionControl} from './production_control.mjs';
+import {isProductionRequest} from '../production/request.mjs';
 
 export const name = 'benchforge-session-operations';
 export const inject = ['storageDomain', 'sessionProjections', 'sessionController', 'agents', 'subprocess'];
 export const Config = Schema.object({
   ...reviewReadConfig,
   revision: Schema.string().default('live-production-v1'),
+  autonomyManifest: Schema.string().default(''),
+  autonomyVersion: Schema.string().default(''),
+  dispatchPauseFile: Schema.string().default(''),
   python: Schema.string().default('python3'),
   productionConfig: Schema.string().default(''),
   environment: Schema.dict(Schema.string()).default({}),
@@ -30,6 +36,7 @@ export const Config = Schema.object({
   maxStopRecoveries: Schema.number().min(1).default(4),
   maxStopsWithoutProgress: Schema.number().min(1).default(8),
   maxPreparationConcurrency: Schema.natural().min(1).default(8),
+  productionTimeoutMs: Schema.number().min(1000).max(86_400_000).default(14_400_000),
 });
 
 const notices = defineDomain({name:'benchforge_production',version:1,tables:{sessions:domainTable(z.object({
@@ -46,7 +53,8 @@ const stageTools = new Set(['benchforge_pipeline_plan', 'benchforge_pipeline_run
 export function permitsProductionRecovery(saved,view) {
   if (view?.serviceBlock) return false;
   if (['paused','waiting_user','needs_input','superseded'].includes(saved?.review?.state)) return false;
-  if (['paused','interrupted','completed','needs_input','needs_plan_revision'].includes(view?.state)) return false;
+  if (['paused','interrupted','completed','needs_plan_revision'].includes(view?.state)) return false;
+  if (view?.state === 'needs_input' && !recoverableStageWork(view, saved?.review)) return false;
   if (!saved?.suspended) return true;
   return !saved.suspensionReason && (saved.waitState==='evidence' ||
     (view?.state || saved.workflowState)==='needs_evidence');
@@ -63,6 +71,13 @@ export function qualityRunTarget(view, review) {
 }
 
 export async function apply(ctx, config) {
+  const dispatchPaused = () => dispatchIsPaused(config.dispatchPauseFile);
+  function pausedAgent(agent) {
+    if (!dispatchPaused() || !agent?.session?.header) return false;
+    const {session} = agent;
+    return autonomous(agent.id) || productionSession(session, agent) || projection.stateOf(session).view.active ||
+      (session.header.origin === 'subagent' && Boolean(ctx.get('benchforgeAccess')?.get(agent.id)));
+  }
   const environment = {...config.environment, ...await databaseEnvironment(
     config.productionConfig, launchEnvironmentOf(ctx), config.environment)};
   const projection=await ctx.sessionProjections.register(productionProjection);
@@ -70,6 +85,7 @@ export async function apply(ctx, config) {
   const outputRecovery=createOutputLimitRecovery({projection:outputProjection,createMessage:createUserMessage,
     maxRecoveries:config.maxStopRecoveries,
     canRecover:agent=> {
+      if (dispatchPaused() || control.isClosed(agent)) return false;
       const parent = agent.session.header.parentSession || agent.id;
       const saved = table.get(parent);
       const parentAgent=ctx.agents.get(parent);
@@ -77,17 +93,30 @@ export async function apply(ctx, config) {
       return permitsProductionRecovery(saved,view);
     },
     canRecoverTransport:agent=>{
+      if (dispatchPaused() || control.isClosed(agent)) return false;
       const {view}=projection.stateOf(agent.session);
       const review=table.get(agent.id);
       return permitsProductionRecovery(review,view)
-        && !['paused','waiting_user','needs_input','completed'].includes(view.state)
+        && !['paused','waiting_user','completed'].includes(view.state)
         && !ctx.get('benchforgeCapture')?.continuation.hasPendingWait?.(agent);
     }});
   const domain=await ctx.storageDomain.open(notices);
   const logger=ctx.logger(name);
   const table=domain.table('sessions');
   const notificationTable=domain.table('notifications');
+  const controlDomain = await ctx.storageDomain.open(defineDomain({name:'benchforge_production_control',version:1,tables:{
+    closures: domainTable(z.object({sessionId:z.string(), run:z.string(), plan:z.string(), stage:z.string(),
+      startedAt:z.number(), stoppedAt:z.number(), reason:z.string(), cleanup:z.string(),
+      receipt:z.record(z.string(),z.unknown()).optional()})),
+  }}));
+  const control = createProductionControl({ctx, projection, closures:controlDomain.table('closures'),
+    cancelSceneWork, timeoutMs: config.productionTimeoutMs, onError:error=>logger.error(error)});
+
   const notificationWrites=new Map();
+  // Cache only exported revisions. A new child event invalidates the entry,
+  // and a Host restart replays the durable handoff and notification checks.
+  const exportedRevisions = new Map();
+  const handoffKey = row => 'preparation-handoff:'+JSON.stringify([row.batchKey,row.childId,row.revision]);
   function hasNotification(parent,key) {
     return notificationTable.get(parent.id)?.keys?.includes(key) ||
       projection.stateOf(parent.session).notices.includes(key) ||
@@ -97,6 +126,7 @@ export async function apply(ctx, config) {
   // A committed session event is the delivery acknowledgement. Before commit,
   // the native inbox deduplicates queued notices and a reload can retry safely.
   ctx.on('session/event',(session,event)=>{
+    exportedRevisions.delete(session.header.id);
     const keys=event.type==='user/message' && event.data.source?.noticeKeys;
     if (!Array.isArray(keys) || !keys.length) return;
     const id=session.header.id;
@@ -121,9 +151,11 @@ export async function apply(ctx, config) {
       return runWithAccessScope(scope, () => reviewReader.byId(scope.root_path, sessionId, reviewId, now, signal));
     },
     advanceReview:async (workspace,id,reviewId,now,signal)=>{
+      if (dispatchPaused()) throw new ApiError('BenchForge production dispatch is paused', 409);
       const agent=ctx.agents.get(id);
       if(productionSession(agent?.session,agent))await syncResidentStageMode(agent.session,signal);
-      return reviews.advance(workspace,id,reviewId,now,signal);
+      if (dispatchPaused() || control.isClosedId(id)) throw new ApiError('Inactive production request', 409);
+      return reviews.advance(workspace,id,reviewId,now,control.signal(id,signal));
     },createMessage:createUserMessage,/** Log exceptions during background production lifecycle, preserving host failure clues. */ onError:error=>logger.error(error),maxStopRecoveries:config.maxStopRecoveries,maxStopsWithoutProgress:config.maxStopsWithoutProgress,
     /** Coordinate ongoing collection continuation tasks for the session before resuming production. */
     reconcileCaptures:(agent,signal)=>ctx.get('benchforgeCapture')?.continuation.reconcile(agent,{signal}),
@@ -134,6 +166,13 @@ export async function apply(ctx, config) {
     captureBudget:agent=>ctx.get('benchforgeCapture')?.continuation.currentBudget(agent),
     waitingForScenes:(agent,view)=>view.stage==='S2' && view.state==='needs_evidence' &&
       sceneWaiting.has(agent.id) && sceneWaiting.get(agent.id)===JSON.stringify([view.plan,view.run]),
+    canDriveId: async (id, signal) => {
+      if (dispatchPaused()) return false;
+      if (autonomous(id)) await control.ensure(id, signal);
+      return !dispatchPaused() && !control.isClosedId(id);
+    },
+    canDrive: agent => !dispatchPaused() && !control.isClosed(agent),
+    onRecoveryExhausted: agent => {if (autonomous(agent.id)) void control.stop(agent, 'recovery_no_verified_progress');},
     /** Restore the specified Agent via the official session controller, propagating parsing failures to the caller. */
     restoreAgent:async id=>{
       const result=await ctx.sessionController.resolveAgent(id);
@@ -166,6 +205,15 @@ export async function apply(ctx, config) {
     return ctx.get('permissionPresets')?.current(session) ??
       ctx.get('sandboxPolicy')?.resolve({session}).mode;
   }
+  const autonomous = autonomousSessions({
+    manifest: config.autonomyManifest, version: config.autonomyVersion,
+    workspaceRecord: id => ctx.get('benchforgeAccess')?.get(id),
+  });
+  async function guardLifetime(agent, signal) {
+    if (!autonomous(agent?.id)) return;
+    if (agent.session.header.origin === 'subagent') await control.ensure(agent.id, signal);
+    else control.arm(agent);
+  }
   async function synchronizeStageMode(header, preset, mode, signal) {
     const identity = await ctx.get('benchforgeAccess').scopeForHeader(header);
     if (identity.session_id !== header.id || identity.root_path !== header.cwd || header.origin === 'subagent')
@@ -191,6 +239,7 @@ export async function apply(ctx, config) {
     }
   }
   async function stageRelease(workspace, id, mode, signal) {
+    if (mode !== undefined && dispatchPaused()) throw new ApiError('BenchForge production dispatch is paused', 409);
     const session = ctx.agents.get(id)?.session;
     const observation = session ? null : await ctx.get('sessionQuery').observeSession(id,{signal});
     try {
@@ -213,11 +262,21 @@ export async function apply(ctx, config) {
   }
   const execution = createExecutionTuning({ctx});
   let sceneClient;
+  function backendClient() {
+    sceneClient ??= serviceConfig().then(createServiceClient).catch(error => {sceneClient = undefined; throw error;});
+    return sceneClient;
+  }
+  async function cancelSceneWork(root, stoppedAt, signal) {
+    if (!config.productionConfig) return {};
+    const service = await backendClient();
+    const scope = await ctx.get('benchforgeAccess').scopeForHeader(root.session.header);
+    return runWithAccessScope(scope, () => service('/production/cancel-session', {before: stoppedAt / 1000}, signal));
+  }
+
   async function acceptedSceneProgress(parent, planPath, signal) {
     if (!config.productionConfig) return [];
-    sceneClient ??= serviceConfig().then(createServiceClient).catch(error => { sceneClient = undefined; throw error; });
     const scope = await ctx.get('benchforgeAccess').scopeForHeader(parent.session.header);
-    const service = await sceneClient;
+    const service = await backendClient();
     const progress = await runWithAccessScope(scope, () => service('/production/scene-progress',
       {plan_path: planPath}, AbortSignal.any([signal, AbortSignal.timeout(5000)])));
     return progress;
@@ -259,6 +318,7 @@ export async function apply(ctx, config) {
           task_id:task?.task_id || task?.id,revision:task?.revision,progress:task?.progress} : null};
     },
     resumeSceneWorker: async (parent, task, planPath, signal) => {
+      if (dispatchPaused() || signal?.aborted || control.isClosedId(task.childId) || control.isClosed(parent)) return false;
       const access = ctx.get('benchforgeAccess');
       const assignment = access.get(task.childId).sceneAssignment;
       if (assignment?.parent_session_id !== parent.id || assignment.plan_path !== planPath ||
@@ -280,7 +340,7 @@ export async function apply(ctx, config) {
     },
     sceneBatchActive: (parentId, plan) => {
       const parent = ctx.agents.get(parentId);
-      if (!parent) return false;
+      if (!parent || dispatchPaused() || control.isClosed(parent)) return false;
       const state = projection.stateOf(parent.session).view;
       return canDispatch(parent, state) && sameWorkspacePath(state.workspace, plan, state.plan);
     },
@@ -301,14 +361,14 @@ export async function apply(ctx, config) {
       (child.status==='running' || child.inbox?.nextTurn?.length || child.inbox?.nextStep?.length));
   }
   const canDispatch = (agent, state) => state.active && state.stage === 'S2' && state.plan &&
-    !['paused', 'interrupted', 'completed', 'needs_input', 'needs_plan_revision', 'waiting_user'].includes(state.state) &&
+    !['paused', 'interrupted', 'completed', 'needs_input', 'needs_plan_revision', 'waiting', 'waiting_user'].includes(state.state) &&
     permitsProductionRecovery(table.get(agent.id),state);
   const canDispatchCollection = (agent, state) => state.active && ['S3','S4'].includes(state.stage) &&
     state.state === 'needs_evidence' && state.plan && state.run &&
     permitsProductionRecovery(table.get(agent.id), state);
   function refill(parent, delay = 0, childId) {
-    if (!parent || parent.session?.header?.origin === 'subagent' ||
-        preparationLifetime.signal.aborted) return;
+    if (dispatchPaused() || !parent || parent.session?.header?.origin === 'subagent' ||
+        control.isClosed(parent) || preparationLifetime.signal.aborted) return;
     if (childId) {
       const children = settledByParent.get(parent.id) || new Set();
       children.add(childId);
@@ -317,9 +377,10 @@ export async function apply(ctx, config) {
     if (refillTimers.has(parent.id) || refillChecks.has(parent.id)) return;
     const timer = setTimeout(() => {
       refillTimers.delete(parent.id);
+      if (dispatchPaused() || control.isClosed(parent)) return;
       const state = projection.stateOf(parent.session).view;
       const saved = table.get(parent.id);
-      if (!state.active || ['paused', 'interrupted', 'completed', 'needs_input'].includes(state.state) ||
+      if (!state.active || ['paused', 'interrupted', 'completed', 'needs_input', 'waiting', 'waiting_user'].includes(state.state) ||
           ['paused', 'needs_input', 'waiting_user'].includes(saved?.review?.state)) return;
       const children = settledByParent.get(parent.id);
       settledByParent.delete(parent.id);
@@ -327,9 +388,14 @@ export async function apply(ctx, config) {
       const scenes = canDispatch(parent, state) ? state : undefined;
       const collection = canDispatchCollection(parent, state) ? state : undefined;
       const runKey = scenes && JSON.stringify([scenes.plan, scenes.run]);
-      const check = preparation(parent.session.header.cwd).refill(parent.id, preparationLifetime.signal, children, scenes, collection)
+      const delivered = (childId, batchKey) => {
+        const row = exportedRevisions.get(childId);
+        return row?.batchKey === batchKey && hasNotification(parent, handoffKey(row));
+      };
+      const check = preparation(parent.session.header.cwd).refill(
+        parent.id, control.signal(parent.id, preparationLifetime.signal), children, scenes, collection, delivered)
         .then(({pending, preparationPending, handoffs, automatic}) => {
-          if (preparationLifetime.signal.aborted) return;
+          if (dispatchPaused() || preparationLifetime.signal.aborted || control.isClosed(parent)) return;
           queued = pending;
           if (preparationPending) preparationWaiting.set(parent.id, JSON.stringify([state.plan, state.run]));
           else preparationWaiting.delete(parent.id);
@@ -341,9 +407,12 @@ export async function apply(ctx, config) {
             const relevant = handoffs.filter(row=>(!row.planPath ||
               sameWorkspacePath(state.workspace,row.planPath,state.plan)) && (!row.collection ||
               sameWorkspacePath(state.workspace,row.collection.run,state.run)));
-            const keyOf=row=>'preparation-handoff:'+JSON.stringify([row.batchKey,row.childId,row.revision]);
-            const fresh=relevant.filter(row=>!hasNotification(parent,keyOf(row)));
-            const keys=fresh.map(keyOf).sort();
+            for (const row of relevant) {
+              if (row.revision && !row.partial) exportedRevisions.set(row.childId, row);
+              if (exportedRevisions.size > 2048) exportedRevisions.delete(exportedRevisions.keys().next().value);
+            }
+            const fresh=relevant.filter(row=>!hasNotification(parent,handoffKey(row)));
+            const keys=fresh.map(handoffKey).sort();
             const noticeKey='preparation-handoffs:'+JSON.stringify(keys);
             if (keys.length) {
               const paths=[...new Set(fresh.map(row=>(row.collection?.template_id ? row.collection.template_id+' ' : '')+
@@ -361,7 +430,8 @@ export async function apply(ctx, config) {
           }
           if (runKey && automatic && pending && !automatic.complete) sceneWaiting.set(parent.id, runKey);
           else sceneWaiting.delete(parent.id);
-          if (!runKey) return;
+          if (!runKey || current.view.plan !== state.plan || current.view.run !== state.run ||
+              !canDispatch(parent, current.view)) return;
           const previous = checkedSceneRuns.get(parent.id);
           if (automatic && previous?.batchKey !== automatic.batchKey && parent.status === 'running') {
             parent.steer(createUserMessage({source: {kind: 'benchforge/s2-dispatch', batchKey: automatic.batchKey},
@@ -394,7 +464,7 @@ export async function apply(ctx, config) {
           checkedSceneRuns.set(parent.id, {runKey, batchKey: automatic?.batchKey});
         })
         .catch(error => {
-          if (preparationLifetime.signal.aborted) return;
+          if (preparationLifetime.signal.aborted || control.isClosed(parent)) return;
           logger.error(error);
           if (children?.size) {
             const pending = settledByParent.get(parent.id) || new Set();
@@ -416,25 +486,43 @@ export async function apply(ctx, config) {
     for (const timer of refillTimers.values()) clearTimeout(timer);
     refillTimers.clear();
     try {
-      const results=await Promise.allSettled([production.dispose(),reviews.dispose(),
+      const results=await Promise.allSettled([control.dispose(),production.dispose(),reviews.dispose(),
         ...refillChecks.values(),...notificationWrites.values()]);
       const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason);
       if(errors.length)throw new AggregateError(errors,'BenchForge session operations did not fully release their processes');
     }
-    finally {await domain.close();execution.dispose();}
+    finally {await Promise.all([controlDomain.close(),domain.close()]);execution.dispose();}
   }, name);
+  ctx.on('tools/pre-execute',async (exec,next)=>{
+    if (!dispatchPaused()) await guardLifetime(exec.agent, exec.signal);
+    if (exec.agent && control.isClosed(exec.agent)) return {
+      kind: 'deny', reason: 'This BenchForge production request has stopped.',
+      info: {name: 'BenchForgeProductionClosed', code: 'BENCHFORGE_PRODUCTION_CLOSED'},
+    };
+    if (pausedAgent(exec.agent)) return {
+      kind: 'deny',
+      reason: 'BenchForge production dispatch is paused by the operator.',
+      info: {name: 'BenchForgeDispatchPaused', code: 'BENCHFORGE_DISPATCH_PAUSED'},
+    };
+    return autonomousToolDecision(exec,next,id => autonomous(id) || productionSession(exec.agent?.session,exec.agent),session=>({
+      preset:nativePreset(session),sandbox:ctx.get('sandboxPolicy')?.resolve({session}).mode,
+    }));
+  },{prepend:true});
   ctx.on('tools/execute',async (exec,next)=>{
     const session=exec.agent?.session;
+    if (isQuestionTool(exec.name) && (autonomous(exec.agent?.id) || productionSession(session,exec.agent)))
+      return deferRecoveryQuestion(projection.stateOf(session).view);
     if (stageTools.has(exec.name) && productionSession(session,exec.agent))
       await syncResidentStageMode(session,exec.signal);
     return next();
   },{prepend:true});
   ctx.on('session/event',(session,event)=>{
-    if (!['permission/preset','sandbox/mode','approval/policy'].includes(event.type) ||
+    if (dispatchPaused() || !['permission/preset','sandbox/mode','approval/policy'].includes(event.type) ||
         !productionSession(session,ctx.agents.get(session.header.id)) ||
         !projection.stateOf(session).view.active)return;
     queueMicrotask(async()=>{
       try {
+        if (dispatchPaused() || control.isClosedId(session.header.id)) return;
         const previous=stageModeCache.get(session);
         if (previous?.preset===nativePreset(session))return;
         if (await syncResidentStageMode(session,preparationLifetime.signal))
@@ -443,6 +531,15 @@ export async function apply(ctx, config) {
     });
   });
   ctx.on('agent/pre-step',async (payload,next)=>{
+    if (!dispatchPaused()) await guardLifetime(payload.agent, payload.signal);
+    if (pausedAgent(payload.agent)) return {kind: 'reject'};
+    if (control.isClosed(payload.agent)) {
+      if (payload.agent.session.header.origin === 'subagent') return {kind:'reject'};
+      const decision = await next();
+      if (decision.kind !== 'enter') return decision;
+      const messages = decision.messages.filter(isProductionRequest);
+      return messages.length ? {...decision, messages} : {kind:'reject'};
+    }
     const decision=await production.preStep(payload,next);
     // Compaction may retain this middleware while its host generation unloads.
     if (preparationLifetime.signal.aborted) return decision;
@@ -455,13 +552,26 @@ export async function apply(ctx, config) {
     return decision;
   },{prepend:true});
   ctx.on('session/event',(session,event)=>{
-    if (!['tool/result','tool/ptc-dispatch'].includes(event.type)) return;
     const agent = ctx.agents.get(session.header.id);
-    if (!agent || agent.session.header.origin==='subagent') return;
+    if (!agent || session.header.origin==='subagent') return;
+    if (event.type==='turn/end' && event.data.reason?.kind==='aborted' &&
+        event.data.reason.reason?.kind==='user' && (autonomous(agent.id) || productionSession(session,agent))) {
+      void control.stop(agent, 'user_cancelled');
+      return;
+    }
+    if (dispatchPaused()) return;
+    if (autonomous(agent.id) && ['user/message','tool/result','tool/ptc-dispatch'].includes(event.type))
+      control.arm(agent);
+    if (!['tool/result','tool/ptc-dispatch'].includes(event.type) || control.isClosed(agent)) return;
     const view = projection.stateOf(session).view;
-    if (canDispatchCollection(agent,view) && view.lastTool==='benchforge_pipeline_run') refill(agent);
+    if (canDispatch(agent,view) && checkedSceneRuns.get(agent.id)?.runKey!==JSON.stringify([view.plan,view.run]))
+      refill(agent);
+    else if (canDispatchCollection(agent,view) && view.lastTool==='benchforge_pipeline_run') refill(agent);
   });
-  ctx.on('agent/turn-stopping',payload=>production.stopping(payload));
+  ctx.on('agent/disposed',({agent})=>control.forget(agent));
+  ctx.on('agent/turn-stopping',payload=>{
+    if (!dispatchPaused()) return production.stopping(payload);
+  });
   ctx.on('agent/status',({agent,status})=>{
     if (['idle', 'inactive', 'completed', 'terminated'].includes(status)) {
       const parentId = agent.session?.header?.parentSession;
@@ -471,26 +581,41 @@ export async function apply(ctx, config) {
   });
   function recoverTurn(agent) {
     queueMicrotask(()=>{
-      if (preparationLifetime.signal.aborted) return;
-      try {outputRecovery.recover(agent);}
+      if (dispatchPaused() || preparationLifetime.signal.aborted || control.isClosed(agent)) return;
+      try {
+        outputRecovery.recover(agent);
+        production.resumeRecovery(agent);
+      }
       catch(error) {logger.error(error);}
     });
   }
-  ctx.on('agent/created',async ({agent})=>{await production.resume(agent);refill(agent);});
-  ctx.on('ready',()=>production.start());
+  ctx.on('agent/created',async ({agent})=>{
+    if (dispatchPaused()) return;
+    await guardLifetime(agent, preparationLifetime.signal);
+    if (dispatchPaused() || control.isClosed(agent)) return;
+    await production.resume(agent);
+    refill(agent);
+  });
+  ctx.on('ready',()=>{if (!dispatchPaused()) production.start();});
   for(const agent of ctx.agents.list()) {
+    if (dispatchPaused()) break;
+    await guardLifetime(agent, preparationLifetime.signal);
+    if (control.isClosed(agent)) continue;
     await production.resume(agent);
     refill(agent);
     if (agent.status === 'idle') recoverTurn(agent);
   }
   const qualityTarget = session => {
-    if (!session?.header || session.header.origin === 'subagent') return null;
+    if (dispatchPaused() || !session?.header || session.header.origin === 'subagent' || control.isClosedId(session.header.id)) return null;
     const view = projection.stateOf(session).view;
     const review = table.get(session.header.id)?.review;
     return qualityRunTarget(view, review);
   };
   ctx.provide('benchforgeSessions', {
     revision: config.revision,
+    dispatchPaused,
+    productionClosure: control.receipt,
+    productionClosed: control.isClosedId,
     execution,
     production,
     stageRelease,
@@ -501,6 +626,8 @@ export async function apply(ctx, config) {
       ? projection.stateOf(session).requestSeq ?? -1 : -1,
     productionRequestAction: session => session && session.header?.origin !== 'subagent'
       ? projection.stateOf(session).requestAction || '' : '',
+    productionRequestSettings: session => session && session.header?.origin !== 'subagent'
+      ? projection.stateOf(session).requestSettings : undefined,
     /** Create a preparation-phase sub-session control interface based on the specified workspace and batch size. */
     preparation,
   });

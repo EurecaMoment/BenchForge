@@ -34,6 +34,8 @@ _SCORERS_V1 = MappingProxyType({
     "choice": "choice_id",
     "id_set": "unordered_ids",
     "integer": "exact_integer",
+    "integer_or_impossible": "exact_arrival",
+    "count_range": "exact_count_range",
     "label": "declared_label",
     "numeric": "numeric_tolerance",
     "ordered_groups": "ordered_groups",
@@ -53,6 +55,22 @@ _SCORERS_V1 = MappingProxyType({
     "point2d": "point_tolerance",
     "boxes_and_text": "position_detection",
     "text": "controlled_spatial_text",
+    "angle_pair": "angle_pair_tolerance",
+    "label_map": "declared_label_map",
+    "match_map": "exact_correspondence",
+    "grid_update": "observed_grid_update",
+    "map_and_answer": "observed_map_and_query",
+    "point_map": "contact_points",
+    "label_or_unknown": "declared_label_or_unknown",
+    "direction_and_visibility": "direction_and_visibility",
+    "event_list": "chronological_events",
+    "failure_and_state": "exact_failure_and_state",
+    "location_and_evidence": "confirmed_location",
+    "ordered_frame_sets": "chronological_frame_choices",
+    "sequence_and_evidence": "confirmed_sequence",
+    "speed_and_direction": "gear_speed_direction",
+    "state": "exact_state",
+    "time_index": "exact_observation_time",
 })
 SCORERS = dict(_SCORERS_V1)
 
@@ -166,6 +184,8 @@ def _validate_field(field, descriptor, value, output_kind):
                 _number_array(detection.get('size'), 3, 'size')
                 if any(value <= 0 for value in detection['size']):
                     raise AnswerContractError('Detection sizes must be positive')
+                if 'yaw' in detection and not _finite_number(detection['yaw']):
+                    raise AnswerContractError('Detection yaw must be finite')
             else:
                 _validate_field("box", "[xmin,ymin,xmax,ymax]", detection.get("box"), output_kind)
             if "confidence" in detection and not _finite_number(detection["confidence"]):
@@ -254,6 +274,166 @@ def _validate_field(field, descriptor, value, output_kind):
 
 
 # Strictly validate the field set and basic structure of each field in the answer object against the template declaration.
+_COUNT_SCHEMAS = {
+    'integer_or_impossible': {'value': 'integer or impossible'},
+    'count_range': {'unique': 'boolean', 'minimum': 'integer', 'maximum': 'integer'},
+}
+
+
+def _validate_count_schema(output_kind, schema):
+    if output_kind in _COUNT_SCHEMAS and schema != _COUNT_SCHEMAS[output_kind]:
+        raise AnswerContractError(f'{output_kind} requires {_COUNT_SCHEMAS[output_kind]}')
+
+
+_STRUCTURED_FIELDS = {
+    'angle_pair': {'pitch_deg', 'roll_deg'},
+    'direction_and_visibility': {'direction', 'in_fov'},
+    'event_list': {'events'},
+    'failure_and_state': {'first_invalid_step', 'final_state'},
+    'location_and_evidence': {'location', 'time', 'evidence'},
+    'label_map': {'labels'},
+    'match_map': {'matches'},
+    'grid_update': {'grid', 'changed_cells'},
+    'map_and_answer': {'map', 'answer'},
+    'point_map': {'points'},
+    'label_or_unknown': {'label'},
+    'ordered_frame_sets': {'stages'},
+    'sequence_and_evidence': {'sequence', 'evidence'},
+    'speed_and_direction': {'speed', 'direction', 'unit'},
+    'state': {'position', 'heading', 'predicates'},
+    'time_index': {'time'},
+}
+
+
+def _index(value):
+    return type(value) is int and value >= 0
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _pose(value):
+    if not isinstance(value, dict) or not {'position', 'heading'} <= value.keys():
+        raise AnswerContractError('A pose must specify its position and heading')
+    position = value['position']
+    if (not isinstance(position, list) or len(position) != 2
+            or not all(_index(part) for part in position)):
+        raise AnswerContractError('A grid position must contain two nonnegative integers')
+    if value['heading'] not in ('north', 'east', 'south', 'west'):
+        raise AnswerContractError('A grid heading must be north, east, south or west')
+    if 'predicates' in value:
+        _identifier_list(value['predicates'], 'predicates', unique=True)
+
+
+def _structured_answer(kind, answer):
+    if kind == 'angle_pair':
+        if not all(_finite_number(value) for value in answer.values()) or not -90 <= answer['pitch_deg'] <= 90:
+            raise AnswerContractError('Return a finite roll and pitch in [-90, 90] degrees')
+    elif kind == 'direction_and_visibility':
+        if answer['direction'] not in ('left', 'right', 'center') or type(answer['in_fov']) is not bool:
+            raise AnswerContractError('Return left/right/center and a Boolean in_fov')
+    elif kind == 'event_list':
+        events = answer['events']
+        if not isinstance(events, list):
+            raise AnswerContractError('events must be a chronological array')
+        seen = set()
+        last = -1
+        for row in events:
+            if (not isinstance(row, dict) or set(row) != {'time', 'object', 'operation'}
+                    or not _index(row['time']) or row['time'] < last or not _text(row['object'])
+                    or row['operation'] not in ('add', 'remove') or (row['time'], row['object']) in seen):
+                raise AnswerContractError('Events need ordered ticks and one add/remove operation per object per tick')
+            last = row['time']
+            seen.add((last, row['object']))
+    elif kind == 'label_map':
+        labels = answer['labels']
+        allowed = ('-X', '+X', '-Y', '+Y', '-Z', '+Z', 'stationary')
+        if not isinstance(labels, dict) or not labels or any(
+            not _text(identifier) or label not in allowed for identifier, label in labels.items()
+        ):
+            raise AnswerContractError('Map every named object to a signed world axis or stationary')
+    elif kind == 'match_map':
+        matches = answer['matches']
+        if not isinstance(matches, dict) or not matches or any(
+            not _text(source) or (target is not None and not _text(target))
+            for source, target in matches.items()
+        ):
+            raise AnswerContractError('Map each source ID to its corresponding target ID or null')
+        selected = [target for target in matches.values() if target is not None]
+        if len(selected) != len(set(selected)):
+            raise AnswerContractError('Two distinct source IDs cannot use the same target marker')
+    elif kind == 'grid_update':
+        _validate_field('grid', 'updated grid', answer['grid'], 'grid_map')
+        cells = answer['changed_cells']
+        _identifier_list(cells, 'changed_cells', unique=True)
+        if any(len(cell) != 3 or cell[1] != ',' or cell[0] not in '0123456789'
+               or cell[2] not in '0123456789' for cell in cells):
+            raise AnswerContractError('Changed cell IDs must be zero-based row,column pairs in the 10x10 grid')
+    elif kind == 'map_and_answer':
+        mapped = answer['map']
+        if not isinstance(mapped, dict) or set(mapped) != {'grid', 'objects'}:
+            raise AnswerContractError('Return the grid and associated objects')
+        _validate_field('grid', 'updated grid', mapped['grid'], 'grid_map')
+        _validate_field('objects', 'observed objects', mapped['objects'], 'grid_map')
+        if answer['answer'] not in ('less than', 'same', 'greater than'):
+            raise AnswerContractError('Compare the queried public row or column')
+    elif kind == 'point_map':
+        points = answer['points']
+        if not isinstance(points, dict) or not points or any(
+            not _text(goal) or not isinstance(point, list) or len(point) != 2
+            or not all(_index(coordinate) for coordinate in point) for goal, point in points.items()
+        ):
+            raise AnswerContractError('Map each goal ID to a nonnegative integer image point [u,v]')
+    elif kind == 'label_or_unknown':
+        if not _text(answer['label']):
+            raise AnswerContractError('Return a declared relation label or insufficient information')
+    elif kind in {'state', 'failure_and_state'}:
+        pose = answer if kind == 'state' else answer['final_state']
+        _pose(pose)
+        if kind == 'failure_and_state':
+            first = answer['first_invalid_step']
+            if set(pose) != {'position', 'heading'} or (first is not None and (not _index(first) or first == 0)):
+                raise AnswerContractError('Return a one-based failed step or null and the final pose')
+    elif kind in {'time_index', 'location_and_evidence'}:
+        if not _index(answer['time']):
+            raise AnswerContractError('time must be a nonnegative observed tick')
+        if kind == 'location_and_evidence' and (not _text(answer['location']) or not _index(answer['evidence'])):
+            raise AnswerContractError('Return a confirmed location and nonnegative evidence frame index')
+    elif kind == 'ordered_frame_sets':
+        stages = answer['stages']
+        if not isinstance(stages, list) or len(stages) not in (2, 3):
+            raise AnswerContractError('Return two or three stages in order')
+        for stage in stages:
+            if _text(stage):
+                continue
+            _identifier_list(stage, 'stage frames', unique=True)
+            if not stage:
+                raise AnswerContractError('Each stage must name at least one legal frame')
+    elif kind == 'sequence_and_evidence':
+        sequence, evidence = answer['sequence'], answer['evidence']
+        _identifier_list(sequence, 'location sequence')
+        if (not isinstance(evidence, list) or len(evidence) != len(sequence)
+                or any(not _index(index) for index in evidence)
+                or any(a >= b for a, b in zip(evidence, evidence[1:]))):
+            raise AnswerContractError('Return one strictly increasing evidence frame index per location visit')
+    elif kind == 'speed_and_direction':
+        if (not _finite_number(answer['speed']) or answer['speed'] < 0 or not _text(answer['unit'])
+                or answer['direction'] not in ('clockwise', 'counterclockwise')):
+            raise AnswerContractError('Return a nonnegative speed, its unit, and a direction of rotation')
+
+
+def _validate_structured_fields(kind, fields):
+    expected = _STRUCTURED_FIELDS.get(kind)
+    if expected is None:
+        return
+    if fields.keys() != expected:
+        raise AnswerContractError(f'{kind} requires the fields {sorted(expected)}')
+    if kind != 'state' and any(name.endswith('_optional') or 'optional' in descriptor.casefold()
+                               for name, descriptor in fields.values()):
+        raise AnswerContractError(f'{kind} requires every declared field')
+
+
 def validate_answer(template_or_contract: Mapping[str, Any], answer: Any) -> None:
     """Validate the exact object fields and primitive shapes declared by a template."""
     output_kind = template_or_contract.get("output_kind")
@@ -265,7 +445,9 @@ def validate_answer(template_or_contract: Mapping[str, Any], answer: Any) -> Non
     if not isinstance(answer, dict):
         raise AnswerContractError("Answer must be an object matching output_schema")
 
+    _validate_count_schema(output_kind, schema)
     fields = _schema_fields(schema)
+    _validate_structured_fields(output_kind, fields)
     required = {
         answer_name
         for answer_name, (declared_name, descriptor) in fields.items()
@@ -282,9 +464,32 @@ def validate_answer(template_or_contract: Mapping[str, Any], answer: Any) -> Non
     if unexpected:
         raise AnswerContractError(f"Answer has fields outside output_schema: {sorted(unexpected)}")
 
+    if output_kind in _STRUCTURED_FIELDS:
+        _structured_answer(output_kind, answer)
+        return
+    if output_kind == 'integer_or_impossible':
+        value = answer['value']
+        if type(value) is int and value >= 0:
+            return
+        if isinstance(value, str) and value in ('impossible', 'cannot arrive exactly'):
+            return
+        raise AnswerContractError('Expected a nonnegative integer or the literal impossible')
+
+    if output_kind == 'boxes3d' and template_or_contract.get('base_template_id', template_or_contract.get('id')) == 'C66-T02':
+        detections = answer.get('detections')
+        if not isinstance(detections, list) or any(
+            not isinstance(row, dict) or set(row) != {'center', 'size', 'yaw', 'class', 'confidence'}
+            or not _finite_number(row['confidence']) or not 0 <= row['confidence'] <= 1
+            for row in detections
+        ):
+            raise AnswerContractError('Oriented detections require center, size, yaw, class and confidence in [0, 1]')
     for field, value in answer.items():
         _, descriptor = fields[field]
         _validate_field(field, descriptor, value, output_kind)
+    if output_kind == 'count_range':
+        lower, upper = answer['minimum'], answer['maximum']
+        if not 0 <= lower <= upper or answer['unique'] != (lower == upper):
+            raise AnswerContractError('Counts require ordered nonnegative bounds and unique iff both bounds agree')
 
 
 # Verify that output modes and scoring semantics are supported before receiving or scoring answers.
@@ -296,7 +501,8 @@ def validate_contract_declaration(template: Mapping[str, Any], *, revision=None)
         raise AnswerContractError("Template needs output_kind and a nonempty output_schema")
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in schema.items()):
         raise AnswerContractError("output_schema must map field names to documented type descriptions")
-    _schema_fields(schema)
+    _validate_count_schema(output_kind, schema)
+    _validate_structured_fields(output_kind, _schema_fields(schema))
     scorer = scorer_for(output_kind, revision=revision)
     return {
         "schema_id": "benchforge.answer-contract/v1",
@@ -318,4 +524,9 @@ def production_binding_issue(template, execution):
     missing = [field for field in ('oracle', 'inputs') if field not in derivation]
     if missing:
         return 'catalog native derivation is missing ' + ', '.join(missing)
+    from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template, contract_required
+
+    template_id = template['id']
+    if contract_required(template_id) and contract_for_template(template_id) is None:
+        return f'missing mandatory public observation policy for {template_id}'
     return None

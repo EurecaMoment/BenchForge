@@ -159,6 +159,36 @@ def scoring_tolerances(assessment, kinds, templates):
     return tolerances
 
 
+def validate_scene_capacity(scenes, limits, quantity, counts):
+    """Reject a frozen allocation that cannot fit within its planned scene supply."""
+    if not (limits.keys() & {'scene', 'scene_template'}):
+        return
+    selected = {row.get('task_id', row.get('id')) for row in scenes.get('selected_scenes', ())}
+    selected.discard(None)
+    new_designs = len(scenes.get('designs', ())) if scenes.get('allow_new_scenes') else 0
+    n_scenes = len(selected) + new_designs
+    if not n_scenes:
+        return
+    required = evaluate_allocation(counts, counts, **quantity)
+    cap = limits.get('scene')
+    if cap is not None:
+        floor = max(required['floor'], sum(row['floor'] for row in required['templates'].values()))
+        if n_scenes * cap < floor:
+            minimum_scenes = (floor + cap - 1) // cap
+            raise ValueError(f'assessment.dataset.limits.scene={cap} across {n_scenes} planned scenes '
+                             f'can supply at most {n_scenes * cap} items; at least {floor} are required. '
+                             f'Plan at least {minimum_scenes} authorized scenes or correct the per-scene cap '
+                             'when the request did not require it.')
+    per_template = limits.get('scene_template')
+    if per_template is not None:
+        for tid, detail in required['templates'].items():
+            if detail['floor'] > n_scenes * per_template:
+                raise ValueError(f'assessment.dataset.limits.scene_template={per_template} across {n_scenes} '
+                                 f'planned scenes can supply at most {n_scenes * per_template} {tid} items; '
+                                 f'at least {detail["floor"]} are required. Plan additional authorized scenes '
+                                 'or correct the per-template scene cap when the request did not require it.')
+
+
 def compile_request(assessment, inputs, templates):
     from capabilities.task_catalog.measurement_claims import claim_evidence
 
@@ -166,6 +196,8 @@ def compile_request(assessment, inputs, templates):
     counts = counts_for(inputs['selections'])
     kinds = {tid: templates[tid]['output_kind'] for tid in counts}
     limits = allocation_limits(dataset)
+    quantity = quantity_rules(dataset, counts, inputs.get('quantity_contract', 'exact'))
+    validate_scene_capacity(assessment.get('scenes', {}), limits, quantity, counts)
     labels = dataset.get('label_counts', {})
     if not isinstance(labels, dict) or labels.keys() - counts.keys():
         raise ValueError('dataset.label_counts must map allocated template IDs to label counts')
@@ -218,7 +250,7 @@ def compile_request(assessment, inputs, templates):
                          'scorer': SCORERS.get(kinds[tid]), 'protocol_id': templates[tid]['protocol_id'],
                          'measurement': claim})
     return {'schema': 'benchforge.requirements/v2',
-            'quantity': quantity_rules(dataset, counts, inputs.get('quantity_contract', 'exact')),
+            'quantity': quantity,
             'limits': limits, 'layout_counts': layouts, 'layout_quota': layout_quota,
             'label_counts': labels, 'budget': budgets,
             'objectives': [dict(row) for row in objectives.values()],

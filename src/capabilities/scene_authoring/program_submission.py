@@ -60,16 +60,27 @@ def read_program_document(artifact_root, source_path):
     if access is not None:
         from capabilities.asset_generation.asset_access import registered_asset_path
         # Recursively verify access rights for registered mesh assets; native asset handles are processed by dedicated workflows.
-        def authorize_assets(value):
+        def authorize_assets(value, path=()):
             if isinstance(value, dict):
                 if isinstance(value.get('asset_id'), str) and value['asset_id'].startswith('asset_'):
-                    registered_asset_path(artifact_root, value['asset_id'], access=access)
+                    try:
+                        registered_asset_path(artifact_root, value['asset_id'], access=access)
+                    except PermissionError:
+                        # Identify only the caller's input. Missing and private assets
+                        # must yield the same response without disclosing storage details.
+                        pointer = '/' + '/'.join(str(part).replace('~', '~0').replace('/', '~1')
+                                                 for part in (*path, 'asset_id'))
+                        raise PermissionError(
+                            f'Asset is unavailable at {json.dumps(pointer)}. Verify the exact asset_id '
+                            'in benchforge_scene_catalog section generated_assets for this conversation. '
+                            'Correct the reference and rerun preflight with the required object retained.'
+                        ) from None
                 for key, child in value.items():
                     if key != 'native_asset':
-                        authorize_assets(child)
+                        authorize_assets(child, (*path, key))
             elif isinstance(value, list):
-                for child in value:
-                    authorize_assets(child)
+                for index, child in enumerate(value):
+                    authorize_assets(child, (*path, index))
         authorize_assets(program)
     return {'schema':'benchforge.program-submission/v1','source_path':str(path),
         'source_bytes':len(raw),'authority':'task-authored scene data; not GT',

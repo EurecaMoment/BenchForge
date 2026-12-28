@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {author, rounds, reviewFormat} from './template_prompts.mjs';
+import {author, candidateKeyHelp, designExample, designPathHelp, rounds, reviewFormat} from './template_prompts.mjs';
 import {currentAccessScope} from '../../access/context.mjs';
 
 const composedSchemas = new Set(['benchforge.template-proposal/v2', 'benchforge.template-proposal/v3']);
@@ -25,6 +25,31 @@ async function scopedFile(root, name) {
 
 async function json(root, file) {
   return JSON.parse(await fs.readFile(await scopedFile(root, file), 'utf8'));
+}
+
+class DesignInputError extends Error {}
+
+function isDesignPath(file) {
+  return text(file) && !/^\s*(?:\{|\[|```|"\s*\{)/u.test(file);
+}
+
+async function readDesign(root, file) {
+  if (!isDesignPath(file)) throw new DesignInputError(designPathHelp);
+  try {
+    const proposal = await json(root, file);
+    if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
+      throw new DesignInputError('The proposal file must contain a single JSON object.');
+    }
+    return proposal;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new DesignInputError('The proposal file contains invalid JSON. Check its syntax and save a single JSON object.');
+    }
+    if (['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(error.code)) {
+      throw new DesignInputError('Cannot locate the proposal file. Check its saved name and workspace-relative path.');
+    }
+    throw error;
+  }
 }
 
 function text(value) {
@@ -94,6 +119,32 @@ function validateReview(review, itemIds, stage) {
 }
 
 export function createTemplateReview(preparation, verify) {
+  // Keep only the last diagnosis for this parent. Always re-read and recompile edited files.
+  const diagnoses = new WeakMap();
+  function feedback(agent, candidate, result) {
+    if (result.state !== 'needs_template_revision') {
+      diagnoses.delete(agent);
+      return result;
+    }
+    const previous = diagnoses.get(agent);
+    const sameCandidate = previous && (candidate.file && candidate.file === previous.file ||
+      candidate.key && candidate.key === previous.key);
+    const count = sameCandidate ? previous.count + 1 : 1;
+    const repeats = sameCandidate && isDeepStrictEqual(previous.issues, result.issues) ? previous.repeats + 1 : 1;
+    diagnoses.set(agent, {...candidate, issues:result.issues, count, repeats});
+    if (count < 3 && repeats < 2) return result;
+    const guidance = repeats > 1
+      ? 'The same issues recurred. Compare the saved proposal with the specific diagnostics before another attempt.'
+      : 'The diagnostics changed. Keep verified fixes and focus on the remaining issues.';
+    return {...result, consecutive_revisions:count, consecutive_same_issues:repeats,
+      guidance:guidance + ' Preserve the requested measurement semantics and delivery contract, including all required quotas.',
+      options:[
+        'Compare the requested measurement with benchforge_pipeline_catalog({"section":"template_inventory","executable_only":true}). Reuse a version only if it meets the user requirements.',
+        'For an uncovered measurement, inspect the saved file against benchforge_template_review({"action":"guide"}), correct the reported issues and verify the revised design.',
+        'Try another verifiable implementation of the same measurement or continue independent work while retaining the unresolved requirement.',
+      ]};
+  }
+
   return async (args, {agent, signal}) => {
     const header = agent?.session?.header;
     const scope = currentAccessScope();
@@ -108,16 +159,34 @@ export function createTemplateReview(preparation, verify) {
     if (['quality_start', 'quality_submit', 'quality_auto'].includes(args.action)) {
       return deliveryReview(args, root, agent.id, preparation(root), verify, signal);
     }
+    const validKey = typeof args.candidate_key === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(args.candidate_key);
     if (args.action === 'design') {
-      return verify('design', root, {candidate_key: args.candidate_key, design: await json(root, args.design)}, signal);
+      const candidate = {key:validKey ? args.candidate_key : null,
+        file:isDesignPath(args.design) ? path.resolve(root, args.design) : null};
+      let design;
+      try {
+        design = await readDesign(root, args.design);
+      } catch (error) {
+        if (!(error instanceof DesignInputError)) throw error;
+        return feedback(agent, candidate, {
+          state:'needs_template_revision', issues:validKey ? [error.message] : [error.message, candidateKeyHelp],
+          next:'Save the complete proposal under the current workspace. Use its relative path and your own revision key in benchforge_template_review.',
+          example:designExample,
+        });
+      }
+      // Python diagnoses the key and proposal together. Legacy designs can compile without a key.
+      const result = await verify('design', root, {candidate_key:args.candidate_key, design}, signal);
+      return feedback(agent, candidate, result);
     }
+    if (!validKey) throw new Error(candidateKeyHelp);
     if (args.action === 'preview') {
       return verify('preview', root, {candidate_key: args.candidate_key,
-        design: await json(root, args.design), evidence: await scopedFile(root, args.evidence),
+        design: await readDesign(root, args.design), evidence: await scopedFile(root, args.evidence),
         item_ids: args.public_items?.map(item => item.item_id), tolerance: args.tolerance}, signal);
     }
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(args.candidate_key || '') || (args.action !== 'admit' && !stages.includes(args.round))) {
-      throw new Error('Provide a stable candidate revision key and one review round');
+    if (args.action !== 'admit' && !stages.includes(args.round)) {
+      throw new Error('Provide one review round: blind, contract or holdout');
     }
     const parentId = agent.id;
     const service = preparation(root);
@@ -198,7 +267,7 @@ export function createTemplateReview(preparation, verify) {
     if (args.action !== 'start') throw new Error('Unknown template review action');
     const stage = args.round;
     const index = stages.indexOf(stage);
-    const designValue = args.design ? await json(root, args.design) : null;
+    const designValue = args.design ? await readDesign(root, args.design) : null;
     const composed = composedSchemas.has(designValue?.schema);
     const publicRows = await publicPackage(root, args.public_items, {interactive: composed && !designValue.output_kind});
     if (publicRows.files.length > (stage === 'contract' ? 28 : 31)) {

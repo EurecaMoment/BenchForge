@@ -219,6 +219,56 @@ def resolve_asset_version(engine, scope, asset_id, *, enforce_role=False, requir
         return dict(row)
 
 
+def resolve_asset_versions(engine, scope, asset_ids, *, skip_unavailable=False):
+    """Resolve current versions in input order with one scoped read per batch."""
+    ordered = list(dict.fromkeys(identifier(asset_id, "asset") for asset_id in asset_ids))
+    if not ordered:
+        return []
+    result = []
+    with read_transaction(engine, scope, enforce_role=False) as connection:
+        for start in range(0, len(ordered), 100):
+            batch = ordered[start:start + 100]
+            latest = select(asset_versions.c.asset_id, func.max(asset_versions.c.version).label("version")).where(
+                asset_versions.c.asset_id.in_(batch), _visible(scope)
+            ).group_by(asset_versions.c.asset_id).subquery()
+            query = select(asset_versions).join(latest, and_(
+                asset_versions.c.asset_id == latest.c.asset_id, asset_versions.c.version == latest.c.version
+            ))
+            rows = {row["asset_id"]: row for row in connection.execute(query).mappings()}
+            for asset_id in batch:
+                try:
+                    row = rows.get(asset_id)
+                    if row is None:
+                        raise PermissionError("Asset is unavailable")
+                    _closure(connection, scope, row)
+                except PermissionError:
+                    if skip_unavailable:
+                        continue
+                    raise
+                result.append(dict(row))
+    return result
+
+
+def latest_catalog_versions(engine, scope):
+    """Fetch the current visible generated records in one scoped database snapshot."""
+    with read_transaction(engine, scope, enforce_role=False) as connection:
+        latest = (select(asset_versions.c.asset_id, func.max(asset_versions.c.version).label('version'))
+                  .where(_visible(scope)).group_by(asset_versions.c.asset_id).subquery())
+        query = select(asset_versions).join(latest, and_(
+            asset_versions.c.asset_id == latest.c.asset_id, asset_versions.c.version == latest.c.version
+        )).order_by(asset_versions.c.asset_version_id)
+        result = []
+        for row in connection.execute(query).mappings():
+            if not any(item['path'] == 'asset.json' for item in row['manifest']):
+                continue
+            try:
+                _closure(connection, scope, row)
+            except PermissionError:
+                continue
+            result.append(dict(row))
+    return result
+
+
 def reconstruction_versions(engine, scope, signature, *, producer_scope=None):
     """Find exact, currently authorized immutable versions before checking their payloads."""
     with read_transaction(engine, scope, enforce_role=False) as connection:

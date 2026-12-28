@@ -179,6 +179,17 @@ class ModelObservationTests(unittest.TestCase):
         self.assertEqual(required_named_attachment_files(unrelated), set())
         require_claimed_named_attachments(unrelated, [])
 
+    def test_published_media_name_must_match_explicit_attachment_claim(self):
+        from capabilities.dataset_authoring.production import validate_visible_input_claims
+
+        row = {'media': ['media/item/observation_0.png'],
+               'question_presentation': {'stem': 'Use the attached file original.png.',
+                                         'context': [], 'conditions': []}}
+        with self.assertRaisesRegex(ValueError, 'original.png'):
+            validate_visible_input_claims(row, lambda _: Path('original.png'), published_media=True)
+        row['question_presentation']['stem'] = 'Use the attached file observation_0.png.'
+        validate_visible_input_claims(row, lambda _: Path('original.png'), published_media=True)
+
     def test_raw_rgbd_sensor_needs_a_registered_movable_carrier_and_bound_rgb(self):
         from copy import deepcopy
         from capabilities.dataset_authoring.production import validate_observation_sensor_assets

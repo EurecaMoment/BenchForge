@@ -519,6 +519,8 @@ def _model_content(row, root, config, *, interactive=False, answer_contract=None
         presentation, _ = project_presentation(presentation, row.get('template_id'), row)
         model_row = {**row, 'question_presentation': presentation, 'question': question_text(presentation)}
     request_row = public_row(model_row, [])
+    if interactive:
+        request_row.pop('answer_type', None)
     if answer_contract is not None and not interactive:
         request_row['answer_type'] = answer_contract['output_kind']
     content = [{'type': 'text', 'text': json.dumps(request_row, ensure_ascii=False) + instruction}]
@@ -553,13 +555,20 @@ def _action_float(value):
 class ModelOutputError(ValueError):
     """The endpoint returned a response without the required model answer."""
 
-def _model_answer(raw, responses, *, strict=False, allow_empty=False):
+
+class IllegalModelAction(ModelOutputError):
+    """An action decoded successfully but was refused by the environment."""
+
+
+def _model_text(raw, responses):
     if responses:
-        answer = ''.join(part.get('text', '') for item in raw.get('output', [])
-                         for part in item.get('content', []) if part.get('type') == 'output_text')
-    else:
-        answer = raw['choices'][0]['message'].get('content') or ''
-    answer = answer.strip()
+        return ''.join(part.get('text', '') for item in raw.get('output', [])
+                       for part in item.get('content', []) if part.get('type') == 'output_text').strip()
+    return (raw['choices'][0]['message'].get('content') or '').strip()
+
+
+def _model_answer(raw, responses, *, strict=False, allow_empty=False):
+    answer = _model_text(raw, responses)
     if not answer:
         if allow_empty:
             return {}
@@ -571,7 +580,51 @@ def _model_answer(raw, responses, *, strict=False, allow_empty=False):
         return answer
 
 
-def _model_request(messages, config, url, output, item_id, name, inputs, *, resume=False, allow_empty=False):
+def _unique_action_fields(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError(f'Repeated action field {name}')
+        result[name] = value
+    return result
+
+
+def _feedback_action(raw, responses, controller):
+    """Read one JSON action, retaining prose and formatting in the raw receipt."""
+    text = _model_text(raw, responses)
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_action_fields,
+                               parse_constant=_nonfinite_action, parse_float=_action_float)
+    embedded = False
+    try:
+        try:
+            action = decoder.decode(text)
+        except json.JSONDecodeError:
+            start = text.find('{')
+            if start < 0 or text[:start].rstrip().endswith('['):
+                raise
+            action, end = decoder.raw_decode(text, start)
+            if '}' in text[:start] or any(char in text[end:] for char in '{}'):
+                raise ValueError('The reply contains more than one action candidate')
+            embedded = True
+    except ValueError as error:
+        raise ModelOutputError('Return one complete JSON action object with unique fields') from error
+    wrapped = isinstance(action, dict) and set(action) == {'action'} and isinstance(action['action'], dict)
+    if wrapped:
+        action = action['action']
+    if not isinstance(action, dict):
+        raise ModelOutputError('The feedback policy did not return an action object')
+    from capabilities.task_catalog.interactive_programs import PIPE_IDS
+
+    if controller == 'C70-T03' and action == {'action': 'STOP'}:
+        return action, embedded or wrapped
+    if controller in PIPE_IDS and (action.keys() != {'row', 'col', 'k'}
+                                    or any(type(value) is not int for value in action.values())):
+        raise ModelOutputError('Rotation requires integer fields row, col, k')
+    return action, embedded or wrapped
+
+
+def _model_request(messages, config, url, output, item_id, name, inputs, *, resume=False, allow_empty=False,
+                   feedback_controller=None):
     responses = config.get('api') == 'openai-responses'
     receipt_path = output.with_suffix('.json')
     request = {'configured_model': config['model'], 'revision': config.get('revision'),
@@ -590,6 +643,8 @@ def _model_request(messages, config, url, output, item_id, name, inputs, *, resu
                 or saved_request is not None and any(request.get(field) != value
                                                      for field, value in saved_request.items())):
             raise ValueError('Saved model response belongs to a different evaluation request')
+        if feedback_controller is not None:
+            return _feedback_action(receipt['response'], responses, feedback_controller)
         return _model_answer(receipt['response'], responses, strict=True, allow_empty=allow_empty)
 
     if responses:
@@ -608,6 +663,7 @@ def _model_request(messages, config, url, output, item_id, name, inputs, *, resu
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if local else urllib.request.build_opener()
     retries = config.get('retries', 1)
     meter = config.get('_evaluation_meter')
+    started = time.perf_counter()
     for attempt in range(retries + 1):
         try:
             http_request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
@@ -624,11 +680,15 @@ def _model_request(messages, config, url, output, item_id, name, inputs, *, resu
                 raise
         time.sleep(1)
     receipt = {'id': item_id, 'model': name, 'response': raw, 'attempt': attempt, 'request': request,
+               'seconds': round(time.perf_counter() - started, 3),
                'images_sent': sum(part.get('type') in ('image_url', 'input_image')
                                   for message in messages if isinstance(message['content'], list)
                                   for part in message['content']),
                'observation_inputs': inputs}
     write(output.with_name(output.name + f'_attempt_{attempt}.json'), receipt)
+    if feedback_controller is not None:
+        write(receipt_path, receipt)
+        return _feedback_action(raw, responses, feedback_controller)
     answer = _model_answer(raw, responses, strict=resume, allow_empty=allow_empty)
     write(receipt_path, receipt)
     return answer
@@ -743,24 +803,48 @@ def _prefix_prediction(row, gold, template, cfg, url, output, name, root):
     content, inputs = _model_content(row, root, cfg, interactive=True)
     actions, turns = [], []
     item_id = identity(row)
+    controller = controller_id(template)
+    if parameters := cfg.get('feedback_parameters', {}).get(controller):
+        cfg = {**cfg, 'parameters': {**cfg.get('parameters', {}), **parameters}}
+    meter = cfg['_evaluation_meter']
+    instruction = '\nYou may reason as needed. Put exactly one JSON action object in your final answer.'
+    from capabilities.task_catalog.interactive_programs import PIPE_IDS
+
+    if controller in PIPE_IDS:
+        instruction += (' Use integer fields row, col, k. Row and col are zero-based. '
+                        'Select a cell with at least one port. k is 1, 2 or 3 clockwise quarter turns. '
+                        'One quarter turn changes port p to (p+1) modulo 4.')
+        if controller == 'C70-T03':
+            instruction += ' After connecting the network, use {"action":"STOP"} as the final action.'
     for step in range(1, budget + 1):
         feedback = {'observation': result['observation'], 'step': step, 'remaining_actions': budget - step + 1}
         if template['protocol'].get('history_access_required'):
             feedback['history'] = turns
-        instruction = '\nReturn one legal action as a JSON object.'
-        if controller_id(template) == 'C70-T01':
-            instruction += ' Use row, col and k for the rotation. Row and column are zero-based.'
-        prompt = [*content, {'type': 'text', 'text': json.dumps(feedback, ensure_ascii=False) + instruction}]
         turn_path = output.with_name(f'{output.name}_step_{step:04d}')
-        action = _model_request([{'role': 'user', 'content': prompt}], cfg, url, turn_path, item_id, name, inputs,
-                                resume=True)
-        if not isinstance(action, dict):
-            raise ModelOutputError('The feedback policy did not return a single action object')
+        text = json.dumps(feedback, ensure_ascii=False, separators=(',', ':')) + instruction
+        messages = [{'role': 'user', 'content': [*content, {'type': 'text', 'text': text}]}]
+        try:
+            action, normalized = _model_request(
+                messages, cfg, url, turn_path, item_id, name, inputs,
+                resume=True, feedback_controller=controller)
+        except ModelOutputError:
+            # Only fix the wire format. No transition or action budget has
+            # been used, and the model sees the same public observation.
+            if meter['format_retries']:
+                raise
+            meter['format_retries'] += 1
+            retry_path = turn_path.with_name(turn_path.name + '_format_retry')
+            correction = text + '\nThe previous reply could not be decoded. Send only your single final JSON action.'
+            messages = [{'role': 'user', 'content': [*content, {'type': 'text', 'text': correction}]}]
+            action, normalized = _model_request(
+                messages, cfg, url, retry_path, item_id, name, inputs,
+                resume=True, feedback_controller=controller)
+        meter['normalized_actions'] += int(normalized)
         actions.append(action)
         try:
             updated = interaction_step(gold, template, actions)
         except (KeyError, TypeError, ValueError) as error:
-            raise ModelOutputError(f'Interaction action was rejected: {error}') from error
+            raise IllegalModelAction(f'Interaction action was rejected: {error}') from error
         turns.append({'step': step, 'observation': result['observation'], 'action': action,
                       'response': updated['observation']})
         result = updated
@@ -776,10 +860,20 @@ def model_eval(args,directory,config):
     public=_input_rows(args['public_items'])
     # Construct allowlisted request rows even if caller accidentally passes audit items.
     configs=config.get('models',{})
-    names=args.get('models') or [name for name, spec in configs.items()
+    compare = 'baseline_model' in args or 'candidate_model' in args
+    names=args.get('models') or ([args.get('baseline_model'), args.get('candidate_model')] if compare else None) or [name for name, spec in configs.items()
                                  if spec.get('evaluation', True) and spec.get('url') and spec.get('model')
                                  and 'python' not in spec and 'path' not in spec]
     if not names:raise ValueError('Configure named models or explicitly request baselines')
+    if (not isinstance(names, list) or any(not isinstance(name, str) or name not in configs for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError('Select distinct, configured evaluation models')
+    for name in names:
+        cfg = configs[name]
+        if not cfg.get('url') or not cfg.get('model'):
+            raise ValueError(f'Model {name} must declare an HTTP API URL and model ID for evaluation')
+        if cfg.get('api', 'openai-completions') not in ('openai-completions', 'openai-responses'):
+            raise ValueError(f'Model {name} has an unsupported evaluation API: {cfg["api"]}')
     items_path = _input_path(args['public_items'])
     gold_rows = _input_rows(args['items']) if args.get('items') else []
     from capabilities.dataset_authoring.retained_interaction import RETAINED_SCHEMAS
@@ -788,8 +882,38 @@ def model_eval(args,directory,config):
 
     retained_schemas = RETAINED_SCHEMAS | LONG_HORIZON_SCHEMAS
 
-    retained = any((row.get('interaction') or {}).get('schema') in retained_schemas for row in public)
     formal = bool(gold_rows) and all('scorer_id' in row and 'protocol_id' in row for row in gold_rows)
+    official = formal and Path(args['items']).name == 'authority.jsonl'
+    if ('calibration' in args or 'partition' in args or compare) and not official:
+        raise ValueError('Select the formal authority.jsonl for partitioned evaluation or calibration')
+    scoring_args, scope, sample_ids, calibration, comparison = {}, None, None, None, None
+    if official:
+        from capabilities.evaluation.benchmark.calibration_run import (
+            model_reference, prepare_calibration, prepare_comparison, publish_calibration, publish_comparison,
+        )
+        from capabilities.evaluation.benchmark.protocol_scores import evaluation_scope
+
+        scoring_args = {'dataset': str(_input_path(args['items']).parent),
+                        **({'partition': args['partition']} if 'partition' in args else {})}
+        if _access() is not None or 'partition' in args or 'calibration' in args or compare:
+            scope = evaluation_scope(scoring_args, allow_pilot='calibration' in args)
+            if compare:
+                comparison = prepare_comparison(args, scope, items_path, configs, names)
+            _, _, selected, development = scope
+            allowed = selected.keys() if selected is not None else development
+            if allowed is not None:
+                indexed = unique([{**row, 'id': identity(row)} for row in public])
+                if not allowed or not allowed <= indexed.keys():
+                    raise ValueError('Public questions do not contain the authorized scoring cohort')
+                calibration = prepare_calibration(args, scope, items_path, gold_rows, configs, names)
+                sample_ids = set(calibration['items']) if calibration is not None else set(allowed)
+                public = [row for row in public if identity(row) in sample_ids]
+                gold_rows = [row for row in gold_rows if identity(row) in sample_ids]
+                if {identity(row) for row in gold_rows} != sample_ids:
+                    raise ValueError('Scoring authority does not match the selected public cohort')
+            elif 'calibration' in args:
+                raise ValueError('Calibration requires a registered audited development publication')
+    retained = any((row.get('interaction') or {}).get('schema') in retained_schemas for row in public)
     if retained and (not formal or Path(args['items']).name != 'authority.jsonl'):
         raise ValueError('Retained interaction requires the corresponding formal authority.jsonl')
     if formal:
@@ -803,13 +927,8 @@ def model_eval(args,directory,config):
         authority = unique([{**row, 'id': identity(row)} for row in gold_rows])
     results=[]
     for model_index, name in enumerate(names):
-        if name not in configs:raise ValueError(f'Model not configured: {name}')
         cfg=configs[name];predictions=[];failures=[]
-        if not cfg.get('url') or not cfg.get('model'):
-            raise ValueError(f'Model {name} must declare an HTTP API URL and model ID for evaluation')
         api=cfg.get('api','openai-completions')
-        if api not in ('openai-completions','openai-responses'):
-            raise ValueError(f'Model {name} has an unsupported evaluation API: {api}')
         responses=api=='openai-responses'
         suffix='/responses' if responses else '/chat/completions'
         url=cfg['url'].rstrip('/')
@@ -819,7 +938,7 @@ def model_eval(args,directory,config):
 
         def predict(index, row):
             response_path = out / f'response_{index:06d}'
-            meter = {'calls': 0}
+            meter = {'calls': 0, 'format_retries': 0, 'normalized_actions': 0}
             request_config = {**cfg, '_evaluation_meter': meter}
             mode = 'one_shot'
             try:
@@ -850,14 +969,24 @@ def model_eval(args,directory,config):
                     answer = _model_request([{'role': 'user', 'content': content}], request_config, url,
                                             response_path, identity(row), name, inputs)
                 return True, {'id': identity(row), 'item_id': identity(row), 'answer': answer,
-                              'model': name, 'execution_mode': mode, 'model_api_calls': meter['calls']}
+                              'model': name, 'execution_mode': mode, 'model_api_calls': meter['calls'],
+                              **({key: meter[key] for key in ('format_retries', 'normalized_actions')}
+                                 if mode == 'feedback_steps' else {})}
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
                 saved = read(response_path.with_suffix('.json')) if response_path.with_suffix('.json').is_file() else {}
-                kind = 'input_unsupported' if isinstance(exc, UnsupportedModelInput) else (
-                    'model_output' if isinstance(exc, ModelOutputError) else 'infrastructure')
+                if isinstance(exc, UnsupportedModelInput):
+                    kind = 'input_unsupported'
+                elif isinstance(exc, IllegalModelAction):
+                    kind = 'illegal_action'
+                elif isinstance(exc, ModelOutputError):
+                    kind = 'model_output'
+                else:
+                    kind = 'infrastructure'
                 return False, {'id': identity(row), 'item_id': identity(row), 'error': str(exc),
                                'kind': kind, 'model': name, 'execution_mode': mode,
                                'model_api_calls': meter['calls'],
+                               **({key: meter[key] for key in ('format_retries', 'normalized_actions')}
+                                  if mode == 'feedback_steps' else {}),
                                **{key: saved[key] for key in ('execution_id', 'task_progress') if key in saved}}
 
         concurrency = cfg.get('evaluation_concurrency', 1 if retained else 4)
@@ -889,15 +1018,16 @@ def model_eval(args,directory,config):
             (predictions if ok else failures).append(receipt)
             calls += receipt['model_api_calls']
         jsonl(out/'predictions.jsonl',predictions);jsonl(out/'failures.jsonl',failures)
-        result={'model':name,'predictions':str(out/'predictions.jsonl'),'failed':len(failures),'completed':len(predictions),'evaluation_mode':'real_model'}
+        result={'model':name,'predictions':str(out/'predictions.jsonl'),'failures':str(out/'failures.jsonl'),
+                'failed':len(failures),'completed':len(predictions),'evaluation_mode':'real_model'}
         result.update(model_api_calls=calls, inference_seconds=elapsed)
-        if formal and Path(args['items']).name == 'authority.jsonl':
+        if official:
             from capabilities.evaluation.benchmark.protocol_scores import evaluate as evaluate_protocol
-            score = evaluate_protocol({'dataset': str(_input_path(args['items']).parent),
+            score = evaluate_protocol({**scoring_args,
                                        'predictions': str(out / 'predictions.jsonl'),
                                        'failures': str(out / 'failures.jsonl'), 'model': name,
-                                       'model_ref': {'configured_model': cfg['model'], 'revision': cfg.get('revision')}},
-                                      out, config, model_api_calls=calls)
+                                       'model_ref': model_reference(cfg)}, out, config, model_api_calls=calls,
+                                      prepared=scope, sample_ids=sample_ids, template_contracts=templates)
             result.update(scores=str(out / 'scores.jsonl'), per_template=score['per_template'])
         elif args.get('items'):
             score = score_predictions(gold_rows, predictions, name)
@@ -906,7 +1036,15 @@ def model_eval(args,directory,config):
             result.update(scores=str(out / 'score_items.jsonl'), overall=score['overall'])
         results.append(result)
     write(directory/'models.json',results)
-    return {'models':results,'status':'completed' if all(not r['failed'] for r in results) else 'incomplete'}
+    result = {'models': results, 'status': 'completed' if all(not r['failed'] for r in results) else 'incomplete'}
+    if (scope is not None and scope[0] is not None
+            and evaluation_scope(scoring_args, allow_pilot='calibration' in args)[0] != scope[0]):
+        raise ValueError('Question bank changed during model evaluation')
+    if calibration is not None:
+        result['calibration'] = publish_calibration(directory, calibration, results)
+    if comparison is not None:
+        result['comparison'] = publish_comparison(directory, comparison, results)
+    return result
 
 
 # Run preference and random option baselines using only public options, saving predictions and scores.

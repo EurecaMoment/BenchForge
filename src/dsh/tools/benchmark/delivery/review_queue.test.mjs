@@ -308,3 +308,31 @@ test('the durable S3 queue arms a timer before its transient retry deadline', as
     await fs.rm(root,{recursive:true,force:true});
   }
 });
+
+test('review scheduling survives a temporarily unmounted session service and ignores stale callbacks', () => {
+  const parent = {id: 'parent', session: {header: {id: 'parent'}}};
+  let dispose;
+  let reads = 0;
+  let sessions;
+  const ctx = {
+    agents: {list: () => []},
+    effect: register => { dispose = register(); },
+    get(name) {
+      assert.equal(name, 'benchforgeSessions');
+      reads++;
+      return sessions;
+    },
+    get benchforgeSessions() {
+      throw new Error('cannot get required service "benchforgeSessions" in inactive context');
+    },
+    logger: () => ({warn: assert.fail}),
+    on() {},
+  };
+  const schedule = attachReviewQueue(ctx, {});
+  assert.doesNotThrow(() => schedule(parent));
+  sessions = {qualityTarget: () => ({run: 'run', plan: 'plan'})};
+  schedule(parent);
+  dispose();
+  assert.doesNotThrow(() => schedule(parent));
+  assert.equal(reads, 2);
+});

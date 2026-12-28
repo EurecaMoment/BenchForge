@@ -19,9 +19,116 @@ from storage.confined_files import open_write, read_bytes
 from storage.file_lock import file_lock
 
 def design_for(value):
+    from capabilities.dataset_authoring.answer_contracts import validate_contract_declaration
     from capabilities.task_catalog.benchmark import builtin_templates
 
-    return registered_design(value, builtin_templates())
+    template = registered_design(value, builtin_templates())
+    if 'operator_program' in template and not template['protocol']['interaction_required']:
+        validate_contract_declaration(template)
+    return template
+
+
+def design_guide():
+    from capabilities.task_catalog.composed_templates import (
+        FIELDS, PARAMETER_TYPES, SCHEMA, V3_FIELDS, V3_OPTIONAL, V3_OUTPUT_FIELDS, V3_SCHEMA,
+    )
+    from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS
+    from capabilities.task_catalog.template_program import operator_catalog, PROGRAM_SCHEMA, ROLE_PROGRAM_SCHEMA
+
+    return {
+        'proposal_schema': V3_SCHEMA, 'proposal_fields': sorted(V3_FIELDS),
+        'design_request': {'action': 'design', 'design': 'tasks/proposal.json', 'candidate_key': 'revision_1'},
+        'static_required_fields': sorted(V3_FIELDS | {'output_kind', 'output_schema'}),
+        'static_output': 'Use the flat field map in static_answer_fields[output_kind] as output_schema. '
+                         'Bind each field to a step of that type in program.result.',
+        'parameter_types': list(PARAMETER_TYPES),
+        'one_of': ['task_id', 'capability_id'],
+        'optional_fields': sorted(V3_OPTIONAL),
+        'previous_proposal': {'schema': SCHEMA, 'fields': sorted(FIELDS)},
+        'evidence_roles': {
+            'scene': {'kind': 'scene'},
+            'view': {'kind': 'view', 'parameter': 'public zero-based view index parameter'},
+            'trajectory': {'kind': 'trajectory'},
+            'event': {'kind': 'event', 'contract': 'native event with subject_role and frozen conditions'},
+            'imu': {'kind': 'imu'},
+            'rgbd': {'kind': 'rgbd', 'parameter': 'public zero-based calibrated RGB view index parameter'},
+            'contacts': {'kind': 'contacts'},
+            'episode': {'kind': 'episode'},
+        },
+        'composition': 'Choose one catalog task or capability. Supply controller_id for interactive tasks. An existing base_template_id is optional lineage.',
+        'reasoning_contract': {
+            'schema': 'benchforge.reasoning-contract/v1',
+            'fields': ['critical_steps', 'required_reasoning', 'shortcuts'],
+            'critical_steps': 'Array of distinct step ID strings that contribute reasoning to the result.',
+            'required_reasoning': 'Array of reasoning_tags from the selected critical operators.',
+            'shortcuts': 'Array of {id, omits: [step ID], description, program}. Recompute the same answer '
+                         'fields using fewer reasoning operations, omitting the named steps.',
+            'requirement': 'one executable shortcut program per critical answer step',
+            'closed_loop_omission': 'Use provenance.derivation.shortcut_actions for deterministic replay or shortcut_executions for retained native receipt IDs, keyed by shortcut ID. Each must complete the base goal, fail the composed goal and satisfy the reduced goal.',
+            'profile': ['operator_step_count', 'dependency_depth', 'critical_step_count',
+                        'critical_dependency_depth', 'required_reasoning', 'structural_band'],
+            'band_rules': [
+                {'band': 'Challenge', 'critical_step_count': '>= 8', 'critical_dependency_depth': '>= 4'},
+                {'band': 'Advanced', 'critical_step_count': '>= 5', 'critical_dependency_depth': '>= 3'},
+                {'band': 'Intermediate', 'critical_step_count': '>= 3', 'critical_dependency_depth': '>= 2'},
+                {'band': 'Basic', 'critical_step_count': 'below higher bands'},
+            ],
+        },
+        'parameter': {'name': 'identifier', 'type': 'operator input type', 'domain_or_binding': 'public binding'},
+        'static_answer_fields': V3_OUTPUT_FIELDS, 'closed_loop_answer_fields': {'success': 'boolean'},
+        'static_fields': ['output_kind', 'output_schema'], 'interactive_fields': ['controller_id'],
+        'closed_loop_adapters': sorted(INTERACTIVE_PROGRAM_IDS), 'operators': operator_catalog(),
+        'program': {'schema': ROLE_PROGRAM_SCHEMA, 'legacy_schema': PROGRAM_SCHEMA, 'steps': [
+            {'id': 'step identifier', 'op': 'registered operator', 'args': [
+                'one of {parameter: name}, {step: preceding step id}, {value: scalar}, {role: declared evidence role}']},
+        ], 'result': 'answer field to step identifier map'},
+    }
+
+
+def review_design(request):
+    """Report author-correctable input issues without signing or admitting a candidate."""
+    from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, SCHEMA, V3_SCHEMA
+    from capabilities.task_catalog.execution_support import supports
+    from capabilities.task_catalog.template_admission import KEY
+
+    design = request.get('design')
+    key = request.get('candidate_key')
+    issues = []
+    if isinstance(design, dict) and design.get('schema') in (LEGACY_SCHEMA, SCHEMA, V3_SCHEMA):
+        if not isinstance(key, str) or not KEY.fullmatch(key):
+            issues.append('Set candidate_key on the design request, outside the proposal. Use 1-80 letters, '
+                          'digits, underscores or hyphens starting with a letter or digit.')
+    try:
+        template = design_for(design)
+    except ValueError as error:
+        issues.append(str(error))
+    if issues:
+        return {'state': 'needs_template_revision', 'issues': issues,
+                'next': 'Edit only the affected declarations in the saved proposal. Use guide for parameter types, '
+                        'static_answer_fields and operator signatures. Recheck the answer and omission programs '
+                        'against the original measurement before rerunning design.'}
+    result = {'state': 'design_ready',
+              **{key: template[key] for key in ('base_template_id', 'composition_anchor',
+                                               'controller_id', 'evidence_roles', 'observation_requirements')
+                 if key in template},
+              'task_id': template['task_id'], 'candidate_design': template['candidate_design'],
+              'native_replay_available': bool(supports(template.get('base_template_id', '')).get('native_derivation')),
+              'interaction_required': template['protocol']['interaction_required'],
+              'next': 'Use accepted evidence for independent review, then select the approved template ID in S1.'}
+    if 'operator_program' in template:
+        from capabilities.task_catalog.composed_templates import program_binding
+        template_id = candidate_id(template, request.get('candidate_key'))
+        result.update(template_id=template_id, oracle_version=program_binding(template_id),
+                      parameters=template['parameters'], output_schema=template['output_schema'],
+                      native_replay_available=True)
+        if template.get('reasoning_profile'):
+            result['reasoning_profile'] = template['reasoning_profile']
+            result['next'] = (
+                'In this S1 plan, add the design object and candidate_key to inputs.template_candidates '
+                '(include tolerance for numeric answers), then allocate the returned template_id. '
+                'Use accepted S2/S3 evidence for independent admission before S4.'
+            )
+    return result
 
 
 def read_review_rows(source):
@@ -258,7 +365,7 @@ def admit(request, service_config):
         difficulty = review_spec.get('difficulty')
         review_seed = difficulty.get('seed') if isinstance(difficulty, dict) else None
         validate_difficulty(review_spec, reviewed_template['id'], review_seed, template=reviewed_template)
-        validate_choice(base, sample['oracle'], spec)
+        validate_choice(base, sample['oracle'], spec, parameters=sample['parameters'])
         media = validate_public_media(sample['media'], sample['source_provenance']['path'])
         assets = [file.resolve() for file in sample['assets']]
         validate_public_assets(assets, sample['source_provenance']['path'])
@@ -448,6 +555,12 @@ def preview(request, service_config):
         else:
             answer, _ = execute_static(template, row, source.parent, receipt)
         validate_answer(template, answer)
+        if not interactive and template['output_kind'] in ('label', 'choice') and 'question_spec' in row:
+            from capabilities.dataset_authoring.quality import validate_choice
+            from capabilities.dataset_authoring.question_writing import validate_spec
+
+            spec = validate_spec(row['question_spec'], parameters, len(row.get('media', ())), row.get('assets', ()))
+            validate_choice(template, answer, spec, parameters=parameters)
         packet = {'answer': answer, 'question': question}
         if retained:
             packet['reasoning_profile'] = template['reasoning_profile']
@@ -743,51 +856,7 @@ def main():
     with cli_access(engine_for(), args.workspace):
         request = json.load(sys.stdin)
         if args.action == 'guide':
-            from capabilities.task_catalog.composed_templates import (
-                FIELDS, SCHEMA, V3_FIELDS, V3_OPTIONAL, V3_OUTPUT_FIELDS, V3_SCHEMA,
-            )
-            from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS
-            from capabilities.task_catalog.template_program import operator_catalog, PROGRAM_SCHEMA, ROLE_PROGRAM_SCHEMA
-
-            result = {
-                'proposal_schema': V3_SCHEMA, 'proposal_fields': sorted(V3_FIELDS),
-                'one_of': ['task_id', 'capability_id'],
-                'optional_fields': sorted(V3_OPTIONAL),
-                'previous_proposal': {'schema': SCHEMA, 'fields': sorted(FIELDS)},
-                'evidence_roles': {
-                    'scene': {'kind': 'scene'},
-                    'view': {'kind': 'view', 'parameter': 'public zero-based view index parameter'},
-                    'trajectory': {'kind': 'trajectory'},
-                    'event': {'kind': 'event', 'contract': 'native event with subject_role and frozen conditions'},
-                    'imu': {'kind': 'imu'},
-                    'rgbd': {'kind': 'rgbd', 'parameter': 'public zero-based calibrated RGB view index parameter'},
-                    'contacts': {'kind': 'contacts'},
-                    'episode': {'kind': 'episode'},
-                },
-                'composition': 'Choose one catalog task or capability. Supply controller_id for interactive tasks. An existing base_template_id is optional lineage.',
-                'reasoning_contract': {
-                    'schema': 'benchforge.reasoning-contract/v1',
-                    'fields': ['critical_steps', 'required_reasoning', 'shortcuts'],
-                    'requirement': 'one executable shortcut program per critical answer step',
-                    'closed_loop_omission': 'Use provenance.derivation.shortcut_actions for deterministic replay or shortcut_executions for retained native receipt IDs, keyed by shortcut ID. Each must complete the base goal, fail the composed goal and satisfy the reduced goal.',
-                    'profile': ['operator_step_count', 'dependency_depth', 'critical_step_count',
-                                'critical_dependency_depth', 'required_reasoning', 'structural_band'],
-                    'band_rules': [
-                        {'band': 'Challenge', 'critical_step_count': '>= 8', 'critical_dependency_depth': '>= 4'},
-                        {'band': 'Advanced', 'critical_step_count': '>= 5', 'critical_dependency_depth': '>= 3'},
-                        {'band': 'Intermediate', 'critical_step_count': '>= 3', 'critical_dependency_depth': '>= 2'},
-                        {'band': 'Basic', 'critical_step_count': 'below higher bands'},
-                    ],
-                },
-                'parameter': {'name': 'identifier', 'type': 'operator input type', 'domain_or_binding': 'public binding'},
-                'static_answer_fields': V3_OUTPUT_FIELDS, 'closed_loop_answer_fields': {'success': 'boolean'},
-                'static_fields': ['output_kind', 'output_schema'], 'interactive_fields': ['controller_id'],
-                'closed_loop_adapters': sorted(INTERACTIVE_PROGRAM_IDS), 'operators': operator_catalog(),
-                'program': {'schema': ROLE_PROGRAM_SCHEMA, 'legacy_schema': PROGRAM_SCHEMA, 'steps': [
-                    {'id': 'step identifier', 'op': 'registered operator', 'args': [
-                        'one of {parameter: name}, {step: preceding step id}, {value: scalar}, {role: declared evidence role}']},
-                ], 'result': 'answer field to step identifier map'},
-            }
+            result = design_guide()
         elif args.action == 'play':
             if not current_access():
                 raise PermissionError('Episode review requires an isolated managed session')
@@ -802,29 +871,7 @@ def main():
         elif args.action == 'preview':
             result = preview(request, environment_value('BENCHFORGE_SERVICE_CONFIG'))
         elif args.action == 'design':
-            from capabilities.task_catalog.execution_support import supports
-            template = design_for(request['design'])
-            result = {'state': 'design_ready',
-                      **{key: template[key] for key in ('base_template_id', 'composition_anchor',
-                                                       'controller_id', 'evidence_roles', 'observation_requirements')
-                         if key in template},
-                      'task_id': template['task_id'], 'candidate_design': template['candidate_design'],
-                      'native_replay_available': bool(supports(template.get('base_template_id', '')).get('native_derivation')),
-                      'interaction_required': template['protocol']['interaction_required'],
-                      'next': 'Use accepted evidence for independent review, then select the approved template ID in S1.'}
-            if 'operator_program' in template:
-                from capabilities.task_catalog.composed_templates import program_binding
-                template_id = candidate_id(template, request.get('candidate_key'))
-                result.update(template_id=template_id, oracle_version=program_binding(template_id),
-                              parameters=template['parameters'], output_schema=template['output_schema'],
-                              native_replay_available=True)
-                if template.get('reasoning_profile'):
-                    result['reasoning_profile'] = template['reasoning_profile']
-                    result['next'] = (
-                        'In this S1 plan, add the design object and candidate_key to inputs.template_candidates '
-                        '(include tolerance for numeric answers), then allocate the returned template_id. '
-                        'Use accepted S2/S3 evidence for independent admission before S4.'
-                    )
+            result = review_design(request)
         elif args.action in ('quality_item', 'quality_seal'):
             from capabilities.evaluation.benchmark.delivery_quality import ReviewFormatError, item_review
 

@@ -24,12 +24,16 @@ def assessment_template():
         value[field] = qualify(value[field])
     value['stage_contract'] = deepcopy(CONTRACT)
     value['requirement_options'] = {
+        'assessment.questions.example': 'Write one short public question as a JSON string without the answer. '
+                                        'The question_authoring object describes later item writing.',
         'authoring': 'Choose your own designs, wording, alternatives, repairs and evidence strategy. '
                      'Bind each requested objective to coverage. Express hard numeric limits in dataset fields. '
                      'Keep preferences and uncertain tradeoffs in prose. Reuse certified sources and batch independent work.',
         'assessment.objectives[].capability_id': 'Optional exact catalog ID for a requested named capability. '
                                                 'Use the existing prose capability field for custom measurement objectives.',
-        'assessment.dataset.limits': 'Optional positive caps by scene, scene_template, episode, episode_template or layout.',
+        'assessment.dataset.limits': 'Optional hard positive caps by scene, scene_template, episode, '
+                                     'episode_template or layout. A scene cap counts the entire scene across '
+                                     'all templates. Keep flexible balance preferences in dataset.balance.',
         'assessment.dataset.layout_counts': 'Optional exact counts keyed by certified layout ID.',
         'assessment.dataset.layout_quota': 'When the requirement gives a number of independent layouts and exact items per layout, set {layouts, items_per_layout}. The producer may choose the layouts.',
         'assessment.dataset.label_counts': 'Optional exact label distribution per template, e.g. {"C15-T01":{"left":4,"right":4}}.',
@@ -73,6 +77,10 @@ def assessment_template():
                       'then refill the missing template quotas using accepted observations. Repeat until ready, '
                       'and submit that evidence on the same plan. Preflight does not advance stages or claim partitions.'},
         'provenance.kind': 'Use program, simulation or official according to the actual answer source. Source-bound describes the verification method, not a kind.',
+        'static_rgb': 'For static observations, use the accepted scene task_id and revision and provide view_index '
+                      'without media to resolve the certified RGB, or supply the exact accepted capture path. '
+                      'For multiple views, list their exact accepted paths in display order. Workbench preview images '
+                      'may be downsampled and are for inspection; the packaged question uses the original evidence.',
         'admission_receipt': 'The service writes the receipt after validating replay, public files and presentation.',
         'workspace_annotation': 'A separately supplied answer uses provenance.path and answer_selector. '
                                'Point provenance.derivation inputs to accepted native files.',
@@ -135,7 +143,11 @@ def assessment_template():
         'limits': 'Errors are contract or admission issues; warnings are doubts; pending/skipped are not passes. Bounding boxes cannot prove collision, pose, or appearance errors; do not blindly modify correct assets to eliminate heuristic warnings. Passing pre-checks does not equal passing real-shot acceptance.'}
     value['scene_authoring']['scene_brief'] = {
         'location': 'assessment.scenes.designs[]', 'name': 'Clear scene titles',
-        'summary': 'First write a detailed 200-400 word paragraph describing purpose, space, objects, orientation, support, lighting, traffic flow, and retrieval relationships.',
+        'when_required': 'For unchanged accepted revisions, use selected_scenes and describe observation reuse '
+                         'in reuse_constraints. Use designs=[] when every scene is reused. '
+                         'Provide a structured brief for each scene you intend to build or change.',
+        'summary': 'Describe the purpose, objects, layout, orientation and physical constraints needed for the '
+                   'measurement. Include collection and review details where they affect verification.',
         'spatial_reference': 'Use front/back/left/right to explicitly define world/user references and object origins. The front edge of the desk is the user side; the user’s front is their facing direction. Do not mix these. Do not determine orientation based on camera image up/down/left/right. Provide specific descriptive text or a parseable reference per spatial_reference_example. Bind directional relationships explicitly using reference_frame and expected_direction. Support and orientation still require verification via actual images and native receipts.',
         'spatial_reference_example': {'schema': 'benchforge.review-reference/v1', 'world_up': [0, 0, 1], 'frames': [{'id': 'left_work_surface_user', 'kind': 'user', 'origin_object_id': 'desk_c1', 'observer_object_id': 'chair_c1', 'facing_target_object_id': 'desk_c1', 'front': 'toward_observer'}]},
         'hard_requirements': 'Record only hard requirements explicitly stated by the user, preserving them item by item; omit if no additional hard requirements exist in this scenario.',
@@ -196,6 +208,9 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             for key, child in expected.items():
                 if key not in actual:
                     field = f'{path}.{key}'
+                    if field == 'assessment.questions.example':
+                        issue(field, 'is missing. Add one public question as a nonempty JSON string without an answer.')
+                        continue
                     invalid.add(field)
                     text = f'Missing {field}; fill the assessment template'
                     if text not in issues:
@@ -220,9 +235,30 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             if not math.isfinite(actual):
                 issue(path, 'must be finite')
         elif isinstance(expected, str):
-            if not isinstance(actual, str) or not actual.strip() or actual.strip().lower() in ('todo', 'tbd', 'To Be Filled'):
-                issue(path, 'needs concrete text')
+            if not isinstance(actual, str) or not actual.strip() or actual.strip().lower() in ('todo', 'tbd', 'to be filled'):
+                if path == 'assessment.questions.example':
+                    issue(path, 'must be a nonempty JSON string. Replace the whole example value with the '
+                          'public question text only. If question_text and stem differ, resolve the wording '
+                          'against the measurement objective first. Omit answers and scoring data.')
+                else:
+                    issue(path, 'needs concrete text')
 
+    # A v3 authoring example may duplicate the same public stem in both fields.
+    # Project only unambiguous text into the S1 preview, preserving the source.
+    questions = value.get('questions')
+    if isinstance(questions, dict):
+        example = questions.get('example')
+        if isinstance(example, dict) and example.get('schema') == 'benchforge.question-writing/v3':
+            text = example.get('question_text')
+            if isinstance(text, str) and example.get('stem', text) == text:
+                value = {**value, 'questions': {**questions, 'example': text}}
+
+    # Accepted revisions carry their own reviewed scene designs.
+    scenes = value.get('scenes') if isinstance(value.get('scenes'), dict) else {}
+    selected = scenes.get('selected_scenes')
+    if isinstance(selected, list) and selected and all(isinstance(row, dict) for row in selected):
+        if scenes.get('designs') == []:
+            outline['scenes']['designs'] = []
     # An empty selection_path is valid when no scene catalog is attached.
     outline['scenes'].pop('selection_path')
     check(value, outline, 'assessment')
@@ -231,7 +267,6 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
 
     # These fields become required only when an author supplies a scene brief.
     # Collect its whole structure before invoking the shared admission validator.
-    scenes = value.get('scenes') if isinstance(value.get('scenes'), dict) else {}
     designs = scenes.get('designs') if isinstance(scenes.get('designs'), list) else []
     brief_outline = {
         'summary': '',
@@ -365,7 +400,7 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
         issue('assessment.scenes.target_scene_count', 'must be a positive integer or null')
     selection = inputs.get('scene_selection')
     if selection and ready('assessment.scenes.selected_scenes') and ready('assessment.scenes.allow_new_scenes'):
-        allowed = selection.get('selected_scenes', selection.get('sources', []))
+        allowed = selection.get('selected', selection.get('selected_scenes', selection.get('sources', [])))
         allowed_ids = {(row.get('task_id', row.get('id')), row.get('revision')) for row in allowed}
         chosen_ids = set()
         for index, row in enumerate(scenes['selected_scenes']):

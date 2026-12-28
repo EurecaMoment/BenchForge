@@ -10,6 +10,8 @@ _LABELS = {
     'C19-T03': {historic.front_face: 'front', historic.back_face: 'back', historic.left_side: 'left', historic.right_side: 'right'},
     'C20-T01': {historic.left: 'left', historic.right: 'right', historic.down: 'down', historic.up: 'up', historic.front: 'in front', historic.back: 'behind'},
     'C22-T01': {historic.north: 'north', historic.south: 'south', historic.west: 'west', historic.east: 'east'},
+    'C24-T01': {f'{name}_{axis.lower()}': sign + axis
+                 for name, sign in (('positive', '+'), ('negative', '-')) for axis in 'XYZ'},
     'C25-T01': {historic.back: 'behind', historic.front: 'in front', historic.left: 'left', historic.right: 'right'},
     'C26-T01': {historic.less_than: 'less than', historic.greater_than: 'greater than'},
     'C28-T03': {historic.both: 'both', historic.neither: 'neither'},

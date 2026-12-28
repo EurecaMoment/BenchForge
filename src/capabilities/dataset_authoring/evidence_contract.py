@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import zipfile
 
@@ -36,9 +37,13 @@ def open_workspace_source(path):
 def _matches_rgb(stream, certificate):
     if certificate['sha256']:
         return hashlib.file_digest(stream, 'sha256').hexdigest() == certificate['sha256']
+    return matches_native_rgb(stream, certificate['rgb_path'])
+
+
+def matches_native_rgb(stream, path):
     # Older terminal native jobs can omit a transport digest. Compare the
     # service-owned RGB file directly instead of trusting the submitted archive.
-    with Path(certificate['rgb_path']).open('rb') as native:
+    with Path(path).open('rb') as native:
         while chunk := native.read(1024 * 1024):
             if stream.read(len(chunk)) != chunk:
                 return False
@@ -49,7 +54,11 @@ def _certificate(receipt, ref):
     cert = next((row for row in receipt.get('retained_frames', [])
                  if all(row.get(key) == value for key, value in ref.items())), None)
     if cert is None:
-        raise MissingObservation('No certified retained frame matches the declared batch, job and view IDs')
+        raise MissingObservation(
+            'No certified retained frame matches the declared batch, job and view IDs. '
+            'For accepted S2 static RGB use its exact media paths or ordered view_indices without '
+            'retained_frames. For a retained capture copy the batch_id, job_id and view_id from its native receipt.'
+        )
     return cert
 
 
@@ -68,7 +77,11 @@ def observation_sources(record, base, receipt):
             file = path.resolve()
             capture = Path(receipt['source_directory']).resolve() / 'capture'
             if not file.is_relative_to(capture) or str(file) not in receipt.get('artifacts', []):
-                raise ValueError('S3 public observations must come from the accepted scene capture or a certified retained frame')
+                raise ValueError(f'Public media entry {index + 1} is not an accepted capture RGB. '
+                                 'For a static view, supply its accepted view_index or ordered view_indices '
+                                 'without media, or list exact accepted capture paths. For native trajectories, '
+                                 'bind the registered frames. Submit marker overlays and other derived '
+                                 'visuals as public assets with their own roles.')
         else:
             cert = _certificate(receipt, ref)
             native = Path(cert['rgb_path'])
@@ -119,3 +132,129 @@ def retained_artifact(cert, name):
     cached_file(path, 'verified_native', verify, binding=(file['size'], file['sha256']), capacity=4096)
     return path
 
+
+def static_view(row, origin):
+    indices = set()
+    for source in (row, origin, row.get('observation')):
+        if not isinstance(source, dict):
+            continue
+        for field in ('view_index', 'view', 'frame_id', 'reference_view'):
+            value = source.get(field)
+            if isinstance(value, str) and re.fullmatch(r'view_[0-9]+', value):
+                value = int(value[5:])
+            if type(value) is int and value >= 0:
+                indices.add(value)
+    if len(indices) > 1:
+        raise ValueError('Conflicting static view indices')
+    return next(iter(indices), None)
+
+
+def static_view_indices(row, origin):
+    """Resolve the same ordered static-view declaration at collection and authoring."""
+    index = static_view(row, origin)
+    if 'view_indices' not in row:
+        return [] if index is None else [index]
+    indices = row['view_indices']
+    if (not isinstance(indices, list) or not indices
+            or any(type(entry) is not int or entry < 0 for entry in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError('view_indices must contain distinct nonnegative accepted static view indices')
+    if index is not None and indices != [index]:
+        raise ValueError('Conflicting single-view and ordered static view declarations')
+    return indices
+
+
+def _static_rgb(row, origin, base, receipt, index):
+    """Resolve a static view and verify any supplied copy against the exact accepted RGB."""
+    relative = f'capture/view_{index}.png'
+    native = Path(receipt['source_directory']) / relative
+    if str(native) not in receipt.get('artifacts', ()):
+        raise ValueError(f'View {index} is absent from the accepted capture inventory')
+    observation = row.get('observation')
+    if not isinstance(observation, dict):
+        observation = {}
+    for key in ('task_id', 'revision'):
+        if observation.get(key, origin[key]) != origin[key]:
+            raise ValueError('Static observation and provenance refer to different scene revisions')
+    files = observation.get('files')
+    names = [observation.get('rgb'), observation.get('view_path'), origin.get('rgb')]
+    if isinstance(files, dict):
+        names.append(files.get('rgb'))
+    checked = set()
+    for name in names:
+        if name is None:
+            continue
+        if not isinstance(name, str) or not name:
+            raise ValueError('Static RGB references must be file paths')
+        local = Path(base) / name
+        if local == native or local in checked or (name == relative and not local.exists()):
+            continue
+        with open_workspace_source(local) as stream:
+            if not matches_native_rgb(stream, native):
+                raise ValueError('Static RGB bytes differ from the accepted capture view')
+        checked.add(local)
+    return str(native)
+
+
+def capture_observation(row, base, receipt, *, origin=None):
+    """Use the service frame for a bare index, or verify supplied public media."""
+    origin = row['s3_provenance'] if origin is None else origin
+    media = row.get('media')
+    if media is None:
+        path = row.get('rgb_path') or row.get('rgb')
+        if isinstance(path, str) and path:
+            media = [path]
+    if media is None:
+        refs = retained_references(origin)
+        if refs and all(refs):
+            media = [_certificate(receipt, ref)['rgb_path'] for ref in refs]
+        elif (not refs and not origin.get('native_episode_id')
+              and (indices := static_view_indices(row, origin))):
+            media = [_static_rgb(row, origin, base, receipt, index) for index in indices]
+        else:
+            raise ValueError('The index needs an approved public capture or a complete retained frame reference. '
+                             'Use media with exact accepted RGB paths, view_index for one static view, '
+                             'an ordered view_indices list for multiple static views, or a complete retained_frames list.')
+    if not isinstance(media, list) or any(not isinstance(path, str) or not path for path in media):
+        raise ValueError('Capture index media must be a list of file paths')
+    if receipt.get('source_directory') and not retained_references(origin):
+        resolved = []
+        for name in media:
+            if re.fullmatch(r'capture/view_[0-9]+[.]png', name):
+                native = Path(receipt['source_directory']) / name
+                if str(native) in receipt.get('artifacts', ()):
+                    local = Path(base) / name
+                    if local.exists() and local.resolve() != native:
+                        def verify():
+                            with open_workspace_source(local) as stream:
+                                if not matches_native_rgb(stream, native):
+                                    raise ValueError(
+                                        f'Static RGB bytes differ from the accepted capture view {native}. '
+                                        'Bind the accepted RGB path or submit the accepted view index without a media file.'
+                                    )
+
+                        cached_file(local, 'static_rgb_copy', verify,
+                                    binding=(str(native), version(native)), capacity=4096)
+                    name = str(native)
+            resolved.append(name)
+        media = resolved
+    if not media:
+        # A registered sensor table can itself be the observation. It does
+        # not require a decorative RGB attachment to acquire an S3 identity.
+        episode = next((value for value in receipt.get('native_episodes', ())
+                        if value.get('id') == origin.get('native_episode_id') and value.get('succeeded')), None)
+        declared = row.get('observation_inputs') or (row.get('question_spec') or {}).get('observation_inputs') or []
+        assets = row.get('assets')
+        publications = (episode or {}).get('public_sensors', ())
+        certified = {str(Path(name).resolve()) for sensor in publications for name in sensor.get('assets', ())}
+        if (not episode or retained_references(origin) or not isinstance(assets, list) or not assets
+                or any(not isinstance(name, str) or str((Path(base) / name).resolve()) not in certified for name in assets)
+                or not any(isinstance(ref, dict) and ref.get('source') == 'assets'
+                           and ref.get('representation') in ('sensor_table', 'sensor_files') for ref in declared)):
+            raise ValueError('A sensor-only capture index requires an explicit public registered sensor observation')
+    observation = {'provenance': origin, 'media': media}
+    try:
+        observation_sources(observation, base, receipt)
+    except zipfile.BadZipFile as error:
+        raise ValueError('Capture index has an invalid native frame archive') from error
+    return observation

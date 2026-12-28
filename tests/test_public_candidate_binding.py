@@ -1,0 +1,99 @@
+import unittest
+from unittest.mock import Mock
+
+from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+from capabilities.dataset_authoring.stock_calibrated_views import axis_members
+from capabilities.task_catalog.benchmark import all_templates
+
+
+class CountingPopulationTest(unittest.TestCase):
+    def setUp(self):
+        self.template = next(row for row in all_templates() if row['id'] == 'C11-T01')
+        self.row = {'parameters': {'scene': 'room', 'anchor': 'desk', 'radius': 1.0},
+                    'question_spec': {'context': ['A zero-based view.']}}
+
+    def test_public_marker_ids_bind_the_native_counting_scope(self):
+        from capabilities.dataset_authoring.source_binding import _radius_count
+
+        self.row['question_spec']['marker_labels'] = {'desk': 'Anchor', 'cup': 'C1', 'chair': 'C2'}
+        prepare_parameters(self.template, self.row, authored_options=True)
+        parameters = self.row['parameters']
+        self.assertEqual(parameters['counting_set'], ['chair', 'cup'])
+        self.assertIn('Count only these candidate markers: C2, C1.', self.row['question_spec']['context'][-1])
+        native = {'objects': [
+            {'id': name, 'center': [distance, 0, 0]}
+            for name, distance in [('desk', 0), ('cup', 1), ('chair', 2)]
+        ]}
+        self.assertEqual(_radius_count(native, parameters), {'value': 1})
+        native['objects'].append({'id': 'background', 'center': [0.5, 0, 0]})
+        with self.assertRaisesRegex(ValueError, 'complete public counting set'):
+            _radius_count(native, parameters)
+
+    def test_public_radius_uses_one_parameter_and_allows_free_wording(self):
+        self.row['parameters']['counting_set'] = ['cup']
+        spec = self.row['question_spec']
+        spec.update(stem='In this corner, how many marked candidates are within {radius} metres?',
+                    conditions=['A distance of at most 100 centimetres counts.',
+                                'The room is 4 metres wide.'])
+        prepare_parameters(self.template, self.row, authored_options=True)
+        self.assertIn('within 1.0 metres', spec['stem'])
+        self.assertIn('The room is 4 metres wide.', spec['conditions'])
+        self.assertIn('Include each candidate whose 3D center-to-center distance is at most 1.0 m.',
+                      spec['conditions'])
+
+    def test_conflicting_count_radius_is_rejected_before_authority_replay(self):
+        self.row['parameters'].update(radius=1.75, counting_set=['cup'])
+        self.row['question_spec'].update(
+            stem='Count the candidates within 1.75 meters.',
+            conditions=['The boundary is inclusive: a distance of at most 2.05 m counts.'])
+        with self.assertRaisesRegex(ValueError, 'public counting radius must match'):
+            prepare_parameters(self.template, self.row, authored_options=True)
+
+    def test_missing_or_conflicting_population_fails_before_replay(self):
+        with self.assertRaisesRegex(ValueError, 'public counting set'):
+            prepare_parameters(self.template, self.row, authored_options=True)
+        self.row['parameters']['counting_set'] = ['cup']
+        self.row['question_spec']['marker_labels'] = {'desk': 'Anchor', 'chair': 'C1'}
+        with self.assertRaisesRegex(ValueError, 'every counted candidate'):
+            prepare_parameters(self.template, self.row, authored_options=True)
+
+
+class PublicCandidateBindingTest(unittest.TestCase):
+    def setUp(self):
+        self.template = next(row for row in all_templates() if row['id'] == 'C24-T03')
+        self.capture = Mock()
+        self.capture.entities.return_value = {
+            key: {'id': key, 'current_center': [x, 0, 0]}
+            for key, x in (('anchor', 0), ('near', -1), ('background', -2), ('other', 1))
+        }
+        self.capture.view.return_value = {'objects': [
+            {'object_id': key, 'mask': {'area_px': 10}} for key in self.capture.entities.return_value
+        ]}
+        self.row = {
+            'parameters': {'scene': 'room', 'relation': {
+                'anchor': 'anchor', 'signed_axis': '-X', 'epsilon_m': 0}},
+            'question_spec': {'options': ['other', 'anchor', 'near: near chair', 'None']},
+        }
+
+    def test_authored_options_bind_the_public_population_before_replay(self):
+        prepare_parameters(self.template, self.row, authored_options=True)
+        parameters = self.row['parameters']
+        self.assertEqual(parameters['candidates'], ['near', 'other'])
+        self.assertEqual(self.row['question_spec']['parameter_bindings'], parameters)
+        self.assertEqual(axis_members(self.capture, parameters), {'ids': ['near']})
+        self.assertEqual(axis_members(self.capture, {**parameters, 'candidates': ['other']}), {'ids': []})
+
+    def test_conflicting_and_uncertified_candidates_fail_at_their_source(self):
+        self.row['parameters']['candidates'] = ['near', 'background']
+        with self.assertRaisesRegex(ValueError, 'must identify the same entities'):
+            prepare_parameters(self.template, self.row, authored_options=True)
+        self.row['parameters'].pop('candidates')
+        self.row['question_spec']['options'].append('unseen')
+        prepare_parameters(self.template, self.row, authored_options=True)
+        with self.assertRaisesRegex(ValueError, 'visible in the selected certified frame'):
+            axis_members(self.capture, self.row['parameters'])
+
+    def test_legacy_replay_preserves_original_visible_population(self):
+        prepare_parameters(self.template, self.row)
+        self.assertNotIn('candidates', self.row['parameters'])
+        self.assertEqual(axis_members(self.capture, self.row['parameters']), {'ids': ['background', 'near']})

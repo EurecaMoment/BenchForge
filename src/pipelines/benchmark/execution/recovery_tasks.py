@@ -1,0 +1,195 @@
+"""Turn committed validation deficits into scoped work on the same run."""
+from collections import defaultdict
+
+from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
+from pipelines.benchmark.execution.bindings import binding_roots
+
+
+_QUESTION_CHECKS = {
+    'annotation_fields', 'annotation_source', 'collection_binding', 'derived_annotation', 'oracle_replay',
+    'native_episode', 'public_files', 'public_observation', 'question_and_answer', 'question_evidence_rejected',
+    'question_group_member', 'question_group_members', 'question_supply', 'template_parameters',
+}
+_PRESENTATION_CHECKS = {
+    'answer_instructions', 'blind_answer_disagreement', 'evidence_necessity_review',
+    'option_identifier_shortcut', 'option_position_shortcut', 'review_finding', 'item_presentation_rejected',
+}
+_CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_control',
+                   'counterfactual_controls', 'missing_counterfactual'}
+
+
+def _findings(result):
+    for field in ('issues', 'rejections', 'quality_findings'):
+        for issue in result.get(field) or ():
+            if isinstance(issue, dict):
+                yield issue
+
+
+def _shortfalls(result):
+    shortfall = result.get('shortfall')
+    if isinstance(shortfall, dict):
+        return shortfall
+    accepted = result.get('per_template') or {}
+    requested = result.get('requested_per_template') or {}
+    return {template: count - accepted.get(template, 0) for template, count in requested.items()
+            if count > accepted.get(template, 0)}
+
+
+def _task(step, operation, result, issues=(), *, source_step=None, binding=None):
+    identifier = step['id']
+    target = source_step or identifier
+    task = {
+        'id': f'{identifier}/{operation}',
+        'step': identifier,
+        'operation': operation,
+        'target_step': target,
+        'scope': {
+            'items': sorted({row['item_id'] for row in issues if isinstance(row.get('item_id'), str)}),
+            'rows': sorted({row['record'] for row in issues if type(row.get('record')) is int}),
+            'groups': step.get('question_group_ids', []),
+            'evidence_rows': sorted({row['evidence_row_id'] for row in issues
+                                     if isinstance(row.get('evidence_row_id'), str)}),
+            'missing': _shortfalls(result),
+        },
+        'checks': sorted({check for row in issues if isinstance(check := row.get('check') or row.get('reason'), str)}),
+        'dependencies': [dict(row['dependency'], **{
+            key: row[key] for key in ('item_id', 'record', 'evidence_row_id', 'template_id')
+            if row.get(key) is not None
+        }) for row in issues if isinstance(row.get('dependency'), dict)],
+        'required': {row['item_id']: row['required'] for row in issues
+                     if isinstance(row.get('item_id'), str) and row.get('required')},
+        'sources': {name: result[name] for name in (
+            'evidence', 'accepted_collection', 'submitted_evidence', 'item_quality', 'dataset', 'report',
+            'collection_path', 'annotations_path',
+        ) if isinstance(result.get(name), str)},
+        'completion': {'tool': 'benchforge_pipeline_run', 'binding': binding, 'step': target},
+    }
+    if operation == 'collect_evidence':
+        task['dispatch'] = {'tool': 'benchforge_prepare', 'action': 'deficits'}
+    if operation == 'supply_counterfactuals':
+        task['completion'].update(
+            key='item_id',
+            value='Map changed and invariant to frozen S4 item references or complete native replay records '
+                  'with parameters and question_spec. Place each pair directly under its item ID.',
+        )
+    if operation == 'resolve_question_evidence':
+        observations = binding_roots(step.get('arguments', {}).get('evidence'))
+        if len(observations) == 1:
+            task['source_replacement'] = {
+                'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
+                'step': next(iter(observations)), 'requires': ['evidence'],
+            }
+    return task
+
+
+def _collection_source(plan, question_step):
+    """Only propose source replay for a single, unshared, frozen collection."""
+    members = {entry['id']: entry for entry in (plan or {}).get('steps', [])}
+    question = members.get(question_step, {})
+    sources = binding_roots(question.get('arguments', {}).get('evidence'))
+    if len(sources) != 1 or members.get(sources[0], {}).get('uses') not in COLLECTION_OPERATIONS:
+        return None
+    consumers = [entry for entry in members.values() if entry['uses'] == 'templates.produce'
+                 and sources[0] in binding_roots(entry.get('arguments', {}))]
+    return sources[0] if len(consumers) == 1 else None
+
+
+def step_tasks(step, result, *, plan=None):
+    """Return work whose outputs can be submitted through existing pipeline bindings."""
+    if result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed'):
+        return []
+    operation = step['uses']
+    missing = result.get('missing_binding')
+    if isinstance(missing, str) and missing.startswith('$inputs.') and missing[8:]:
+        return [_task(step, 'supply_binding', result, binding=missing[8:])]
+    findings = list(_findings(result))
+    if operation in COLLECTION_OPERATIONS:
+        if not (findings or result.get('shortfall') or result.get('required_items')
+                or result.get('state') == 'needs_evidence' and result.get('stage') == 'S3'):
+            return []
+        return [_task(step, 'collect_evidence', result, findings, binding='evidence_by_step')]
+    if operation == 'templates.produce':
+        if not (result.get('accepted_collection') or result.get('authoring_required')):
+            rejected = [row for row in result.get('rejections') or ()
+                        if isinstance(row, dict) and row.get('reason') == 'question_evidence_rejected'
+                        and row.get('item_id')]
+            if rejected:
+                return [_task(step, 'repair_item_presentation', result, rejected, binding='item_repairs')]
+            return []
+        if result.get('authoring_required'):
+            return [_task(step, 'author_questions', result, binding='question_evidence_by_step')]
+        missing_dependencies = [row for row in findings if isinstance(row.get('dependency'), dict)]
+        repairs = [row for row in findings if not isinstance(row.get('dependency'), dict) and
+                   ((row.get('check') or row.get('reason')) in _QUESTION_CHECKS or
+                    any(row.get(key) is not None for key in ('item_id', 'record', 'evidence_row_id')))]
+        tasks = []
+        if missing_dependencies:
+            tasks.append(_task(step, 'resolve_question_evidence', result, missing_dependencies,
+                               binding='question_evidence_by_step'))
+        if repairs or not tasks and result.get('shortfall'):
+            tasks.append(_task(step, 'repair_questions', result, repairs, binding='question_evidence_by_step'))
+        return tasks
+    if operation != 'data.package':
+        return []
+    roots = binding_roots(step.get('arguments', {}).get('dataset'))
+    if len(roots) != 1:
+        return []
+    source_step = next(iter(roots))
+    classified = defaultdict(list)
+    for row in findings:
+        check = row.get('check')
+        if row.get('recovery') == 'replay_certified_s4':
+            classified['replay_questions', 'replay_deficient_step'].append(row)
+        elif row.get('recovery') == 'revise_question_evidence':
+            classified['revise_question_evidence', 'replay_deficient_step'].append(row)
+        elif check in ('program_check', 'public_binding') and result.get('item_quality'):
+            classified['revise_question_evidence', 'replay_deficient_step'].append(row)
+        elif check in ('source_receipt', 'scene_quota') and result.get('item_quality'):
+            classified['replace_collection_evidence', 'replay_deficient_step'].append(row)
+        elif check in _CONTROL_CHECKS:
+            classified['supply_counterfactuals', 'question_quality_controls'].append(row)
+        elif check in _PRESENTATION_CHECKS and row.get('item_id'):
+            classified['repair_item_presentation', 'item_repairs'].append(row)
+    tasks = []
+    for (kind, binding), issues in sorted(classified.items()):
+        target = source_step
+        if kind == 'replace_collection_evidence':
+            target = _collection_source(plan, source_step)
+            if target is None:
+                continue
+        task = _task(step, kind, result, issues, source_step=target, binding=binding)
+        if kind == 'replace_collection_evidence':
+            task['completion']['requires'] = ['evidence']
+        elif kind == 'revise_question_evidence':
+            task['completion']['requires'] = ['question_evidence']
+        tasks.append(task)
+    return tasks
+
+
+def readiness_tasks(plan, state):
+    """Preserve per-step action scope independently of the earliest unfinished stage."""
+    if (state.get('release') or state.get('state') in
+            ('paused', 'waiting_user', 'cancelled', 'plan_superseded', 'budget_exhausted', 'failed')
+            or (state.get('stage_review') or {}).get('can_continue') is False):
+        return []
+    tasks = []
+    for step in plan['steps']:
+        entry = state.get('ready_queue', {}).get('items', {}).get(step['id'], {})
+        if entry.get('state') in ('completed', 'running', 'failed'):
+            continue
+        if str(entry.get('blocked_by', '')).startswith('budget.'):
+            continue
+        result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
+        tasks.extend(step_tasks(step, result, plan=plan))
+    return tasks
+
+
+def recovery_guidance(tasks):
+    """Address the selected repair through the existing workbench continuation."""
+    if not tasks:
+        return ''
+    return ('Execute the scoped task in decision.recovery_tasks in the same run without asking for '
+            'confirmation within the approved contract. '
+            'Use only its affected rows or item IDs. Keep successful rows and their observations. '
+            'Try compatible accepted sources first. If a missing dependency requires additional accepted '
+            'observations, use the listed source replacement for this shard. Resume using the stated binding. ')

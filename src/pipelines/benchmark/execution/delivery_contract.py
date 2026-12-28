@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from capabilities.benchmark_design.requirements import allocation_limits, quantity_rules
 from capabilities.dataset_authoring.quantity import evaluate_allocation
-from capabilities.evaluation.benchmark.delivery_quality import constant_choice_positions
+from capabilities.evaluation.benchmark.delivery_quality import constant_choice_shortcuts
 from pipelines.benchmark.design.supply_solver import constrained, solve_supply, supply_slot
 from capabilities.dataset_authoring.production import verify_repair_contents
 from pathlib import Path
@@ -128,7 +128,44 @@ def verify_streaming_shard_uniqueness(plan, products):
                 used[key] = item_id
 
 
-def batch_quality(products, *, review_fraction=0):
+def quality_inputs(products):
+    questions, answers, templates, datasets = [], {}, {}, {}
+    for product in products:
+        dataset = product['dataset']
+        root = physical_path(dataset).resolve()
+        published = list(rows(root / 'questions.jsonl'))
+        authority_rows = list(rows(root / 'authority.jsonl'))
+        keys = {row['item_id'] for row in published}
+        by_item = {row['item_id']: row for row in authority_rows}
+        if len(keys) != len(published) or len(by_item) != len(authority_rows) or keys != by_item.keys() or keys & datasets.keys():
+            raise ValueError('Batch requires a unique one-to-one question and authority binding')
+        questions.extend(published)
+        datasets.update(dict.fromkeys(keys, dataset))
+        answers.update(by_item)
+        templates.update({row['id']: row for row in read(root / 'protocols.json')['templates']})
+    return questions, answers, templates, datasets
+
+
+def early_blind_review_items(products, pending_templates, *, review_fraction):
+    """Offer only full reviews guaranteed to belong to the final batch design."""
+    from capabilities.evaluation.benchmark.delivery_quality import quality_work
+
+    questions, answers, templates, datasets = quality_inputs(products)
+    if review_fraction < 1:
+        questions = [row for row in questions if row['template_id'] not in pending_templates]
+    work = quality_work(questions, answers, templates, review_fraction=int(review_fraction == 1))
+    by_dataset = {}
+    for row in questions:
+        item = row['item_id']
+        if work[item]['review']:
+            by_dataset.setdefault(datasets[item], []).append({
+                'item_id': item, 'template_id': row['template_id'], 'check': 'independent_review',
+                'required': ['full'], 'issue': "independent_review: ['full']",
+            })
+    return by_dataset
+
+
+def batch_quality(products, *, review_fraction=0, control_pool=None):
     """Freeze review and position checks on the union of the S4 datasets."""
     from capabilities.evaluation.benchmark.delivery_quality import quality_work
 
@@ -136,16 +173,14 @@ def batch_quality(products, *, review_fraction=0):
     shared = {tid for tid, n in occurrences.items() if n > 1}
     if not shared and (not review_fraction or len(products) < 2):
         return {}, None
-    questions, answers, templates = [], {}, {}
-    for product in products:
-        root = physical_path(product['dataset']).resolve()
-        questions.extend(rows(root / 'questions.jsonl'))
-        answers.update({row['item_id']: row for row in rows(root / 'authority.jsonl')})
-        templates.update({row['id']: row for row in read(root / 'protocols.json')['templates']})
-    if len(answers) != len(questions) or set(answers) != {q['item_id'] for q in questions}:
-        raise ValueError('Batch requires a unique one-to-one question and authority binding')
+    questions, answers, templates, _ = quality_inputs(products)
+    if control_pool is not None and shared:
+        # A package can replay a certified control from a sibling shard in the same partition.
+        control_questions = [row for row in questions if row['template_id'] in shared]
+        control_pool.update(questions=control_questions,
+                            answers={row['item_id']: answers[row['item_id']] for row in control_questions})
     return (quality_work(questions, answers, templates, review_fraction=review_fraction),
-            constant_choice_positions(questions, answers))
+            constant_choice_shortcuts(questions, answers))
 
 
 def delivery_quantity(plan, counts):
@@ -159,8 +194,11 @@ def delivery_quantity(plan, counts):
     return evaluate_allocation(counts, expected, **rules)
 
 
-def verify_delivery(plan, outputs, stage):
+def verify_delivery(plan, outputs, stage, *, binding_context=None):
     """Check delivered public items, one-to-one authority and formal bundle receipts."""
+    if stage == 'S5' and binding_context:
+        steps, run, documents = binding_context
+        verify_batch_bindings(plan, steps, run, documents=documents)
     selections = plan['inputs']['selections']
     bands = planned_difficulty(selections)
     planned_groups = plan['inputs'].get('question_groups', [])
@@ -310,9 +348,10 @@ def verify_delivery(plan, outputs, stage):
         witness = solve_supply(distribution, slots, counts)
         if witness['deficits'] or witness['eligible'] != len(slots):
             raise ValueError(f"Scene allocation or label distribution differs from the frozen plan: {witness['deficits']}")
-    shortcuts = constant_choice_positions(choices, choice_truth)
+    shortcuts = constant_choice_shortcuts(choices, choice_truth)
     if shortcuts:
-        raise ValueError(f'Batch option_position_shortcut requires repair: {shortcuts}')
+        checks = sorted({f'option_{kind}_shortcut' for kind, _, _ in shortcuts.values()})
+        raise ValueError(f'Batch {", ".join(checks)} requires repair: {shortcuts}')
     missing = unmatched_objectives(contract, counts)
     if missing:
         raise ValueError(f'Insufficient distinct items for objectives {sorted(missing)}')
@@ -422,6 +461,47 @@ def verify_difficulty(root, authority, expected):
             raise ValueError(f'{row["item_id"]}: missing verified {expected[tid]} reasoning from {tid}')
 
 
+def verify_batch_bindings(plan, steps, run, *, documents):
+    from capabilities.dataset_authoring.item_bindings import collection_ref, verify_binding
+    from pipelines.benchmark.execution.artifact_graph import binding_roots
+
+    authoring_steps = {step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce'}
+    failures = {}
+    for step in plan['steps']:
+        if step['uses'] != 'data.package':
+            continue
+        name = step['id']
+        try:
+            source_step, = authoring_steps.intersection(binding_roots(step['arguments']['dataset']))
+            authored = steps[source_step]['result']
+            delivered = steps[name]['result']
+            original = verify_binding(authored['dataset'], authored['production_binding'],
+                                      run=run, step=source_step)
+            scene_step = original['scope'].get('observation_step')
+            if scene_step:
+                admitted = steps[scene_step]
+                if (admitted['state'] != 'completed'
+                        or original['collections']['observations'] != collection_ref(admitted['result'])):
+                    raise ValueError('S4 input does not inherit the committed S3 receipt')
+            if reference := authored.get('question_collection'):
+                admitted = documents.load(reference)
+                if (not admitted or admitted['state'] != 'completed'
+                        or original['collections']['question_evidence'] != collection_ref(admitted)):
+                    raise ValueError('S4 input does not inherit the committed question evidence receipt')
+            shipped = verify_binding(delivered['dataset'], delivered['production_binding'],
+                                     run=run, step=source_step)
+            if original != shipped and (not delivered.get('repaired_items')
+                    or shipped['derived_from'] != original['revision']
+                    or shipped['scope'] != original['scope']
+                    or shipped['collections'] != original['collections']
+                    or shipped['item_ids'] != original['item_ids']):
+                raise ValueError('S5 input does not inherit the completed S4 binding')
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            failures[name] = str(error)
+    if failures:
+        raise InvalidPackageShards(failures)
+
+
 def verify_package(root, result, questions, authority):
     report = read(root / 'quality_report.json')
     item_ids = {row['item_id'] for row in questions}
@@ -435,6 +515,17 @@ def verify_package(root, result, questions, authority):
         if (quality.get('state') != 'passed' or quality.get('issues')
                 or len(checked) != len(item_ids) or set(checked) != item_ids):
             raise InvalidPackage('S5 receipt must record every delivered item passing the formal quality audit')
+    if ref := result.get('production_binding'):
+        from capabilities.dataset_authoring.item_bindings import verify_binding
+
+        try:
+            binding = verify_binding(root, ref)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise InvalidPackage(str(error)) from error
+        if (not production or set(binding['item_ids']) != item_ids
+                or quality.get('item_binding_revision') != binding['revision']
+                or any(not row.get('verified_input') for row in quality['checked'])):
+            raise InvalidPackage('S5 audit does not match the delivered item binding')
     verify_package_inputs(root, result, questions, authority, item_audit=production)
     return sum(bool(item.get('blind_review')) for item in quality['checked']) if production else 0
 
@@ -466,6 +557,7 @@ def verify_package_inputs(root, result, questions, authority, *, item_audit):
             raise InvalidPackage('S5 delivery receipt is missing or invalid') from error
         if (not isinstance(receipt, dict) or receipt.get('schema') != 'benchforge.delivery/v1'
                 or receipt.get('accepted') != len(questions)
+                or receipt.get('item_binding_revision') != (result.get('production_binding') or {}).get('revision')
                 or receipt.get('per_partition') != dict(Counter(row['split'] for row in questions))
                 or receipt.get('bundles') != {kind: kind + '.zip' for kind in expected}):
             raise InvalidPackage('S5 delivery receipt differs from its approved bundle set')

@@ -25,7 +25,7 @@ export const Config = Schema.object({
   operationConfig: Schema.string().default(''),
   revision: Schema.string().default('live-production-v1'),
 });
-const captures = defineDomain({name:'benchforge_capture_continuation',version:1,tables:{runs:domainTable(z.object({
+export const captures = defineDomain({name:'benchforge_capture_continuation',version:1,tables:{runs:domainTable(z.object({
   owner:z.string(),run_id:z.string(),generation:z.string(),submitted_at:z.number(),state:z.string(),
   observation:z.record(z.string(),z.unknown()).optional(),error:z.string().optional(),notice_key:z.string().optional(),
   finished_at:z.number().optional(),blocked_at:z.number().optional(),blocker:z.record(z.string(),z.unknown()).optional(),
@@ -33,8 +33,11 @@ const captures = defineDomain({name:'benchforge_capture_continuation',version:1,
     z.object({run_id:z.string(),operation:z.string(),task:z.string(),revision:z.number(),batch:z.string()}),
     z.object({run_id:z.string(),request:z.string(),task:z.string(),seq:z.number()}),
   ]).optional(),
-  scene_id:z.string().optional(),task_seq:z.number().optional(),
-  service_recovery:z.object({identity:z.string(),attempts:z.number().int().positive()}).optional(),
+  scene_id:z.string().optional(),task_seq:z.number().optional(),completion_seq:z.number().optional(),
+  observation_failures:z.number().int().nonnegative().optional(),
+  service_recovery:z.object({
+    identity:z.string(),attempts:z.number().int().nonnegative(),probe_failures:z.number().int().nonnegative().optional(),
+  }).optional(),
   delivery_error:z.string().optional(),delivery_failures:z.number().int().nonnegative().optional(),
   continuation:z.object({progress:z.string(),attempts:z.number().int().nonnegative(),notice:z.string()}).optional(),
 }))}});
@@ -93,14 +96,25 @@ export async function apply(ctx, config) {
     const value = await runWithAccessScope(scope,()=>review(header.cwd,parent,now,signal));
     return assignedScene(owner,access) && value?.stage!=='S1' && value?.state!=='paused' ? null : value;
   }
+  const productionStopped = id => {
+    const production = ctx.get('benchforgeSessions');
+    return production?.dispatchPaused() || production?.productionClosed?.(id);
+  };
+  function requireProduction(owner) {
+    if (productionStopped(owner)) throw new DOMException('BenchForge production is stopped', 'AbortError');
+  }
+
   async function deliverMessage(id,message,signal) {
+    requireProduction(id);
     const owner = await readOwner(id,signal);
     if (owner.session.header.origin === 'subagent') {
       const parent = owner.session.header.parentSession;
       if (!ctx.agents.get(parent)) await resolveAgent(parent);
+      requireProduction(id);
       return ctx.get('subagents').deliverHostPrompt(id,message.content,message.source,signal);
     }
     const agent = ctx.agents.get(id) || await resolveAgent(id);
+    requireProduction(id);
     const pending = [...agent.inbox.nextStep,...agent.inbox.nextTurn].find(item=>item.source?.noticeKey===message.source?.noticeKey);
     if (pending && agent.status === 'running') return;
     if (pending) agent.inbox.remove(pending.id);
@@ -108,6 +122,7 @@ export async function apply(ctx, config) {
   }
   let retainedEnvironment;
   async function invokeOwned(owner, signal, tool, request, timeout) {
+    requireProduction(owner.id);
     const scope = await ctx.benchforgeAccess.scopeForHeader(owner.session.header);
     retainedEnvironment ??= (async()=>{
       const registry = await configuredRegistry(config.operationConfig);
@@ -127,9 +142,12 @@ export async function apply(ctx, config) {
     repairImages:(tasks,agent,signal)=>repairImageContent(tasks,agent,signal,{access:ctx.benchforgeAccess,service}),
     /** Read the collection service interface within the current trusted access scope. */
     read:(route,args,signal,owner)=>scoped(owner,signal,()=>service(route,args,AbortSignal.any([signal,AbortSignal.timeout(route==='/wait'?75000:15000)]))),
-    signal:controller.signal,readReview,readOwner,deliverMessage,
-    retryService:(taskId,owner,signal)=>scoped(owner,signal,()=>service('/retry',{task_id:taskId},
-      AbortSignal.any([signal,AbortSignal.timeout(15000)]))),
+    signal:controller.signal,readReview,readOwner,deliverMessage,canObserve:id=>!productionStopped(id),
+    retryService:(taskId,owner,signal)=>{
+      requireProduction(owner);
+      return scoped(owner,signal,()=>service('/retry',{task_id:taskId},
+        AbortSignal.any([signal,AbortSignal.timeout(15000)])));
+    },
     observeRetained:(capture,owner,signal)=>invokeOwned(owner,signal,'observe_retained_views',
       {operation_id:capture.operation},30000),
     advanceTrajectory:(capture,owner,signal)=>invokeOwned(owner,signal,'isaac_sim',
@@ -142,13 +160,13 @@ export async function apply(ctx, config) {
     controller.abort();for (const timer of timers) clearTimeout(timer);
     await continuation.dispose();await domain.close();
   },'benchforge capture continuation');
-  ctx.on('ready',/** Restore persisted background capture observations after the host is ready. */ ()=>continuation.restore());
+  ctx.on('ready',/** Restore persisted background capture observations after the host is ready. */ ()=>{if (!productionStopped()) return continuation.restore();});
   /** Defer coordination of collection states for recovered sessions, avoiding direct session driving during the composition phase. */
   function recover(agent) {
     // Composition cannot drive an agent. Recover after its creation boundary.
     const timer = setTimeout(/** Bind the native Agent at the delayed recovery point, coordinate its latest capture, log exceptions, and stop work after unloading. */ async()=>{
       timers.delete(timer);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || productionStopped(agent.id)) return;
       try {
         await continuation.resume(agent);
         const cwd=agent.session.header?.cwd;

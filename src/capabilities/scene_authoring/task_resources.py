@@ -24,12 +24,15 @@ def python_command(workspace, script, *, environment_sources=None, **kwargs):
     mount(scene_render, "/run/benchforge_scene_render.py")
     coverage = scene_builder.with_name("task_scene_coverage.py")
     mount(coverage, "/run/benchforge_scene_coverage.py")
+    mount(scene_builder.parent / "validation/vectors.py", "/run/benchforge_vectors.py")
     mesh_geometry = scene_builder.with_name("geometry") / "mesh.py"
     mount(mesh_geometry, "/run/benchforge_mesh_geometry.py")
     surfaces = Path(__file__).resolve().parents[1] / "asset_generation/procedural_surfaces.py"
     mount(surfaces, "/run/benchforge_procedural_surfaces.py")
     camera_exposure = scene_builder.parent / "cameras/exposure.py"
     mount(camera_exposure, "/run/benchforge_camera_exposure.py")
+    modules = [target for _, target in mounts]
+    mount(scene_builder.with_name("task_entry.py"), "/run/benchforge-entry.py")
     checkout = scene_builder.parents[3]
     runtime_config = checkout / ".benchforge/runtime.json"
     threejs_runtime = checkout / ".benchforge/runtime/threejs"
@@ -54,5 +57,6 @@ def python_command(workspace, script, *, environment_sources=None, **kwargs):
             if source.is_file() and source.suffix.lower() in {".hdr", ".exr"}:
                 mount(source, "/run/benchforge-environments/" + identity + source.suffix.lower())
     return sandbox_command(workspace, script, resource_mounts=mounts,
+                           bootstrap=("/run/benchforge-entry.py", *modules),
                            resource_environment=environment,
                            resource_tmpfs=('/dev/shm',) if threejs_available else (), **kwargs)

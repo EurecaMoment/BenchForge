@@ -192,7 +192,12 @@ def _run_task_code(prepared, timeout_seconds, *, artifact_root, on_started=None)
     source, out, err = prepared.source, prepared.out, prepared.err
     started, timed_out = min(time.time(), os.fstat(source.fileno()).st_mtime), False
     elapsed_started = time.monotonic()
-    process = subprocess.Popen(prepared.command, stdout=out, stderr=err,
+    limits = ('--as=' + str(1024**2 * int(os.environ.get('BENCHFORGE_TASK_CODE_MEMORY_MIB', '16384'))),
+              '--fsize=' + str(1024**2 * int(os.environ.get('BENCHFORGE_TASK_CODE_FILE_MIB', '4096'))))
+    limiter = shutil.which('prlimit', path='/usr/bin:/bin')
+    if limiter is None:
+        raise RuntimeError('Task-code execution requires the process resource limiter')
+    process = subprocess.Popen([limiter, *limits, '--', *prepared.command], stdout=out, stderr=err,
         stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
         start_new_session=True, pass_fds=(workspace_fd, source.fileno(), conversation_fd))
     if on_started is not None:
@@ -303,8 +308,12 @@ def _persist_background(path, owner, reply):
         'owner': _owner_document(owner), 'process': task_jobs.process_identity(os.getpid())}
     if record['owner'] != _owner_document(owner):
         raise PermissionError('Task-code receipt owner changed')
+    if record.get('cancel_requested'):
+        reply = {**record['reply'], 'state': 'canceled', 'finished_at': time.time(),
+                 'error': 'Production cancellation closed the task-code job.'}
     record['reply'] = deepcopy(reply)
     write_json(path, record)
+    return reply
 
 
 def _wake_background_queue(artifact_root):
@@ -312,6 +321,44 @@ def _wake_background_queue(artifact_root):
     with _background_lock:
         for wake in _background_dispatchers.get(root, ()):
             wake.set()
+
+
+class TaskCodeCancelled(Exception):
+    """A production stop superseded this background job."""
+
+
+def cancel_background_tasks(artifact_root, family, *, before):
+    """Mark owned queued jobs canceled, and stop only verified running process groups."""
+    access = current_access()
+    if access is None:
+        raise PermissionError('Task-code cancellation requires a verified conversation')
+    if not (Path(artifact_root) / '.task-code-jobs').is_dir():
+        return {'task_code_cancelled': 0, 'task_code_pending_cancel': 0}
+    active, count = [], 0
+    with task_jobs.journal(artifact_root) as directory:
+        for path, record in task_jobs.records(directory, now=time.time(), retention=_BACKGROUND_RETENTION_SECONDS):
+            reply, owner = record['reply'], record['owner'][0]
+            if (reply['state'] not in {'queued', 'running'} or reply['queued_at'] > before or
+                    owner['host_id'] != access.scope.host_id or owner['owner_id'] != access.scope.owner_id or
+                    family.get(owner['session_id']) != owner['workspace_id']):
+                continue
+            record['cancel_requested'] = True
+            if reply['state'] == 'queued':
+                reply.update(state='canceled', finished_at=time.time())
+                count += 1
+            else:
+                active.append((path, record.get('execution')))
+            write_json(path, record)
+    for _, identity in active:
+        task_jobs.stop_process(identity)
+    with task_jobs.journal(artifact_root):
+        for path, _ in active:
+            record = task_jobs.read_record(path)
+            if record and task_jobs.reconcile(path, record)['reply']['state'] == 'canceled':
+                count += 1
+        pending = sum(1 for path, _ in active if (record := task_jobs.read_record(path)) and record['reply']['state'] == 'running')
+    _wake_background_queue(artifact_root)
+    return {'task_code_cancelled': count, 'task_code_pending_cancel': pending}
 
 
 def _finish_background_task(path, record, access, environment_sources, validate_access):
@@ -323,6 +370,8 @@ def _finish_background_task(path, record, access, environment_sources, validate_
     def started(process, at):
         with task_jobs.journal(path.parent.parent):
             running = task_jobs.read_record(path)
+            if running is None or running.get('cancel_requested'):
+                raise TaskCodeCancelled()
             running.update(execution=task_jobs.process_identity(process.pid), execution_started_at=at)
             write_json(path, running)
 
@@ -345,6 +394,8 @@ def _finish_background_task(path, record, access, environment_sources, validate_
                                         on_started=started)
         state = ('timed_out' if result['timed_out'] else 'succeeded' if result['returncode'] == 0 else 'failed')
         outcome = {'state': state, 'result': result}
+    except TaskCodeCancelled:
+        outcome = {'state': 'canceled'}
     except PermissionError:
         outcome = {'state': 'failed', 'error': 'Workspace authorization changed before queued execution.'}
     except Exception:
@@ -353,7 +404,7 @@ def _finish_background_task(path, record, access, environment_sources, validate_
     completed = {**reply, **outcome, 'finished_at': time.time()}
     try:
         with task_jobs.journal(path.parent.parent):
-            _persist_background(path, owner, completed)
+            completed = _persist_background(path, owner, completed)
     except OSError:
         _LOG.exception('Cannot persist completed task-code job %s', job_id)
     with _background_lock:
@@ -409,7 +460,7 @@ def _dispatch_background(artifact_root, environment_sources=None, *, owner_acces
             available -= 1
 
 
-def run_task_code_queue(artifact_root, environment_sources, engine, stop):
+def run_task_code_queue(artifact_root, environment_sources, engine, stop, *, dispatch_paused=None):
     """Re-adopt unclaimed jobs on startup and recheck the registered workspace at dispatch."""
     from storage.access_identity import resolve_access_scope
 
@@ -429,7 +480,8 @@ def run_task_code_queue(artifact_root, environment_sources, engine, stop):
         while not stop.is_set():
             wake.clear()
             try:
-                _dispatch_background(root, environment_sources, validate_access=validate_access)
+                if dispatch_paused is None or not dispatch_paused():
+                    _dispatch_background(root, environment_sources, validate_access=validate_access)
             except Exception:
                 _LOG.exception('Cannot dispatch queued task code')
             # Also reconcile journal changes made by other backend processes.

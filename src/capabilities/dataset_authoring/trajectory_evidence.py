@@ -8,6 +8,24 @@ from service_access.production_receipts import retained_references
 # Each built-in template owns its replay inputs. The collection API supplies an
 # ordered native clock and any requested keyframe, body or IMU channel per tick.
 TRAJECTORY_REQUIREMENTS = {
+    'C48-T02': (3, 'rgb', 3),
+    'C48-T03': (3, 'rgb', 3),
+    'C49-T01': (3, 'rgb', 3),
+    'C49-T02': (3, 'rgb', 3),
+    'C56-T02': (2, 'rgb', 2),
+    'C56-T03': (2, 'rgb', 2),
+    'C57-T02': (2, 'rgb', 2),
+    'C57-T03': (2, 'rgb', 2),
+    'C33-T02': (3, 'rgb', 3),
+    'C33-T03': (3, 'rgb', 3),
+    'C43-T02': (2, 'rgb', 2),
+    'C72-T02': (2, 'rgb', 2),
+    'C72-T03': (2, 'rgb', 2),
+    'C74-T02': (2, 'rgb', 2),
+    'C73-T03': (2, 'rgb', 2),
+    'C75-T02': (2, 'rgb', 2),
+    'C76-T02': (2, 'rgb', 2),
+    'C76-T03': (2, 'rgb', 2),
     'C15-T01': (2, 'rgb', 2),
     'C16-T01': (3, 'rgb', 3),
     'C33-T01': (3, 'rgb', 3),
@@ -16,6 +34,8 @@ TRAJECTORY_REQUIREMENTS = {
     'C56-T01': (2, 'rgb', 2),
     'C57-T01': (2, 'rgb', 2),
     'C73-T01': (2, 'rgb', 2),
+    'C73-T02': (2, 'rgb', 2),
+    'C75-T01': (2, 'rgb', 2),
     'C75-T03': (2, 'rgb', 2),
     'C76-T01': (2, 'rgb', 2),
 }
@@ -74,10 +94,15 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         template_id, (2 if required_event else 3, 'rgb' if record.get('media') else None, 1))
     if robot_locomotion:
         minimum = max(minimum, 3)
-    if not episode or not episode['succeeded'] or episode['samples'] < minimum:
+    if not episode or not episode['succeeded']:
         raise ValueError('Native episode is unavailable for this scene revision and conversation. '
                          'Verify the episode ID, source revision and owner against the registration receipt. '
                          'S3 resolves newly registered episodes on the same run without a new S2 review.')
+    if episode['samples'] < minimum:
+        raise ValueError(f"Registered episode {identifier} has {episode['samples']} samples. "
+                         f"{template_id} requires at least {minimum} for trajectory evidence. "
+                         "Collect a longer sequence. For a static observation with no trajectory requirement, "
+                         "omit unrelated native_episode_id references.")
     if embodied_sensor:
         validate_sensor_mount(episode.get('sensor_mount'), require_movable=True)
         carrier = episode.get('sensor_carrier_path')

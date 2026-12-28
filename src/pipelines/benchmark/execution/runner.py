@@ -1,5 +1,8 @@
 """Persisted recipe execution; durable remote submissions and local artifacts resume."""
 import json
+from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
+from time import monotonic
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -15,8 +18,10 @@ from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
 from pipelines.benchmark.execution.artifact_graph import binding_roots
 from pipelines.benchmark.execution.artifact_graph import make_record
 from pipelines.benchmark.execution.repair import create_plan
+from pipelines.benchmark.execution.recovery_tasks import readiness_tasks, recovery_guidance, step_tasks
+from capabilities.dataset_authoring.item_bindings import collection_ref, record_binding
 from capabilities.dataset_authoring.production import produce
-from capabilities.dataset_authoring.production import package
+from capabilities.dataset_authoring.production import normalize_item_repair, package
 from pipelines.reviews.service import gate, review
 from pipelines.benchmark.design.plan_versions import current as active_plan
 from capabilities.scene_library.source_policy import check_source
@@ -29,6 +34,7 @@ from pipelines.benchmark.execution.scene_handoff import compatible_scene_familie
 from pipelines.benchmark.execution.review_steps import review_scope
 from pipelines.benchmark.execution.review_steps import completed_stage
 from service_access.scene_service import SceneAcceptanceAccessError, service_call
+from service_access.configuration import SceneReviewConfigurationError
 from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from pipelines.benchmark.execution.documents import RunDocuments
 from pipelines.benchmark.design.production_steps import validate_production_steps
@@ -39,11 +45,13 @@ from storage.operation_outputs import operation_workspace, logical_path, physica
 from pipelines.benchmark.execution.delivery_contract import (InvalidPackageShards, package_drift, verify_delivery,
     scene_allocation_issues, streaming_template_ids, verify_streaming_shard_uniqueness)
 from pipelines.benchmark.execution.run_identity import run_root as resolve_run_root, validate_rebinding
-from pipelines.benchmark.execution.targeted_replay import prepare_replay, stage_identity, selected_sources
+from pipelines.benchmark.execution.targeted_replay import (
+    certified_replays, prepare_replay, review_requires_evidence_repair, stage_identity, selected_sources,
+)
 from service_access.model_call_telemetry import (combine_model_usage, model_call_scope,
     summarize_model_calls)
 from pipelines.benchmark.execution.ready_queue import (build_shard_context, claim_step, incomplete_steps,
-    refresh_ready_queue, settle_step, update_shard_context)
+    refresh_ready_queue, requires_input_revision, settle_step, update_shard_context)
 
 
 def quarantine_package(result, step_root):
@@ -113,6 +121,11 @@ def bound_step_arguments(step, environment):
     if step['uses'] in COLLECTION_OPERATIONS:
         if evidence := inputs.get('evidence_by_step', {}).get(name):
             arguments['evidence'] = evidence
+        evidence = arguments.get('evidence')
+        if environment.get('_assessment') and evidence and not Path(physical_path(evidence)).is_file():
+            # A planned or missing ledger is an evidence deficit. Do not pass
+            # it to the candidate pool's file-version reader as a real artifact.
+            arguments.pop('evidence')
         if name in environment.get('_replayed_collections', {}):
             arguments = selected_sources(arguments)
     elif step['uses'] == 'templates.produce':
@@ -141,13 +154,14 @@ def check_item_repairs(plan, state, submitted, saved):
             report = (downstream[0].get('result') or {}).get('item_quality')
             issues = read(physical_path(report)).get('issues', []) if report else []
             eligible = {row['item_id'] for row in issues if row['check'] in (
-                'option_position_shortcut', 'review_finding', 'blind_answer_disagreement',
-                'evidence_necessity_review', 'independent_review')}
+                'option_position_shortcut', 'option_identifier_shortcut', 'review_finding', 'blind_answer_disagreement',
+                 'evidence_necessity_review', 'independent_review', 'answer_instructions', 'item_presentation_rejected')}
         else:
             eligible = {row['item_id'] for row in result.get('rejections', [])
                         if row.get('reason') == 'question_evidence_rejected' and row.get('item_id')}
+        changes = {item: normalize_item_repair(change) for item, change in changes.items()}
         navigation_items = set()
-        if s4.get('state') == 'completed' and any(isinstance(change, dict) and
+        if s4.get('state') == 'completed' and any(
                 change.get('navigation_public_projection') is True for change in changes.values()):
             from storage.artifacts import rows
             dataset = physical_path(result['dataset'])
@@ -158,8 +172,6 @@ def check_item_repairs(plan, state, submitted, saved):
             prior = accepted.get(step_id, {}).get(item_id)
             if change == prior:
                 continue
-            if not isinstance(change, dict) or not change:
-                raise ValueError('Each item repair requires presentation changes')
             projection_only = False
             if 'navigation_public_projection' in change:
                 if change['navigation_public_projection'] is not True or item_id not in navigation_items:
@@ -211,6 +223,8 @@ def execute_step(step, arguments, directory, environment, client):
                     '_review_scope': environment.get('_review_scope')}, directory,
                    config=environment.get('_operation_config'), client=client)
     if operation == 'templates.produce':
+        from capabilities.evaluation.benchmark.delivery_quality import preflight_counterfactuals
+
         if environment.get('_template_candidates'):
             from capabilities.task_catalog.template_admission import approved_templates, planned_template_scope
 
@@ -223,7 +237,7 @@ def execute_step(step, arguments, directory, environment, client):
         if expected is not None and dict(counts_for(arguments.get('selections', []))) != expected:
             raise ValueError('Resolved S4 inputs changed the saved plan allocation')
         allocation = environment.get('_allocations', {})
-        shard = {}
+        shard = {'_template_totals': counts_for(environment['inputs']['selections'])}
         if len(allocation) > 1:
             offsets = {}
             total_offset = 0
@@ -233,13 +247,14 @@ def execute_step(step, arguments, directory, environment, client):
                 total_offset += sum(quantities.values())
                 for tid, quantity in quantities.items():
                     offsets[tid] = offsets.get(tid, 0) + quantity
-            shard = {'_item_id_start': total_offset,
-                     '_template_offsets': offsets,
-                     '_template_totals': dict(counts_for(environment['inputs']['selections']))}
+            shard.update(_item_id_start=total_offset, _template_offsets=offsets)
         collection = next((environment.get(key) for key in binding_roots(step.get('arguments', {}).get('evidence'))
                            if isinstance(environment.get(key), dict) and
                            environment[key].get('state') == 'completed' and
                            environment[key].get('evidence') == arguments.get('evidence')), None)
+        observation_collection = collection
+        observation_step = next((key for key in binding_roots(step.get('arguments', {}).get('evidence'))
+                                 if environment.get(key) is collection), None)
         prepared_collection = environment.get('_repair_question_collection')
         if prepared_collection:
             arguments = {**arguments, 'evidence': prepared_collection['evidence']}
@@ -249,28 +264,53 @@ def execute_step(step, arguments, directory, environment, client):
         if collection and collection.get('validation_contract') == OBSERVATION_COLLECTION:
             from pipelines.benchmark.execution.production_stages import validate_question_collection
 
-            source = arguments.get('question_evidence') or arguments['evidence']
-            require_collected_question_sources(
-                source, collection, template_ids=counts_for(arguments['selections']),
-                group_ids=step.get('question_group_ids'),
-                planned=environment.get('_planned_question_groups', ()))
+            from capabilities.dataset_authoring.question_group_receipts import in_question_group_scope
+
+            question_source = arguments.get('question_evidence')
+            source = question_source or arguments['evidence']
+            counts = counts_for(arguments['selections'])
+            group_ids = step.get('question_group_ids')
+            planned = environment.get('_planned_question_groups', ())
+            excluded_sources = []
+            source_rows = require_collected_question_sources(
+                source, collection, template_ids=counts, group_ids=group_ids,
+                planned=planned, excluded=excluded_sources, allow_question_assets=True)
+            if not question_source and not any(
+                    row.get('template_id') in counts and isinstance(row.get('question_spec'), dict)
+                    and in_question_group_scope(planned, row, group_ids) for _, row in source_rows):
+                return {'state': 'needs_input', 'stage': 'S4', 'items': 0,
+                        'required_items': sum(counts.values()), 'shortfall': dict(counts),
+                        'authoring_required': True,
+                        'evidence': collection['evidence'],
+                        'issue': 'S4 is waiting for question annotations for its certified observations.',
+                        'next': f'Author questions for {step["id"]} from the accepted observations in evidence. '
+                                f'Resume with the authored JSONL in bindings.question_evidence_by_step.{step["id"]}. '
+                                'Set evidence_row_id to the frozen S3 row_id to reuse its provenance and media.'}
             validation = {'evidence': source, 'scene_sources': collection['used_scene_sources'],
                           **{key: step[key] for key in ('question_group_ids', 'question_group_count',
                                                        'question_group_slot_start') if key in step}}
-            if len(group_templates := counts_for(arguments['selections'])) == 1:
+            if len(group_templates := counts) == 1:
                 tid = next(iter(group_templates))
                 validation.update(evidence_template=tid,
                                   question_group_count=sum(group_templates.values()))
                 validation.setdefault('question_group_slot_start', shard.get('_template_offsets', {}).get(tid, 0))
             prepared_collection = validate_question_collection(validation, Path(directory) / 'question_validation',
                 {**environment, '_allow_question_assets': True,
-                 'inputs': {**environment['inputs'], 'selections': arguments['selections']}}, client)
+                 '_collected_question_source_rows': source_rows, '_excluded_question_sources': excluded_sources,
+                  '_validate_assessment_inputs': True}, client, selections=arguments['selections'])
             if prepared_collection['state'] != 'completed':
                 return {**prepared_collection, 'stage': 'S4', 'state': 'needs_input',
                         'accepted_collection': collection['evidence'],
-                        'next': 'S3 observations are accepted. Complete the question specification, source answer binding '
-                                'and formal item checks for these observations, then resume with bindings.question_evidence. '
-                                'The accepted collection remains reusable.'}
+                        'next': 'Use evidence_row_id to refer to the frozen S3 row_id, or keep the accepted S3 '
+                                'observations and assets in their original order. '
+                                'Append public attachments to assets or provide them in question_assets. '
+                                'For question_spec.observation_inputs use separate zero-based lists: source=media '
+                                'indexes the accepted media and source=assets indexes assets followed by '
+                                'question_assets. Supply label, representation and the contracted role for each file. '
+                                'Put parameters, provided_information, reference_frame and question_spec at the top '
+                                'level of each row. To compute truth from accepted oracle inputs, set derive_answer=true '
+                                'in place of answer_selector. '
+                                'Repair only affected rows and resume with bindings.question_evidence_by_step.'}
             arguments = {**arguments, 'evidence': prepared_collection['evidence']}
             collection = prepared_collection
         group_templates = counts_for(arguments['selections'])
@@ -283,6 +323,8 @@ def execute_step(step, arguments, directory, environment, client):
             # independent evidence ledger a second time.
             shard['_template_offsets'] = {}
         product = produce({**arguments, **shard, 'purpose': environment['inputs'].get('purpose'),
+                        '_measurement_pilot_run': (environment.get('_batch_run')
+                                                   if environment['inputs'].get('measurement_pilot') else None),
                         '_quantity': environment.get('_requirement_contract', {}).get('quantity', {}),
                         '_scoring_tolerances': environment.get('_requirement_contract', {}).get('scoring_tolerances', {}),
                         '_workspace': environment['_workspace'],
@@ -295,7 +337,8 @@ def execute_step(step, arguments, directory, environment, client):
                         '_template_generator_dependencies': environment.get('_template_generator_dependencies', {}),
                         '_require_native_episode': (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False),
                         '_require_robot_locomotion': (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False),
-                        '_service_config': environment['inputs'].get('service_config')}, directory)
+                        '_service_config': environment['inputs'].get('service_config')}, directory,
+                          prepare_controls=preflight_counterfactuals)
         if prepared_collection is not None:
             documents = environment.get('_collection_documents')
             if documents is None:
@@ -305,6 +348,28 @@ def execute_step(step, arguments, directory, environment, client):
             name = str((Path(directory) / 'question-collection.json').relative_to(documents.root))
             documents.save(name, prepared_collection)
             product = {**product, 'question_collection': name}
+            if product.get('state') == 'needs_evidence':
+                binding = f'bindings.question_evidence_by_step.{step["id"]}'
+                product.update(
+                    state='needs_input', stage='S4', wait_for='input_revision',
+                    accepted_collection=(observation_collection or collection)['evidence'],
+                    recovery={'step': step['id'], 'binding': 'question_evidence_by_step'},
+                    next=f'Read the S4 rejections in report and fix the deficient question rows or attachments. '
+                         f'Submit the revised JSONL as {binding}. Keep the accepted S3 observations and '
+                         'update the ledger when changing its referenced attachments.',
+                )
+        if environment.get('_bind_production_items') and product.get('state') == 'completed':
+            if collection is None:
+                raise ValueError('A formal S4 production binding requires certified S3 observations')
+            scope = {
+                'run': environment['_run_key'], 'step': step['id'],
+                'plan': str(logical_path(environment['_plan_path'])),
+                'family': environment['_plan_family'], 'observation_step': observation_step,
+                'requirement_revision': environment['_requirement_contract'].get('revision', 1),
+            }
+            refs = {'observations': collection_ref(observation_collection or collection),
+                    'question_evidence': collection_ref(collection)}
+            product['production_binding'] = record_binding(product['dataset'], scope, refs)
         return product
     if operation == 'data.package':
         from capabilities.evaluation.benchmark.delivery_quality import audit_delivery
@@ -317,10 +382,18 @@ def execute_step(step, arguments, directory, environment, client):
         group_ids = step.get('question_group_ids')
         planned_groups = [group for group in environment.get('_planned_question_groups', [])
                           if group_ids is None or group['id'] in group_ids]
-        return package({**arguments, 'purpose': environment['inputs'].get('purpose'),
+        production_binding = None
+        if environment.get('_bind_production_items'):
+            formal = environment.get(source_step) or {}
+            production_binding = formal.get('production_binding')
+            if formal.get('state') != 'completed' or not production_binding:
+                raise ValueError('S5 requires the committed production binding for its S4 shard')
+        result = package({**arguments, 'purpose': environment['inputs'].get('purpose'),
+                        '_production_binding': production_binding,
                         '_batch_run': environment.get('_batch_run'),
                         '_review_fraction': environment.get('_requirement_contract', {}).get('blind_review_fraction', 0),
                         '_batch_work': environment.get('_batch_work', {}),
+                        '_batch_control_pool': environment.get('_batch_control_pool'),
                         '_batch_positions': environment.get('_batch_positions'),
                         '_workspace': environment['_workspace'],
                         '_validated_collections': collections,
@@ -330,6 +403,28 @@ def execute_step(step, arguments, directory, environment, client):
                         '_quality_controls': environment['inputs'].get('question_quality_controls'),
                         '_scene_quota_issues': environment.get('_scene_quota_issues', {}),
                         '_service_config': environment['inputs'].get('service_config')}, directory, audit=audit_delivery)
+        if source_step and result.get('state') == 'needs_input' and result.get('item_quality'):
+            try:
+                report = read(physical_path(result['item_quality']))
+            except (OSError, ValueError):
+                report = {}
+            if report.get('issues'):
+                result = {**result, 'quality_findings': [
+                    {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required')
+                        if name in row},
+                     **({'recovery': 'revise_question_evidence'} if review_requires_evidence_repair(row) else {})}
+                    for row in report['issues'] if isinstance(row, dict)
+                ]}
+            stale = [row.get('item_id') for row in report.get('issues', ())
+                     if row.get('recovery') == 'replay_certified_s4']
+            if stale:
+                recovery = {'bindings': {'replay_deficient_step': {'step': source_step}}, 'item_ids': [item for item in stale if item is not None]}
+                result = {**result, 'recovery': recovery,
+                          'next': (f'Resume the same run to recompile {source_step} from accepted S3 observations. '
+                                   'Use a top-level bindings.replay_deficient_step with step and question_evidence '
+                                   'if the authored inputs need an explicit revision. '
+                                   'Retain the other quality findings in item_quality.json. ' + result.get('next', ''))}
+        return result
     if operation in SERVICE_ROUTES:
         session_id = environment.get('_dsh_context', {}).get('session_id')
         if session_id:
@@ -351,10 +446,39 @@ def execute_step(step, arguments, directory, environment, client):
 
 
 # Advance one execution within run locks or private persistent output contexts; allow independent state reads.
+def _execution_controls(args):
+    seconds = args.get('soft_timeout_seconds', 300)
+    if type(seconds) is not int or not 1 <= seconds <= 1800:
+        raise ValueError('soft_timeout_seconds must be an integer from 1 through 1800')
+    if type(args.get('resume_infrastructure', False)) is not bool:
+        raise ValueError('resume_infrastructure must be a boolean')
+    return seconds
+
+
+def _infrastructure_failure(error):
+    if (isinstance(error, SceneReviewConfigurationError) or
+            isinstance(error, ValueError) and str(error).startswith('The scene model token_env references unset variable ')):
+        return 'configuration'
+    if isinstance(error, HTTPError):
+        if error.code in (401, 407):
+            return 'authentication'
+        return 'transient' if error.code in (408, 429, 500, 502, 503, 504) else None
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, (TimeoutError, ConnectionError, IncompleteRead, ResourceWait, GatewayUnavailable)):
+        return 'transient'
+    if isinstance(error, (PermissionError, IsADirectoryError, NotADirectoryError)):
+        return 'configuration'
+    if isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
+        return 'transient'
+    return None
+
+
 def run(args, directory, config=None, client=service_call):
     """Advance one run under a lock; status readers need not acquire it."""
+    deadline = monotonic() + _execution_controls(args)
     run_root = resolve_run_root(args, directory)
-    args = {**args, 'run': str(run_root)}
+    args = {**args, 'run': str(run_root), '_soft_deadline': deadline}
     from service_access.access_scope import current_access
     try:
         if current_access() is not None:
@@ -487,6 +611,23 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             pass
         write(result_path, prior['result'])
     bindings = production_bindings(args.get('bindings'), plan)
+    automatic_replay = False
+    if ('replay_deficient_step' not in bindings and 'replay_deficient_steps' not in bindings
+            and not rebind and not args.get('_review_nested') and not bindings.keys() & {
+                'scene_sources', 'evidence', 'question_evidence', 'evidence_by_step', 'question_evidence_by_step',
+                'item_repairs', 'service_config',
+            }):
+        requested_repairs = certified_replays(plan, state)
+        if requested_repairs:
+            sid = args.get('_dsh_context', {}).get('session_id')
+            current_plan = active_plan(args['_workspace'], sid) if sid else None
+            if (not sid or (current_plan and not current_plan['pending']
+                            and Path(current_plan['plan']).resolve() == Path(logical_path(plan_path)).resolve()
+                            and read_current(args['_workspace'], sid).get('state') not in {
+                                'waiting_user', 'paused', 'needs_input', 'check_failed',
+                            })):
+                bindings['replay_deficient_steps'] = requested_repairs
+                automatic_replay = True
     if 'replay_deficient_step' in bindings or 'replay_deficient_steps' in bindings:
         if 'replay_deficient_step' in bindings and 'replay_deficient_steps' in bindings:
             raise ValueError('Use one targeted replay binding')
@@ -503,7 +644,15 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                        or plan['inputs'].get('service_config'))['execution_mode'] != 'production':
             raise ValueError('Targeted replay requires production evidence')
         for replay_request in requested:
-            updates = prepare_replay(plan, state, replay_request, args['_workspace'], documents)
+            try:
+                updates = prepare_replay(plan, state, replay_request, args['_workspace'], documents,
+                                         automatic=automatic_replay)
+            except ValueError:
+                if not automatic_replay:
+                    raise
+                # A dependent package or archived input can have changed.
+                # The ordinary runner still returns the current quality finding.
+                continue
             for key, value in updates.items():
                 bindings[key] = {**bindings.get(key, {}), **value}
     candidate_steps = candidate_bindings(plan, bindings)
@@ -558,7 +707,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     inputs = {**plan.get('inputs', {}), **state['bindings']}
     policy = load_policy(args['_workspace'], inputs.get('service_config'))
     check_source(policy, source_path=plan_path)
-    for key in ('error', 'next', 'missing_binding', 'step', 'stage', 'stage_review', 'waiting_shards'):
+    if state.get('state') in ('needs_infrastructure', 'failed'):
+        state['state'] = 'running'
+    for key in ('error', 'next', 'missing_binding', 'step', 'stage', 'stage_review', 'waiting_shards',
+                'checkpoint', 'due_at', 'failure_code'):
         state.pop(key, None)
     state['total_steps'] = len(plan['steps'])
     state['production_contract'] = plan.get('production_contract')
@@ -608,6 +760,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                    '_operation_config': config, '_collection_documents': documents,
                    '_run_key': 'pipeline:'+logical_path(run_root).as_posix(), '_review_scope': scope,
                    '_assessment': plan.get('assessment'), '_plan_path': str(plan_path),
+                   '_bind_production_items': execution_mode == 'production' and bool(plan.get('requirement_contract')),
                    '_template_candidates': plan['inputs'].get('template_candidates', []),
                    '_planned_question_groups': plan['inputs'].get('question_groups', []),
                    '_template_observation_requirements': {
@@ -811,12 +964,41 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     targeted_collection = set(submitted_collection or ()) if grouped else set()
     queue_owner = uuid4().hex
     state.pop('active_shards', None)
+    if args.get('resume_infrastructure'):
+        for name, receipt in state['steps'].items():
+            if receipt.pop('infrastructure_block', None):
+                entry = state['ready_queue']['items'][name]
+                entry.pop('retry_exhausted', None)
+                entry.update(retry_count=0, state='ready', resume_requested=True)
     refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
                         available_steps=environment.keys(), recover_running=True,
                         recover_waiting=True, legacy_resume='requirement_contract' not in plan)
     documents.save('state.json', state)
 
+    infrastructure_step = next((name for name, entry in state['ready_queue']['items'].items()
+                                if entry.get('blocked_by') == 'needs_infrastructure'), None)
+    timeout_step = None
+
+    def suspend_dispatch():
+        if infrastructure_step:
+            receipt = state['steps'][infrastructure_step]
+            entry = state['ready_queue']['items'][infrastructure_step]
+            state.update(state='needs_infrastructure', step=infrastructure_step, stage=entry['stage'],
+                         failure_code=receipt['infrastructure_block'], error=receipt['result']['issue'],
+                         next='Restore the affected service or credentials. After verification resume the same '
+                              'plan and run with resume_infrastructure=true.')
+        else:
+            due = datetime.now(timezone.utc) + timedelta(seconds=15)
+            state.update(state='waiting', checkpoint='soft_timeout', due_at=due.isoformat(),
+                         step=timeout_step, next='Resume this plan and run at the next ready step.')
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
+
+    advanced = False
+
     def finish_queue_step(step_id, outcome, *, result_state=None, retryable=False, consume_budget=True):
+        nonlocal advanced
+        advanced = True
         stage = step_stage_by_id.get(step_id)
         if stage:
             capture_model_usage(stage, step_id)
@@ -843,6 +1025,47 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     template_shards = Counter(tid for counts in environment.get('_allocations', {}).values() for tid in counts)
     freeze_batch_quality = bool(requirement and (review_fraction or any(n > 1 for n in template_shards.values())))
     authoring_steps = [step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce']
+    early_review_key, early_review_work = None, {}
+
+    def prepare_early_blind_reviews(step, prior, unfinished):
+        """Publish review work under the real package step without executing or issuing it."""
+        nonlocal early_review_key, early_review_work
+        if execution_mode != 'production' or (session and current.get('continuation_mode') == 'manual'):
+            return
+        if prior and not (prior.get('result') or {}).get('review_preflight'):
+            return
+        from capabilities.evaluation.benchmark.delivery_quality import QUALITY_POLICY
+        from pipelines.benchmark.execution.delivery_contract import early_blind_review_items
+
+        source_step = next(iter(binding_roots(step.get('arguments', {}).get('dataset'))), None)
+        source = environment.get(source_step)
+        if not isinstance(source, dict) or not source.get('dataset'):
+            return
+        allocation = environment.get('_allocations', {})
+        if review_fraction < 1 and any(not allocation.get(name) for name in unfinished):
+            return
+        products = [environment[name] for name in authoring_steps
+                    if name in environment and environment[name].get('dataset')]
+        pending = {tid for name in unfinished for tid in allocation.get(name, {})}
+        key = (tuple(product['dataset'] for product in products), frozenset(pending))
+        if key != early_review_key:
+            early_review_work = early_blind_review_items(products, pending, review_fraction=review_fraction)
+            early_review_key = key
+        dataset = source['dataset']
+        issues = early_review_work.get(dataset)
+        if not issues:
+            return
+        name = f"steps/{step['id']}/s4-review-preflight.json"
+        report = {'schema': QUALITY_POLICY, 'stage': 'S4', 'review_preflight': True,
+                  'issues': issues, 'issues_by_check': {'independent_review': len(issues)}}
+        if documents.load(name) != report:
+            documents.save(name, report)
+        result = {'state': 'needs_input', 'stage': 'S4', 'dataset': dataset,
+                  'item_quality': str(logical_path(run_root / name)), 'review_preflight': True,
+                  'next': 'Independent reviews can run for the frozen questions while unfinished shards are authored.'}
+        if prior is None or prior.get('result') != result:
+            documents.save(f"steps/{step['id']}/result.json", result)
+            state['steps'][step['id']] = {'state': 'needs_input', 'result': result}
 
     def resolve_precomputed(step_id):
         entry = precomputed_steps.get(step_id)
@@ -974,6 +1197,17 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     for step_index, step in enumerate(plan['steps']):
         blocked=plan_guard()
         if blocked:return blocked
+        # Stop new claims at the deadline. Commit already-dispatched siblings
+        # even when an unrelated ready step precedes them in the saved plan.
+        if (advanced and not timeout_step and step['id'] not in precomputed_steps
+                and state['ready_queue']['items'][step['id']]['state'] == 'ready'
+                and monotonic() >= args['_soft_deadline']):
+            timeout_step = step['id']
+        if infrastructure_step or timeout_step:
+            if not precomputed_steps:
+                return suspend_dispatch()
+            if step['id'] not in precomputed_steps and state['ready_queue']['items'][step['id']]['state'] != 'completed':
+                continue
         if (step['id'] not in precomputed_steps and step.get('uses') in COLLECTION_OPERATIONS
                 and stage_of(step) == 'S3'):
             dispatch_ready_collection_shards(step_index)
@@ -983,13 +1217,15 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         if not (prior and prior.get('state') == 'completed') and queue_entry['state'] != 'ready' and not precomputed:
             if queue_entry.get('blocked_by') == 'unchanged_inputs' and prior:
                 result = prior.get('result') or {}
-                if result.get('wait_for') == 'input_revision':
+                if requires_input_revision(step, result, queue_entry['input_attempts']):
                     deferred[step['id']] = result
             continue
         operation = step['uses']
-        if (freeze_batch_quality and operation == 'data.package' and (prior or {}).get('state') != 'completed'
-                and any(name not in environment for name in authoring_steps)):
-            continue
+        if freeze_batch_quality and operation == 'data.package' and (prior or {}).get('state') != 'completed':
+            unfinished = [name for name in authoring_steps if name not in environment]
+            if unfinished:
+                prepare_early_blind_reviews(step, prior, unfinished)
+                continue
         dependencies = set(binding_roots(step.get('arguments', {}))) - {'inputs'}
         if grouped and not (prior and prior['state'] == 'completed'):
             if any(key not in environment for key in dependencies):
@@ -1103,8 +1339,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 if plan.get('requirement_contract'):
                     from pipelines.benchmark.execution.delivery_contract import batch_quality
 
+                    control_pool = {}
                     environment['_batch_work'], environment['_batch_positions'] = batch_quality(
-                        datasets, review_fraction=review_fraction)
+                        datasets, review_fraction=review_fraction, control_pool=control_pool)
+                    environment['_batch_control_pool'] = control_pool
                 environment['_s5_item_repairs'] = {
                     key: {item: change for item, change in items.items()
                           if change != s4_applied_repairs.get(key, {}).get(item)}
@@ -1121,7 +1359,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             candidate_policy = state.get('candidate_steps', {}).get(step['id']) if operation in COLLECTION_OPERATIONS else None
             candidate_progress = None
             result = None
-            if candidate_policy and (prior or {}).get('state') != 'completed':
+            # The frozen reserve exists before a worker hands off its first ledger.
+            if candidate_policy and arguments.get('evidence') and (prior or {}).get('state') != 'completed':
                 progress = state.setdefault('candidate_progress', {})
                 result, candidate_progress = collection_attempt(arguments, candidate_policy, progress.get(step['id']),
                                                                 (prior or {}).get('result'))
@@ -1183,6 +1422,13 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 except ValueError as error:
                     result = {**result, 'state': 'needs_input', 'issue': str(error),
                               'next': 'Replace the duplicate question using an independent accepted observation; retain completed sibling shards.'}
+            if environment.get('_bind_production_items') and (recovery := step_tasks(step, result, plan=plan)):
+                result = {**result, 'recovery_tasks': recovery,
+                          'next': recovery_guidance(recovery) + (result.get('next') or '')}
+                if (session and operation == 'templates.produce' and result['state'] == 'needs_input'
+                        and not result.get('stage_review')):
+                    # Keep the workbench's S4 evidence continuation active.
+                    result.update(state='needs_evidence', wait_for='input_revision')
             drift = package_drift(result) if operation == 'data.package' else None
             if drift:
                 quarantine_package(result, step_root)
@@ -1297,10 +1543,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             return {'run': str(run_root.resolve()), **state,
                     'active_shard_context': active_context}
         except Exception as error:
-            retryable = isinstance(error, (OSError, GatewayUnavailable, ResourceWait))
-            if isinstance(error, URLError):
-                retryable = isinstance(error.reason, (TimeoutError, ConnectionError))
-            if grouped and stage_of(step) in ('S3', 'S4', 'S5') and retryable:
+            failure = _infrastructure_failure(error)
+            retryable = failure == 'transient'
+            if failure and stage_of(step) in ('S3', 'S4', 'S5') and (grouped or requirement):
                 issue = str(error) or type(error).__name__
                 result = {'state': 'waiting', 'stage': stage_of(step), 'issue': issue,
                           'next': 'Resolve the reported I/O or service issue, then resume this shard from its saved request.',
@@ -1312,7 +1557,13 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 state['state'] = 'waiting'
                 active_context = update_shard_context(active_context, error=issue, result=result)
                 documents.save(context_ref, active_context)
-                finish_queue_step(step['id'], 'waiting', result_state='waiting', retryable=True)
+                finish_queue_step(step['id'], 'waiting', result_state='waiting', retryable=retryable)
+                if not retryable or state['ready_queue']['items'][step['id']].get('retry_exhausted'):
+                    receipt = state['steps'][step['id']]
+                    infrastructure_step = step['id']
+                    receipt['infrastructure_block'] = 'retry_exhausted' if retryable else failure
+                    refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                                        available_steps=environment.keys())
                 documents.save('state.json', state)
                 continue
             handoff_denied = (isinstance(error, SceneAcceptanceAccessError)
@@ -1361,6 +1612,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     continue
                 return {'run': str(run_root.resolve()), **state, 'step': step['id'], **recovery}
             raise
+    if infrastructure_step or timeout_step:
+        return suspend_dispatch()
     exhausted = {name: row['blocked_by'] for name, row in state.get('ready_queue', {}).get('items', {}).items()
                  if row.get('blocked_by') in ('budget.attempts', 'budget.deadline_at')}
     if exhausted and not state['dispatch_budget']['reserved']:
@@ -1369,6 +1622,27 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         documents.save('state.json', state)
         return {'run': str(run_root.resolve()), **state}
     if deferred:
+        queue = state['ready_queue']['items']
+        # Stop only repeated, unrepairable submissions. Keep original receipts
+        # for an authorized replay or a changed ledger on the same run.
+        if (not advanced and not precomputed_steps and not readiness_tasks(plan, state)
+                and not state.get('dispatch_budget', {}).get('reserved')
+                and not any(item['state'] in ('ready', 'running') or item.get('retry_at')
+                            or item['state'] == 'waiting' and name not in deferred
+                            or item.get('blocked_by') == 'stage_review' for name, item in queue.items())
+                and all(queue[name].get('blocked_by') == 'unchanged_inputs'
+                        and row.get('state') in ('needs_evidence', 'needs_input')
+                        and not row.get('recovery_tasks')
+                        and (queue[name]['stage'] in ('S4', 'S5')
+                             or (row.get('selection_witness') or {}).get('solver_status') == 'infeasible_proven')
+                        for name, row in deferred.items())):
+            name = next(iter(deferred))
+            state.update(state='failed', failure_code='unchanged_inputs', step=name, stage=queue[name]['stage'],
+                         error='The same inputs were rejected and no authorized recovery task is available.',
+                         next='Inspect the saved step findings. Resume this run with revised inputs or an '
+                              'authorized targeted replay after correcting the reported issue.')
+            documents.save('state.json', state)
+            return {'run': str(run_root.resolve()), **state}
         state.pop('error', None)
         first = next(iter(deferred.values()))
         progress = json.dumps({key: row.get('repair_progress') for key, row in deferred.items()},
@@ -1376,7 +1650,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         state.update(state=first.get('state', 'needs_evidence'), next=first.get('next'),
                      waiting_shards={step_id: {key: result[key] for key in (
                          'state', 'stage', 'shortfall', 'instance_coverage', 'issue', 'missing_binding',
-                         'repair_progress', 'question_group_ids'
+                          'repair_progress', 'recovery', 'recovery_tasks', 'question_group_ids'
                      ) if key in result} for step_id, result in deferred.items()})
         refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
                             available_steps=environment.keys())
@@ -1432,7 +1706,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         try:
             if not session:
                 verify_delivery(plan, outputs, 'S4')
-            counts = verify_delivery(plan, outputs, 'S5')
+            binding_context = ((state['steps'], environment['_run_key'], documents)
+                               if environment.get('_bind_production_items') else None)
+            counts = verify_delivery(plan, outputs, 'S5', binding_context=binding_context)
             if plan.get('requirement_contract'):
                 from pipelines.benchmark.execution.delivery_contract import delivery_quantity
 
@@ -1447,7 +1723,15 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     'receipts': [row['delivery_receipt'] for row in packages],
                     'banks': [str(logical_path(row['question_bank'])) for row in packages if row.get('question_bank')],
                     'closures': [row.get('delivery_closure') for row in packages],
+                    'production_bindings': [row['production_binding']['revision'] for row in packages
+                                            if row.get('production_binding')],
                 }
+                if plan.get('measurement_feedback') or plan['inputs'].get('measurement_pilot'):
+                    from pipelines.benchmark.design.measurement_feedback import release_measurement
+
+                    state['release']['measurement'] = release_measurement(
+                        packages, (plan.get('measurement_feedback') or {}).get('source_operations', []),
+                        pilot_requested=plan['inputs'].get('measurement_pilot', False))
         except InvalidPackageShards as error:
             for name, issue in error.failures.items():
                 invalidate_package(state, name, issue, run_root/'steps'/name)
@@ -1487,6 +1771,7 @@ def _dispatch_preflight_report(report):
 
 
 def pipeline_run(args, directory, config=None):
+    _execution_controls(args)
     # Core operations directory is workspace/operations/id.
     args = {**args, '_workspace': str(operation_workspace(directory))}
     bindings = production_bindings(args.get('bindings'), {'assessment': True})

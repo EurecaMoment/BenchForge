@@ -48,15 +48,28 @@ def _path_version(value, workspace=None):
     return [kind, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _scoped_bindings(step_id, bindings):
+def _scoped_bindings(step, bindings, receipts):
+    step_id = step['id']
+    package = step.get('uses') == 'data.package'
+    sources = binding_roots(step.get('arguments', {}).get('dataset')) if package else []
+    products = [(receipts.get(source) or {}).get('result') or {} for source in sources]
     result = {}
     for name, value in bindings.items():
         if isinstance(value, dict) and name.endswith('_by_step'):
             value = value.get(step_id)
-        elif isinstance(value, dict) and name in ('item_repairs', 'question_quality_controls'):
-            value = value.get(step_id)
+        elif isinstance(value, dict) and name == 'item_repairs':
+            if package:
+                value = {source: value[source] for source in sources if source in value} or None
+            else:
+                value = value.get(step_id)
+        elif name == 'question_quality_controls':
+            if not package:
+                continue
+            if isinstance(value, dict) and products and all('item_ids' in product for product in products):
+                value = {item: value[item] for product in products for item in product['item_ids']
+                         if item in value} or None
         elif name == 'scene_sources' and isinstance(value, list):
-            value = [(row.get('task_id'), row.get('revision'), row.get('run_id'))
+            value = [[row.get('task_id'), row.get('revision'), row.get('run_id')]
                      for row in value if isinstance(row, dict)]
         if value is not None:
             result[name] = value
@@ -66,7 +79,7 @@ def _scoped_bindings(step_id, bindings):
 def _source_paths(step, bindings, prior_result):
     paths = set(evidence_refs(step.get('arguments', {})))
     for name in ('evidence', 'question_evidence', 'service_config',
-                 'evidence_by_step', 'question_evidence_by_step'):
+                 'evidence_by_step', 'question_evidence_by_step', 'question_quality_controls'):
         value = bindings.get(name)
         if isinstance(value, str):
             paths.add(value)
@@ -81,17 +94,23 @@ def _input_version(step, plan, state, dependencies, plan_path, workspace):
     step_id = step['id']
     compiled = 'requirement_contract' in plan
     bound_inputs = {**plan.get('inputs', {}), **state.get('bindings', {})} if compiled else state.get('bindings', {})
-    bindings = _scoped_bindings(step_id, bound_inputs)
+    bindings = _scoped_bindings(step, bound_inputs, state.get('steps', {}))
     # Outputs produced by an attempt cannot count as new inputs to that attempt.
     prior_result = None if compiled else (state.get('steps', {}).get(step_id) or {}).get('result')
     dependency_versions = []
     for name in dependencies:
         receipt = state.get('steps', {}).get(name) or {}
         artifact = receipt.get('artifact') or {}
-        dependency_versions.append([name, artifact.get('artifact_id'), receipt.get('state')])
+        result = receipt.get('result') or {}
+        certified = result.get('collection_revision') or (result.get('production_binding') or {}).get('revision')
+        dependency_versions.append([name, artifact.get('artifact_id'), receipt.get('state'), certified])
     return {
         'plan': _path_version(str(plan_path), workspace),
         'operation': step.get('uses'),
+        **({'validator_revision': validator} if (validator := {
+            'templates.produce': 'frozen-observation-packet/v3',
+            'data.package': 'native-counterfactuals-and-certified-replay/v3',
+        }.get(step.get('uses'))) else {}),
         'bindings': bindings,
         'dependencies': dependency_versions,
         'sources': [[path, _path_version(path, workspace)]
@@ -104,6 +123,31 @@ def _dependencies_ready(dependencies, state, available_steps):
     steps = state.get('steps', {})
     return all(name in available_steps or (steps.get(name) or {}).get('state') == 'completed'
                for name in dependencies)
+
+
+def requires_input_revision(step, result, attempts):
+    """A rejected frozen submission needs new inputs, a live review may change independently."""
+    if step.get('await_terminal') or result.get('stage_review') or result.get('pending_runs'):
+        return False
+    if result.get('wait_for') not in (None, 'input_revision'):
+        return False
+    checks = result.get('issues_by_check') or {}
+    if checks.get('independent_review') or any(
+            isinstance(row, dict) and row.get('check') == 'independent_review'
+            for row in result.get('quality_findings') or ()):
+        return False
+    if result.get('wait_for') == 'input_revision':
+        return True
+    if result.get('state') not in ('needs_input', 'needs_evidence'):
+        return False
+    if (result.get('selection_witness') or {}).get('solver_status') == 'infeasible_proven':
+        return True
+    if step['uses'] not in ('templates.produce', 'data.package'):
+        return False
+    # Old receipts may carry only a generic input request. Allow one explicit
+    # recheck before treating that response as unchanged.
+    return bool(checks or result.get('quality_findings') or result.get('rejections')
+                or result.get('issues') or result.get('shortfall') or attempts >= 2)
 
 
 def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_steps=(),
@@ -124,7 +168,8 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         input_version = _input_version(step, plan, state, dependencies, plan_path, workspace)
         prior_receipt = state.get('steps', {}).get(step_id) or {}
         receipt_state = prior_receipt.get('state')
-        waiting_for_inputs = (prior_receipt.get('result') or {}).get('wait_for') == 'input_revision'
+        result = prior_receipt.get('result') or {}
+        waiting_for_inputs = requires_input_revision(step, result, previous.get('input_attempts', 0))
         ledger = state.get('dispatch_budget')
         if (recover_running and ledger and step_id in ledger['reserved']
                 and previous.get('last_attempt_input_version') != input_version):
@@ -141,6 +186,8 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         elif not _dependencies_ready(dependencies, state, available_steps):
             status = 'blocked'
             blocked_by = 'dependencies'
+        elif prior_receipt.get('infrastructure_block') and previous.get('last_attempt_input_version') == input_version:
+            status, blocked_by = 'failed', 'needs_infrastructure'
         elif previous.get('retry_exhausted') and previous.get('last_attempt_input_version') == input_version:
             status, blocked_by = 'failed', 'retry_exhausted'
         elif (previous.get('retry_at') and previous.get('last_attempt_input_version') == input_version
@@ -386,9 +433,14 @@ def build_shard_context(plan, step, state, *, workspace=None, run_path=None, att
     for selection in step.get('arguments', {}).get('selections') or []:
         if isinstance(selection, dict):
             template_ids.update(selection.get('template_ids', []))
-    if not template_ids and 'requirement_contract' in plan and step['uses'] == 'collection.validate':
+    operation = step['uses']
+    if not template_ids and 'requirement_contract' in plan and operation == 'collection.validate':
         template_ids.update(row['id'] for row in plan.get('template_contracts', []))
     contracts = [row for row in plan.get('template_contracts', []) if row.get('id') in template_ids]
+    feedback = plan.get('measurement_feedback', {}).get('template_guidance', {})
+    guidance_templates = template_ids or ({row['id'] for row in plan.get('template_contracts', [])}
+                                          if operation == 'templates.produce' else set())
+    guidance = {tid: feedback[tid] for tid in sorted(guidance_templates & feedback.keys())}
     queue_item = (state.get('ready_queue', {}).get('items', {}).get(step_id) or {})
     return {
         'schema': 'benchforge.pipeline-shard-context/v1',
@@ -404,6 +456,7 @@ def build_shard_context(plan, step, state, *, workspace=None, run_path=None, att
         'template_ids': sorted(template_ids),
         'step_arguments': step.get('arguments', {}),
         'template_contracts': contracts,
+        **({'measurement_guidance': guidance} if guidance else {}),
         'dependency_receipts': dependency_receipts,
         'source_versions': queue_item.get('input_version', {}).get('sources', []),
         'prior_receipt': summary,

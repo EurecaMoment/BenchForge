@@ -62,6 +62,22 @@ def delivery_status(accepted, target, contract="best_effort"):
                                         "target_reached", "delivery_satisfied", "delivery_status")}
 
 
+def scoped_quantity_rules(rules, requested, batch):
+    """Apply a bound where its full allocation is available."""
+    options = dict(rules)
+    if requested == batch:
+        return options
+    options.pop("bounds", None)
+    if "per_template" in options:
+        options["per_template"] = {
+            key: rule if requested[key] == batch.get(key) else {
+                name: value for name, value in rule.items() if name == "mode" or name == "floor" and value == 0
+            }
+            for key, rule in options["per_template"].items() if key in requested
+        }
+    return options
+
+
 def evaluate_allocation(actual, requested, mode="exact", *, bounds=None, per_template=None):
     """Use the same interval semantics at collection, authoring and publication."""
     total = evaluate_quantity(sum(actual.values()), sum(requested.values()), mode, **(bounds or {}))

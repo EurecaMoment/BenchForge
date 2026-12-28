@@ -131,8 +131,6 @@ def resolve_template(template_id, *, purpose=None, template=None):
         synthetic = _synthetic_resolution(template_id)
         if synthetic is None:
             raise ValueError(f'Unknown template ID: {template_id}')
-        if purpose == 'evaluation':
-            raise ValueError(f'Synthetic template {template_id} has no formal evaluation admission')
         return deepcopy(synthetic)
     if template is not None and (template.get('id') != template_id or 'protocol' not in template):
         raise ValueError('Formal template data does not match the requested template ID')
@@ -151,7 +149,7 @@ def contract_reference(template_id, *, template=None):
 
 
 def template_contracts(*, purpose=None):
-    """List canonical contract definitions with legacy execution paths intact."""
+    """Discover canonical template definitions independently of the requested operation."""
     _check_purpose(purpose)
     formal = [
         {
@@ -164,8 +162,6 @@ def template_contracts(*, purpose=None):
         }
         for identity, template in _formal_templates().items()
     ]
-    if purpose == 'evaluation':
-        return deepcopy(formal)
     return deepcopy(formal + list(_synthetic()[2].values()))
 
 

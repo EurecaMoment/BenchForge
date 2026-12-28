@@ -2,6 +2,7 @@ import {createTemplateReviewRuntime, attachScopedQualityReviewQueue} from './rev
 import {Config, inject as pythonServices, registerPythonTools} from '../../host/python_tools.mjs';
 import {defineTool} from '@deepseek-ai/dsh-tools';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
+import {candidateKeyHelp, designPathHelp} from './template_prompts.mjs';
 import {definitions, schemas} from './contracts.mjs';
 import {createPreparationHandler} from './preparation.mjs';
 import {createDeliveryFileReview} from './delivery/delivery_files.mjs';
@@ -29,7 +30,7 @@ export async function apply(ctx, config) {
       dataset: {type: 'string', description: 'Item quality only. S4 dataset directory from the completed templates.produce result.'},
       item_id: {type: 'string', description: 'Item quality only. S4 item ID.'},
       omit: {type: 'integer', description: 'Item quality only. Zero-based public evidence entry to withhold (attachment or declared context fact). Omit this field for full blind review.'},
-      candidate_key: {type: 'string', description: 'Stable identity of the candidate revision.'},
+      candidate_key: {type: 'string', description: candidateKeyHelp},
       round: {type: 'string', enum: ['blind', 'contract', 'holdout']},
       public_items: {type: 'array', items: {type: 'object', additionalProperties: false, properties: {
         item_id: {type: 'string', required: true}, question: {type: 'string', required: true},
@@ -38,7 +39,7 @@ export async function apply(ctx, config) {
           label: {type: 'string', required: true}, file: {type: 'string', required: true},
         }}},
       }}},
-      design: {type: 'string', description: 'Design or contract review. Workspace candidate design JSON path.'},
+      design: {type: 'string', description: designPathHelp},
       evidence: {type: 'string', description: 'Preview, review start and admission. Workspace JSONL binds each case to the proposed version and accepted native evidence.'},
       cases: {type: 'object', additionalProperties: false, properties: {
         boundary: {type: 'string', required: true}, control: {type: 'string', required: true},

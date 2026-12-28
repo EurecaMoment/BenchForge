@@ -18,32 +18,39 @@ from service_access.request_context import RunCancelled
 
 
 def test_catalog_freezes_identity_and_payload_during_latest_publication(tmp_path):
-    metadata = tmp_path / 'asset.json'
-    metadata.write_text('{"label": "v1"}')
-    v1 = {'asset_id': 'asset_1', 'asset_version_id': 'version1', 'version': 1}
-    v2 = {**v1, 'asset_version_id': 'version2', 'version': 2}
-    access = SimpleNamespace(scope=object())
-    with patch.object(shared_library, 'list_versions', return_value={
-            'items': [{'asset_id': 'asset_1', 'available': True}], 'next': None}), \
-         patch.object(shared_library, 'resolve_asset_version', side_effect=[v1, v2]) as resolve, \
-         patch.object(shared_library, '_verified_file', return_value=metadata) as file:
-        result = shared_library.catalog(tmp_path, access, engine=object())
+    library = tmp_path / '.shared-assets'
+    versions = []
+    for number in (1, 2):
+        folder = library / ('v' + str(number))
+        folder.mkdir(parents=True)
+        metadata = folder / 'asset.json'
+        metadata.write_text(json.dumps({'label': folder.name}))
+        versions.append({
+            'asset_id': 'asset_1', 'asset_version_id': f'version{number}', 'version': number,
+            'storage_ref': folder.name,
+            'manifest': [{'path': metadata.name, 'bytes': metadata.stat().st_size,
+                          'sha256': shared_library._digest(metadata)}],
+        })
+    engine, scope = object(), object()
+    with patch.object(shared_library, 'latest_catalog_versions', side_effect=[[versions[0]], [versions[1]]]) as latest:
+        result = shared_library.catalog(tmp_path, SimpleNamespace(scope=scope), engine=engine)
+    latest.assert_called_once_with(engine, scope)
     assert result == [{'label': 'v1', 'asset_version_id': 'version1', 'version': 1}]
-    resolve.assert_called_once()
-    assert file.call_args.args[1] is v1
 
 
 def test_catalog_requested_ids_avoid_unrelated_pages_and_keep_access_rules(tmp_path):
     metadata = tmp_path / 'asset.json'
     metadata.write_text('{}')
     version = {'asset_version_id': 'version1', 'version': 1}
-    with patch.object(shared_library, 'list_versions') as pages, \
-         patch.object(shared_library, 'resolve_asset_version', side_effect=[version, PermissionError()]) as resolve, \
-         patch.object(shared_library, '_verified_file', return_value=metadata):
-        result = shared_library.catalog(tmp_path, SimpleNamespace(scope=object()),
-                                        ['asset_1', 'asset_1', 'asset_hidden'], engine=object())
-    assert len(result) == 1
-    assert resolve.call_count == 2
+    engine, scope = object(), object()
+    ids = ['asset_1', 'asset_1', 'asset_hidden']
+    with (patch.object(shared_library, 'latest_catalog_versions') as pages,
+          patch.object(shared_library, 'resolve_asset_versions', return_value=[version]) as resolve,
+          patch.object(shared_library, '_verified_file', return_value=metadata) as read):
+        result = shared_library.catalog(tmp_path, SimpleNamespace(scope=scope), ids, engine=engine)
+    assert result == [version]
+    resolve.assert_called_once_with(engine, scope, ids, skip_unavailable=True)
+    read.assert_called_once_with(tmp_path, version, 'asset.json')
     pages.assert_not_called()
 
 
@@ -131,7 +138,18 @@ def test_sensor_authoring_guidance_contains_valid_required_public_bindings(chann
     result = contract({'channels': channels})
     assert result['required_observation_channels'] == sorted(set(channels) - {'rgb'})
     assert 'observation_inputs' not in result['optional_fields']
-    validate(result['example']['observation_inputs'], 1, ['public-sensors.json'])
+    sensors = result['required_observation_channels']
+    assert len(result['example']['observation_inputs']) == len(sensors) + int('rgb' in channels)
+    validate(result['example']['observation_inputs'], int('rgb' in channels),
+             [f'{channel}.json' for channel in sensors])
+
+
+def test_sensor_authoring_uses_the_frozen_representation_per_channel():
+    result = contract({'channels': ['rgbd_point_cloud', 'imu', 'calibration'],
+                       'sensor_representations': {'rgbd_point_cloud': 'sensor_files', 'imu': 'sensor_table'}})
+    entries = result['example']['observation_inputs']
+    validate(entries, 0, ['imu.json', 'cloud.json'])
+    assert [ref['representation'] for ref in entries] == ['sensor_table', 'sensor_files']
 
 
 def test_static_authoring_contract_keeps_observations_optional():

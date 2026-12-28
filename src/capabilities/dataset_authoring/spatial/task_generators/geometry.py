@@ -16,8 +16,11 @@ def center(o):return o['position']
 
 # Calculate intersection area of axis-aligned bounding boxes of two objects.
 def intersection(a,b):
-    a,b=bbox(a),bbox(b)
-    return max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+    # Use the same endpoint precision as the topological contact test.
+    if relation(a, b) in ('touch', 'disjoint'):
+        return 0.0
+    x, y = bbox(a), bbox(b)
+    return math.prod(min(x[i+2], y[i+2]) - max(x[i], y[i]) for i in (0, 1))
 
 
 # Determine 2D topological relationships based on priority: contains, intersects, touches, and disjoint.
@@ -175,18 +178,27 @@ def task(scene,nid,op):
           'translation_to_center':('Give [dx,dy] to move the target center to (5,5).',[5-p[0],5-p[1]]),
           'region':('Give its 3x3 grid cell as [column,row], zero based from top left.',[min(2,int(p[0]/(10/3))),min(2,int(p[1]/(10/3)))])}
     elif nid=='N12':
-        fact=lambda a,b:[a['id'],'left_of' if center(a)[0]<center(b)[0] else 'right_of',b['id']]
-        vf=lambda a,b:[a['id'],'above' if center(a)[1]<center(b)[1] else 'below',b['id']]
+        def fact(a, b, axis=0):
+            lower, equal, upper = ('left_of', 'same_x', 'right_of') if axis == 0 else ('above', 'same_y', 'below')
+            first, second = center(a)[axis], center(b)[axis]
+            label = equal if first == second else lower if first < second else upper
+            return [a['id'], label, b['id']]
+
+        if op in {'horizontal_fact', 'all_pair_facts', 'target_facts', 'scene_facts', 'bounded_description'}:
+            title += 'Use left_of, same_x or right_of for horizontal center comparisons. '
+        if op in {'vertical_fact', 'scene_facts'}:
+            title += 'Use above, same_y or below for vertical center comparisons. '
+
         facts=[fact(a,b) for a,b in combinations(obs,2)]
         values={'horizontal_fact':('Express target/reference horizontal relation as [subject,relation,object].',fact(target,ref)),
-          'vertical_fact':('Express vertical relation using above/below.',vf(target,ref)),
+          'vertical_fact':('Express target/reference vertical relation as [subject,relation,object].',fact(target, ref, axis=1)),
           'distance_fact':('Express nearest-object fact as [target,nearest,other].',[t,'nearest',ordered[0]['id']]),
           'size_fact':('Express bounding area comparison using larger_than/smaller_than.',[t,'larger_than' if area(target)>area(ref) else 'smaller_than',r]),
           'direction_fact':('Express target heading as [target,heading_degrees,value].',[t,'heading_degrees',target['heading']]),
           'topology_fact':('Express bounding-region relation as [subject,relation,object].',[t,relation(target,ref),r]),
           'all_pair_facts':('Give horizontal facts for all ID-ordered pairs.',facts),
           'target_facts':('Give horizontal facts from target to each other object in ID order.',[fact(target,o) for o in sorted(others,key=lambda o:o['id'])]),
-          'scene_facts':('Give horizontal then vertical facts for target/reference.',[fact(target,ref),vf(target,ref)]),
+          'scene_facts':('Give horizontal then vertical facts for target/reference.',[fact(target,ref),fact(target, ref, axis=1)]),
           'ranked_description':('Give IDs in left-to-right order, ties by ID.',ids(sorted(obs,key=lambda o:(center(o)[0],o['id'])))),
           'motion_facts':('Describe the direction the target marker faces using right/down/left/up.', ['right','down','left','up'][int((target['heading']+45)//90)%4]),
           'bounded_description':('Give horizontal facts only for other centers within 3 units of target.',[fact(target,o) for o in sorted(others,key=lambda o:o['id']) if distance(p,center(o))<=3])}

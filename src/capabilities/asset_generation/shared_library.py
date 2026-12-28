@@ -1,5 +1,6 @@
 """Verified production bundles in a private, owner-shared asset library."""
 
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -18,8 +19,8 @@ from database.engine import engine_for
 from database.access import validate_scope
 from service_access.task_access import task_access as task_access
 from storage.gltf import gltf_document
-from storage.shared_assets import (publish_version, grant_version, list_versions, reconstruction_versions, reconstruction_candidate_versions,
-                                   resolve_asset_version, resolve_storage_version)
+from storage.shared_assets import (publish_version, grant_version, list_versions, latest_catalog_versions, reconstruction_versions, reconstruction_candidate_versions,
+                                   resolve_asset_version, resolve_asset_versions, resolve_storage_version)
 
 
 # Parse regular relative files within asset packages, rejecting out-of-bounds paths, symlinks, and missing dependencies.
@@ -520,31 +521,65 @@ def authorized_source(artifact_root, access, source, *, engine=None):
     return _file(library / row["storage_ref"], filename)
 
 
+def _metadata_version(path):
+    stat = path.stat(follow_symlinks=False)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=16384)
+def _catalog_metadata(artifact_root, storage_ref, size, digest, version):
+    row = {'storage_ref': storage_ref, 'manifest': [{'path': 'asset.json', 'bytes': size, 'sha256': digest}]}
+    path = _verified_file(artifact_root, row, 'asset.json')
+    content = path.read_text(encoding='utf-8')
+    if _metadata_version(path) != version:
+        raise ValueError('Published asset metadata changed while reading')
+    return content
+
+
 # Query authorized asset versions for current owner and return catalog records ready for production use.
 def catalog(artifact_root, access, asset_ids=None, *, engine=None):
     engine = engine or engine_for()
-    records, after, seen = [], None, set()
-    if asset_ids is not None:
-        for asset_id in dict.fromkeys(asset_ids):
-            try:
-                row = resolve_asset_version(engine, access.scope, asset_id)
-            except PermissionError:
-                continue
+    def records(rows):
+        for row in rows:
             record = json.loads(_verified_file(artifact_root, row, "asset.json").read_text(encoding="utf-8"))
-            records.append({**record, "asset_version_id": row["asset_version_id"], "version": row["version"]})
-        return records
-    while True:
-        page = list_versions(engine, access.scope, limit=100, after=after, enforce_role=False)
-        for version in page["items"]:
-            if not version["available"] or version["asset_id"] in seen or asset_ids is not None and version["asset_id"] not in asset_ids:
-                continue
-            seen.add(version["asset_id"])
-            latest = resolve_asset_version(engine, access.scope, version["asset_id"])
-            record = json.loads(_verified_file(artifact_root, latest, "asset.json").read_text(encoding="utf-8"))
-            records.append({**record, "asset_version_id": latest["asset_version_id"], "version": latest["version"]})
-        after = page["next"]
-        if not after:
-            return records
+            yield {**record, "asset_version_id": row["asset_version_id"], "version": row["version"]}
+
+    if asset_ids is not None:
+        return list(records(resolve_asset_versions(engine, access.scope, asset_ids, skip_unavailable=True)))
+
+    from service_access.backend_revision import current_backend_revision
+
+    if current_backend_revision(access) == 'legacy':
+        result, after, seen = [], None, set()
+        while True:
+            page = list_versions(engine, access.scope, limit=100, after=after, enforce_role=False)
+            batch = []
+            for version in page["items"]:
+                asset_id = version["asset_id"]
+                if version["available"] and asset_id not in seen:
+                    seen.add(asset_id)
+                    batch.append(asset_id)
+            result.extend(records(resolve_asset_versions(engine, access.scope, batch)))
+            after = page["next"]
+            if not after:
+                return result
+
+
+    root = Path(artifact_root).resolve()
+    library = root / '.shared-assets'
+    result = []
+    for row in latest_catalog_versions(engine, access.scope):
+        metadata = next(item for item in row['manifest'] if item['path'] == 'asset.json')
+        path = library / row['storage_ref'] / 'asset.json'
+        try:
+            version = _metadata_version(path)
+            record = json.loads(_catalog_metadata(root, row['storage_ref'], metadata['bytes'],
+                                                  metadata['sha256'], version))
+        except (FileNotFoundError, PermissionError, ValueError):
+            # A stale artifact should not prevent discovery of other versions.
+            continue
+        result.append({**record, 'asset_version_id': row['asset_version_id'], 'version': row['version']})
+    return result
 
 
 if __name__ == "__main__":

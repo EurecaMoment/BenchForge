@@ -1,12 +1,27 @@
 """Measurements over accepted scene geometry, camera calibration and annotations."""
+from collections import Counter
 import math
 
 import numpy as np
 
 from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.legacy_answers import CENTER_DESCRIPTION, canonical_parameter
-from capabilities.dataset_authoring.fixed_constraints import unique_choice
-from capabilities.dataset_authoring.fixed_native import center, dominant_direction, entity, transform
+from capabilities.dataset_authoring.fixed_constraints import labeled_values, unique_choice
+from capabilities.dataset_authoring.fixed_native import (
+    camera_point, center, dominant_direction, entity, instance_mask, transform,
+)
+from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box, limits, primitive_class, view_object, visible
+from capabilities.dataset_authoring.stock_scene_variants import multiview_primitive, projected_intersection, solid_relation
+from capabilities.dataset_authoring.stock_calibrated_views import PROGRAMS as CALIBRATED_PROGRAMS
+from capabilities.dataset_authoring.stock_depth import PROGRAMS as DEPTH_PROGRAMS
+from capabilities.dataset_authoring.stock_visibility_variants import PROGRAMS as VISIBILITY_PROGRAMS
+from capabilities.dataset_authoring.stock_description_variants import PROGRAMS as DESCRIPTION_PROGRAMS
+from capabilities.dataset_authoring.stock_metric_spans import PROGRAMS as SPAN_PROGRAMS
+from capabilities.dataset_authoring.stock_anatomy import PROGRAMS as ANATOMY_PROGRAMS
+from capabilities.dataset_authoring.stock_control_contacts import PROGRAMS as CONTACT_PROGRAMS
+from capabilities.dataset_authoring.stock_object_views import PROGRAMS as OBJECT_PROGRAMS
+from capabilities.dataset_authoring.soft_grasp import contact_stability, reachable_poses
+from capabilities.dataset_authoring.sparse_detections import sparse_detections
 from storage.artifacts import read
 
 
@@ -19,13 +34,6 @@ def area(capture, p):
     return {'value': inner[0] * inner[1], 'unit': 'm²'}
 
 
-def limits(row):
-    result = np.array([row['world_aabb'][key] for key in ('min', 'max')], dtype=float)
-    if result.shape != (2, 3) or not np.isfinite(result).all() or np.any(result[1] <= result[0]):
-        raise ValueError('Expected a finite positive-volume box in world metres')
-    return result
-
-
 def box_iou(a, b):
     b = np.asarray(b, dtype=float)
     if b.shape != (2, 3) or not np.isfinite(b).all() or np.any(b[1] <= b[0]):
@@ -34,19 +42,114 @@ def box_iou(a, b):
     return overlap / (float(np.prod(a[1] - a[0]) + np.prod(b[1] - b[0])) - overlap)
 
 
+def unique_entity_targets(entities, attribute):
+    """Resolve the accepted values that identify exactly one entity."""
+    counts = Counter(row[attribute] for row in entities.values())
+    return {row[attribute]: row for row in entities.values() if counts[row[attribute]] == 1}
+
+
 def category_box(capture, p):
-    candidates = [row for row in capture.entities().values() if row['kind'] == p['category']]
-    if len(candidates) != 1:
+    category = p['category']
+    targets = unique_entity_targets(capture.entities(), 'kind')
+    if not isinstance(category, str) or category not in targets:
         raise ValueError('Use a category with exactly one target in the accepted scene')
-    truth = limits(candidates[0])
+    truth = limits(targets[category])
     return unique_choice(p['boxes'], lambda option: box_iou(truth, option) >= .5)
 
 
+def oriented_box(capture, p):
+    identifier = p['scene']['object']
+    row = entity(capture.entities(), identifier)
+    parts = row['geometry_parts']
+    if (parts['source'] != 'executed_primitive_construction' or len(parts['parts']) != 1
+            or parts['parts'][0]['shape'] != 'box' or any(parts['parts'][0]['rotation_deg_xyz'])):
+        raise ValueError('Use one certified box without a local part rotation')
+    basis = np.asarray(row['world_transform'], dtype=float)[:3, :3]
+    if (not np.allclose(basis[2], [0, 0, 1], atol=1e-6) or np.linalg.det(basis) <= 0
+            or not np.allclose(basis @ basis.T, np.eye(3), atol=1e-6)):
+        raise ValueError('Oriented boxes require an upright rigid pose')
+    size = np.asarray(parts['parts'][0]['size'], dtype=float)
+    if size.shape != (3,) or not np.isfinite(size).all() or min(size) <= 0 or abs(size[0]-size[1]) < 1e-6:
+        raise ValueError('A nonsquare horizontal footprint is required')
+    yaw = math.degrees(math.atan2(basis[0, 1], basis[0, 0]))
+    origin = center(capture.entities(), identifier)
+    candidates = []
+
+    def match(box):
+        if not isinstance(box, dict) or set(box) != {'center', 'size', 'yaw_deg'}:
+            raise ValueError('Supply center, size and yaw_deg for every candidate')
+        for field, value in (('center', origin), ('size', size)):
+            candidate = np.asarray(box[field], dtype=float)
+            if candidate.shape != (3,) or not np.allclose(value, candidate, rtol=0, atol=1e-6):
+                raise ValueError('Vary orientation only, with fixed center and local dimensions')
+        angle = box['yaw_deg']
+        if (type(angle) not in (int, float) or not math.isfinite(angle)
+                or any(abs(math.remainder(angle-other, 180)) <= 1e-6 for other in candidates)):
+            raise ValueError('Supply distinct orientations modulo rectangular symmetry')
+        candidates.append(angle)
+        return abs(math.remainder(angle-yaw, 180)) <= 1e-6
+
+    answer = unique_choice(p['boxes'], match)
+    if len(candidates) < 2:
+        raise ValueError('Supply at least two oriented boxes')
+    return answer
+
+
+def complete_box_set(capture, p):
+    from itertools import permutations
+
+    targets = [limits(row) for row in capture.entities().values() if row['kind'] == p['category']]
+    if not 2 <= len(targets) <= 4:
+        raise ValueError('Select a category with two to four accepted entities')
+
+    def matches(boxes):
+        if not isinstance(boxes, list):
+            raise ValueError('Each candidate must list world boxes')
+        links = [[i for i, truth in enumerate(targets) if box_iou(truth, box) >= .5] for box in boxes]
+        return len(boxes) == len(targets) and any(
+            all(target in options for target, options in zip(order, links))
+            for order in permutations(range(len(targets))))
+
+    return unique_choice(p['box_sets'], matches)
+
+
+def left_box(capture, p):
+    if p['frame'] != 'world XYZ, left is -X':
+        raise ValueError('Define left along negative world X')
+    return conjunctive_box(capture, {'boxes': p['boxes'],
+                                     'conditions': [{'category': p['category']}, {'-X': p['anchor']}]})
+
+
+def conjunctive_box(capture, p):
+    rules = p['conditions']
+    if not isinstance(rules, list) or not 2 <= len(rules) <= 3:
+        raise ValueError('Use two or three conjunctive conditions')
+    entities = capture.entities()
+    candidates = set(entities)
+    for index, rule in enumerate(rules):
+        if not isinstance(rule, dict) or len(rule) != 1 or rule in rules[:index]:
+            raise ValueError('Supply distinct predicates with one field each')
+        key, value = next(iter(rule.items()))
+        if key == 'category':
+            candidates &= {name for name, row in entities.items() if row['kind'] == value}
+        elif key in ('-X', '+X', '-Y', '+Y', '-Z', '+Z'):
+            axis = 'XYZ'.index(key[1])
+            anchor = center(entities, value)[axis]
+            sign = 1 if key[0] == '+' else -1
+            candidates &= {name for name in entities if sign * (center(entities, name)[axis]-anchor) > 1e-6}
+        else:
+            raise ValueError('Use category or signed world-axis predicates with accepted anchor IDs')
+    if len(candidates) != 1:
+        raise ValueError('The conjunction must resolve one accepted entity')
+    truth = limits(entities[candidates.pop()])
+    return unique_choice(p['boxes'], lambda box: box_iou(truth, box) >= .5)
+
+
 def referring_entity(entities, referring):
-    matched = [row for row in entities.values() if row['label'] == referring]
-    if len(matched) != 1:
+    targets = unique_entity_targets(entities, 'label')
+    if not isinstance(referring, str) or referring not in targets:
         raise ValueError('The public description needs one exact accepted object label')
-    return matched[0]
+    return targets[referring]
 
 
 def referring_box(capture, p):
@@ -73,17 +176,6 @@ def referring_pixel(capture, p):
     return unique_choice(p['points'], matches)
 
 
-def view_object(view, identifier):
-    if 'objects' not in view:
-        raise ValueError('The selected view lacks native visibility annotations')
-    return next((row for row in view['objects'] if row['object_id'] == identifier), None)
-
-
-def visible(view, identifier):
-    row = view_object(view, identifier)
-    return bool(row and row['mask']['area_px'] > 0)
-
-
 def visibility_pair(capture, p):
     entity(capture.entities(), p['object'])
     visible_a = visible(capture.view(0), p['object'])
@@ -94,7 +186,10 @@ def visibility_pair(capture, p):
 
 def view_visibility_set(capture, p):
     entity(capture.entities(), p['target'])
-    return {'ids': sorted(identifier for identifier, index in p['viewpoints'].items()
+    viewpoints = labeled_values(p['viewpoints'], 'viewpoints (ID to zero-based view index)')
+    if any(type(index) is not int or index < 0 for _, index in viewpoints):
+        raise ValueError('viewpoints requires nonnegative integer view indices')
+    return {'ids': sorted(identifier for identifier, index in viewpoints
                           if visible(capture.view(index), p['target']))}
 
 
@@ -111,23 +206,6 @@ def north_reference(capture, p):
     if directions[0]['label'] != 'north':
         raise ValueError('The first public view must be from the north side')
     return directions[1]
-
-
-def camera_point(capture, view, pixel):
-    x, y = pixel
-    if type(x) is not int or type(y) is not int or view['depth_kind'] != 'optical_axis_z_m':
-        raise ValueError('Use integer pixel indices and optical-axis depths')
-    depth = capture.array(view, 'depth')
-    valid = capture.array(view, 'valid')
-    if not 0 <= y < depth.shape[0] or not 0 <= x < depth.shape[1] or not valid[y, x]:
-        raise ValueError('The reference point needs a valid depth')
-    z = float(depth[y, x])
-    if not math.isfinite(z) or z <= 0:
-        raise ValueError('Depth must be finite and positive')
-    offset = view['camera']['pixel_center_offset_px']
-    ray = np.linalg.solve(view['camera']['K'], [x + offset[0], y + offset[1], 1])
-    camera = transform(view['camera'])
-    return (ray * [z, -z, -z]) @ camera[:3, :3] + camera[3, :3]
 
 
 def match_surface_point(capture, p):
@@ -150,11 +228,32 @@ def match_surface_point(capture, p):
     return unique_choice(p['markers'], matches)
 
 
+_SIGNED_WORLD_AXES = (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z'))
+
+
+def signed_description_options(parameters):
+    """Canonical option meanings used by both the renderer and the solver."""
+    from capabilities.dataset_authoring.legacy_answers import canonical_label
+    from capabilities.dataset_authoring.route_graph import labeled_values
+
+    descriptions = dict(labeled_values(parameters['descriptions'], 'Directional descriptions'))
+    axes = {key: canonical_label('C24-T01', value) for key, value in descriptions.items()}
+    allowed = {axis for pair in _SIGNED_WORLD_AXES for axis in pair}
+    if (any(not isinstance(axis, str) or axis not in allowed for axis in axes.values())
+            or not 2 <= len(axes) == len(set(axes.values()))):
+        raise ValueError('Map distinct option IDs to distinct signed world axes (+X, -X, +Y, -Y, +Z, -Z). '
+                         'Each axis describes A relative to B. Keep narrative wording in the question.')
+    return axes
+
+
 def choose_description(capture, p):
     entities = capture.entities()
     delta = center(entities, p['A']) - center(entities, p['B'])
-    relation = dominant_direction(delta, (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z')))['label']
-    return unique_choice(p['descriptions'], lambda value: value == relation)
+    relation = dominant_direction(delta, _SIGNED_WORLD_AXES)['label']
+    axes = signed_description_options(p)
+    if relation not in axes.values():
+        raise ValueError('Directional options must include the replayed signed world axis and valid distractors.')
+    return unique_choice(axes, lambda value: value == relation)
 
 
 def displacement_after_yaw(capture, p):
@@ -168,21 +267,6 @@ def displacement_after_yaw(capture, p):
     if abs(updated_x) < 1e-6:
         raise ValueError('Target is on the new view’s left/right boundary')
     return {'label': 'right' if updated_x > 0 else 'left'}
-
-
-def primitive_class(capture, p):
-    row = entity(capture.entities(), p['object'])
-    supplied = row['geometry_parts']
-    if supplied['source'] != 'executed_primitive_construction' or len(supplied['parts']) != 1:
-        raise ValueError('Use a single analytic primitive')
-    part = supplied['parts'][0]
-    label = part['shape'] if part['shape'] in ('sphere', 'cylinder', 'cone') else None
-    if part['shape'] == 'box':
-        sizes = part['size']
-        label = 'cube' if math.isclose(max(sizes), min(sizes), abs_tol=1e-8) else 'cuboid'
-    if label is None or label not in [canonical_parameter(name) for name in p['classes']]:
-        raise ValueError('The accepted primitive must belong to the declared label set')
-    return {'label': label}
 
 
 def detections(capture, p):
@@ -266,26 +350,11 @@ def region_members(capture, p):
 
 
 def cuboid_overlap(capture, p):
+    if p['A'] == p['B']:
+        raise ValueError('Select two distinct accepted boxes')
     entities = capture.entities()
-    boxes = []
-    for key in ('A', 'B'):
-        row = entity(entities, p[key])
-        parts = row['geometry_parts']['parts']
-        basis = np.asarray(row['world_transform'])[:3, :3]
-        if (len(parts) != 1 or parts[0]['shape'] != 'box' or any(parts[0]['rotation_deg_xyz'])
-                or not np.allclose(basis, np.diag(np.diag(basis)), atol=1e-9)):
-            raise ValueError('This replay requires two world-axis-aligned solid box primitives')
-        boxes.append(limits(row))
-    a, b = boxes
+    a, b = [axis_aligned_solid_box(entity(entities, p[key])) for key in ('A', 'B')]
     return {'value': bool(np.all(np.minimum(a[1], b[1]) - np.maximum(a[0], b[0]) > 1e-9))}
-
-
-def instance_mask(capture, view, prim_path):
-    codes = [int(code) for code, prim in view['instance_info']['idToLabels'].items()
-             if isinstance(prim, str) and (prim == prim_path or prim.startswith(prim_path + '/'))]
-    if not codes:
-        raise ValueError('The displayed image has no instance samples for the requested prim')
-    return np.isin(capture.array(view, 'instance'), codes)
 
 
 def facade(capture, view, prim_path):
@@ -317,9 +386,21 @@ def same_facade(capture, p):
     return {'value': first == second}
 
 
-def intrinsic_side(capture, p):
+def facade_choice(capture, p):
+    reference = p['reference']
+    row = entity(capture.entities(), reference['building'])
+    axis_aligned_solid_box(row)
+    path = row['prim_path']
+    original = facade(capture, capture.view(reference['index']), path)
+    candidates = dict(labeled_values(p['candidates'], 'candidates'))
+    if len(candidates) < 2 or len({reference['index'], *candidates.values()}) != len(candidates) + 1:
+        raise ValueError('Use distinct reference and candidate image indices')
+    return unique_choice(candidates, lambda index: facade(capture, capture.view(index), path) == original)
+
+
+def _world_front(capture, p):
     row = entity(capture.entities(), p['object'])
-    stage_file = capture.file('scene.usdc')
+    stage_file = capture.native_stage_file()
     from pxr import Usd
 
     stage = Usd.Stage.Open(str(stage_file))
@@ -334,7 +415,19 @@ def intrinsic_side(capture, p):
         raise ValueError('The target front axis must be a finite horizontal vector')
     basis = np.asarray(row['world_transform'])[:3, :3]
     forward_world = (forward @ basis)[:2]
-    forward_world /= np.linalg.norm(forward_world)
+    if not np.isfinite(forward_world).all() or np.linalg.norm(forward_world) <= 1e-6:
+        raise ValueError('The measured front axis must project onto the ground plane')
+    return forward_world / np.linalg.norm(forward_world)
+
+
+def world_facing(capture, p):
+    if p['frame'] != 'world XY' or not visible(capture.view(0), p['object']):
+        raise ValueError('Use the visible object and the world XY frame')
+    return dominant_direction(_world_front(capture, p), (('-X', '+X'), ('-Y', '+Y')))
+
+
+def intrinsic_side(capture, p):
+    forward_world = _world_front(capture, p)
     right_world = np.array([forward_world[1], -forward_world[0]])
     view = capture.view(0)
     if not visible(view, p['object']):
@@ -351,7 +444,7 @@ def handle_point(capture, p):
     from pxr import Usd
 
     row = entity(capture.entities(), p['object'])
-    stage = Usd.Stage.Open(str(capture.file('scene.usdc')))
+    stage = Usd.Stage.Open(str(capture.native_stage_file()))
     prim = stage.GetPrimAtPath(row['prim_path'])
     if not prim:
         raise ValueError('The accepted USD does not contain the articulated object')
@@ -399,7 +492,7 @@ def choose_relation(capture, p):
     return dominant_direction(delta, (('left', 'right'), ('behind', 'in front'), ('below', 'above')))['label']
 
 
-def cognitive_map(capture, p):
+def cognitive_map(capture, p, *, indices=None):
     spec = p['grid_spec']
     lower = np.asarray(spec['origin_xy_m'], dtype=float)
     size = spec['cell_m']
@@ -411,7 +504,9 @@ def cognitive_map(capture, p):
     entities = capture.entities()
     if not capture.media:
         raise ValueError('The cognitive map needs public calibrated depth views')
-    for index in range(len(capture.media)):
+    if indices is None:
+        indices = range(len(capture.media))
+    for index in indices:
         view = capture.view(index)
         if view['depth_kind'] != 'optical_axis_z_m':
             raise ValueError('The map requires calibrated optical-axis depth')
@@ -441,6 +536,62 @@ def cognitive_map(capture, p):
         if 0 <= x < 10 and 0 <= y < 10:
             objects[identifier] = [int(y), int(x)]
     return {'grid': grid, 'objects': objects}
+
+
+def update_grid(capture, p):
+    previous = p['partial_map']
+    count = len(capture.media)
+    if count < 2 or type(p['new_view']) is not int or p['new_view'] != count - 1:
+        raise ValueError('The last public depth view must follow the observed history')
+    spec = {'grid_spec': previous['grid_spec']}
+    prior = cognitive_map(capture, spec, indices=range(count-1))['grid']
+    if previous['grid'] != prior:
+        raise ValueError('The declared partial grid must replay from the public observation history')
+    updated = cognitive_map(capture, spec)['grid']
+    changed = [f'{row},{col}' for row in range(10) for col in range(10)
+               if prior[row][col] != updated[row][col]]
+    if not changed:
+        raise ValueError('The new view must add or correct occupancy evidence')
+    return {'grid': updated, 'changed_cells': changed}
+
+
+def map_relation(capture, p):
+    views = p['views']
+    if not isinstance(views, list) or len(views) < 2 or views != list(range(len(capture.media))):
+        raise ValueError('List the public depth view indices in order')
+    measured = cognitive_map(capture, p)
+    query = p['query']
+    if not isinstance(query, dict) or set(query) != {'first', 'second', 'axis'} or query['axis'] not in ('row', 'column'):
+        raise ValueError('Query two mapped object IDs along row or column')
+    if query['first'] == query['second'] or any(query[k] not in measured['objects'] for k in ('first', 'second')):
+        raise ValueError('Both distinct query objects must be observed inside the grid')
+    axis = ('row', 'column').index(query['axis'])
+    first, second = [measured['objects'][query[key]][axis] for key in ('first', 'second')]
+    answer = 'same' if first == second else 'less than' if first < second else 'greater than'
+    return {'map': measured, 'answer': answer}
+
+
+def marked_facades(capture, p):
+    views = p['views']
+    row = entity(capture.entities(), views['building'])
+    axis_aligned_solid_box(row)
+    if len(capture.media) != 2 or not isinstance(views['markers'], list) or len(views['markers']) != 2:
+        raise ValueError('Use a marked facade pixel in each of two images')
+    faces = []
+    for index, point in enumerate(views['markers']):
+        view = capture.view(index)
+        path = row['prim_path']
+        mask = instance_mask(capture, view, path)
+        if (not isinstance(point, list) or len(point) != 2 or not all(type(v) is int for v in point)
+                or not 0 <= point[0] < mask.shape[1] or not 0 <= point[1] < mask.shape[0]
+                or not mask[point[1], point[0]]):
+            raise ValueError('The compared marker must lie on the measured building')
+        face = facade(capture, view, path)
+        normal = capture.array(view, 'normal_world')[point[1], point[0]]
+        if normal[face // 2] * (1 if face % 2 else -1) < .99:
+            raise ValueError('The selected marker must lie on the dominant vertical facade')
+        faces.append(face)
+    return {'value': faces[0] == faces[1]}
 
 
 def grasp_clearance(capture, p):
@@ -486,14 +637,44 @@ def grasp_clearance(capture, p):
     return unique_choice(p['poses'], feasible)
 
 
+# Geometry programs whose selector can be checked from an accepted receipt.
+UNIQUE_TARGET_PARAMETERS = {
+    'C12-T01': ('category', 'kind'),
+    'C13-T01': ('referring', 'label'),
+    'C14-T01': ('referring', 'label'),
+}
+
+
+from capabilities.dataset_authoring import stock_native_markers
+
 PROGRAMS = {
+    **stock_native_markers.PROGRAMS,
+    **DESCRIPTION_PROGRAMS,
+    **VISIBILITY_PROGRAMS,
     'C62-T01': grasp_clearance,
+    'C62-T02': contact_stability,
+    'C62-T03': reachable_poses,
+    'C23-T02': marked_facades,
+    'C29-T02': update_grid,
+    'C29-T03': map_relation,
     'C29-T01': cognitive_map,
     'C19-T03': intrinsic_side,
     'C23-T01': same_facade,
     'C30-T01': handle_point,
     'C67-T01': structured_detections,
     'P003-T01': spatial_text,
+    **CALIBRATED_PROGRAMS,
+    **DEPTH_PROGRAMS,
+    **SPAN_PROGRAMS,
+    **OBJECT_PROGRAMS,
+    **CONTACT_PROGRAMS,
+    **ANATOMY_PROGRAMS,
+    'C12-T02': oriented_box,
+    'C12-T03': complete_box_set,
+    'C13-T02': left_box,
+    'C13-T03': conjunctive_box,
+    'C19-T01': world_facing,
+    'C23-T03': facade_choice,
     'C08-T01': area,
     'C12-T01': category_box,
     'C13-T01': referring_box,
@@ -504,8 +685,12 @@ PROGRAMS = {
     'C32-T01': choose_description,
     'C55-T01': displacement_after_yaw,
     'C63-T03': view_visibility_set,
+    'C65-T02': multiview_primitive,
     'C65-T03': primitive_class,
+    'C69-T02': projected_intersection,
+    'C69-T03': solid_relation,
     'C66-T01': detections,
+    'C66-T03': sparse_detections,
     'C68-T01': region_members,
     'C69-T01': cuboid_overlap,
 }

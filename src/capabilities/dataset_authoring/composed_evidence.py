@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from capabilities.dataset_authoring.evidence_contract import MissingObservation, observation_sources
-from capabilities.dataset_authoring.fixed_geometry import visible
+from capabilities.dataset_authoring.native_primitives import visible
 from capabilities.dataset_authoring.fixed_native import center, transform
 from capabilities.dataset_authoring.fixed_temporal import body
 from capabilities.dataset_authoring.observation_inputs import references
