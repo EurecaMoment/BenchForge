@@ -26,7 +26,7 @@ from capabilities.dataset_authoring.question_writing import (
     internal_reference_mentions, question_text, requires_wording_review, validate_spec,
 )
 from capabilities.dataset_authoring.quality import (
-    AnswerInstructionError, choice_shortcut_issues, constant_choice_shortcuts, validate_choice,
+    AnswerInstructionError, DuplicateOrderedChoice, choice_shortcut_issues, constant_choice_shortcuts, validate_choice,
 )
 from capabilities.dataset_authoring.source_binding import (
     CERTIFIED_CENTER_PROGRAMS, certified_center_inputs, observation_sources, validate_source_binding,
@@ -1634,7 +1634,9 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 raise
             except AnswerInstructionError as error:
                 issues.append({'item_id': key, 'template_id': template['id'],
-                               'check': 'answer_instructions', 'issue': str(error)})
+                               'check': 'answer_instructions', 'issue': str(error),
+                               **({'recovery': 'revise_question_evidence', 'reason': 'duplicate_options'}
+                                  if isinstance(error, DuplicateOrderedChoice) else {})})
             except (ValueError, KeyError, TypeError, OSError) as error:
                 issues.append({'item_id': key, 'template_id': template['id'],
                                'check': 'program_check', 'issue': str(error)})

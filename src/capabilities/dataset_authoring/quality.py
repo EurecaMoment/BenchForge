@@ -38,7 +38,7 @@ def _check_ordered_options(options, answer):
         parts = re.split(r'\s*(?:->|→|,)\s*', label.strip())
         key = tuple(' '.join(part.split()) for part in parts)
         if key in labels:
-            raise AnswerInstructionError('Ordered alternatives must show distinct sequences, even under different IDs')
+            raise DuplicateOrderedChoice('Ordered alternatives must show distinct sequences, even under different IDs')
         labels.add(key)
     # Only interpret explicit ID lists. Free-form alternatives may describe the order in prose.
     sequence = answer.get('sequence') if isinstance(answer, dict) else None
@@ -58,6 +58,10 @@ _REVERSED_OBSERVER_RIGHT = re.compile(
 
 class AnswerInstructionError(ValueError):
     """The public wording directs solvers to a different answer format."""
+
+
+class DuplicateOrderedChoice(AnswerInstructionError):
+    """The sequence options differ only in their display labels."""
 
 
 def validate_choice(template, answer, presentation, *, parameters=None):

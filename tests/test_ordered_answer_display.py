@@ -106,3 +106,21 @@ class OrderedAnswerDisplayTests(TestCase):
         row['provenance']['native_episode_id'] = 'episode'
         with self.assertRaisesRegex(ValueError, 'oracle'):
             _revision(row, answer, False)
+
+
+def test_duplicate_ordered_choices_route_to_evidence_revision_without_blind_review():
+    import pytest
+    from capabilities.dataset_authoring.quality import DuplicateOrderedChoice, _check_ordered_options
+    from pipelines.benchmark.execution.choice_revision import choice_revision_available, _supports_repair
+    from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision
+
+    with pytest.raises(DuplicateOrderedChoice):
+        _check_ordered_options(['L: one -> two', 'M: one, two'], {'sequence': ['one', 'two']})
+    issue = {'template_id': 'C74-T03', 'check': 'answer_instructions',
+             'reason': 'duplicate_options', 'recovery': 'revise_question_evidence'}
+    assert choice_requires_question_revision(issue)
+    assert choice_revision_available([issue])
+    assert _supports_repair(issue)
+    issue.pop('reason')
+    assert not choice_requires_question_revision(issue)
+    assert not _supports_repair(issue)

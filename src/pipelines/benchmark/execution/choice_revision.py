@@ -27,7 +27,7 @@ BIAS = {'option_identifier_shortcut', 'option_position_shortcut'}
 
 def choice_revision_available(issues):
     return any(row.get('template_id') in {*PROGRAMS, 'C74-T03'} and (
-        row.get('check') in BIAS or row.get('check') == 'review_finding'
+        row.get('check') in BIAS or row.get('check') in ('review_finding', 'answer_instructions')
         and row.get('recovery') == 'revise_question_evidence') for row in issues)
 
 
@@ -138,6 +138,8 @@ def _draft(row, revised, params, answer, *, ordered=False):
 
 def _supports_repair(issue):
     if issue.get('template_id') == 'C74-T03':
+        if issue.get('check') == 'answer_instructions':
+            return issue.get('reason') == 'duplicate_options' and issue.get('recovery') == 'revise_question_evidence'
         contracts = {'duplicate_options'}
     else:
         if issue.get('check') in BIAS:
@@ -167,7 +169,7 @@ def write_choice_revision(workspace, documents, result, issues):
     rows = ledger_rows(source, receipt['evidence_version'])
     if not rows or len(rows) != receipt['items']:
         raise ValueError('The entire certified question ledger is required')
-    targets = {issue.get('template_id') for issue in issues if issue.get('check') in BIAS | {'review_finding'}}
+    targets = {issue.get('template_id') for issue in issues if _supports_repair(issue)}
     if len(targets) != 1 or any(row.get('template_id') not in targets for row in rows):
         raise ValueError('Mixed template shards require a scoped authored revision')
     shuffle = any(issue.get('check') in BIAS for issue in issues)

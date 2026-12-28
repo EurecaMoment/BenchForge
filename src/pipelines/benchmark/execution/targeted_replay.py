@@ -36,6 +36,8 @@ def review_requires_evidence_repair(issue):
 def choice_requires_question_revision(issue):
     """A candidate edit must revalidate S4 truth and may never replace S3 observations."""
     check = issue.get('check')
+    if check == 'answer_instructions':
+        return issue.get('reason') == 'duplicate_options' and issue.get('recovery') == 'revise_question_evidence'
     if check == 'option_identifier_shortcut':
         return True
     if check == 'item_presentation_rejected':
