@@ -18,7 +18,7 @@ from capabilities.dataset_authoring.source_binding import validate_source_bindin
 from capabilities.scene_library.acceptance import accepted_scenes
 from capabilities.task_catalog.benchmark import all_templates
 from database.access import AccessScope
-from pipelines.benchmark.execution.production_stages import validate_collection
+from pipelines.benchmark.execution.production_stages import validate_collection, validate_question_collection
 from service_access.access_scope import TrustedAccess, access_context
 from storage.artifacts import jsonl, write
 
@@ -100,7 +100,7 @@ class RetainedCollectionTests(unittest.TestCase):
             archive.writestr('frame.json', json.dumps(frame))
             archive.writestr('rgb.png', rgb)
 
-    def collect(self, records, access=True):
+    def collect(self, records, access=True, *, validate=validate_collection):
         evidence = self.workspace / 'evidence.jsonl'
         jsonl(evidence, records)
         def service(route, arguments, config):
@@ -108,8 +108,8 @@ class RetainedCollectionTests(unittest.TestCase):
             return accepted_scenes(self.store, arguments['scene_sources'])
         scope = self.owner if access is True else access
         with access_context(scope), patch('capabilities.scene_library.acceptance.task_access', return_value=scope):
-            return validate_collection({'evidence': str(evidence), 'scene_sources': [self.scene_ref]},
-                                       self.root / 'run', self.environment, service)
+            return validate({'evidence': str(evidence), 'scene_sources': [self.scene_ref]},
+                            self.root / 'run', self.environment, service)
 
     def test_camera_ledger_resolves_native_receipts_and_rejects_forged_view(self):
         from capabilities.isaac_sim.retained_views import _publish_collection
@@ -315,6 +315,15 @@ class RetainedCollectionTests(unittest.TestCase):
         self.assertEqual(result['shortfall'], {'C43-T01': 1})
         self.assertIn('provenance.path', result['issues'][0]['missing'])
         self.assertIn('answer_selector', result['issues'][0]['missing'])
+
+    def test_incomplete_derived_draft_does_not_request_external_answer_fields(self):
+        row = deepcopy(self.record)
+        del row['answer_selector'], row['question_spec'], row['provenance']['path']
+        row['derive_answer'] = True
+        result = self.collect([row], validate=validate_question_collection)
+        self.assertEqual(result['state'], 'needs_evidence')
+        self.assertEqual(result['issues'][0]['missing'], ['question_spec'])
+        self.assertEqual(result['annotations']['items'], 0)
 
     def test_missing_identity_modified_bytes_and_wrong_archive(self):
         for field in ('capture_batch', 'capture_job_id', 'frame_id'):

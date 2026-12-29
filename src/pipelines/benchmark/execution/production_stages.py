@@ -744,6 +744,10 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 issues.append({**identity, 'check': 'derived_annotation', 'issue': str(error),
                                **evidence_finding(error)})
                 continue
+        # Probes cannot acquire a derived answer. Report all missing bindings
+        # even when the question is incomplete. Eligible drafts may still
+        # obtain them from the registered oracle once their fields are ready.
+        if not eligible or not missing or record.get('derive_answer') is False or 'answer_selector' in record:
             if not derive_answer and 'answer_selector' not in record:
                 missing.append('answer_selector')
             if not record['provenance'].get('path'):
