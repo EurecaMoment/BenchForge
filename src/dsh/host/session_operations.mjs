@@ -1,3 +1,4 @@
+import {productionHistory} from '../context/production_history.mjs';
 import {staticReview, reviewEffort, reviewGuidance} from './review_effort.mjs';
 import {automaticPreset} from '../production/permissions.mjs';
 import Schema from '@deepseek-ai/schemastery';
@@ -553,6 +554,7 @@ export async function apply(ctx, config) {
       } catch(error) {if(!preparationLifetime.signal.aborted)logger.error(error);}
     });
   });
+  const checkpoint = productionHistory({ctx, projection, logger, createMessage: createUserMessage});
   const reviewBudgets = new WeakMap();
   ctx.on('agent/pre-step',async (payload,next)=>{
     if (!dispatchPaused()) await guardLifetime(payload.agent, payload.signal);
@@ -564,7 +566,9 @@ export async function apply(ctx, config) {
       const messages = decision.messages.filter(isProductionRequest);
       return messages.length ? {...decision, messages} : {kind:'reject'};
     }
-    const decision=await production.preStep(payload,next);
+    const admission=await production.preStep(payload,next);
+    if (preparationLifetime.signal.aborted) return admission;
+    const decision=await checkpoint(payload, admission);
     // Compaction may retain this middleware while its host generation unloads.
     if (preparationLifetime.signal.aborted) return decision;
     const {agent}=payload;
