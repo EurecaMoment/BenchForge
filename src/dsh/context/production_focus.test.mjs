@@ -87,3 +87,43 @@ test('a scoped worker gets only its local assignment at compaction and blind ses
   row.parentSessionId = 'other';
   assert.equal(delegatedFocus(ctx,session),undefined);
 });
+
+test('archived simulator results retain the S3 candidate in a scoped child and protect current work', async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'receipt-archive-'));
+  t.after(() => rm(cwd, {recursive:true,force:true}));
+  const artifact_dir = path.join(cwd, 'operations', 'sim');
+  await mkdir(artifact_dir, {recursive:true});
+  const receipt = {operation_id:'sim', artifact_dir, action:'collect_trajectories',
+    request_id:'route', state:'SUCCEEDED'};
+  const file = path.join(artifact_dir, 'result.json');
+  const candidate = {state:'candidate', evidence:'s3.jsonl', template_id:'T', candidates:1};
+  const events = [];
+  const nodes = [];
+  const session = {header:{cwd}, surface:{nodes}, eventAt: i => events[i], deriveEventMessage:e => e.data.message,
+    append(type,data,intent) {
+      const seq = events.length;
+      events.push({seq,type,data,...intent});
+      if (intent) nodes[nodes.indexOf(intent.surfaceOp.startSeq)] = seq;
+    }};
+  const add = (changes, isError = false) => {
+    nodes.push(events.length);
+    session.append('tool/result', {message:{role:'tool', source:{kind:'tool',callId:'route'}, isError,
+      toolCallId:'route', content:[{type:'text',text:'Z'.repeat(9000)}]},
+      meta:{benchforgeReceipt:{...receipt,...changes},
+        benchforgeInvocation:{resolved:{name:'benchforge_isaac_sim'}}}});
+  };
+  const prune = () => pruneReceipts(session, null, {estimateMessage: m => m.content[0].text.length});
+  add({});
+  add({state:'RUNNING'});
+  add({request_id:'other'});
+  add({}, true);
+  for (let i = 0; i < 4; i++) add({});
+  assert.equal(prune(),0);
+  await writeFile(file, JSON.stringify({...receipt, s3_collection:candidate}));
+  assert.ok(prune() > 8000);
+  assert.deepEqual(nodes,[9,1,2,3,4,5,6,7]);
+  const record = JSON.parse(events[9].data.message.content[0].text);
+  assert.deepEqual(record.s3_collection, candidate);
+  assert.equal(record.full_receipt_in, file);
+  assert.equal(prune(),0);
+});

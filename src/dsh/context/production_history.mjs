@@ -73,11 +73,9 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
       const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
       const meter = service('tokenMeter');
-      if (!child) {
-        const saved = pruneReceipts(session, view, meter);
-        if (saved) logger.info({sessionId: agent.id, stateRev: view.decision.state_rev,
-          estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
-      }
+      const saved = pruneReceipts(session, view, meter);
+      if (saved) logger.info({sessionId: agent.id, stateRev: view?.decision.state_rev, child,
+        estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
       // Backoff applies only to model summaries. Reference pruning is local.
       if ((retryAfter.get(session) || 0) > Date.now()) return admission;
       const engine = service('compaction');

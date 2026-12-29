@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {realpathSync, statSync} from 'node:fs';
+import {readFileSync, realpathSync, statSync} from 'node:fs';
 import {freezeMessage} from '@deepseek-ai/dsh-llm';
 import {historicalReplacement, sameWorkspacePath} from '../production/receipts.mjs';
 
@@ -98,25 +98,57 @@ function retainedReceipt(root, receipt) {
   }
 }
 
+// Keep recent calls verbatim. Only successful, archived simulator results
+// can be replaced. Active jobs, failures and raw shell output have no such guarantee.
+function archiveReference(root, receipt, name, view, recent) {
+  const {operation_id, run, stage, state, contract_rev, state_rev} = receipt;
+  if (name === 'benchforge_pipeline_run' || name === 'benchforge_pipeline_status') {
+    if (!view || !Number.isSafeInteger(state_rev) || state_rev >= view.decision.state_rev ||
+        !sameWorkspacePath(root, run, view.run) || !retainedReceipt(root, receipt)) return;
+    return {operation_id, full_receipt_in: receipt.full_receipt_in, run, stage, state, contract_rev, state_rev};
+  }
+  const {action, request_id, artifact_dir} = receipt;
+  if (name !== 'benchforge_isaac_sim' || recent || !action ||
+      (state !== 'SUCCEEDED' && !(action === 'guide' && state == null)) ||
+      typeof artifact_dir !== 'string' || !operation_id) return;
+  const file = path.join(artifact_dir, 'result.json');
+  if (!retainedReceipt(root, {operation_id, full_receipt_in: file})) return;
+  try {
+    if (statSync(file).size > 2 * 1024 * 1024) return;
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (saved.action !== action || saved.request_id !== request_id || saved.state !== state) return;
+    const candidate = saved.s3_collection;
+    const reference = {operation_id, full_receipt_in: file, action, request_id, state,
+      samples_completed: receipt.samples_completed, episodes_completed: receipt.episodes_completed};
+    if (candidate?.evidence) {
+      const {evidence, template_id, candidates} = candidate;
+      reference.s3_collection = {evidence, template_id, candidates, state: candidate.state};
+    }
+    return reference;
+  } catch {
+    return;
+  }
+}
+
 // Use the native shadow-price and replacement protocol. A file pointer keeps
 // structured output valid JSON and lets the model read detail on demand.
 export function pruneReceipts(session, view, meter) {
   if (!meter?.estimateMessage || !session.append) return 0;
   let saved = 0;
-  for (const seq of [...session.surface.nodes]) {
+  let results = 0;
+  for (const seq of [...session.surface.nodes].reverse()) {
     const event = session.eventAt(seq);
-    if (event?.type !== 'tool/result' || historicalReplacement(event)) continue;
+    if (event?.type !== 'tool/result') continue;
+    results++;
+    if (historicalReplacement(event)) continue;
     const {message, meta} = event.data;
     const receipt = meta?.benchforgeReceipt;
     if (!receipt || message.isError || message.content.length !== 1 ||
-        message.content[0].type !== 'text' || message.content[0].text.length <= 8192 ||
-        !['benchforge_pipeline_run', 'benchforge_pipeline_status'].includes(meta.benchforgeInvocation?.resolved?.name) ||
-        !Number.isSafeInteger(receipt.state_rev) || receipt.state_rev >= view.decision.state_rev ||
-        !sameWorkspacePath(session.header.cwd, receipt.run, view.run) ||
-        !retainedReceipt(session.header.cwd, receipt)) continue;
-    const {operation_id, full_receipt_in, run, stage, state, contract_rev, state_rev} = receipt;
-    const text = JSON.stringify({operation_id, full_receipt_in, run, stage, state, contract_rev, state_rev,
-      historical: true});
+        message.content[0].type !== 'text' || message.content[0].text.length <= 8192) continue;
+    const reference = archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
+      view, results <= 4);
+    if (!reference) continue;
+    const text = JSON.stringify({...reference, historical: true});
     const original = session.deriveEventMessage(event);
     const replacement = freezeMessage({...original, content: [{type: 'text', text}]});
     const before = meter.estimateMessage(original);
