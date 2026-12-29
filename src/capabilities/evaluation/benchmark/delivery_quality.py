@@ -337,6 +337,18 @@ def _previous_static_review(root, question, omitted, authority, access):
     return None
 
 
+def _review_attachment_path(path, root):
+    """Ignore only the generated collection directory ID within a static attachment path."""
+    import re
+
+    relative = Path(path).relative_to(logical_path(root))
+    parts = list(relative.parts)
+    for i, part in enumerate(parts[:-2]):
+        if part == '.benchforge-collections' and re.fullmatch('[0-9a-f]{32}', parts[i + 1]):
+            parts[i + 1] = None
+    return parts
+
+
 def review_receipt(root, question, omitted, authority=None):
     access = current_access()
     if not access or not access.template_key:
@@ -361,10 +373,21 @@ def review_receipt(root, question, omitted, authority=None):
     frozen_text = proof['public']['item'].get('question')
     current = review_payload(root, question, omitted, authority, _signed_text=frozen_text)
     if previous is not None:
-        # Only the containing directory can move. Content IDs come from current bytes.
-        for ref in current['item']['attachments']:
-            relative = Path(ref['file']).relative_to(logical_path(root))
-            ref['file'] = str(logical_path(previous) / relative)
+        # Fresh collection freezes allocate new directories even for identical media.
+        # Keep the signed order, labels, evidence content IDs and public packet exact.
+        frozen = proof['public']['item'].get('attachments')
+        attachments = current['item']['attachments']
+        if not isinstance(frozen, list) or len(frozen) != len(attachments):
+            return None
+        for ref, old in zip(attachments, frozen):
+            if not isinstance(old, dict) or not isinstance(old.get('file'), str):
+                return None
+            try:
+                if _review_attachment_path(ref['file'], root) != _review_attachment_path(old['file'], previous):
+                    return None
+            except ValueError:
+                return None
+            ref['file'] = old['file']
         proof['_inherited_receipt'] = str(key)
     if proof['public'] != current:
         return None

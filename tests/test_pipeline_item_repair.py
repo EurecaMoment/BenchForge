@@ -242,6 +242,26 @@ def test_replay_reuses_only_same_verified_static_packet(tmp_path):
             patch.object(quality, 'review_payload', side_effect=packet):
         assert quality.review_receipt(replay, row, None, auth)['public'] == frozen
         assert quality.review_receipt(replay, row, 0, auth) is None
+
+        def with_collection(path, question, omitted, authority, **kwargs):
+            value = packet(path, question, omitted, authority, **kwargs)
+            revision = '1' * 32 if path == previous else '2' * 32
+            ref = path / 'assets' / '.benchforge-collections' / revision / 'x.png'
+            value['item']['attachments'][0]['file'] = str(ref)
+            return value
+
+        original_envelope = envelope
+        original_public = with_collection(previous, row, None, auth)
+        payload = json.dumps({'public': original_public, 'result': {'status': 'answerable', 'answer': 'A'}})
+        envelope = {'payload': payload, 'signature': quality._sign(access, payload.encode())}
+        with patch.object(quality, 'review_payload', side_effect=with_collection):
+            assert quality.review_receipt(replay, row, None, auth)['public'] == original_public
+            (replay / 'x.png').write_text('different bytes')
+            assert quality.review_receipt(replay, row, None, auth) is None
+            (replay / 'x.png').write_text('same')
+            assert quality.review_receipt(replay, row, None, {**auth, 'parameters': {'depth': 1}}) is None
+        assert quality.review_receipt(replay, row, None, auth) is None
+        envelope = original_envelope
         assert quality.review_receipt(replay, row, None, {**auth, 'answer': 'B'}) is None
         assert quality.review_receipt(replay, {**row, 'interaction': {}}, None, auth) is None
         (replay / 'x.png').write_text('different')
