@@ -125,3 +125,51 @@ test('switching a blank project member to BenchForge binds the first workbench r
       {code:'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
   }
 });
+
+test('a native child can acquire a preset after its working directory was activated', async t => {
+  const {ctx, hooks, create} = await host(t);
+  await create('parent');
+  const request = {options:{sessionId:'late', meta:{parentSession:'parent', origin:'subagent'}}};
+  const {meta} = await hooks.get('agent/create')(request, async () => request.options);
+  let visible = [], restrictions;
+  const tools = {
+    definitions: () => visible,
+    restrict: ({deny}) => {restrictions = deny; return () => {restrictions = null;};},
+  };
+  ctx.agentPresets = {definitions:new Map([['benchforge',{config:{plugins:[
+    {id:'benchforge-subagent-policy',config:{parentTools:['benchforge_pipeline_run']}},
+  ]}}]])};
+  const agent = {id:'late',session:{header:{id:'late',...meta}},
+    ctx:{get: name => name === 'tools' ? tools : undefined, effect() {}}};
+  await hooks.get('working-directory/access')({agent, path:meta.cwd}, async () => {});
+  visible = ['benchforge_pipeline_run','benchforge_task_code','benchforge_review_item'].map(name => ({name}));
+  await hooks.get('agent/created')({agent});
+  assert.deepEqual(restrictions, ['benchforge_pipeline_run','benchforge_review_item']);
+});
+
+test('native delegation names the missing parent snapshots before starting any worker', async t => {
+  const {hooks, create, folder} = await host(t);
+  const {agent} = await create('parent');
+  const root = agent.session.header.cwd;
+  const inputs = ['tasks/input/a.jsonl','tasks/input/example.json','tasks/input/notes with spaces.txt'];
+  await fs.mkdir(path.join(root,'tasks/input'),{recursive:true});
+  for (const file of inputs) await fs.writeFile(path.join(root,file),'input');
+  const prompt = 'Read ' + inputs.map(file => '`' + file + '`').join(', ') + '. Write tasks/new.jsonl';
+  const call = (name, args) => hooks.get('tools/pre-execute')({agent,name,arguments:args},
+    () => ({kind:'allow'}));
+  for (const name of ['subagent','subagent_fork']) {
+    const decision = await call(name, {prompt});
+    assert.equal(decision.kind, 'deny');
+    assert.match(decision.reason,/benchforge_prepare/);
+    for (const file of inputs) assert.ok(decision.reason.includes(file));
+    assert.ok(!decision.reason.includes('tasks/new.jsonl'));
+    assert.equal((await call(name,{prompt:'Write tasks/new.jsonl from these inline data.'})).kind,'allow');
+    assert.equal((await call(name,{prompt:'Read ' + path.join(root,inputs[0])})).kind,'deny');
+    assert.equal((await call(name,{prompt:'Example: "' + path.join(folder,'other.txt') + '"'})).kind,'allow');
+  }
+  const start = inputFiles => call('benchforge_prepare',{action:'start',tasks:[{key:'group',prompt,inputFiles}]});
+  assert.equal((await start([inputs[0]])).kind,'deny');
+  assert.equal((await start(['tasks/input'])).kind,'allow');
+  assert.equal((await start(inputs)).kind,'allow');
+  assert.equal((await call('benchforge_prepare',{action:'status'})).kind,'allow');
+});

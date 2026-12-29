@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import {registerHistoryTool} from '../context/history_results.mjs';
 import {projectRoleTools} from '../presets/subagent_policy.mjs';
+import {refreshResidentInvocation} from '../tools/invocation/executor.mjs';
+import {handoffCorrection} from '../tools/invocation/handoff.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -107,6 +109,7 @@ export async function apply(ctx, config) {
   const roleMasks = new WeakMap();
   function refreshRole(agent) {
     if (!active.has(agent.session) || agent.session.header.agentPreset !== 'benchforge') return;
+    refreshResidentInvocation(agent, ctx);
     const preset = ctx.get('agentPresets')?.definitions?.get('benchforge');
     const policy = preset?.config?.plugins?.find(row => row.id === 'benchforge-subagent-policy');
     roleMasks.get(agent)?.();
@@ -235,7 +238,20 @@ export async function apply(ctx, config) {
     refreshRole(agent);
     agent.ctx.effect(() => () => { active.delete(agent.session); dispose(); }, name);
   }
-  ctx.on('agent/created', /** Activate the workspace and read-only access policy after the Agent completes creation. */ async ({agent}) => activate(agent));
+  ctx.on('agent/created', async ({agent}) => {
+    // Native spawn sets cwd before it joins the parent's preset. A previously
+    // activated workspace can now see additional inherited tools.
+    const early = active.has(agent.session);
+    await activate(agent);
+    if (early) refreshRole(agent);
+  });
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (!['subagent', 'subagent_fork', 'benchforge_prepare'].includes(exec.name) ||
+        !exec.agent || !managedAgent(exec.agent) || !active.has(exec.agent.session)) return next();
+    const reason = await handoffCorrection(exec);
+    if (!reason) return next();
+    return {kind: 'deny', reason, info: {name: 'BenchForgeInputError', code: 'INPUT_SNAPSHOT_REQUIRED'}};
+  });
   ctx.on('agent-preset/selected', async (id, preset) => {
     if (preset !== 'benchforge') return;
     const agent = ctx.get('agents')?.get(id);

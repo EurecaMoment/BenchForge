@@ -48,7 +48,7 @@ function staleFocus(text, view) {
 export function projectNotices(session, admission, view, createMessage) {
   if (!session.append || !session.surface?.nodes) return admission;
   const latest = new Map();
-  const queued = new Set();
+  const queued = new Map();
   const messages = [];
   let changed = false;
   for (let message of admission.messages) {
@@ -59,12 +59,17 @@ export function projectNotices(session, admission, view, createMessage) {
       continue;
     }
     if (source.kind === continuation && source.noticeKey) {
-      if (queued.has(source.noticeKey)) {
+      const stale = category(source, text) === 'recovery' && !source.review && obsolete(source.receiptVersion, view);
+      const previous = queued.get(source.noticeKey);
+      if (previous) {
         changed = true;
-        continue;
+        if (stale || !previous.stale) continue;
+        // A refresh and its stale predecessor can enter the same model step.
+        // Prefer the current decision without disturbing intervening messages.
+        messages[previous.index] = null;
       }
-      queued.add(source.noticeKey);
-      if (category(source, text) === 'recovery' && !source.review && obsolete(source.receiptVersion, view)) {
+      queued.set(source.noticeKey, {index:messages.length, stale});
+      if (stale) {
         // Preserve the admitted wake-up, but never issue an instruction for an old revision.
         const refresh = 'The receipt changed. Check the current pipeline status before further work.';
         message = createMessage({source: {...source, summary:refresh, receiptVersion:receiptVersion(view)},
@@ -73,7 +78,7 @@ export function projectNotices(session, admission, view, createMessage) {
       }
     }
     if (source.kind === 'time-context' && text.includes('unavailable')) {
-      const concise = text.replace(/\nElapsed since the preceding [^\n]+: unavailable\.?$/i, '');
+      const concise = text.replace(/\nElapsed since (?:the )?preceding [^\n]+: unavailable\.?\s*$/i, '');
       if (concise !== text) {
         message = createMessage({source: {...source, sections: [{name: source.kind, text: concise}]},
           content: [{type: 'text', text: concise}]});
@@ -109,5 +114,5 @@ export function projectNotices(session, admission, view, createMessage) {
     session.append('user/message', marker, {surfaceOp: {op:'replace', startSeq:seq, endSeq:seq},
       sourceEventSeqs:[seq]});
   }
-  return changed ? {...admission, messages} : admission;
+  return changed ? {...admission, messages:messages.filter(Boolean)} : admission;
 }

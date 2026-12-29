@@ -233,3 +233,49 @@ test('large tools keep their native names and admission while full arguments are
   const denied = await call(schemaToolName, {name}, {toolSet});
   assert.match(JSON.parse(denied.results[0].result.content[0].text).error, /Unknown BenchForge tool/);
 });
+
+test('a retained preset inherits current invocation hints without adding tools or changing execution scope', async t => {
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(SystemPrompt, {});
+  await ctx.plugin(Tools);
+  const presetKey = {};
+  let preset;
+  await ctx.plugin(Object.assign(inner => {preset = createScope(inner,presetKey);}, {inject:['tools','systemPrompt']}));
+  const legacy = new BenchForgeExecutor(preset.ctx);
+  legacy.describe = definitions => ({schemas:definitions.map(fullToolSchema)});
+  preset.ctx.tools.setExecutor(legacy);
+  const admitted = [];
+  for (const name of [schemaToolName, 'benchforge_pipeline_catalog', 'benchforge_pipeline_run']) {
+    preset.ctx.tools.register(defineTool({
+      name, description:'Old preset', parameters:{section:{type:'string',enum:['templates','protocol']}},
+      output:{schema:{type:'string'},render:()=>[]},
+      execute: (_, exec) => {admitted.push(exec.agent.id); return 'ok';},
+    }));
+  }
+  const agent = {id:'resident',session:{header:{id:'resident',agentPreset:'benchforge'}}};
+  agent.ctx = createScope(ctx,agent,{parent:presetKey}).ctx;
+  agent.ctx.get('tools').restrict({deny:['benchforge_pipeline_run']});
+  const project = async () => {
+    const toolSet = await ctx.tools.resolve({agent,signal:new AbortController().signal});
+    try { return (await ctx.systemPrompt.assemble({scope:agent,toolSet})).tools; }
+    finally {toolSet.dispose();}
+  };
+  const before = await project();
+  Invocation.refreshResidentInvocation(agent,ctx);
+  Invocation.refreshResidentInvocation(agent,ctx);
+  const after = await project();
+  assert.deepEqual(after.map(x=>x.name),before.map(x=>x.name));
+  assert.equal(after.some(tool=>tool.name==='benchforge_pipeline_run'),false);
+  const description = tools => tools.find(x=>x.name==='benchforge_pipeline_catalog').description;
+  assert.equal(description(before),'Old preset');
+  assert.match(description(after),/Allowed section: templates, protocol/);
+  const invoke = section => ctx.tools.execute({agent,signal:new AbortController().signal,calls:[
+    {type:'tool-call',name:'benchforge_pipeline_catalog',id:'call-' + section,arguments:JSON.stringify({section})},
+  ]});
+  const invalid = await invoke('missing');
+  assert.equal(invalid.results[0].result.isError,true);
+  assert.match(invalid.additionalContexts[0].content[0].text,/templates, protocol/);
+  await invoke('templates');
+  assert.deepEqual(admitted,['resident']);
+});

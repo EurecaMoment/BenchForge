@@ -4,7 +4,7 @@ import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
 import {resolveReadArguments} from './workspace.mjs';
-import {compactToolSchema, fullToolSchema, registerToolSchema} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, invocationContract, registerToolSchema, schemaToolName} from './tool_schemas.mjs';
 
 // Give a next action only for a recognized contract failure. The native error
 // and its code remain authoritative. Never retry a state-changing call here.
@@ -130,6 +130,33 @@ export class BenchForgeExecutor {
 function inputCorrection({requested, resolved}) {
   return requested.name !== resolved.name || Object.keys(requested.arguments).length > 0 ||
     Object.keys(resolved.arguments).some(key => key !== 'workspace');
+}
+
+// DSH retains an immutable preset generation for a running conversation and
+// its native children. Update only the invocation adapter of legacy leases.
+// The scoped registration belongs to the agent and survives a host reload.
+const residentInvocations = globalThis[Symbol.for('benchforge.residentInvocations')] ??= new WeakMap();
+
+export function refreshResidentInvocation(agent, ctx) {
+  const tools = agent.ctx?.get?.('tools');
+  const schemaTool = tools?.get?.(schemaToolName, agent);
+  if (!schemaTool || agent.session.header.agentPreset !== 'benchforge') return;
+  const binding = residentInvocations.get(agent);
+  if (binding) {
+    if (binding.host !== ctx) {
+      binding.executor = new BenchForgeExecutor(ctx);
+      binding.host = ctx;
+    }
+    return;
+  }
+  if (schemaTool[invocationContract]) return;
+  const lease = {host: ctx, executor: new BenchForgeExecutor(ctx)};
+  tools.setExecutor({
+    sections: lease.executor.sections,
+    describe: definitions => lease.executor.describe(definitions),
+    execute: input => lease.executor.execute(input),
+  });
+  residentInvocations.set(agent, lease);
 }
 
 /** Install the BenchForge executor into the tool service of the current scope. */

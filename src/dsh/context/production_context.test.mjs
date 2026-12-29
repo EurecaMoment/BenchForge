@@ -200,3 +200,31 @@ test('native DSH surface accepts archive replacement with only the result conten
   assert.equal(page.text.length,8192);
   assert.equal(session.deriveMessages().length,7);
 });
+
+test('the current notice wins over stale copies in either queue order', () => {
+  const view = {...version, decision:{state_rev:11}};
+  const source = {kind:'benchforge/production-continue',noticeKey:'refresh:recovery:1'};
+  const stale = text('Outdated assignment',{...source,receiptVersion:receiptVersion(version)});
+  const current = text('Current assignment',{...source,receiptVersion:receiptVersion(view)});
+  const user = text('User request',{kind:'user'});
+  for (const messages of [[stale,user,current],[current,user,stale]]) {
+    const result = projectNotices(history(),{messages},view,createUserMessage);
+    assert.deepEqual(result.messages,messages.filter(message=>message!==stale));
+  }
+  const time = text('Now\nElapsed since preceding model-visible message: unavailable',{kind:'time-context'});
+  assert.equal(projectNotices(history(),{messages:[time]},null,createUserMessage).messages[0].content[0].text,'Now');
+});
+
+test('delegation shows required input and output fields in the actual compact schema', () => {
+  const task = {type:'object',required:['prompt','outputDirectory'],properties:{
+    prompt:{type:'string'}, outputDirectory:{type:'string'}, inputFiles:{type:'array',items:{type:'string'}},
+  }};
+  const schema = {name:'benchforge_prepare',description:'full',parameters:{properties:{
+    tasks:{type:'array',items:task}, action:{type:'string',enum:['start','status']},
+  }}};
+  const projected = compactToolSchema(schema);
+  assert.deepEqual(projected.parameters,schema.parameters);
+  const native = {name:'subagent',description:'Delegate',parameters:{properties:{cwd:{type:'string',description:'Inherit workspace'}}}};
+  assert.match(compactToolSchema(native).parameters.properties.cwd.description,/isolated workspace/);
+  assert.equal(native.parameters.properties.cwd.description,'Inherit workspace');
+});
