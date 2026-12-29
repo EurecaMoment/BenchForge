@@ -539,14 +539,24 @@ class RegistrationEntryTests(unittest.TestCase):
                 patch.object(inventory, 'accepted_scene_source', side_effect=authorized), \
                 patch.object(collection, '_frozen_native_clearance') as sweep:
             self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts),
-                             [{'request_id': 'r1', 'task_id': 'sf_ok.scene0', 'revision': 1}])
+                             [{'request_id': 'r1', 'task_id': 'sf_ok.scene0', 'revision': 1,
+                               'tracks': [{'camera_path': camera}]}])
             self.assertEqual(plan['task_id'], 'sf_a.scene0')
+            body = '/World/Objects/mobile'
+            combined = {**plan, 'tracks': [{'camera_path': camera, 'body_path': body}]}
+            suggestion, = inventory.camera_alternatives(self.store, self.owner, {'r': combined})
+            self.assertEqual(suggestion['tracks'], plan['tracks'])
+            self.assertIn('body_path', combined['tracks'][0])
+            combined['samples'] = [sample + [{'path': body, 'translation': [i, 0, 1]}]
+                                   for i, sample in enumerate(plan['samples'])]
+            self.assertEqual(inventory.camera_alternatives(self.store, self.owner, {'r': combined}), [])
+            sweep.reset_mock()
             sweep.side_effect = ValueError('collision')
             self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts), [])
-            self.assertEqual(sweep.call_count, 2)
+            self.assertEqual(sweep.call_count, 1)
             program.write_text('{"objects":[{"dynamic":true}],"cameras":[{}]}')
             self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts), [])
-            self.assertEqual(sweep.call_count, 2)
+            self.assertEqual(sweep.call_count, 1)
 
     def test_batch_preview_and_launch_share_confined_plan_paths(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch

@@ -422,7 +422,8 @@ def _interactive_writing_feedback(template, row):
 
     notes = []
     if template['protocol'].get('history_access_required') and not row.get('history_access_mode'):
-        notes.append('Declare history_access_mode for the visible observations')
+        notes.append('Set top-level history_access_mode on every affected JSONL row. '
+                     'Use previous_observations when the contract provides prior public views')
     contract = contract_for_template(controller_id(template))
     if contract:
         notes.append('Allowed observation_inputs roles: ' + ', '.join(contract['allowed_roles']))

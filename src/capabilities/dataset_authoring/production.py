@@ -605,7 +605,8 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
     else:
         admission = None
     if template['protocol']['history_access_required'] and not row.get('history_access_mode'):
-        raise ValueError('History template needs a frozen history access mode')
+        raise ValueError('History template needs a frozen history access mode. Set the top-level JSONL field '
+                         'history_access_mode. Use previous_observations when prior public views are allowed.')
     validate_public_metadata([row['provided_information'], row['reference_frame'], row.get('history_access_mode')])
     media = [Path(p) if Path(p).is_absolute() else base/p for p in row.get('media', [])]
     if not isinstance(row.get('assets', []), list) or any(not isinstance(p, str) or not p for p in row.get('assets', [])):

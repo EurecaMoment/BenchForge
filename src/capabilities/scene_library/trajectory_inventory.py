@@ -93,11 +93,15 @@ def camera_alternatives(store, access, drafts):
             continue
         try:
             cameras, _ = _plan(plan, validate_only=True)
-            if (not cameras or any(set(track) != {'camera_path'} for track in plan['tracks'])
-                    or any(set(change['path'] for change in sample) != set(cameras) for sample in plan['samples'])
+            # An author may have added idle body tracks in response to a parked-body
+            # diagnostic. Only propose a camera variant if every edit is a camera pose.
+            edited = {change['path'] for change in plan['samples'][0]}
+            if (not edited or not edited <= set(cameras)
+                    or any({change['path'] for change in sample} != edited for sample in plan['samples'])
                     or plan['clearance']['static_obstacles'] or set(plan['physics']) - {'steps', 'dt'}):
                 continue
-            eligible[key] = plan, max(camera_index(camera) for camera in cameras)
+            tracks = [{'camera_path': path} for path in cameras if path in edited]
+            eligible[key] = {**plan, 'tracks': tracks}, max(camera_index(path) for path in edited)
         except (ValueError, TypeError, KeyError, IndexError):
             continue
     if not eligible:
@@ -123,7 +127,7 @@ def camera_alternatives(store, access, drafts):
                 _frozen_native_clearance(scene, candidate, '/World/', snapshot=(program, evidence))
             except (ValueError, OSError, TypeError, KeyError, IndexError):
                 continue
-            matches.append({'request_id': key, 'task_id': task, 'revision': revision})
+            matches.append({'request_id': key, 'task_id': task, 'revision': revision, 'tracks': plan['tracks']})
         if len(matches) >= 8:
             break
     return matches[:8]
