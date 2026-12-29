@@ -356,24 +356,27 @@ def public_caption(text):
 def validate_spec(spec, parameters, media_count, assets=()):
     if not isinstance(spec, dict):
         raise ValueError(f'Source evidence needs question_spec; read {NAMES["pipeline_catalog"]} section=plan_template, field question_authoring')
+    problems = []
     if 'schema' in spec and spec['schema'] not in (SCHEMA, STEP_ONLY_SCHEMA, AUTHORING_SCHEMA):
-        raise ValueError('Unsupported question_spec.schema; use ' + AUTHORING_SCHEMA)
+        problems.append('Unsupported question_spec.schema; use ' + AUTHORING_SCHEMA)
     if spec.get('parameter_bindings') != parameters:
-        raise ValueError('question_spec.parameter_bindings must preserve the exact source parameters')
+        problems.append('question_spec.parameter_bindings must preserve the exact source parameters')
     if (labels := bound_media_labels(spec, media_count)) is not None and labels != spec.get('media_labels'):
         spec = {**spec, 'media_labels': labels}
     for key in ('stem', 'response'):
         if not isinstance(spec.get(key), str) or not spec[key].strip():
-            raise ValueError(f'question_spec.{key} needs concrete text')
+            problems.append(f'question_spec.{key} needs concrete text')
     for key in ('context', 'conditions', 'options', 'media_labels'):
         if not isinstance(spec.get(key), list) or not all(isinstance(value, str) and value.strip() for value in spec[key]):
-            raise ValueError(f'question_spec.{key} must be a list of concrete public text')
-    if not spec['conditions']:
-        raise ValueError('question_spec.conditions must state the measurement rules')
-    if len(spec['media_labels']) != media_count:
-        raise ValueError('question_spec.media_labels must describe every public media item in order '
-                         f'(expected {media_count}, received {len(spec["media_labels"])}). '
-                         'List labels for media only; declare additional assets with observation_inputs.')
+            problems.append(f'question_spec.{key} must be a list of concrete public text')
+    if spec.get('conditions') == []:
+        problems.append('question_spec.conditions must state the measurement rules')
+    if isinstance(labels, list) and len(labels) != media_count:
+        problems.append(f'question_spec.media_labels must describe every public media item in order '
+                        f'(expected {media_count}, received {len(labels)}). '
+                        'List labels for media only; declare additional assets with observation_inputs.')
+    if problems:
+        raise ValueError('; '.join(problems))
     captions = [public_caption(label) for label in spec['media_labels']]
     main = '\n'.join([spec['stem'], *spec['context'], *spec['conditions']])
     public = '\n'.join([main, spec['response'], *spec['options'], *captions])

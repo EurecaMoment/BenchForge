@@ -365,6 +365,20 @@ class CollectionStageSeparationTests(TestCase):
 
 
 class ObservationGroupScopeTests(TestCase):
+    def test_native_authoring_reports_independent_format_errors_in_one_pass(self):
+        from capabilities.dataset_authoring.collection_recovery import candidate_identity
+        from capabilities.task_catalog.benchmark import all_templates
+
+        template = next(item for item in all_templates() if item['id'] == 'C77-T01')
+        row = {'derive_answer': True, 'media': ['first.png', 'last.png'],
+               'parameters': {'environment': 'room', 'category': 'chair', 'api': 'nav', 'budget': 5},
+               'question_spec': {'stem': 'Navigate.', 'response': 'Choose an action.',
+                                 'context': 'room', 'conditions': {}, 'options': {}, 'media_labels': ['first']}}
+        with self.assertRaises(ValueError) as caught:
+            candidate_identity(template, row, Path('.'))
+        for field in ('context', 'conditions', 'options', 'media_labels', 'history_access_mode', 'rgb'):
+            self.assertIn(field, str(caught.exception))
+
     def test_s4_inherits_certification_despite_authored_source_description(self):
         from pipelines.benchmark.execution.source_collection import _bind_observation_row
 

@@ -416,6 +416,20 @@ def record_identity(template, row, base, presentation=None):
     return identity, public
 
 
+def _interactive_writing_feedback(template, row):
+    """Include related authoring requirements when the same draft must be revised."""
+    from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template
+
+    notes = []
+    if template['protocol'].get('history_access_required') and not row.get('history_access_mode'):
+        notes.append('Declare history_access_mode for the visible observations')
+    contract = contract_for_template(controller_id(template))
+    if contract:
+        notes.append('Allowed observation_inputs roles: ' + ', '.join(contract['allowed_roles']))
+    notes.append('Use options=[] for free actions and request one action per observation')
+    return '. '.join(notes)
+
+
 def candidate_identity(template, row, base):
     """Compute the formal identity before replay or attachment creation.
 
@@ -427,8 +441,13 @@ def candidate_identity(template, row, base):
 
     candidate = deepcopy(row)
     prepare_parameters(template, candidate)
-    presentation = validate_spec(candidate.get('question_spec'), candidate['parameters'],
-                                 len(candidate.get('media', [])), candidate.get('assets', []))
+    try:
+        presentation = validate_spec(candidate.get('question_spec'), candidate['parameters'],
+                                     len(candidate.get('media', [])), candidate.get('assets', []))
+    except ValueError as error:
+        if (template.get('protocol') or {}).get('interaction_required') and row.get('derive_answer') is True:
+            raise ValueError(f'{error}. {_interactive_writing_feedback(template, row)}') from error
+        raise
     return record_identity(template, candidate, base, presentation)
 
 
