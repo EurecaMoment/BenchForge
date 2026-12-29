@@ -234,19 +234,26 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
             return pose_box(geometry['oriented'], pose)['center']
         return [point[0], point[1], point[2] + geometry['center_offset_z']]
 
+    def support_gap(path, obstacle, start, end):
+        geometry = body_geometry[path]
+        if geometry['support'] not in ('ground', obstacle['id']):
+            return None
+        axes = obstacle.get('axes')
+        vertical = [abs(axis[2]) for axis in axes] if axes is not None else [0., 0., 1.]
+        half_height = sum(extent * component for extent, component in zip(obstacle['half_extents'], vertical))
+        world_top = obstacle['center'][2] + half_height
+        return min(start[2], end[2]) - geometry['half_height'] - world_top
+
     def obstacle_for(path, obstacle, start, end):
         geometry = body_geometry.get(path)
         if geometry is None or len(obstacle['center']) != 3:
             return obstacle
         axes = obstacle.get('axes')
         vertical = [abs(axis[2]) for axis in axes] if axes is not None else [0., 0., 1.]
-        half_height = sum(extent * component for extent, component in zip(obstacle['half_extents'], vertical))
-        world_top = obstacle['center'][2] + half_height
         body_height = geometry['half_height']
-        # A body resting on a support can move along its top without counting
-        # support contact as an obstacle. Any descent into it is still audited.
-        if (geometry['support'] in ('ground', obstacle['id'])
-                and min(start[2], end[2]) - body_height >= world_top - .002):
+        # Keep the support-contact test independent of the horizontal clearance margin.
+        gap = support_gap(path, obstacle, start, end)
+        if gap is not None and gap >= -.002:
             return None
         return {**obstacle, 'half_extents': [extent + body_height * component
                                              for extent, component in zip(obstacle['half_extents'], vertical)]}
@@ -306,7 +313,14 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
                 for obstacle in obstacles:
                     obstacle_box = obstacle_for(left_path, obstacle, left, left)
                     if obstacle_box is not None and _distance_to_box(left, obstacle_box) < left_radius + margin:
-                        conflict(f"parked body {left_path} overlaps static obstacle {obstacle['id']}")
+                        message = f"parked body {left_path} overlaps static obstacle {obstacle['id']}"
+                        if left_path in body_geometry and len(obstacle['center']) == 3:
+                            gap = support_gap(left_path, obstacle, left, left)
+                            if gap is not None and gap < -.002 and left[2] >= obstacle['center'][2]:
+                                message += (f" (bottom {abs(gap):.6f} m below support top, tolerance 0.002 m). "
+                                            "Changing margin or radius cannot correct support penetration. "
+                                            "Check the native pose and use a valid placement or another accepted scene.")
+                        conflict(message)
             sample_positions.append((moving, parked_points))
 
         for segment, ((previous, previous_parked), (current, current_parked)) in enumerate(

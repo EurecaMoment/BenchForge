@@ -342,7 +342,9 @@ def execute_step(step, arguments, directory, environment, client):
                                 'question_assets. Supply label, representation and the contracted role for each file. '
                                 'Put parameters, provided_information, reference_frame and question_spec at the top '
                                 'level of each row. To compute truth from accepted oracle inputs, set derive_answer=true '
-                                'in place of answer_selector. '
+                                'in place of answer_selector. For a registered interactive replay inherit the '
+                                'frozen parameters, oracle version and actions via evidence_row_id. Omit '
+                                'provenance.path and provenance.derivation. Ask for one action at the selected turn. '
                                 'Repair only affected rows and resume with bindings.question_evidence_by_step.'}
             arguments = {**arguments, 'evidence': prepared_collection['evidence']}
             collection = prepared_collection

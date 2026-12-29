@@ -104,6 +104,41 @@ class SceneNavigationTests(unittest.TestCase):
         self.assertEqual(result['shortest_path'], 4)
         self.assertIn(self.trajectory.path, dependencies)
 
+    def test_derive_answer_requires_frozen_successful_episode_and_replays_actions(self):
+        from capabilities.dataset_authoring.source_binding import derive_source_answer, prepare_certified_answer
+        from pipelines.benchmark.execution.source_collection import _bind_observation_row
+
+        self.validate()
+        template = {'id': 'C77-T01', 'protocol': {'interaction_required': True}}
+        recipe = {**self.derivation, 'schema': 'benchforge.native-derivation/v1',
+                  'oracle': 'c77-t01/v1', 'turn': 0}
+        frozen = {'row_id': 'source', 'template_id': template['id'], 'parameters': self.params,
+                  'split': 'dev', 'media': [], 'provenance': {'task_id': 't', 'revision': 1,
+                  'native_episode_id': 'episode', 'derivation': recipe}}
+        query = {'evidence_row_id': 'source', 'derive_answer': True}
+        episode = {'id': 'episode', 'path': str(self.trajectory.path), 'succeeded': True}
+        receipt = {'task_id': 't', 'revision': 1, 'native_episodes': [episode]}
+        for override in ({'parameters': {}}, {'provenance': {'derivation': {**recipe, 'turn': 1}}}):
+            with self.assertRaisesRegex(ValueError, 'frozen native replay'):
+                _bind_observation_row({**query, **override}, frozen, self.root)
+        record = _bind_observation_row(query, frozen, self.root)
+        for bad in ({'revision': 2}, {'native_episodes': [{**episode, 'succeeded': False}]},
+                    {'native_episodes': [episode, episode]}):
+            with self.assertRaises(ValueError):
+                prepare_certified_answer(record, template, self.root, {**receipt, **bad})
+        self.assertTrue(prepare_certified_answer(record, template, self.root, receipt))
+        self.assertNotIn('path', frozen['provenance'])
+        with patch('capabilities.dataset_authoring.scene_navigation.Capture', return_value=self.capture), \
+                patch('capabilities.dataset_authoring.scene_navigation.Trajectory', return_value=self.trajectory):
+            answer, dependencies = derive_source_answer(template, record, self.root, receipt)
+            self.assertEqual(answer, {'action': 'east'})
+            self.assertIn(self.trajectory.path, dependencies)
+            record['provenance']['derivation'] = {**recipe, 'turn': 100}
+            with self.assertRaisesRegex(ValueError, 'executed turn'):
+                derive_source_answer(template, record, self.root, receipt)
+        self.assertFalse(prepare_certified_answer({**record, 'answer_selector': '/answer'},
+                                                   template, self.root, receipt))
+
     def test_directional_correction_keeps_all_native_actions(self):
         rows = self.doc['trajectory']
         rows.insert(1, {'step': 2, 'bodies': [{'prim_path': self.actor,

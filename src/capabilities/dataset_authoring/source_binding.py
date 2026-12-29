@@ -133,11 +133,51 @@ def fill_certified_derivation_source(record, template, receipt, base=None):
         origin.setdefault('kind', 'simulation')
 
 
+def _replay_episode(record, template, receipt):
+    """Resolve a single executed, authorized episode before deriving an interactive answer."""
+    origin = record['provenance']
+    recipe = origin.get('derivation')
+    if (record.get('derive_answer') is not True or 'operator_program' in template
+            or 'retained_interaction' in record or 'answer_selector' in record
+            or execution_template_id(template) not in INTERACTIVE_PROGRAM_IDS
+            or not isinstance(recipe, dict) or not origin.get('native_episode_id')
+            or origin.get('task_id') != receipt.get('task_id')
+            or type(origin.get('revision')) is not int or origin['revision'] != receipt.get('revision')):
+        raise MissingNativeDerivation(
+            'Automatic interaction answers need a certified native reference. Bind evidence_row_id to an '
+            'executed episode and inherit its recipe, or supply a measured answer with answer_selector.')
+    episodes = [entry for entry in receipt.get('native_episodes', ())
+                if entry.get('id') == origin['native_episode_id'] and entry.get('succeeded')]
+    if len(episodes) != 1 or not episodes[0].get('path'):
+        raise MissingNativeDerivation('Select one successful registered episode from this accepted scene revision')
+    binding = template_program_binding(template)
+    if (not binding or recipe.get('schema') != 'benchforge.native-derivation/v1'
+            or recipe.get('oracle') != binding or type(recipe.get('turn')) is not int
+            or record.get('oracle_version', binding) != binding):
+        raise MissingNativeDerivation(
+            f'Inherit the certified S3 replay with oracle_version={binding} and an executed turn. '
+            'Omit provenance.path and provenance.derivation when using evidence_row_id. '
+            'Write question_spec with stem, context, conditions, options, response, media_labels and '
+            'parameter_bindings. Request one control action at the selected turn.')
+    return episodes[0]
+
+
 def prepare_certified_answer(record, template, base, receipt):
     """Use the registered oracle when the author supplies no separate answer file."""
-    if ('answer_selector' in record or record.get('derive_answer') is False
-            or template['protocol']['interaction_required'] or execution_template_id(template) == 'C47-T01'):
+    if 'answer_selector' in record or record.get('derive_answer') is False or execution_template_id(template) == 'C47-T01':
         return False
+    if template['protocol']['interaction_required']:
+        if record.get('derive_answer') is not True:
+            return False
+        episode = _replay_episode(record, template, receipt)
+        origin = record['provenance']
+        if origin.get('path') and (Path(base) / origin['path']).resolve() != Path(episode['path']):
+            raise MissingNativeDerivation(
+                'Omit provenance.path for automatic interaction replay. The registered episode supplies the source.')
+        origin['path'] = episode['path']
+        origin.setdefault('kind', 'simulation')
+        record.setdefault('oracle_version', origin['derivation']['oracle'])
+        return True
     if 'derive_answer' in record and record['derive_answer'] is not True:
         return False
     fill_certified_derivation_source(record, template, receipt, base)
@@ -231,7 +271,11 @@ def derive_source_answer(template, record, base, receipt):
     """Run a registered answer program on a declared set of existing observations."""
     binding = template_program_binding(template)
     base_id = execution_template_id(template)
-    if not binding or template['protocol']['interaction_required'] or base_id == 'C47-T01':
+    if template['protocol']['interaction_required']:
+        episode = _replay_episode(record, template, receipt)
+        if record['provenance'].get('path') != episode['path']:
+            raise MissingNativeDerivation('Use the registered episode as the interaction replay source')
+    if not binding or base_id == 'C47-T01':
         raise MissingNativeDerivation('Automatic answers require a fixed replay program over existing observations')
     if record.get('oracle_version') != binding:
         raise MissingNativeDerivation('Use the registered oracle_version for ' + template['id'])
@@ -353,6 +397,8 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                     record, base, receipt, derivation, requirements=template.get('observation_requirements'))
                 dependencies.update(native_dependencies)
                 replayed = answer_from_trace(task_id, result, derivation.get('turn'))
+            elif answer is _DERIVE_ANSWER:
+                raise MissingNativeDerivation('Automatic interaction answers require an independently verified native replay')
             elif task_id in SYMBOLIC_EPISODES and (template.get('observation_requirements') or {}).get('require_physical_interaction'):
                 raise MissingNativeDerivation('Physical inquiry requires native registered movement and observed facts')
             else:

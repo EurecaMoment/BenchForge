@@ -406,6 +406,25 @@ def _bind_observation_row(record, frozen, base):
         if declared and (len(declared) != len(media) or any(
                 Path(name).name != f'view_{view}.png' for name, view in zip(media, declared))):
             raise ValueError('view indices conflict with the referenced S3 observation')
+    reference = source.get('derivation')
+    if (record.get('derive_answer') is True and 'answer_selector' not in record
+            and source.get('native_episode_id') and isinstance(reference, dict)
+            and reference.get('schema') == 'benchforge.native-derivation/v1'
+            and 'turn' in reference and 'actions' in reference):
+        # A derived decision inherits the sealed actions and clock as a unit.
+        if recipe.get('derivation', reference) != reference:
+            raise ValueError('changes the frozen native replay. Inherit the episode using evidence_row_id and '
+                             'derive_answer=true. Omit provenance.derivation, provenance.path and oracle_version. '
+                             'Write question_spec with stem, context, conditions, options, response, media_labels '
+                             'and parameter_bindings. Describe history_access_mode for history protocols. '
+                             'Give each observation input a public label, representation, and contracted role. '
+                             'Request one action at the selected turn.')
+        record = dict(record)
+        if isinstance(frozen.get('parameters'), dict):
+            if record.setdefault('parameters', frozen['parameters']) != frozen['parameters']:
+                raise ValueError('changes the parameters of the frozen native replay. Use the accepted row parameters.')
+            record['parameters'] = dict(frozen['parameters'])
+        record.setdefault('oracle_version', reference.get('oracle'))
     bound = {**record, 'template_id': frozen['template_id'], 'split': frozen['split'],
              'provenance': {**source, **recipe}, 'media': media}
     bound.setdefault('assets', frozen.get('assets', []))
