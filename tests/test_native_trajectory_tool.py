@@ -35,6 +35,24 @@ class RegistrationEntryTests(unittest.TestCase):
         self.episode = {'id': 'trajectory-example', 'samples': 3}
         self.result = {'action': 'register_trajectory', 'episode': self.episode}
 
+    def test_draft_reports_field_differences_and_retains_native_execution_guards(self):
+        from capabilities.scene_library.trajectory_collection import _plan
+
+        draft = {'task_id': 'source', 'revision': 0, 'template_id': 'custom-route',
+                 'tracks': [{'camera_path': '/World/Camera'}], 'samples': [[], []],
+                 'capture': {'size': 64, 'spp': 1, 'render_mode': 'hybrid'},
+                 'physics': {'steps': 1, 'dt': 0.01}, 'clearance': {}}
+        with self.assertRaisesRegex(ValueError, 'missing fields: tracks.*unsupported fields: track'):
+            _plan({'track': [], **{k: v for k, v in draft.items() if k != 'tracks'}}, validate_only=True)
+        with self.assertRaisesRegex(ValueError, 'authorized import_job_id'):
+            _plan(draft)
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            _plan({**draft, 'navigation': {'template_id': 'different'}}, validate_only=True)
+        with self.assertRaisesRegex(ValueError, 'nonempty template_id'):
+            _plan({**draft, 'template_id': {}}, validate_only=True)
+        with self.assertRaisesRegex(ValueError, 'two to 64 ordered samples'):
+            _plan({**draft, 'samples': [[]]}, validate_only=True)
+
     def test_current_and_existing_tool_schemas_register_without_submitting_simulation(self):
         with (
             patch('pipelines.scene_production.service.create_store', return_value=self.store),

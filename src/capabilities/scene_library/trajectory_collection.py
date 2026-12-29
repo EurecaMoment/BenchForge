@@ -38,16 +38,34 @@ from storage.operation_outputs import persistent_outputs
 
 
 def _plan(value, *, validate_only=False):
-    fields = {'task_id', 'revision', 'import_job_id', 'tracks', 'samples', 'capture', 'physics', 'clearance'}
-    if not validate_only and isinstance(value, dict) and set(value) == fields - {'import_job_id'}:
+    if not isinstance(value, dict):
+        raise ValueError('The trajectory plan must be a JSON object')
+    required = {'task_id', 'revision', 'tracks', 'samples', 'capture', 'physics', 'clearance'}
+    optional = {'import_job_id', 'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id',
+                'navigation', 'camera_observation_sequence', 'template_id'}
+    missing = required - value.keys()
+    extra = value.keys() - required - optional
+    if missing or extra:
+        issues = []
+        if missing:
+            issues.append('missing fields: ' + ', '.join(sorted(missing)))
+        if extra:
+            issues.append('unsupported fields: ' + ', '.join(sorted(map(str, extra))))
+        raise ValueError('Trajectory plan ' + '; '.join(issues) +
+                         '. Supply the missing fields and move unrelated metadata outside the plan.')
+    # A template label describes author intent. Only the registered episode and
+    # the existing template validators can prove that a route meets a contract.
+    if 'template_id' in value:
+        label = value['template_id']
+        if not isinstance(label, str) or not label.strip() or label != label.strip():
+            raise ValueError('Use a nonempty template_id or omit the optional label')
+        navigation = value.get('navigation')
+        if isinstance(navigation, dict) and navigation.get('template_id', label) != label:
+            raise ValueError('The trajectory template_id conflicts with navigation.template_id')
+    if not validate_only and 'import_job_id' not in value:
         raise ValueError('This draft needs an authorized import_job_id. Use benchforge.prepare_trajectory_batch '
                          'with request.routes=[{request_id, plan_path}] for a new world, or pass the '
                          'existing import_job_id with plan_path to collect_trajectories.')
-    allowed_fields = (fields, fields - {'import_job_id'}) if validate_only else (fields,)
-    if (not isinstance(value, dict)
-            or set(value) - {'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id', 'navigation', 'camera_observation_sequence'} not in allowed_fields):
-        raise ValueError('Provide task_id, revision, tracks, samples, capture, physics and audited clearance geometry. '
-                         'A production route also requires the original native import job ID.')
     if 'import_job_id' in value and (not isinstance(value['import_job_id'], str)
                                      or not re.fullmatch('[0-9a-f]{32}', value['import_job_id'])):
         raise ValueError('Provide an original native import job ID')
