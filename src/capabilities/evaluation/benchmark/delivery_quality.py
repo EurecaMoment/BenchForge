@@ -942,6 +942,15 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
     if 'quality_input' not in authority:
         raise ValueError('Regenerate S4 from its accepted collection to record the replay inputs')
     frozen = authority['quality_input']
+    from capabilities.dataset_authoring.camera_publication import needs_axis_rebinding
+
+    if needs_axis_rebinding(template, frozen['record'].get('question_spec', {})):
+        raise QualityWorkRequired(
+            'public_binding', [],
+            'The source has no certified per-entity sampling pixels. Rebuild the axis markers from '
+            'the accepted S3 frame using the existing S4 ledger. Wording edits cannot move a marker.',
+            recovery='replay_certified_s4',
+        )
     episode_requirements = {key: frozen.get(key, False)
                             for key in ('require_registered', 'require_robot_locomotion')}
     try:
@@ -1637,6 +1646,8 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                                 template['id'] == 'C74-T01' and authority.get('source_provenance', {}).get('require_physical_interaction') else []),
                                               *([presentation_repair] if presentation_repair is not None else []),
                                               *(['public-observation-roles/v3'] if declared_rgbd else []),
+                                              *(['axis-sampling-pixels/v1'] if
+                                                execution_template_id(template) == 'C24-T03' and 'operator_program' not in template else []),
                                               *(['certified-center-bindings/v1'] if
                                                 execution_template_id(template) in CERTIFIED_CENTER_PROGRAMS else []),
                                               *(['named-public-attachments/v1'] if declared_names else []),

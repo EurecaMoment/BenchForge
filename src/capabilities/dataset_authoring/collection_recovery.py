@@ -65,9 +65,20 @@ def _bind_axis_threshold(parameters, spec):
     if type(bound) not in (int, float) or not math.isfinite(bound) or bound < 0:
         raise ValueError('Specify a finite nonnegative relation.epsilon_m')
 
+    candidates = parameters.get('candidates', ())
+    identifiers = [re.escape(key) for key in candidates if isinstance(key, str) and key] if isinstance(candidates, list) else []
+    disclosure = None
+    if identifiers:
+        disclosure = re.compile(
+            r'(?<![\w.-])(?:' + '|'.join(identifiers) + r')(?![\w.-])'
+            r'(?:\s*\([^()]*\))?\s+(?:(?:is|must be|should be)\s+)?'
+            r'(?:qualifies|does not qualify|excluded|included|the correct answer)\b', re.I)
+
     def render(text):
         if not isinstance(text, str):
             return text
+        if disclosure and disclosure.search(text) and '?' not in text:
+            raise ValueError('State the signed threshold and candidate IDs without disclosing candidate membership.')
         text = text.replace('{epsilon_m}', str(bound))
         if any(not _same_metres(match, bound) for match in _AXIS_THRESHOLD.finditer(text)):
             raise ValueError(f'The public threshold must match relation.epsilon_m ({bound} m). '

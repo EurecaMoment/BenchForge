@@ -224,6 +224,7 @@ def validate_axis_depth_observability(capture, parameters):
     if disagree:
         raise ValueError('The public depth samples and native centers give different spatial relations for: '
                          + ', '.join(disagree) + '. Select a view, candidate roster or threshold with stable relations.')
+    return {row['object_id']: (row['pixel']['column'], row['pixel']['row']) for row in projections}
 
 
 def turned_observer(capture, p):

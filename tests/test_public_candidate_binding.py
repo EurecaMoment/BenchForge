@@ -77,6 +77,18 @@ class FrozenMetricTest(unittest.TestCase):
         self.assertEqual(parameters['relation']['epsilon_m'], .4)
 
 
+    def test_answer_cannot_be_added_to_axis_instructions(self):
+        from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query
+
+        parameters = {'relation': {'epsilon_m': .4, 'signed_axis': '-Y', 'anchor': 'chair'},
+                      'candidates': ['lamp', 'table']}
+        with self.assertRaisesRegex(ValueError, 'membership'):
+            bind_frozen_public_query({'id': 'C24-T03'}, parameters,
+                                     {'conditions': ['Only lamp (about 0.52 m) qualifies.']})
+        bind_frozen_public_query({'id': 'C24-T03'}, parameters,
+                                 {'conditions': ['Return every ID that qualifies.']})
+
+
 class PublicCandidateBindingTest(unittest.TestCase):
     def setUp(self):
         self.template = next(row for row in all_templates() if row['id'] == 'C24-T03')

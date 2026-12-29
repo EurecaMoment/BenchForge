@@ -287,6 +287,29 @@ class CorrespondenceBindings(TestCase):
                 self.assertIn('marker_image', roles)
                 if tid == 'C24-T03':
                     self.assertTrue({'depth', 'calibration'} <= roles)
+                    from capabilities.dataset_authoring.camera_publication import (
+                        AXIS_PIXELS, AXIS_SAMPLE_RULE, needs_axis_rebinding,
+                    )
+                    from capabilities.dataset_authoring.production import repaired_question_spec
+
+                    spec = draft['question_spec']
+                    legend = next(line for line in spec['context'] if line.startswith(AXIS_PIXELS))
+                    self.assertFalse(needs_axis_rebinding(templates[tid], spec))
+                    self.assertTrue(needs_axis_rebinding(templates[tid], {**spec, 'context': []}))
+                    edited = repaired_question_spec(spec, {'context': ['Use the view.'], 'conditions': ['World frame.']})
+                    self.assertIn(legend, edited['context'])
+                    self.assertIn(AXIS_SAMPLE_RULE, edited['conditions'])
+                    for patch in ({'context': [legend + ' invalid']}, {'observation_inputs': []},
+                                  {'conditions': ['Compare 3x3 median depth.']}):
+                        with self.assertRaises(ValueError):
+                            repaired_question_spec(spec, patch)
+
+                    # An externally drawn overlay cannot replace the measured coordinates.
+                    marker = next(ref for ref in spec['observation_inputs'] if ref['role'] == 'marker_image')
+                    draft['assets'][marker['index']] = str(image)
+                    publish_certified_rgbd(draft, templates[tid], root, receipt, root / 'republish', {})
+                    self.assertNotEqual(draft['assets'][marker['index']], str(image))
+                    self.assertEqual(draft['question_spec']['context'].count(legend), 1)
             entities['middle']['label'] = entities['left']['label']
             write(capture / 'evidence.json', {'entities': entities})
             with self.assertRaisesRegex(ValueError, 'uniquely labeled'):

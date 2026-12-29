@@ -165,14 +165,14 @@ def _center_overlay(capture, index, labels):
     return _marker_overlay(capture, index, markers)
 
 
-def _marker_overlay(capture, index, markers, edges=None):
+def _marker_overlay(capture, index, markers, edges=None, *, layout=None):
     with Image.open(capture.media[index]) as source:
         image = source.convert('RGB')
     if edges is not None:
         if edges.shape != (image.height, image.width):
             raise InvalidQuestionPresentation('Instance masks must align with the certified RGB frame')
         image.paste((0, 255, 255), mask=Image.fromarray(edges))
-    layout = marker_layout(image.size, markers)
+    layout = layout or marker_layout(image.size, markers)
     if layout is None:
         return None
     font, placements = layout
@@ -185,11 +185,11 @@ def _marker_overlay(capture, index, markers, edges=None):
     return image
 
 
-def marker_layout(size, markers):
+def marker_layout(size, markers, *, font_size=None):
     """Plan the same non-overlapping labels for native selection and publication."""
     image_width, image_height = size
     placements = []
-    font = ImageFont.load_default(size=max(13, min(size) // 42))
+    font = ImageFont.load_default(size=font_size or max(13, min(size) // 42))
     occupied = []
     for x, y in markers.values():
         if not 5 <= x < image_width - 5 or not 5 <= y < image_height - 5:
@@ -218,6 +218,76 @@ def marker_layout(size, markers):
         occupied.append(box)
         placements.append((label, x, y, box, text_x, text_y))
     return font, placements
+
+
+AXIS_PIXELS = 'Depth sample pixels (zero-based column, row)'
+AXIS_SAMPLE_RULE = 'Use the single depth pixel at each listed position with the supplied calibration.'
+
+
+def _axis_marker_layout(size, pixels):
+    """Reuse the very pixels on which S4 proved the public classification."""
+    markers = pixels
+    layout = marker_layout(size, markers)
+    if layout is None:
+        markers = {str(i): point for i, point in enumerate(pixels.values(), 1)}
+        layout = marker_layout(size, markers) or marker_layout(size, markers, font_size=13)
+    if layout is None:
+        raise InvalidQuestionPresentation('Choose a view or a smaller roster with legible, separated projections.')
+    entries = []
+    for label, (entity, (x, y)) in zip(markers, pixels.items(), strict=True):
+        name = entity if label == entity else f'{label}={entity}'
+        entries.append(f'{name} ({x}, {y})')
+    return markers, layout, AXIS_PIXELS + ': ' + ', '.join(entries)
+
+
+def _axis_spec(spec, legend, relation):
+    # The renderer owns the marker legend, color and sampling instructions.
+    # Keep the authored task, reference frame, selection rules and options.
+    def retained(line):
+        return not (line.startswith(AXIS_PIXELS) or re.search(
+            r'\b(?:crosshairs?|overlay|marker labels?)\b', line, re.I))
+
+    conditions = [line for line in spec['conditions'] if retained(line)]
+    conditions.append(f"Compare the signed world {relation['signed_axis']} component relative to "
+                      f"{relation['anchor']}. Use a strict threshold of {relation['epsilon_m']} m.")
+    conditions.append(AXIS_SAMPLE_RULE)
+    labels = ['Figure 1' if not retained(label) else label for label in spec['media_labels']]
+    return {**spec, 'media_labels': labels,
+            'context': [line for line in spec['context'] if retained(line)] + [legend],
+            'conditions': list(dict.fromkeys(conditions))}
+
+
+def needs_axis_rebinding(template, spec):
+    if execution_template_id(template) != 'C24-T03' or 'operator_program' in template:
+        return False
+    roles = {ref.get('role') for ref in spec.get('observation_inputs', ())}
+    return 'depth' in roles and ('marker_image' not in roles
+                                 or AXIS_SAMPLE_RULE not in spec.get('conditions', ())
+                                 or not any(line.startswith(AXIS_PIXELS) for line in spec.get('context', ())))
+
+
+def preserve_axis_samples(spec, revised):
+    """Keep the source pixel binding on an edited public packet."""
+    legend = next((line for line in (spec.get('context') or ()) if isinstance(line, str)
+                   and line.startswith(AXIS_PIXELS)), None)
+    if not legend or AXIS_SAMPLE_RULE not in (spec.get('conditions') or ()):
+        return revised
+    if any(not isinstance(revised.get(key), list) or not all(isinstance(line, str) for line in revised[key])
+           for key in ('conditions', 'context')):
+        raise InvalidQuestionPresentation('Keep the public context and conditions as lists of text.')
+    if any(line.startswith(AXIS_PIXELS) and line != legend for line in revised['context']):
+        raise InvalidQuestionPresentation('Keep the frozen pixel coordinates or omit the table to inherit it.')
+    for line in (revised.get('stem'), *revised['conditions'], *revised['context']):
+        if isinstance(line, str) and re.search(
+                r'\b(?:median|mean|average|averaged|smoothed)\b.{0,32}\bdepth\b|'
+                r'\bdepth\b.{0,24}\b(?:median|mean|averaged|smoothed)\b', line, re.I):
+            raise InvalidQuestionPresentation('Sample the certified pixel directly. Omit neighborhood aggregation.')
+    roles = {ref.get('role') for ref in revised.get('observation_inputs', ()) if isinstance(ref, dict)}
+    if not {'rgb', 'marker_image', 'depth', 'calibration'} <= roles:
+        raise InvalidQuestionPresentation('Retain the RGB view, projected markers, calibration and depth inputs.')
+    revised['context'] = [line for line in revised['context'] if line != legend] + [legend]
+    revised['conditions'] = [line for line in revised['conditions'] if line != AXIS_SAMPLE_RULE] + [AXIS_SAMPLE_RULE]
+    return revised
 
 
 def publish_certified_rgbd(record, template, base, receipt, output, published, *, native_points=False):
@@ -284,11 +354,13 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
     certified = {index: ref for index, ref in public_images.items()
                  if (capture.references and capture.references[index])
                  or (capture.root / (capture.media[index].stem + '.json')).resolve() in capture.approved}
-    if (len(media) == 1 and 0 in certified and 'depth' in required
-            and execution_template_id(template) == 'C24-T03' and 'operator_program' not in template):
+    axis_pixels = None
+    if execution_template_id(template) == 'C24-T03' and 'operator_program' not in template and 'depth' in required:
+        if len(media) != 1 or 0 not in certified:
+            raise InvalidQuestionPresentation('Use one certified RGB-D frame for a signed axis query.')
         from capabilities.dataset_authoring.stock_calibrated_views import validate_axis_depth_observability
 
-        validate_axis_depth_observability(capture, record['parameters'])
+        axis_pixels = validate_axis_depth_observability(capture, record['parameters'])
     depth_files = list(dict.fromkeys(
         (Path(base) / assets[ref['index']]).resolve()
         for index, ref in enumerate(references) if roles.get(index) == 'depth' and ref['source'] == 'assets'))
@@ -299,7 +371,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         frame_index = next(iter(certified))
         view = capture.view(frame_index, camera_only=True)
         if depth_files:
-            if native_depth_query:
+            if native_depth_query or axis_pixels:
                 # The stock query uses the exact native samples, including for
                 # comparisons near a tolerance boundary. Publish a lossless
                 # metre raster when an alternative encoding was supplied.
@@ -324,7 +396,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                 continue
             if payload.get('schema') != CALIBRATION_SCHEMA or not depth_files:
                 continue
-            unit = frame_units[frame_index]
+            unit = 'm' if axis_pixels else frame_units[frame_index]
             if unit is not None and payload.get('depth_unit') != unit:
                 invalid_calibration.add(index)
     replaced = invalid_calibration | replace_depth
@@ -339,6 +411,17 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         overlays[0] = record['parameters']['points']
     marker_slots = {}
     outlines = {}
+    axis_layout = None
+    if axis_pixels:
+        previous = [i for i, role in roles.items() if role == 'marker_image']
+        if previous:
+            if len(previous) != 1 or references[previous[0]]['source'] != 'assets':
+                raise InvalidQuestionPresentation('Omit custom axis markers or provide one overlay asset.')
+            marker_slots[0] = references[previous[0]]['index']
+            replaced.update(previous)
+        with Image.open(capture.media[0]) as image:
+            overlays[0], axis_layout, legend = _axis_marker_layout(image.size, axis_pixels)
+        spec = _axis_spec(spec, legend, record['parameters']['relation'])
     if correspondence:
         from capabilities.dataset_authoring.stock_object_views import bind_match_markers, correspondence_edges, match_objects
 
@@ -378,10 +461,10 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         image_path = capture.media[index]
         if labels or index in overlays:
             if index in overlays:
-                overlay = _marker_overlay(capture, index, overlays[index], outlines.get(index))
+                overlay = _marker_overlay(capture, index, overlays[index], outlines.get(index), layout=axis_layout)
                 key = (image_path, 'instance_markers', correspondence, tuple(
                     (label, tuple(point)) for label, point in overlays[index].items()))
-                prefix = 'Instance markers for '
+                prefix = 'Projected center markers for ' if axis_pixels else 'Instance markers for '
                 if overlay is None:
                     raise InvalidQuestionPresentation(
                         f'Markers in media[{index}] are too close to an edge or each other. '
@@ -475,6 +558,8 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
     references = [ref for index, ref in enumerate(references) if index not in replaced] + additions
     record['assets'] = assets
     record['question_spec'] = {**spec, 'observation_inputs': references}
+    if axis_pixels:
+        preserve_axis_samples(record['question_spec'], record['question_spec'])
     if display:
         record['question_spec']['image_display'] = {**display, 'evaluation': [
             {key: ref[key] for key in ('source', 'index', 'label')}

@@ -768,7 +768,9 @@ def repaired_question_spec(spec, repair, *, projection_version=None):
             raise ValueError('Select the registered public navigation projection')
         from capabilities.dataset_authoring.navigation_public import PROJECTION, project_spec
         revised = project_spec(revised, version=PROJECTION if projection_version is None else projection_version)
-    return revised
+    from capabilities.dataset_authoring.camera_publication import preserve_axis_samples
+
+    return preserve_axis_samples(spec, revised)
 
 
 @with_replay_cache
