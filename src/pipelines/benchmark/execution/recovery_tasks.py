@@ -297,6 +297,31 @@ def step_tasks(step, result, *, plan=None):
     return tasks
 
 
+def _collection_preview(task, plan, state):
+    """Build a preflight request from approved scene versions in the active collection."""
+    missing = task['scope']['missing']
+    if len(missing) != 1:
+        return
+    template = next(iter(missing))
+    supply = (plan.get('evidence_supply') or {}).get(template) or {}
+    program = supply.get('answer_program')
+    if program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
+        return
+    sources = []
+    for step in plan['steps']:
+        if step.get('uses') != 'scene.acceptance':
+            continue
+        result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
+        for source in result.get('scenes') or ():
+            if source.get('state') == 'accepted' and isinstance(source.get('task_id'), str) and type(source.get('revision')) is int:
+                sources.append({'task_id': source['task_id'], 'revision': source['revision']})
+    if sources:
+        task['completion']['preflight'] = {
+            'action': 'collect_trajectories',
+            'request': {'validate_only': True, 'navigation_preview': {
+                'template_id': program.split('/')[0].upper(), 'discover': True, 'candidates': sources[:8]}}}
+
+
 def readiness_tasks(plan, state):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
     if (state.get('release') or state.get('state') in
@@ -312,6 +337,9 @@ def readiness_tasks(plan, state):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = step_tasks(step, result, plan=plan)
+        for task in pending:
+            if task['operation'] == 'collect_evidence':
+                _collection_preview(task, plan, state)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source
 

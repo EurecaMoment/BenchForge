@@ -292,6 +292,26 @@ def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
             **audit_trajectory_clearance(plan, native_obstacles=inventory, initial_poses=initial, body_geometry=geometry)}
 
 
+def _preview_candidates(store, request, preview):
+    """Find a draft through the single-scene authorization and geometry checks."""
+    sources = request['candidates']
+    if (set(request) != {'candidates', 'template_id', 'discover'} or request['discover'] is not True
+            or not isinstance(sources, list) or not 1 <= len(sources) <= 8
+            or any(not isinstance(row, dict) or set(row) != {'task_id', 'revision'}
+                   or not isinstance(row['task_id'], str) or not row['task_id'].strip()
+                   or type(row['revision']) is not int or row['revision'] < 0 for row in sources)):
+        raise ValueError('Provide discover=true, template_id and one to eight candidate task_id/revision pairs')
+    checked = []
+    for index, source in enumerate(sources):
+        result = preview(store, {**source, 'template_id': request['template_id'], 'discover': True})
+        if 'navigation_plan' in result:
+            return {**result, 'checked_before_match': checked, 'remaining_candidates': sources[index+1:]}
+        checked.append({**source, 'code': result.get('code'), 'rejected': result.get('rejected', {})})
+    return {'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
+            'physical_route_certified': False, 'code': 'no_route_in_candidates', 'checked': checked,
+            'next': 'Check other accepted scene revisions or adjust the planned camera and actor.'}
+
+
 def collect_trajectories(store, config, value, key):
     access = current_access()
     if access is None:
@@ -303,7 +323,11 @@ def collect_trajectories(store, config, value, key):
     if isinstance(value, dict) and set(value) == {'navigation_preview', 'validate_only'} and value['validate_only'] is True:
         from capabilities.scene_library.navigation_collection import navigation_preview
 
-        preview = navigation_preview(store, value['navigation_preview'])
+        query = value['navigation_preview']
+        if isinstance(query, dict) and 'candidates' in query:
+            preview = _preview_candidates(store, query, navigation_preview)
+        else:
+            preview = navigation_preview(store, query)
         if 'navigation_plan' in preview:
             _plan(preview['navigation_plan'], validate_only=True)
         return preview
