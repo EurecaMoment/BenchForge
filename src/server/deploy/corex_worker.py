@@ -75,10 +75,20 @@ def verify_devices(gpu):
             raise RuntimeError(f"Device policy allows a sibling GPU: {node}")
 
 
+def cpu_environment(spec):
+    env = {**spec['env'], 'CUDA_VISIBLE_DEVICES': ''}
+    if spec['argv'][1:3] == ['-m', 'a100sim.rpc.server']:
+        # A trajectory can pin four native receipts per sample until the
+        # evidence is consumed. Match the dedicated gateway's retention
+        # capacity for old and new loan specs, respecting explicit limits.
+        env.setdefault('A100SIM_GRPC_RETAINED_JOBS', '16384')
+    return env
+
+
 def run(path, spec):
     if not spec.get('gpu_access', True):
         os.chdir(spec['cwd'])
-        os.execvpe(spec['argv'][0], spec['argv'], {**spec['env'], 'CUDA_VISIBLE_DEVICES': ''})
+        os.execvpe(spec['argv'][0], spec['argv'], cpu_environment(spec))
     verify_devices(spec['gpu'])
     # Replace the launcher environment before loading vendor libraries. The ELF
     # loader reads LD_LIBRARY_PATH at exec time, including for a later dlopen.

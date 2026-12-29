@@ -166,6 +166,17 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LoanStageTests(unittest.TestCase):
+    def test_gateway_retains_native_receipts_and_respects_explicit_capacity(self):
+        from server.deploy.corex_worker import cpu_environment
+
+        option = 'A100SIM_GRPC_RETAINED_JOBS'
+        gateway = {'argv': ['/env/python', '-m', 'a100sim.rpc.server'], 'env': {}}
+        self.assertEqual(cpu_environment(gateway)[option], '16384')
+        self.assertNotIn(option, gateway['env'])
+        gateway['env'][option] = '8192'
+        self.assertEqual(cpu_environment(gateway)[option], '8192')
+        self.assertNotIn(option, cpu_environment({'argv': ['worker'], 'env': {}}))
+
     def test_recipient_specs_use_distinct_host_state_and_match_enrollment_ports(self):
         from server.deploy.corex_stage_gpu0 import Loan, PROTOTYPE_PORTS, ROLES, isaac_specs
 
