@@ -56,3 +56,23 @@ test('dispatch pause is read at the admission boundary and survives a host resta
   await rm(marker);
   assert.equal(dispatchIsPaused(marker), false);
 });
+
+test('production denies per-call escalation before a native tool can open an approval', async () => {
+  let calls = 0;
+  const next = async () => { calls++; return {kind:'allow'}; };
+  const run = (requested, sandbox='workspace-write', managed=true) => autonomousToolDecision(
+    {name:'bash',agent:{id:'worker',session:{}},arguments:{sandbox_permissions:requested}},
+    next, () => managed, () => ({sandbox}));
+  for (const mode of ['danger-access','danger-full-access']) {
+    const result = await run(mode);
+    assert.equal(result.kind,'deny');
+    assert.equal(result.info.code,'BENCHFORGE_DANGER_ACCESS_DISABLED');
+    assert.match(result.reason,/benchforge_scene_evidence.*task_id.*revision/);
+  }
+  assert.equal((await run('workspace-write','read-only')).kind,'deny');
+  assert.equal(calls,0);
+  assert.equal((await run('workspace-write')).kind,'allow');
+  assert.equal((await run(undefined)).kind,'allow');
+  assert.equal((await run('danger-full-access','workspace-write',false)).kind,'allow');
+  assert.equal(calls,3);
+});

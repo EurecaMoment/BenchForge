@@ -56,8 +56,20 @@ export function productionAccessDenial({preset, sandbox} = {}) {
 
 export async function autonomousToolDecision(exec, next, managed, modes) {
   if (!managed(exec.agent?.id)) return next();
-  const denial = productionAccessDenial(modes(exec.agent.session));
+  const current = modes(exec.agent.session);
+  const denial = productionAccessDenial(current);
   if (denial) return {kind: 'deny', ...denial};
+  // Native filesystem and shell tools may request a wider sandbox inside
+  // execute(), after the standard pre-execution approval policy has run.
+  const requested = exec.arguments?.sandbox_permissions;
+  if (dangerModes.has(requested) || (requested === 'workspace-write' && current?.sandbox === 'read-only')) {
+    return {
+      kind: 'deny',
+      reason: 'Continue in the current sandbox. For accepted media use benchforge_scene_evidence with the assigned task_id and revision. For parent files request an inputFiles snapshot. Use workspace files for local computation.',
+      info: {name: 'BenchForgePermissionError', code: dangerModes.has(requested)
+        ? 'BENCHFORGE_DANGER_ACCESS_DISABLED' : 'BENCHFORGE_ADDITIONAL_ACCESS_DENIED'},
+    };
+  }
   const decision = await next();
   if (decision.kind !== 'ask') return decision;
   return {
