@@ -12,6 +12,68 @@ from tests.test_collection_stage_separation import CollectionStageSeparationTest
 
 
 class CandidateSupplyTests(TestCase):
+    def test_capture_alias_survives_merge_but_local_files_stay_bound(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.candidate_pool import _candidate_line
+        from capabilities.dataset_authoring.evidence_contract import capture_observation
+
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / 'accepted'
+            name = 'capture/view_2.png'
+            (source / 'capture').mkdir(parents=True)
+            (source / name).write_bytes(b'accepted')
+            receipt = {'source_directory': str(source), 'artifacts': [str(source / name)]}
+            line = json.dumps({'media': [name], 'assets': [name], 's3_provenance': {
+                'task_id': 'scene', 'revision': 1, 'view_index': 2}})
+            merged = json.loads(_candidate_line(line, base))
+            self.assertEqual(merged['assets'], [str(base / name)])
+            self.assertEqual(merged['media'], [name])
+            self.assertEqual(capture_observation(merged, base, receipt)['media'], [str(source / name)])
+            with self.assertRaises(ValueError):
+                capture_observation(merged, base, {**receipt, 'artifacts': []})
+            (base / 'capture').mkdir()
+            (base / name).write_bytes(b'other file')
+            self.assertEqual(json.loads(_candidate_line(line, base))['media'], [str(base / name)])
+
+
+    def test_new_binding_after_no_gain_uses_the_reserve_once(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.candidate_pool import route_candidate_revision
+        from storage.file_versions import file_version
+
+        policy = dict(lane='primary', auto_reserve=True, fallback_candidates=3)
+        with TemporaryDirectory() as directory:
+            old, new = [Path(directory) / name for name in ('old.jsonl', 'new.jsonl')]
+            old.write_text('{}')
+            new.write_text('{"view_index": 0}')
+            previous = dict(stopped=True, lane='primary', input=[str(old), file_version(old)], scenes=[])
+            self.assertIs(route_candidate_revision('s', policy, previous, str(old)), policy)
+            fallback = route_candidate_revision('s', policy, previous, str(new))
+            self.assertEqual(fallback['lane'], 'fallback')
+            result, current = collection_attempt({'evidence': str(new), 'scene_sources': []},
+                                                 fallback, previous, {'items': 0})
+            self.assertIsNone(result)
+            self.assertEqual(current['input'][0], str(new))
+            self.assertEqual(policy['lane'], 'primary')
+            with self.assertRaisesRegex(ValueError, 'not validated'):
+                route_candidate_revision('s', policy, {**current, 'stopped': True}, str(old))
+            with self.assertRaisesRegex(ValueError, 'candidate_fallback_by_step'):
+                route_candidate_revision('s', dict(policy, auto_reserve=False), previous, str(new))
+
+    def test_repair_examples_distinguish_fields_without_echoing_private_details(self):
+        from pipelines.benchmark.execution.recovery_tasks import _candidate_findings, correction_samples
+
+        reasons = ['Observation provenance requires task_id and revision, which must be a nonnegative integer',
+                   'Capture index media must be a list of file paths',
+                   'private oracle answer and local path']
+        diagnostics = [{'record': i, 'check': 'collected_observation', 'issue': reason}
+                       for i, reason in enumerate(reasons, 1)]
+        samples = correction_samples(_candidate_findings({'candidate_pool': {'diagnostics': diagnostics}}))
+        self.assertEqual([item.get('field') for item in samples], ['provenance', 'media', None])
+        self.assertNotIn('private oracle', str(samples))
+        self.assertEqual([item['record'] for item in samples], [1, 2, 3])
+
     def test_static_references_expand_to_one_observation_per_entry(self):
         from tempfile import TemporaryDirectory
         from pipelines.benchmark.execution.runner import step_evidence_bindings

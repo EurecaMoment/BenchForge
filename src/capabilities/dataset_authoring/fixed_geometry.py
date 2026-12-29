@@ -248,7 +248,14 @@ def signed_description_options(parameters):
     from capabilities.dataset_authoring.route_graph import labeled_values
 
     descriptions = dict(labeled_values(parameters['descriptions'], 'Directional descriptions'))
-    axes = {key: canonical_label('C24-T01', value) for key, value in descriptions.items()}
+    axes = {}
+    for key, value in descriptions.items():
+        # Normalize only a complete signed axis, never a narrative or an option ID.
+        if isinstance(value, str):
+            match = re.fullmatch(r'(positive|negative)[ _-]([xyz])(?: (?:direction|axis))?', value.strip(), re.I)
+            if match:
+                value = '_'.join(match.groups()).lower()
+        axes[key] = canonical_label('C24-T01', value)
     allowed = {axis for pair in _SIGNED_WORLD_AXES for axis in pair}
     if (any(not isinstance(axis, str) or axis not in allowed for axis in axes.values())
             or not 2 <= len(axes) == len(set(axes.values()))):
@@ -340,10 +347,16 @@ def includes_pixel(polygon, pixel):
 
 def region_members(capture, p):
     view = capture.view(0)
-    polygon = np.asarray(p['region'], dtype=float)
+    guidance = ('The public image region must be a finite polygon. Supply parameters.region as '
+                'an array of at least three [column, row] pixel pairs in the certified image. '
+                'Keep descriptive text in the question.')
+    try:
+        polygon = np.asarray(p['region'], dtype=float)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(guidance) from error
     if (polygon.ndim != 2 or polygon.shape[1] != 2 or polygon.shape[0] < 3
             or not np.isfinite(polygon).all()):
-        raise ValueError('The public image region must be a finite polygon')
+        raise ValueError(guidance)
     camera = view['camera']
     matrix = transform(camera)
     entities = capture.entities()
@@ -411,10 +424,10 @@ def facade_choice(capture, p):
 
 def _world_front(capture, p):
     row = entity(capture.entities(), p['object'])
-    stage_file = capture.native_stage_file()
-    from pxr import Usd
+    return _front_axis(capture.native_stage(), row)
 
-    stage = Usd.Stage.Open(str(stage_file))
+
+def _front_axis(stage, row):
     prim = stage.GetPrimAtPath(row['prim_path'])
     if not prim:
         raise ValueError('The accepted USD does not contain the target prim')
@@ -449,13 +462,7 @@ def intrinsic_side(capture, p):
                               (('back', 'front'), ('left', 'right')))
 
 
-def handle_point(capture, p):
-    # The USD relationship identifies the accepted operational handle, which
-    # can be a separate submesh inside a larger articulated object.
-    from pxr import Usd
-
-    row = entity(capture.entities(), p['object'])
-    stage = Usd.Stage.Open(str(capture.native_stage_file()))
+def _pull_handle(stage, row):
     prim = stage.GetPrimAtPath(row['prim_path'])
     if not prim:
         raise ValueError('The accepted USD does not contain the articulated object')
@@ -464,9 +471,34 @@ def handle_point(capture, p):
     if len(handles) != 1 or not stage.GetPrimAtPath(handles[0]):
         raise ValueError('An accepted pull-handle prim is required')
     width = prim.GetAttribute('benchforge:pullHandleWidthM').Get()
-    if width is None or not 0 < width <= p['tool']['jaw_opening_m']:
+    if width is None or not math.isfinite(width) or width <= 0:
+        raise ValueError('The accepted pull handle needs a positive finite width')
+    return str(handles[0]), width
+
+
+def semantic_target_ids(capture, attribute):
+    checks = {'front_axis': _front_axis, 'pull_handle': _pull_handle}
+    check = checks[attribute]
+    stage = capture.native_stage()
+    entities = capture.entities()
+    targets = []
+    for identifier in sorted(entities):
+        try:
+            check(stage, entity(entities, identifier))
+        except (ValueError, TypeError, KeyError, IndexError):
+            continue
+        targets.append(identifier)
+    return targets
+
+
+def handle_point(capture, p):
+    # The USD relationship identifies the accepted operational handle, which
+    # can be a separate submesh inside a larger articulated object.
+    row = entity(capture.entities(), p['object'])
+    target_path, width = _pull_handle(capture.native_stage(), row)
+    if width > p['tool']['jaw_opening_m']:
         raise ValueError('Use a tool that can contact and grasp the accepted handle')
-    mask = instance_mask(capture, capture.view(0), str(handles[0]))
+    mask = instance_mask(capture, capture.view(0), target_path)
     points = np.argwhere(mask)
     if len(points) < 9:
         raise ValueError('The handle is insufficiently visible in the public image')

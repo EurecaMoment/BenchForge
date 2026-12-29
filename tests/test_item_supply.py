@@ -30,6 +30,55 @@ class ItemSupplyTests(unittest.TestCase):
     def estimate(self, scenes=(), planned=0):
         return estimate_item_supply(self.plan, self.catalog, list(scenes), planned)['per_template'][self.tid]
 
+    def test_only_proven_absence_prevents_planning(self):
+        self.tid = 'C19-T03'
+        self.plan['template_contracts'] = [{'id': self.tid}]
+        self.plan['selections'][0]['template_ids'] = [self.tid]
+        source = dict(scene([1]), source_directory='/accepted',
+                      artifacts=['/accepted/capture/evidence.json', '/accepted/capture/scene.usdc'])
+        with patch('pipelines.benchmark.design.item_supply.semantic_inventory') as inventory:
+            for targets in ([], None, ['object']):
+                with self.subTest(targets=targets):
+                    inventory.return_value = targets
+                    result = estimate_item_supply(self.plan, self.catalog, [source], 0)
+                    self.assertEqual('infeasible_templates' in result, targets == [])
+                    self.assertEqual(bool(result['per_template'][self.tid]['accepted_observations']), targets != [])
+                    if not targets:
+                        self.assertNotIn('infeasible_templates', estimate_item_supply(
+                            self.plan, self.catalog, [source], 1))
+
+    def test_front_axis_inventory_shares_truth_requirements(self):
+        from unittest.mock import Mock
+
+        from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
+        from pipelines.benchmark.execution.recovery_tasks import _native_geometry_fix
+
+        capture = Mock()
+        capture.entities.return_value = {'a': {'id': 'a', 'prim_path': '/a',
+                                                'world_transform': [[1,0,0],[0,1,0],[0,0,1]]}}
+        axis = capture.native_stage.return_value.GetPrimAtPath.return_value.GetAttribute.return_value
+        for value, expected in ((None, []), ([0,0,1], []), ([1,0,0], ['a'])):
+            axis.Get.return_value = value
+            self.assertEqual(semantic_target_ids(capture, 'front_axis'), expected)
+        dep = {'kind': 'native_scene_geometry', 'source_count': 0, 'attribute': 'front_axis'}
+        self.assertIn('frontAxis', _native_geometry_fix({'dependency': dep}))
+        dep['unverified'] = 1
+        self.assertIn('unreadable', _native_geometry_fix({'dependency': dep}))
+
+    def test_geometry_inventory_is_scoped_to_the_accepted_revision(self):
+        self.tid = 'C19-T01'
+        self.plan['template_contracts'] = [{'id': self.tid}]
+        self.plan['selections'][0]['template_ids'] = [self.tid]
+        base = dict(scene([1]), source_directory='/accepted',
+                    artifacts=['/accepted/capture/evidence.json', '/previous/capture/scene.usdc'])
+        other = dict(base, revision=2, source_directory='/new',
+                     artifacts=['/new/capture/evidence.json', '/new/capture/native_geometry.usdc'])
+        row = self.estimate([base, other])
+        self.assertEqual(row['sources_without_native_geometry'], [{'task_id': 'scene', 'revision': 1}])
+        self.assertEqual([v['revision'] for v in row['accepted_observations']], [2])
+        self.assertEqual(row['certified_items'], 0)
+
+
     def test_only_shared_tick_and_state_observations_form_groups(self):
         snapshots = [scene([1, 1, 1, 1, 1, 1]), {**scene([1, 1, 1, 1, 1, 1]), 'revision': 2}]
         row = self.estimate(snapshots)

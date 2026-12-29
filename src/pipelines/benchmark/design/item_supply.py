@@ -6,7 +6,10 @@ import json
 
 from capabilities.dataset_authoring.collection_recovery import candidate_identity
 from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, LEDGER_LINES
-from capabilities.dataset_authoring.stock_object_views import SEMANTIC_PART_TEMPLATES, semantic_part_targets
+from capabilities.dataset_authoring.stock_object_views import (
+    NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
+    semantic_inventory, semantic_part_targets,
+)
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.task_catalog.allocation import counts_for, instance_quotas
@@ -31,6 +34,8 @@ def _target_values(receipt, attribute):
     from capabilities.dataset_authoring.fixed_native import Capture, entity
 
     try:
+        if attribute in SEMANTIC_REQUIREMENTS:
+            return semantic_inventory(receipt, attribute)
         if attribute == 'certified_local_axis_geometry':
             from capabilities.dataset_authoring.native_axis import certified_extent_sources
 
@@ -163,6 +168,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
     infeasible_templates = []
     parameter_inventories = {}
     from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
+    from capabilities.dataset_authoring.fixed_native import has_native_geometry
 
     for tid, count in counts.items():
         template = templates[tid]
@@ -179,6 +185,9 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
             domain, minimum = ('A and B', 'certified_surface_box'), 2
         elif base == 'C07-T01':
             domain = ('object with certified local-axis geometry', 'certified_local_axis_geometry')
+        elif base in SEMANTIC_ATTRIBUTES and 'operator_program' not in template:
+            attribute = SEMANTIC_ATTRIBUTES[base]
+            domain = (SEMANTIC_REQUIREMENTS[attribute], attribute)
         elif base in SEMANTIC_PART_TEMPLATES and 'operator_program' not in template:
             domain = ('authored semantic part', 'authored_semantic_part')
         elif base in SPAN_SOURCE_DOMAINS and 'operator_program' not in template:
@@ -207,11 +216,20 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
         static_channels = native_channels | (channels - SENSOR_CHANNELS)
         groups = {}
         layouts, inventory, captures, preparations = set(), [], [], []
+        requires_geometry = base in NATIVE_SEMANTIC_USD and 'operator_program' not in template
+        geometry_missing = []
+        unavailable = {(row['task_id'], row['revision']) for row in parameter_options['sources']
+                       if row['values'] == []} if requires_geometry and parameter_options else set()
         missing_inventory = 0
         for (task_id, revision), scene in source_index.items():
             layout = receipt_layout(scene)
             state = (layout, scene.get('state_fingerprint') or 'baseline')
             reference = {'task_id': task_id, 'revision': revision}
+            if requires_geometry and not has_native_geometry(scene):
+                geometry_missing.append(reference)
+                continue
+            if (task_id, revision) in unavailable:
+                continue
             if not scene.get('capabilities'):
                 missing_inventory += 1
                 continue
@@ -245,6 +263,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
                              'minimum_views_per_state': views_needed, 'channels': sorted(static_channels),
                              'same_tick': views_needed > 1,
                              'visible_measured_objects': {'minimum': object_count, 'field': field}})
+        if geometry_missing:
+            missing.append('native_scene_geometry')
         if missing_inventory:
             missing.append('accepted_capture_inventory')
         if planned_new:
@@ -271,6 +291,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
                 and not (required['registered_trajectory'] or required['interactive_episode']) else None),
             'instance_quota': quotas.get(tid), 'missing_evidence': missing,
             'capture_requests': requests,
+            **({'sources_without_native_geometry': geometry_missing} if geometry_missing else {}),
             **({'source_parameter_options': parameter_options} if parameter_options is not None else {}),
             'next': 'Validate a small template batch against the frozen sources and the formal answer program, then expand.',
         }

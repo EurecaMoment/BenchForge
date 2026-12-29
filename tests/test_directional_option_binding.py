@@ -20,6 +20,13 @@ class DirectionalOptionBindingTests(unittest.TestCase):
         with self.assertRaises(AnswerInstructionError):
             validate_choice(template, result, {'options': ['first: +X', 'second: -Y']}, parameters=parameters)
 
+    def test_unambiguous_axis_words_preserve_ids_and_reject_ambiguous_text(self):
+        self.assertEqual(signed_description_options({'descriptions': {
+            'first': 'positive X direction', 'second': 'Negative Z axis'}}), {'first': '+X', 'second': '-Z'})
+        for label in ('positive X or Y', 'positive X direction', 'east'):
+            with self.assertRaisesRegex(ValueError, 'distinct signed world axes'):
+                signed_description_options({'descriptions': {'a': '+X', 'b': label}})
+
     def test_reports_semantic_duplicates_before_replay(self):
         with self.assertRaisesRegex(ValueError, 'distinct signed world axes'):
             signed_description_options({'descriptions': {'A': '+X', 'B': 'positive_x'}})

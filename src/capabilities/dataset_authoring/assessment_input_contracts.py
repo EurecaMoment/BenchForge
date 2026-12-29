@@ -444,8 +444,19 @@ def input_role(row, reference):
         'structured_json': {'public_json'}, 'detection_vocabulary': {'public_json'},
     }
     if role is not None:
-        if role not in role_representations:
-            raise ValueError(f'Unknown assessment input role: {role}')
+        if not isinstance(role, str) or role not in role_representations:
+            policy = contract_for_row(row)
+            if inferred is None and source == 'media' and representation == 'image' and _CERTIFIED_VIEW_NAME.fullmatch(filename):
+                inferred = 'rgb'
+            allowed = policy['allowed_roles'] if policy else role_representations
+            choices = [name for name in allowed if representation in role_representations.get(name, ())]
+            if inferred in choices and inferred != 'structured_json':
+                hint = f'Omit role to infer {inferred} from the file or set role="{inferred}".'
+            elif choices:
+                hint = 'Select a role matching the file and template: ' + ', '.join(sorted(choices)) + '.'
+            else:
+                hint = 'Check the representation and the allowed_roles of the frozen template.'
+            raise ValueError(f'Unknown assessment input role: {str(role)[:64]}. {hint}')
         if representation not in role_representations[role]:
             raise ValueError(f'Assessment input role {role} conflicts with representation {representation}')
         # Historical filenames can imply a specific role. For other JSON

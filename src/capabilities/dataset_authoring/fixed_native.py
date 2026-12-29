@@ -15,6 +15,19 @@ from capabilities.data_acquisition.measurements.public_measurements import (
 )
 
 
+NATIVE_LAYERS = ('scene.usdc', 'native_geometry.usdc')
+
+
+def has_native_geometry(receipt):
+    """Only count layers inventoried alongside the evidence for this revision."""
+    if not receipt.get('source_directory'):
+        return False
+    folder = Path(receipt['source_directory']) / 'capture'
+    files = set(receipt.get('artifacts') or ())
+    return (str(folder / 'evidence.json') in files
+            and any(str(folder / layer) in files for layer in NATIVE_LAYERS))
+
+
 class Capture:
     def __init__(self, record, base, receipt):
         self.root = (Path(receipt['source_directory']) / 'capture').resolve()
@@ -39,7 +52,7 @@ class Capture:
 
     def native_stage_file(self):
         """Locate the accepted simulation layer with or without a scene export."""
-        for name in ('scene.usdc', 'native_geometry.usdc'):
+        for name in NATIVE_LAYERS:
             path = self.root / name
             if path in self.approved:
                 return self.file(name)

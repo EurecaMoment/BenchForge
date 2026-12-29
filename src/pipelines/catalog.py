@@ -51,6 +51,8 @@ def catalog(args, directory=None, config=None):
             if requirements is not None:
                 row['observation_requirements'] = requirements
             authoring = contract(requirements)
+            if row.get('reasoning_contract'):
+                authoring['required_fields'].append('difficulty')
             if input_contract := contract_for_template(row['id']):
                 authoring['assessment_input_contract'] = input_contract
             if 'operator_program' not in row and row['output_kind'] in ('label', 'label_or_unknown'):

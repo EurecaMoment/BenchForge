@@ -17,6 +17,28 @@ class CollectionStageSeparationTests(TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_missing_native_layer_keeps_safe_dependency_in_recovery(self):
+        from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+        from pipelines.benchmark.execution.recovery_tasks import _candidate_findings
+
+        missing = EvidenceDependencyError('private oracle detail', 'native_scene_geometry')
+        with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query',
+                   side_effect=missing):
+            result = self.fixture.collect([self.observation()])
+        self.assertEqual(result['items'], 0)
+        issue = result['issues'][0]
+        self.assertEqual(issue['dependency']['kind'], 'native_scene_geometry')
+        hint, = _candidate_findings({'candidate_pool': {'diagnostics': [issue]}})
+        self.assertIn('registered native USD', hint['next'])
+        self.assertNotIn('private oracle detail', str(hint))
+        from pipelines.benchmark.execution.recovery_tasks import correction_samples
+
+        issue['dependency']['examples'] = [{'task_id': 'scene.1', 'revision': 0}]
+        issue['dependency']['source_count'] = 1
+        raw, = correction_samples([issue])
+        self.assertIn('scene.1 revision 0', raw['fix'])
+
+
     def test_typed_world_candidates_preserve_ids_and_reject_conflicts(self):
         from capabilities.dataset_authoring.collection_recovery import prepare_parameters
         from capabilities.task_catalog.benchmark import all_templates

@@ -80,6 +80,32 @@ def count_views(capture, p):
 
 SEMANTIC_PART_TEMPLATES = frozenset({'C14-T02', 'C14-T03', 'C27-T02'})
 
+# These oracles read semantic USD attributes or relationships even when
+# their public inputs are only images.
+SEMANTIC_ATTRIBUTES = {
+    'C19-T01': 'front_axis', 'C19-T03': 'front_axis', 'C30-T01': 'pull_handle',
+}
+SEMANTIC_REQUIREMENTS = {
+    'front_axis': 'object with a valid authored benchforge:frontAxis',
+    'pull_handle': 'object with a valid benchforge:pullHandle and positive benchforge:pullHandleWidthM',
+}
+NATIVE_SEMANTIC_USD = SEMANTIC_PART_TEMPLATES | frozenset(SEMANTIC_ATTRIBUTES)
+
+
+def semantic_inventory(receipt, attribute):
+    from pathlib import Path
+
+    from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
+    from capabilities.dataset_authoring.fixed_native import Capture, has_native_geometry
+
+    if not has_native_geometry(receipt):
+        return []
+    try:
+        return semantic_target_ids(Capture({}, Path('.'), receipt), attribute)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
+        # An unreadable layer is not proof that the scene lacks a target.
+        return None
+
 
 def _part_target(prim, relation):
     paths = relation.GetTargets() if relation else []

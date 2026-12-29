@@ -40,6 +40,27 @@ def candidate_bindings(plan, bindings, prior_policies=None):
     return declared
 
 
+def route_candidate_revision(step, policy, previous, evidence):
+    """A new explicit binding must be verified or explicitly declined, never silently cached."""
+    if not previous:
+        return policy
+    lane = previous['lane']
+    if lane == 'fallback' and policy['lane'] == 'primary':
+        policy = {**policy, 'lane': 'fallback'}
+    if not previous.get('stopped') or lane != policy['lane']:
+        return policy
+    if previous.get('input') == [evidence, file_version(Path(evidence))]:
+        return policy
+    if lane == 'primary' and policy.get('auto_reserve') and policy.get('fallback_candidates', 0) > 0:
+        return {**policy, 'lane': 'fallback'}
+    if lane == 'primary':
+        raise ValueError(f'{step}: primary candidate attempts paused. The new ledger was not validated. '
+                         'Submit candidate_fallback_by_step with independent accepted sources and retain eligible rows.')
+    raise ValueError(f'{step}: reserve candidate attempts paused. The new ledger was not validated. '
+                     'Preflight the corrected full shard. Submit evidence_by_step with one complete JSONL path '
+                     'as a string including the previously accepted observations. Do not resubmit incremental arrays.')
+
+
 def static_candidate(step, ref):
     """Expand one typed view selection. The S3 validator resolves and authenticates every image."""
     from capabilities.dataset_authoring.evidence_contract import static_view_indices
@@ -85,8 +106,21 @@ def accepted_view_batch(step, arguments, supply, environment, receipts):
         return []
 
     # Preserve the accepted scene order and spread the pilot across distinct scenes.
+    from capabilities.dataset_authoring.fixed_native import has_native_geometry
+    from capabilities.dataset_authoring.stock_object_views import (
+        NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, semantic_inventory,
+    )
+    from capabilities.task_catalog.execution_support import execution_template_id
+
+    base = execution_template_id(contract)
+    requires_geometry = base in NATIVE_SEMANTIC_USD and 'operator_program' not in contract
     groups = []
     for scene in receipts.require(sources):
+        if requires_geometry:
+            if not has_native_geometry(scene):
+                continue
+            if base in SEMANTIC_ATTRIBUTES and semantic_inventory(scene, SEMANTIC_ATTRIBUTES[base]) == []:
+                continue
         if not scene.get('source_directory'):
             continue
         folder = Path(scene['source_directory']) / 'capture'
@@ -99,6 +133,20 @@ def accepted_view_batch(step, arguments, supply, environment, receipts):
     candidates = (ref for level in zip_longest(*groups) for ref in level if ref)
     batch = list(islice(candidates, supply['primary_candidates']))
     return batch if len(batch) >= supply['required'] else []
+
+
+def _candidate_file(base, key, path):
+    if not isinstance(path, str) or not path.strip():
+        return path
+    # An absent capture-relative RGB name denotes the accepted revision's
+    # inventory. Keep local files anchored to their shard for verification.
+    local = base / path
+    if key == 'media' and re.fullmatch(r'capture/view_[0-9]+[.]png', path):
+        try:
+            local.lstat()
+        except FileNotFoundError:
+            return path
+    return str(local)
 
 
 def _candidate_line(line, base):
@@ -114,7 +162,7 @@ def _candidate_line(line, base):
         for key in ('media', 'assets'):
             paths = record.get(key)
             if isinstance(paths, list):
-                record[key] = [str(base / path) if isinstance(path, str) and path.strip() else path for path in paths]
+                record[key] = [_candidate_file(base, key, path) for path in paths]
         _absolute_references(record.get('provenance'), base)
     return json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
 

@@ -173,14 +173,25 @@ def _information_lines(provided_information):
         return lines
     if isinstance(provided_information, str):
         return [provided_information]
-    return provided_information or ()
+    if provided_information is None:
+        return ()
+    if not isinstance(provided_information, (list, tuple)) or any(
+            not isinstance(line, str) for line in provided_information):
+        raise ValueError('provided_information must be text, a list of text labels or one metadata object. '
+                         'Put structured declarations in the object, not inside a list.')
+    return provided_information
 
 
 def required_rgbd_roles(presentation, provided_information=(), *, include_rgb=False):
     # provided_information is part of the publicly promised evidence contract,
     # even when a wording variant omits the phrase "provided with the item".
-    claims = [text for text in [presentation['stem'], *presentation['context'], *presentation['conditions']]
-              if ATTACHMENT_CLAIM.search(text)]
+    claims = []
+    for key in ('stem', 'context', 'conditions'):
+        lines = [presentation[key]] if key == 'stem' else presentation[key]
+        if not isinstance(lines, (list, tuple)) or any(not isinstance(text, str) for text in lines):
+            expected = 'text' if key == 'stem' else 'a list of text strings'
+            raise ValueError(f'question_spec.{key} must be {expected}')
+        claims.extend(text for text in lines if ATTACHMENT_CLAIM.search(text))
     metadata = _information_lines(provided_information)
     claims.extend(metadata)
     if isinstance(provided_information, dict):

@@ -31,6 +31,7 @@ from pipelines.benchmark.execution.bindings import MissingBinding
 from pipelines.benchmark.execution.bindings import bind
 from pipelines.benchmark.execution.candidate_pool import (
     candidate_bindings, collection_attempt, merge_candidate_ledgers, record_candidate_attempt, retain_verified_progress,
+    route_candidate_revision,
 )
 from pipelines.benchmark.execution.scene_handoff import compatible_scene_families, production_bindings
 from pipelines.benchmark.execution.review_steps import review_scope
@@ -794,6 +795,12 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         saved_bindings.pop('question_evidence')
     saved_bindings = frozen_repair_bindings(state, saved_bindings, documents)
     bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents))
+    for step_id, candidate_policy in candidate_steps.items():
+        prior = state.get('steps', {}).get(step_id, {})
+        if prior.get('state') == 'needs_evidence':
+            candidate_steps[step_id] = route_candidate_revision(
+                step_id, candidate_policy, state.get('candidate_progress', {}).get(step_id),
+                bindings['evidence_by_step'][step_id])
     # S5 control repairs are independently scoped by item, just like shard
     # evidence. Submitting a new pair must not erase accepted sibling pairs.
     control_field = 'question_quality_controls'

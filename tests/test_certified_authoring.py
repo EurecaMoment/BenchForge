@@ -90,6 +90,23 @@ class CertifiedAuthoringTests(TestCase):
                 'marker_labels': {'A': 'cart', 'B': 'workbench'}}}
             publish_certified_rgbd(aliased, {'id': 'C01-T01'}, root, receipt, root / 'aliased', {})
             self.assertIn('marker_image', [ref.get('role') for ref in aliased['question_spec']['observation_inputs']])
+            relation = {**record, 'question_spec': {**record['question_spec'],
+                'stem': 'Which world axis describes cart relative to workbench?',
+                'marker_labels': {'A': 'cart', 'B': 'workbench'}}}
+            publish_certified_rgbd(relation, {'id': 'C24-T01'}, root, receipt, root / 'relation', {})
+            self.assertEqual(sum(ref.get('role') == 'marker_image'
+                                 for ref in relation['question_spec']['observation_inputs']), 1)
+            request = {**record, 'question_spec': {**record['question_spec'],
+                'marker_labels': {'A': 'A', 'B': 'B'}, 'observation_inputs': [
+                    {'source': 'media', 'index': 0, 'label': 'Figure 1', 'representation': 'image', 'role': 'rgb'},
+                    {'source': 'assets', 'index': 0, 'label': 'Centers', 'representation': 'image', 'role': 'marker_image'}]}}
+            publish_certified_rgbd(request, {'id': 'C01-T01'}, root, receipt, root / 'derived', {})
+            self.assertEqual(sum(ref.get('role') == 'marker_image'
+                                 for ref in request['question_spec']['observation_inputs']), 1)
+            dangling = {**record, 'question_spec': {**record['question_spec'], 'observation_inputs': [
+                {'source': 'assets', 'index': 3, 'label': 'Overlay', 'representation': 'image', 'role': 'marker_image'}]}}
+            with self.assertRaisesRegex(ValueError, 'No marker asset is bound'):
+                publish_certified_rgbd(dangling, {'id': 'C24-T01'}, root, receipt, root / 'missing', {})
             invalid = {**record, 'question_spec': {**record['question_spec'],
                 'marker_labels': {'A': 'cart', 'B': 'cart'}}}
             with self.assertRaisesRegex(ValueError, 'distinct short names'):

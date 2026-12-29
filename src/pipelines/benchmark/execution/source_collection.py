@@ -19,7 +19,10 @@ from capabilities.dataset_authoring.source_binding import (
     derive_source_answer, observation_sources, prepare_certified_answer,
 )
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
-from capabilities.dataset_authoring.stock_object_views import SEMANTIC_PART_TEMPLATES, semantic_part_targets
+from capabilities.dataset_authoring.stock_object_views import (
+    NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
+    semantic_inventory, semantic_part_targets,
+)
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.scene_library.source_policy import check_source
@@ -42,11 +45,6 @@ from storage.file_versions import file_version, matches_version
 
 
 OBSERVATION_COLLECTION = 'benchforge.observation-collection/v1'
-
-# These oracles read semantic USD attributes or relationships even when
-# their public inputs are only images.
-_NATIVE_SEMANTIC_USD = SEMANTIC_PART_TEMPLATES | {'C19-T01', 'C19-T03', 'C30-T01'}
-
 
 def _require_certified_public_views(record, template, base):
     """Check author-visible physical views after their source identities are verified."""
@@ -107,13 +105,21 @@ def _preflight_declared_query(record, template, base, receipt):
         else:
             camera_motion(episode, {})
         dependencies.add(episode.path)
-    if (base_id in _NATIVE_SEMANTIC_USD
+    if (base_id in NATIVE_SEMANTIC_USD
             and 'operator_program' not in template and receipt.get('source_directory')):
         from capabilities.dataset_authoring.fixed_native import Capture
 
         capture = Capture(record, base, receipt)
         capture.native_stage_file()
         capture.file('evidence.json')
+        if base_id in SEMANTIC_ATTRIBUTES:
+            from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+            from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
+
+            attribute = SEMANTIC_ATTRIBUTES[base_id]
+            if not semantic_target_ids(capture, attribute):
+                raise EvidenceDependencyError(
+                    f'This capture has no {SEMANTIC_REQUIREMENTS[attribute]}.', 'native_scene_geometry')
         if base_id in SEMANTIC_PART_TEMPLATES and not semantic_part_targets(capture):
             raise ValueError('This capture has no authored semantic part on an accepted object. '
                              'Use a compatible native asset or a template for whole-object matching.')
@@ -692,6 +698,10 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     raise ValueError('A scene lineage cannot span collected partitions')
                 partition_claims[lineage] = split
     # Consume explicit rows first, then fill remaining slots from verified recordings.
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+    from capabilities.dataset_authoring.fixed_native import has_native_geometry
+
+    geometry_sources = {}
     seeds, accepted_counts = {}, Counter()
     remaining = limit - len(records) - len(syntax) if candidate_pool else max(256, 8 * sum(counts.values()))
     row_ids = {row.get('row_id') for _, row in records if isinstance(row, dict)
@@ -772,6 +782,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             check = 'query_truth_feasibility'
             dependencies = set(dependencies) | _preflight_declared_query(record, template, source.parent, receipt)
             check = 'collected_observation'
+            if record.get('question_group') is not None and not any(
+                    group['template_id'] == record['template_id'] for group in planned):
+                raise ValueError('No question group is allocated to this template in this shard')
             tag = validate_question_group_member(planned, record, receipt)
             navigation = navigation_instance(record) if interactive else None
             navigation_key = _observation_key(navigation) if navigation else None
@@ -859,6 +872,30 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 issue.update(owner_stage='S3', recovery=recovery)
             if reusable_observation is not None and check in ('public_view_binding', 'query_truth_feasibility'):
                 issue['certified_observation'] = reusable_observation
+            if (check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError)
+                    and error.dependency.get('kind') == 'native_scene_geometry'):
+                from capabilities.task_catalog.execution_support import execution_template_id
+
+                attribute = SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
+                key = split, attribute
+                if key not in geometry_sources:
+                    examples = []
+                    unknown = 0
+                    for scene in receipts.require(arguments['scene_sources']):
+                        if (scene.get('split') and scene['split'] != split) or not has_native_geometry(scene):
+                            continue
+                        if attribute:
+                            targets = semantic_inventory(scene, attribute)
+                            if targets is None:
+                                unknown += 1
+                            if not targets:
+                                continue
+                        examples.append({'task_id': scene['task_id'], 'revision': scene['revision']})
+                    geometry_sources[key] = {'kind': 'native_scene_geometry', 'source_count': len(examples),
+                                             'examples': examples[:3]}
+                    if attribute:
+                        geometry_sources[key].update(attribute=attribute, unverified=unknown)
+                issue['dependency'] = geometry_sources[key]
             diagnostics.append(issue)
     witness = None
     coverage_rows = {}

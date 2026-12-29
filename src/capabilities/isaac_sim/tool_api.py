@@ -17,6 +17,17 @@ from capabilities.isaac_sim.resource_access import NativeResources
 from storage.operation_outputs import operation_workspace, persistent_outputs, logical_path
 
 
+def _feature_correction(feature, catalog):
+    from difflib import get_close_matches
+
+    ids = [row['id'] for domain in catalog.get('domains', ()) for row in domain.get('features', ())]
+    matches = get_close_matches(feature, ids, n=5, cutoff=0.35)
+    hint = ' Related live IDs: ' + ', '.join(matches) + '.' if matches else ''
+    return ('Isaac Sim rejected this invocation as unsupported.' + hint +
+            ' Use action=catalog to select a supported ID and action=guide with feature_id to check its schema. '
+            'Use a new request_id when changing the request.')
+
+
 # Reuse legacy task receipts only after full matching of session ownership, freeze requests, and remote identities.
 def _legacy_submission(workspace, key, payload, feature, client, owners, session):
     """Reuse a pre-ownership receipt only after its session has been verified."""
@@ -78,7 +89,7 @@ def execute(args, directory, config, *, capture_store=None):
                 rows = [feature for domain in result['domains'] for feature in domain['features']
                         if feature['id'] == args['feature_id']]
                 if not rows:
-                    raise ValueError('Feature is absent from the live Isaac Sim catalog')
+                    raise ValueError(_feature_correction(feature, result))
                 result = {'api_version': result['api_version'], 'features': rows}
             return {'action': action, 'result': result, 'receipt_path': str(directory / f'{action}.json')}
         if action == 'upload':
@@ -266,5 +277,13 @@ def execute(args, directory, config, *, capture_store=None):
                 result['job'] = job_summary(result['job'])
             return result
         raise ValueError('Unknown Isaac Sim action')
+    except grpc.RpcError as error:
+        if action != 'invoke' or error.code() != grpc.StatusCode.UNIMPLEMENTED:
+            raise
+        try:
+            catalog = document(client.call('GetApiCatalog', timeout=5))
+        except grpc.RpcError:
+            catalog = {}
+        raise ValueError(_feature_correction(feature, catalog)) from error
     finally:
         client.close()

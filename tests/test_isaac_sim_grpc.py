@@ -148,6 +148,22 @@ class GrpcContractTests(unittest.TestCase):
         return DurableTasks(self.client, self.root / 'requests', 'scene-test')
 
     # Verify that the client uses the current real service name, ensuring retired methods are not incorrectly compatible.
+    def test_unknown_invocation_returns_a_catalog_correction_without_resubmission(self):
+        use_postgres(self)
+        from unittest.mock import patch
+
+        with patch.object(A100Client, 'call', autospec=True) as call:
+            class Unavailable(grpc.RpcError):
+                def code(self):
+                    return grpc.StatusCode.UNIMPLEMENTED
+
+            call.side_effect = [Unavailable(), Unavailable()]
+            with self.assertRaisesRegex(ValueError, 'action=catalog'):
+                execute({'action': 'invoke', 'feature_id': 'unsupported', 'request': {},
+                         'request_id': 'unknown'}, self.root / 'operations' / 'unknown', self.config)
+            self.assertEqual([args.args[1] for args in call.call_args_list], ['SubmitJob', 'GetApiCatalog'])
+
+
     def test_actual_service_name_and_retired_method_rejection(self):
         self.assertEqual(self.client.call('GetCapabilities').api_version, 'isaacsim_rpc.v1')
         old = self.client.channel.unary_unary('/a100sim.v1.Simulator/GetCapabilities',

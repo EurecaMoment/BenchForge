@@ -44,13 +44,13 @@ DIFFICULTY_INSTRUCTIONS = (
     'Question slots use a fixed production seed and zero-based indexing within the template. '
     'For templates with existing inference contracts, determine the structural tier based on key steps, dependency depth, and ablation controls of the answer program. '
     'When additional structural tiers are required, assign the corresponding combination template to the same task in S1. '
-    'Base templates reuse replayable measurement operations; authors only need to submit seed and slot. '
+    'Omit difficulty for base templates. If present use the frozen plan inputs.seed and allocated slot. '
     'Closed-loop combination templates still require replayable alternative action sequences for each omitted constraint.'
 )
 INSTRUCTIONS = (
     'Write new questions, options, captions, response instructions and answer labels in English. '
     'Preserve identifiers, numeric values, units, and the exact schema keys. Use only the declared case-sensitive labels. '
-    'Use schema benchforge.question-writing/v3 and include the private difficulty field. '
+    'Use schema benchforge.question-writing/v3. Only a reasoning_contract requires private difficulty. '
     'If the selected template includes a reasoning_profile, fill only seed and slot for difficulty; the solution chain, number of key steps, dependency depth, and structural tier are automatically calculated by the fixed template program. The problem statement must require the candidate to complete the spatial reasoning declared by the template, without bypassing it via extra conditions or superficial clues. '
     'Submit question_spec for each item: concise natural language stem, known facts in context, and measurement rules in conditions. '
     'Include options, response instructions, and parameter_bindings identical to parameters. If observation_inputs labels every bound media slot, media_labels may be omitted. Otherwise use one media label per bound media slot, excluding assets. '
@@ -75,7 +75,7 @@ def contract(requirements=None):
             'evidence_field': 'question_spec',
             'option_format': 'Use public text, or {id, value} with a public ID and display text. Text may also use ID: label.',
             'optional_fields': ['image_display', 'observation_inputs', 'marker_labels', 'media_labels'],
-            'marker_labels': 'For a static calibrated distance, order or count question, map each measured '
+            'marker_labels': 'For static calibrated center measurements or relations, map each measured '
                              'entity ID to a distinct short name used in the question. BenchForge can publish '
                              'the required marker image from visible certified projections. You may also '
                              'provide your own marker image using observation_inputs.',
@@ -89,7 +89,9 @@ def contract(requirements=None):
             },
             'observation_inputs': {'source': 'media or assets', 'index': 'zero-based public file index',
                                    'label': 'public observation title', 'timestamp_s': 'optional simulation time',
-                                   'representation': ['image', 'public_json', 'sensor_table', 'sensor_files'],
+                                   'representation': 'One string per entry: image, public_json, sensor_table or sensor_files.',
+                                   'example': {'source': 'media', 'index': 0, 'label': 'Figure 1',
+                                               'representation': 'image'},
                                    'role': 'Use an allowed role from the selected template input contract. '
                                            'A static depth map, marker overlay or mask is an image. '
                                            'Use sensor_table and sensor_files only for registered sensor manifests.',
@@ -121,7 +123,7 @@ def contract(requirements=None):
                 'evaluation': [{'source': 'assets', 'index': 0, 'label': 'Figure 1: Center Marker Diagram'}],
                 'related': [{'source': 'media', 'index': 0, 'label': 'Same-camera real-shot base image'}],
             },
-            'required_fields': ['stem', 'context', 'conditions', 'options', 'response', 'parameter_bindings', 'difficulty'],
+            'required_fields': ['stem', 'context', 'conditions', 'options', 'response', 'parameter_bindings'],
             'media_labels': 'Use one label per media slot, or label all media indices in observation_inputs.',
             'example': {'schema': AUTHORING_SCHEMA, 'stem': 'Look at Figure 1: On which side of marker B is the object marked A?',
                         'context': ['Numbers in the figure are used to identify objects.'],
@@ -129,14 +131,14 @@ def contract(requirements=None):
                         'options': ['Left Side', 'Right Side', 'Above', 'Below'],
                         'response': 'Submit one direction according to the current template’s output contract.',
                         'media_labels': ['Figure 1: Scene and object center markers'],
-                        'parameter_bindings': 'copy the exact evidence parameters object',
-                        'difficulty': {'seed': 20261013, 'slot': 0}},
+                        'parameter_bindings': 'copy the exact evidence parameters object'},
             'validation_scope': 'writing structure and exact source bindings; human answerability requires real media review'}
     from capabilities.task_catalog.observation_contracts import sensor_channels
 
     requirements = requirements or {}
     sensors = sensor_channels(requirements.get('channels', ()))
     value['conditional_fields'] = {
+        'difficulty': 'Required for reasoning_contract only. Copy inputs.seed from the plan and the allocated slot.',
         'observation_inputs': 'Required when the frozen template needs imu, contact or rgbd_point_cloud; '
                               'otherwise optional. Each sensor entry references a public JSON manifest in assets. '
                               'For other public JSON, use public_json and reference the published asset.',
@@ -208,7 +210,7 @@ def validate_difficulty(spec, template_id, seed, *, template=None):
         if not isinstance(record, dict) or set(record) != {'seed', 'slot'}:
             raise ValueError('Verified-program difficulty needs only the production seed and a unique slot')
         if record['seed'] != seed or type(record['slot']) is not int or record['slot'] < 0:
-            raise ValueError('Verified-program difficulty needs the production seed and a nonnegative slot')
+            raise ValueError(f'Verified-program difficulty needs the production seed (inputs.seed={seed}) and a nonnegative slot')
         profile = template['reasoning_profile']
         count = profile['critical_step_count']
         depth = profile['critical_dependency_depth']
@@ -232,7 +234,9 @@ def validate_difficulty(spec, template_id, seed, *, template=None):
     if (not isinstance(record, dict) or not {'seed', 'slot'} <= record.keys()
             or set(record) - {'seed', 'slot', 'steps', 'dimension_scope'}
             or record['seed'] != seed or type(record['slot']) is not int or record['slot'] < 0):
-        raise ValueError('Question difficulty needs the production seed and a nonnegative slot')
+        raise ValueError(f'Question difficulty needs the production seed (inputs.seed={seed}) and a nonnegative slot. '
+                         'Omit the optional difficulty object or supply seed and a unique zero-based '
+                         'slot within the template. A seed alone is incomplete.')
     from capabilities.task_catalog.execution_support import fixed_program
 
     # Legacy traces describe author intent. Only the executable contract may
@@ -411,6 +415,12 @@ def validate_spec(spec, parameters, media_count, assets=()):
     from capabilities.dataset_authoring.observation_inputs import validate
 
     entries = deepcopy(spec.get('observation_inputs'))
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict):
+                representation = entry.get('representation')
+                if isinstance(representation, list) and len(representation) == 1:
+                    entry['representation'] = representation[0]
     if 'image_display' in spec:
         display = spec['image_display']
         if (not isinstance(display, dict) or 'evaluation' not in display

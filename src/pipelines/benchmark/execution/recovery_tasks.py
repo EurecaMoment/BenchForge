@@ -66,6 +66,40 @@ _PRESENTATION_DETAILS = {
 }
 
 
+def _native_geometry_fix(issue):
+    dependency = issue.get('dependency')
+    if not isinstance(dependency, dict) or dependency.get('kind') != 'native_scene_geometry':
+        return None
+    from capabilities.dataset_authoring.stock_object_views import SEMANTIC_REQUIREMENTS
+
+    attribute = dependency.get('attribute')
+    requirement = SEMANTIC_REQUIREMENTS.get(attribute) if isinstance(attribute, str) else None
+    if requirement and dependency.get('source_count') == 0:
+        if dependency.get('unverified'):
+            return f'Check unreadable accepted layers first. No verified {requirement} yet.'
+        return (f'No selected revision in this split has a verified {requirement}. '
+                'Do not resubmit those views. Revise the execution plan within the user contract: '
+                'use a compatible authorized source or a different feasible measurement of the same capability.')
+    sources = dependency.get('examples')
+    examples = []
+    if isinstance(sources, list):
+        for item in sources[:3]:
+            if not isinstance(item, dict) or type(item.get('revision')) is not int:
+                continue
+            task = item.get('task_id')
+            if isinstance(task, str) and task and all(ch.isalnum() or ch in '._-' for ch in task):
+                examples.append(f"{task} revision {item['revision']}")
+    fix = ('Use a selected revision with registered native USD and evidence. '
+           'Check item supply and view diversity. If insufficient, revise the plan within the user contract. ')
+    if examples:
+        if requirement:
+            fix += f'Required target: {requirement}. '
+        return fix + 'Geometry inventory examples: ' + ', '.join(examples)
+    if dependency.get('source_count') == 0:
+        return fix + 'No selected revision in this split has both artifacts.'
+    return fix.rstrip()
+
+
 def correction_samples(issues):
     """Keep actionable examples per failed check without copying entire rejected rows."""
     samples = {}
@@ -92,7 +126,7 @@ def correction_samples(issues):
         sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id', 'field')
                   if isinstance(issue.get(field), (str, int))}
         sample.update(check=check, reason=message[:480], count=1)
-        action = issue.get('next') or _PRESENTATION_DETAILS.get(message) or _CORRECTIONS.get(
+        action = _native_geometry_fix(issue) or issue.get('next') or _PRESENTATION_DETAILS.get(message) or _CORRECTIONS.get(
             check, 'Use the listed check and the saved receipt to revise the affected input. '
                    'Resume the same step with its stated binding after the input changes.')
         if isinstance(action, str):
@@ -280,6 +314,57 @@ def _collection_source(plan, question_step):
     return sources[0] if len(consumers) == 1 else None
 
 
+# Only publish fixed field-level instructions. Raw diagnostics can include
+# filenames, private answer data and other producer-only information.
+_CANDIDATE_FIELDS = {
+    'No question group is allocated to this template in this shard': (
+        'question_group', 'The shard has no allocated question group for this template.',
+        'Omit question_group on ungrouped rows. Use row_id for a local candidate identifier.'),
+    'Source question_group must match exactly one allocated member': (
+        'question_group', 'The group or member ID does not match its frozen allocation.',
+        'Use the exact allocated group id and member_id for this template. Omit question_group on ungrouped rows.'),
+    'Source question_group requires the planned id and member_id': (
+        'question_group', 'The group binding does not identify a planned member.',
+        'Use the frozen question_group.id and question_group.member_id pair from this shard. '
+        'Omit question_group if the plan assigns no group to the row.'),
+    'Public media must be a supported image or video, not a private source file': (
+        'media', 'The supplied media is not a public image or video.',
+        'Use accepted RGB or registered video references as media. Keep author-only evidence out of public inputs.'),
+
+    'Observation provenance requires task_id and revision, which must be a nonnegative integer': (
+        'provenance', 'Missing or invalid scene identity.',
+        'Set provenance.task_id to the accepted S2 task ID and provenance.revision to its nonnegative '
+        'integer revision. A nested observation or an unrelated run ID does not supply these fields.'),
+    'Observation references a scene outside the accepted S2 revisions': (
+        'provenance', 'The scene and revision are outside the accepted selection.',
+        'Select the exact task_id and revision pair from the accepted scene receipts.'),
+    'Observation provenance has an unsupported source kind. Use provenance.kind from '
+    'the accepted receipt: simulation, program or official. Keep its task_id and revision.': (
+        'provenance.kind', 'Unsupported evidence source kind.',
+        'Copy provenance.kind from the accepted receipt (simulation, program or official). '
+        'Keep the view modality separate from the source kind.'),
+    'The index needs an approved public capture or a complete retained frame reference. '
+    'Use media with exact accepted RGB paths, view_index for one static view, '
+    'an ordered view_indices list for multiple static views, or a complete retained_frames list.': (
+        'view_indices', 'The row has no resolvable public view or retained frame.',
+        'For static captures use top-level view_index or ordered view_indices, not nested provenance.observations. '
+        'For trajectories use complete registered retained_frames. Preserve the approved source and split.'),
+    'Capture index media must be a list of file paths': (
+        'media', 'Invalid media list.',
+        'Supply an ordered array of accepted file paths. For indexed static RGB omit media and use '
+        'view_index or view_indices.'),
+    'view_indices must contain distinct nonnegative accepted static view indices': (
+        'view_indices', 'Invalid ordered view selection.',
+        'Use a nonempty array of distinct nonnegative integer indices from the accepted capture.'),
+    'Conflicting single-view and ordered static view declarations': (
+        'view_indices', 'The single and ordered view declarations conflict.',
+        'For multiple static views use only view_indices in display order. Remove conflicting single-view references.'),
+    'Episode frame index requires complete references to its registered native episode': (
+        'retained_frames', 'Incomplete native frame references.',
+        'Bind the registered episode and its ordered batch_id, job_id and view_id tuples from the frame receipts.'),
+}
+
+
 def _candidate_findings(result):
     # Keep reserved candidates out of acceptance and expose only public repair
     # instructions. Diagnostics can contain private oracle output and file paths.
@@ -291,12 +376,54 @@ def _candidate_findings(result):
             check = 'collected_observation'
         message = 'Candidate failed ' + check
         fix = _CORRECTIONS.get(check, 'Use a registered native episode and its complete retained frame references.')
+        detail = row.get('issue')
+        field = None
+        if check == 'query_truth_feasibility' and (geometry_fix := _native_geometry_fix(row)):
+            field = 'provenance'
+            message = 'The accepted revision lacks the native geometry required by this oracle.'
+            fix = geometry_fix
+        elif (check == 'query_truth_feasibility' and isinstance(detail, str)
+              and detail.startswith('This query needs the accepted native USD from the same capture revision')):
+            field = 'provenance'
+            message = 'The accepted revision lacks the native geometry required by this oracle.'
+            fix = ('Use item supply to select a compatible revision with registered native geometry and evidence. '
+                   'If insufficient, revise the plan within the user contract.')
+        elif (check == 'native_episode' and isinstance(detail, str)
+              and detail.startswith('Set provenance.native_episode_id to the registered episode')):
+            field = 'provenance.native_episode_id'
+            message = 'The observation lacks a registered native episode for its scene revision.'
+            fix = ('Use the episode returned by collect_trajectories, or register completed jobs first. '
+                   'Copy the episode ID and retained frames from that receipt, keeping its task_id and revision.')
+        elif (check == 'native_episode' and isinstance(detail, str)
+              and 'needs frozen public parameters and executed movement through STOP' in detail):
+            field = 'native_episode_id'
+            message = 'The required executed navigation episode is missing.'
+            fix = ('Use navigation preflight, launch and collect. When HISTORY_REGISTERED is returned, '
+                   'continue with the supplied second launch. Bind the resulting s3_collection.evidence, '
+                   'including its parameters and provenance.derivation.')
+        elif check == 'collected_observation' and isinstance(detail, str):
+            if hint := _CANDIDATE_FIELDS.get(detail):
+                field, message, fix = hint
+            elif detail.startswith('No certified retained frame matches the declared batch, job and view IDs.'):
+                field = 'retained_frames'
+                message = 'The supplied frame identity is absent from the registered capture.'
+                fix = ('Use batch_id, job_id and view_id from the same native receipt. For static RGB '
+                       'use ordered view_indices and omit retained_frames when the template allows static inputs.')
+            elif detail.startswith('Public media entry ') and ' is not an accepted capture RGB.' in detail:
+                field = 'media'
+                message = 'Media does not match the approved capture.'
+                fix = ('For static RGB use accepted view_index or ordered view_indices without media. '
+                       'For a trajectory bind the registered frames. Put derived overlays in separately declared public assets.')
+            elif detail.startswith('Duplicate observation cannot fill another collection slot.'):
+                check = 'duplicate_observation'
+                message = 'A different slot already uses this observation.'
+                fix = _CORRECTIONS[check]
         if row.get('issue') == 'A sensor-only capture index requires an explicit public registered sensor observation':
             message = 'Empty media without a certified public sensor observation.'
             fix = ('For static RGB, omit media and supply view_index or ordered view_indices with '
                    'provenance.task_id and revision. For sensor data, bind registered episode assets.')
         yield {'record': row.get('record'), 'template_id': row.get('template_id'),
-               'check': check, 'issue': message, 'next': fix}
+               **({'field': field} if field else {}), 'check': check, 'issue': message, 'next': fix}
 
 
 def step_tasks(step, result, *, plan=None):

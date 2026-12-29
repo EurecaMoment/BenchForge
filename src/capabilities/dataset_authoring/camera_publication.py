@@ -133,6 +133,12 @@ def _center_labels(template_id, parameters, presentation, aliases=None):
         names = [parameters['anchor'], *parameters['counting_set']]
     elif template_id == 'C24-T03' and isinstance(parameters.get('candidates'), list):
         names = [parameters['relation']['anchor'], *parameters['candidates']]
+    elif aliases is not None and {'A', 'B'} <= parameters.keys():
+        # Explicit center labels may also describe ordered spatial relations.
+        # All participating roles must resolve to distinct measured entities.
+        names = [parameters[key] for key in ('A', 'B', 'C') if key in parameters]
+        if not all(isinstance(name, str) and name for name in names) or len(set(names)) != len(names):
+            raise InvalidQuestionPresentation('Center markers require distinct measured entity IDs')
     else:
         return ()
     text = ' '.join([presentation['stem'], *presentation['context'],
@@ -322,6 +328,26 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                             for ref in markers)):
                 spec = {**spec, 'observation_inputs': [ref for ref in inputs if ref.get('source') != 'assets']}
 
+    derive_marker = False
+    if not assets and policy and 'marker_image' in policy['required_roles']:
+        inputs = spec.get('observation_inputs')
+        if isinstance(inputs, list) and all(isinstance(ref, dict) for ref in inputs):
+            placeholders = [ref for ref in inputs if ref.get('source') == 'assets']
+            if len(placeholders) == 1 and placeholders[0].get('role') == 'marker_image':
+                marker = placeholders[0]
+                if (len(media) == 1 and spec.get('marker_labels') and marker.get('representation') == 'image'
+                        and type(marker.get('index')) is int and marker['index'] == 0
+                        and set(marker) == {'role', 'representation', 'source', 'index', 'label'}
+                        and isinstance(marker['label'], str) and marker['label'].strip()):
+                    # Derive the single requested overlay from the certified view only.
+                    # validate_spec still checks every primary image and its public caption.
+                    derive_marker = True
+                    spec = {**spec, 'observation_inputs': [ref for ref in inputs if ref is not marker]}
+                else:
+                    raise InvalidQuestionPresentation(
+                        'No marker asset is bound. For certified static centers supply marker_labels, keep the '
+                        'RGB media references and omit the unbound marker from observation_inputs and image_display. '
+                        'Use identical RGB labels in both lists. Otherwise bind a real public marker image.')
     try:
         presentation = validate_spec(spec, record['parameters'], len(media), assets)
     except ValueError as error:
@@ -450,9 +476,16 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
             if slots:
                 marker_slots[index] = slots.pop(0)
             overlays[index] = view['markers']
+    if derive_marker and not labels:
+        raise InvalidQuestionPresentation('No marker asset is bound. Supply the real public overlay for this measurement.')
     if not missing and not labels and not overlays:
         return capture.dependencies
     if missing and not certified:
+        if not public_images and media:
+            raise InvalidQuestionPresentation(
+                'Public camera attachments require an RGB reference. For a certified RGB image use '
+                'source=media, representation=image, role=rgb and the zero-based position in media. '
+                'Keep the view name in label. Do not relabel other representations as RGB.')
         raise ValueError('Public ' + ', '.join(sorted(missing)) +
                          ' requires a matching certified RGB frame from the accepted collection')
 
@@ -553,6 +586,9 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                               'representation': 'public_json' if role == 'calibration' else 'image',
                               'role': role})
 
+    if derive_marker and not any(ref.get('role') == 'marker_image' for ref in additions):
+        raise InvalidQuestionPresentation(
+            'Center markers require all measured entities to be visible on the same certified RGB frame.')
     if not additions:
         return capture.dependencies
     references = [ref for index, ref in enumerate(references) if index not in replaced] + additions
