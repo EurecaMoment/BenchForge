@@ -1,3 +1,4 @@
+import {staticReview, reviewEffort, reviewGuidance} from './review_effort.mjs';
 import {automaticPreset} from '../production/permissions.mjs';
 import Schema from '@deepseek-ai/schemastery';
 import {createExecutionTuning} from '../workbench/sessions/execution_control.mjs';
@@ -550,6 +551,7 @@ export async function apply(ctx, config) {
       } catch(error) {if(!preparationLifetime.signal.aborted)logger.error(error);}
     });
   });
+  const reviewBudgets = new WeakMap();
   ctx.on('agent/pre-step',async (payload,next)=>{
     if (!dispatchPaused()) await guardLifetime(payload.agent, payload.signal);
     if (pausedAgent(payload.agent)) return {kind: 'reject'};
@@ -564,6 +566,29 @@ export async function apply(ctx, config) {
     // Compaction may retain this middleware while its host generation unloads.
     if (preparationLifetime.signal.aborted) return decision;
     const {agent}=payload;
+    if (decision.kind==='enter' && agent.session?.header?.origin==='subagent') {
+      const session = agent.session;
+      if (!reviewBudgets.has(session)) {
+        try {
+          reviewBudgets.set(session, await staticReview(ctx.get('benchforgeAccess'), session.header));
+        } catch (error) {
+          logger.warn({sessionId: agent.id, reason: error.message});
+          return decision;
+        }
+      }
+      const budget = reviewBudgets.get(session);
+      if (!budget) return decision;
+      const action = reviewEffort(session, budget);
+      if (action === 'exhausted') {
+        logger.warn({sessionId: agent.id, reason:'static_review_budget_exhausted', turns:budget.turns});
+        return {kind:'reject'};
+      }
+      if (action) {
+        const message = createUserMessage({source:{kind:'benchforge/review-effort', form:'notice', action},
+          content:[{type:'text', text:reviewGuidance(action)}]});
+        return {...decision, messages:[...decision.messages, message]};
+      }
+    }
     if (decision.kind==='enter' && agent.session?.header?.origin!=='subagent') {
       const state=projection.stateOf(agent.session).view;
       if (canDispatch(agent,state) && checkedSceneRuns.get(agent.id)?.runKey!==JSON.stringify([state.plan,state.run]))
