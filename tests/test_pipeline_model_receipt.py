@@ -541,3 +541,71 @@ def test_collection_update_allows_only_independent_native_drafts():
     assert independent_drafts(plan, requests, bindings) == drafts[1:]
     bindings['question_evidence_by_step'] = {'third': 'edited.jsonl'}
     assert independent_drafts(plan, requests, bindings) == [drafts[1]]
+
+
+def test_pending_context_and_matching_completions_reference_the_exact_snapshot(tmp_path):
+    from copy import deepcopy
+
+    completion = {'tool': 'run', 'step': 'sample', 'binding': 'by_step',
+                  'preflight': {'request': {'candidates': [{'task_id': 'source', 'revision': 2}]}}}
+    task = {'id': 'sample/collect', 'operation': 'collect_evidence', 'step': 'sample',
+            'completion': completion, 'scope': {'missing': {'T': 1}, 'items': ['q9'], 'rows': [3]}}
+    packet = {'step_id': 'sample', 'template_ids': ['T'], 'step_arguments': {'evidence': 'rows'},
+              'template_contracts': [{'id': 'T', 'replay_contract': 'x' * 60000}],
+              'latest_result': {'state': 'needs_evidence', 'shortfall': {'T': 1}}}
+    value = {'artifact_dir': str(tmp_path), 'state_rev': 87, 'pending_shard_contexts': [packet],
+             'decision': {'state_rev': 87, 'recovery_work': {'revision': 6, 'tasks': [task]},
+                          'recovery_tasks': [task]}}
+    initial = deepcopy(value)
+    (tmp_path / 'result.json').write_text(json.dumps(value))
+    model = json.loads(_operation_receipt(value, model_receipt=True))
+    assert len(json.dumps(model)) < 4096
+    assert value == initial
+    assert model['decision']['recovery_work'] == initial['decision']['recovery_work']
+    assert model['state_rev'] == model['decision']['state_rev'] == 87
+    assert model['decision']['recovery_tasks'][0]['scope'] == task['scope']
+    context, = model['pending_shard_contexts']
+    assert context['step_arguments'] == packet['step_arguments']
+    assert context['latest_result'] == packet['latest_result']
+    assert context['context_in_full_receipt'] == ['pending_shard_contexts', 0]
+    for row in (model['repair_actions'][0], model['decision']['recovery_tasks'][0]):
+        node = model
+        for key in row['completion_in_this_receipt']:
+            node = node[key]
+        assert node == completion
+    assert model['repair_actions'][0]['resume']['binding'] == 'by_step'
+
+
+def test_changed_ambiguous_and_legacy_recovery_retain_inline_parameters():
+    from server.pipeline_receipt import reference_model_details
+
+    task = {'step': 'a', 'operation': 'collect_evidence',
+            'completion': {'tool': 'run', 'binding': 'by_step', 'preflight': {'revision': 7}}}
+    stale = dict(task, completion={'preflight': {'revision': 6}})
+    for tasks in ([], [stale], [task, task]):
+        receipt = {'decision': {'recovery_work': {'tasks': tasks}, 'recovery_tasks': [task]}}
+        assert reference_model_details(receipt) == receipt
+
+
+def test_large_contiguous_scope_round_trips_and_sparse_identifiers_survive(tmp_path):
+    rows = list(range(5, 9005))
+    sparse = rows[:80] + rows[83:98]
+    items = ['item-a', 'item-b']
+    task = {'step': 'repair', 'scope': {'rows': rows, 'items': items}, 'dependencies': [{'id': i} for i in rows]}
+    other = {'step': 'other', 'scope': {'rows': sparse}}
+    work = {'revision': 4, 'tasks': [{'step': task['step'], 'scope': task['scope']}, other]}
+    receipt = {'artifact_dir': str(tmp_path), 'decision': {'recovery_tasks': [task, other], 'recovery_work': work}}
+    (tmp_path / 'result.json').write_text(json.dumps(receipt))
+    text = _operation_receipt(receipt, model_receipt=True)
+    assert len(text.encode()) < 4096
+    decision = json.loads(text)['decision']
+    for projected in (decision['recovery_tasks'], decision['recovery_work']['tasks']):
+        compact = projected[0]['scope']['rows']
+        start, end = compact['inclusive_range']
+        assert compact['length'] == len(rows)
+        assert list(range(start, end + 1)) == rows
+        assert projected[0]['scope']['items'] == items
+        assert projected[1] == other
+    assert decision['recovery_tasks'][0]['dependencies_in_full_receipt'] == [
+        'decision', 'recovery_tasks', 0, 'dependencies']
+    assert work['tasks'][0]['scope']['rows'] == rows

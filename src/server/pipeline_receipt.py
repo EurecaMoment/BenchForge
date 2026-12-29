@@ -224,3 +224,83 @@ def limited_pipeline_receipt(summary):
                     detail_available = False
             limited['steps'][key] = status
     return limited
+
+
+def _pending_context(context, index):
+    """Keep repair inputs visible and point into this operation's saved snapshot."""
+    if not isinstance(context, dict) or not context.get('template_contracts') or not context.get('template_ids'):
+        return context
+    details = ('template_contracts', 'source_versions', 'dependency_receipts', 'prior_receipt')
+    compact = {key: value for key, value in context.items() if key not in details}
+    compact['context_in_full_receipt'] = ['pending_shard_contexts', index]
+    if isinstance(compact.get('latest_result'), dict):
+        compact['latest_result'] = _summary(compact['latest_result'])
+    return compact
+
+
+def _reference_completion(row, field, completions):
+    """Share bulky launch parameters only when the work packet is unambiguous and identical."""
+    if not isinstance(row, dict):
+        return row
+    completion = row.get(field)
+    if not isinstance(completion, dict) or not (completion.get('preflight') or completion.get('automatic_bindings')):
+        return row
+    matches = [index for index, task in enumerate(completions)
+               if isinstance(task, dict) and task.get('step') == row.get('step')
+               and task.get('operation') == row.get('operation') and task.get('completion') == completion]
+    if len(matches) != 1:
+        return row
+    pointer = ['decision', 'recovery_work', 'tasks', matches[0], 'completion']
+    target = {key: completion[key] for key in ('tool', 'binding', 'step') if key in completion}
+    return {**row, field: target, 'completion_in_this_receipt': pointer}
+
+
+def _task_summary(task, index=None):
+    """Compress only contiguous runs. The Host reads scope.rows.length for progress."""
+    if not isinstance(task, dict):
+        return task
+    result = dict(task)
+    scope = task.get('scope')
+    rows = scope.get('rows') if isinstance(scope, dict) else None
+    if (isinstance(rows, list) and len(rows) > 32 and type(rows[0]) is int
+            and all(type(row) is int and row == rows[0] + i for i, row in enumerate(rows))):
+        result['scope'] = {**scope, 'rows': {'length': len(rows), 'inclusive_range': [rows[0], rows[-1]]}}
+    dependencies = task.get('dependencies')
+    if index is not None and isinstance(dependencies, list) and len(dependencies) > 10:
+        del result['dependencies']
+        result['dependency_count'] = len(dependencies)
+        result['dependency_sample'] = dependencies[:SAMPLE_SIZE]
+        result['dependencies_in_full_receipt'] = ['decision', 'recovery_tasks', index, 'dependencies']
+    return result
+
+
+def reference_model_details(summary):
+    """Project saved run details while retaining task identity, dispatch inputs and exact scope."""
+    model = dict(summary)
+    contexts = summary.get('pending_shard_contexts')
+    if isinstance(contexts, list) and contexts and summary.get('full_receipt_in'):
+        model['pending_shard_contexts'] = [_pending_context(context, i) for i, context in enumerate(contexts)]
+    decision = summary.get('decision')
+    work = decision.get('recovery_work') if isinstance(decision, dict) else None
+    tasks = work.get('tasks') if isinstance(work, dict) else None
+    if not isinstance(tasks, list) or not tasks:
+        return model
+    projected = {**decision, 'recovery_work': {**work, 'tasks': [_task_summary(task) for task in tasks]}}
+    if isinstance(decision.get('recovery_tasks'), list):
+        projected['recovery_tasks'] = [
+            _reference_completion(_task_summary(task, index), 'completion', tasks)
+            for index, task in enumerate(decision['recovery_tasks'])]
+    for task in projected.get('recovery_tasks') or ():
+        if not isinstance(task, dict) or not task.get('corrections'):
+            continue
+        for i, action in enumerate(summary.get('repair_actions') or ()):
+            if (isinstance(action, dict) and action.get('step') == task.get('step')
+                    and action.get('operation') == task.get('operation')
+                    and action.get('examples') == task['corrections']):
+                del task['corrections']
+                task['corrections_in_this_receipt'] = ['repair_actions', i, 'examples']
+                break
+    model['decision'] = projected
+    if isinstance(summary.get('repair_actions'), list):
+        model['repair_actions'] = [_reference_completion(row, 'resume', tasks) for row in summary['repair_actions']]
+    return model

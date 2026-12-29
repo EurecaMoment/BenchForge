@@ -9,7 +9,8 @@ from storage.artifacts import read
 from server.operations_runtime import Runtime
 from server.operations import OPERATIONS
 from server.operation_config import load_operation_config
-from server.pipeline_receipt import MODEL_RECEIPT_BYTES, limited_pipeline_receipt, pipeline_model_receipt
+from server.pipeline_receipt import (MODEL_RECEIPT_BYTES, limited_pipeline_receipt, pipeline_model_receipt,
+                                     reference_model_details)
 
 
 def _operation_receipt(value, *, model_receipt=False):
@@ -17,7 +18,8 @@ def _operation_receipt(value, *, model_receipt=False):
         rendered = pipeline_model_receipt(value)
         raw = json.dumps(rendered, ensure_ascii=False, separators=(',', ':'))
         if len(raw.encode('utf-8')) > MODEL_RECEIPT_BYTES:
-            raw = json.dumps(limited_pipeline_receipt(rendered), ensure_ascii=False, separators=(',', ':'))
+            rendered = limited_pipeline_receipt(rendered)
+        raw = json.dumps(reference_model_details(rendered), ensure_ascii=False, separators=(',', ':'))
     else:
         raw = json.dumps(value, ensure_ascii=False)
     if len(raw.encode('utf-8')) <= 1024 * 1024 or not value.get('artifact_dir'):
