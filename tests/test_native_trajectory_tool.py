@@ -129,6 +129,20 @@ class RegistrationEntryTests(unittest.TestCase):
                 collection.collect_trajectories(self.store, self.config, {'tracks': []}, 'same-batch')
             client.return_value.submit.assert_not_called()
 
+    def test_trajectory_resume_request_envelopes_share_one_identity(self):
+        for action in ({'action': 'collect_trajectories'},
+                       {'action': 'invoke', 'feature_id': 'benchforge.collect_trajectories'}):
+            args = {**action, 'request': {'request_id': 'same-batch'}}
+            with (patch('pipelines.scene_production.service.create_store', return_value=self.store),
+                  patch('capabilities.scene_library.trajectory_collection.collect_trajectories',
+                        return_value={'state': 'RUNNING'}) as collect):
+                isaac_sim(args, self.root, self.config)
+                collect.assert_called_once_with(self.store, self.config, {}, 'same-batch')
+                self.assertEqual(args['request'], {'request_id': 'same-batch'})
+                with self.assertRaisesRegex(ValueError, 'Conflicting'):
+                    isaac_sim({**args, 'request_id': 'different'}, self.root, self.config)
+                collect.assert_called_once()
+
     def test_launch_options_do_not_change_trajectory_identity(self):
         from capabilities.scene_library.trajectory_collection import _submission, _resume_plan
 

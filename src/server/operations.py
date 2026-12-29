@@ -62,7 +62,14 @@ def isaac_sim(args, directory, config):
             from capabilities.scene_library.navigation_batch import preview_batch
 
             return preview_batch(store, config, directory, request['navigation_preview'])
-        result = collect_trajectories(store, config, request, args.get('request_id'))
+        request_id = args.get('request_id')
+        if isinstance(request, dict) and 'request_id' in request:
+            request = dict(request)
+            nested = request.pop('request_id')
+            if request_id is not None and nested != request_id:
+                raise ValueError('Conflicting trajectory request_id values. Use the original request_id once.')
+            request_id = nested
+        result = collect_trajectories(store, config, request, request_id)
         if 'navigation_plan' in result or 'navigation_source' in result:
             from capabilities.scene_library.navigation_evidence import publish_navigation
 
