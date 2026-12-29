@@ -208,6 +208,73 @@ class ProductionBatchReplayTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'bytes differ'):
                 capture_observation(indexed, workspace, scene)
 
+    def test_flat_view_reference_requires_one_origin_and_identical_rgb(self):
+        from server.candidate_screen import _identity
+
+        (self.root / 'capture').mkdir()
+        image = self.root / 'capture/view_0.png'
+        image.write_bytes(b'approved')
+        scene = {'artifacts': [str(image)], 'source_directory': str(self.root)}
+        workspace = self.root / 'work'
+        workspace.mkdir()
+        copy = workspace / 'rgb.png'
+        copy.write_bytes(image.read_bytes())
+        row = {'scene_task_id': self.ref['task_id'], 'scene_revision': 0, 'view_index': 0, 'rgb_path': copy.name}
+        canonical = {'provenance': self.ref, 'view_index': 0}
+        self.assertEqual(_identity({}, row, workspace), _identity({}, canonical, workspace))
+        self.assertEqual(collection_capture_origin({**self.ref, 'view_index': 0}), self.ref)
+        for extra in ({'revision': 1, 'task_id': 'other'}, {'scene_revision': False}, {'native_episode_id': 'bad'},
+                      {'observation_provenance': {'revision': 2}}, {'observation_provenance': {'frame_reference': 'view_1'}}):
+            with self.assertRaises(ValueError):
+                collection_capture_origin({**row, **extra})
+        with access_context(TrustedAccess(AccessScope('host', 'session', 'ws', 'owner', 1, 2), str(workspace))):
+            bound = capture_observation(row, workspace, scene, origin=collection_capture_origin(row))
+            self.assertEqual(bound['media'], [str(image)])
+            copy.write_bytes(b'wrong view')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                capture_observation(row, workspace, scene, origin=collection_capture_origin(row))
+
+    def test_static_empty_media_is_resolved_only_for_consistent_bound_views(self):
+        folder = self.root / 'capture'
+        folder.mkdir()
+        image = folder / 'view_0.png'
+        image.write_bytes(b'approved')
+        receipt = {'artifacts': [str(image)], 'source_directory': str(self.root)}
+        origin = {**self.ref, 'static_view_index': 0}
+        observation = {**self.ref, 'observation_type': 'static_rgb', 'view_index': 0}
+        row = {'media': [], 'provenance': origin, 'observations': [observation]}
+        result = capture_observation(row, self.root, receipt, origin=origin)
+        self.assertEqual(result['media'], [str(image)])
+        canonical = {'provenance': self.ref, 'view_index': 0}
+        self.assertEqual(observation_identity(row, self.root), observation_identity(canonical, self.root))
+        for patch in ({'revision': 1}, {'task_id': 'other'}, {'view_index': 1}, {'view_index': False},
+                      {'rgb': 'other.png'}):
+            with self.assertRaises(ValueError):
+                capture_observation({**row, 'observations': [{**observation, **patch}]},
+                                    self.root, receipt, origin=origin)
+        with self.assertRaises(ValueError):
+            capture_observation(row, self.root, {**receipt, 'artifacts': []}, origin=origin)
+        with self.assertRaises(ValueError):
+            capture_observation(row, self.root, receipt, origin={**origin, 'native_episode_id': 'unbound'})
+        with self.assertRaises(ValueError):
+            capture_observation({'media': []}, self.root, receipt, origin=self.ref)
+
+    def test_candidate_pool_rejections_drive_repair_without_disclosing_answer_data(self):
+        from pipelines.benchmark.execution.recovery_tasks import step_tasks
+
+        step = {'id': 'collect', 'uses': 'collection.validate'}
+        result = {'state': 'needs_evidence', 'stage': 'S3', 'shortfall': {'shape': 2},
+                  'candidate_pool': {'rejected': 2, 'diagnostics': [
+                      {'record': i, 'check': 'query_truth_feasibility', 'issue': 'private oracle',
+                       'certified_observation': {'answer': 'private oracle'}, 'template_id': 'shape'}
+                      for i in (1, 2)]}}
+        task, = step_tasks(step, result)
+        self.assertEqual(task['scope']['rows'], [1, 2])
+        self.assertEqual(task['checks'], ['query_truth_feasibility'])
+        self.assertEqual(task['corrections'][0]['count'], 2)
+        self.assertNotIn('private oracle', json.dumps(task))
+        self.assertEqual(step_tasks(step, {**result, 'state': 'completed'}), [])
+
     def test_s4_resolves_the_same_frozen_static_view(self):
         authored = self.root / 'questions.jsonl'
         rgb = str(self.root / 'capture' / 'view_2.png')

@@ -235,7 +235,7 @@ def _observation_parts(record, base):
     origin = collection_capture_origin(record)
     frames = frame_keys(origin)
     observed = frames if frames and all(frames) else _file_paths(record, 'media', base)
-    if not frames and not origin.get('native_episode_id') and 'media' not in record:
+    if not frames and not origin.get('native_episode_id') and not observed:
         observed = [{'view_index': index} for index in static_view_indices(record, origin)]
     return [record.get('template_id'), origin.get('task_id'), origin.get('revision'),
             observed, origin.get('native_episode_id'), _file_paths(record, 'assets', base)]

@@ -115,7 +115,12 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
 
                     spec = next(row for row in plan['steps'] if row['id'] == step)
                     template = spec.get('arguments', {}).get('evidence_template')
-                    episodes.extend(camera_episode_candidates(template, name))
+                    if 'view_index' in name or 'view_indices' in name:
+                        from pipelines.benchmark.execution.candidate_pool import static_candidate
+
+                        episodes.append(static_candidate(spec, name))
+                    else:
+                        episodes.extend(camera_episode_candidates(template, name))
                     continue
                 if not isinstance(name, str) or not name or Path(name).suffix.lower() != '.jsonl':
                     raise ValueError(f'{step}: use a workspace JSONL ledger')

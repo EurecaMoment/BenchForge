@@ -138,12 +138,14 @@ def static_view(row, origin):
     for source in (row, origin, row.get('observation')):
         if not isinstance(source, dict):
             continue
-        for field in ('view_index', 'view', 'frame_id', 'reference_view'):
+        for field in ('view_index', 'static_view_index', 'view', 'frame_id', 'reference_view'):
             value = source.get(field)
             if isinstance(value, str) and re.fullmatch(r'view_[0-9]+', value):
                 value = int(value[5:])
             if type(value) is int and value >= 0:
                 indices.add(value)
+            elif field in ('view_index', 'static_view_index') and field in source:
+                raise ValueError('A static view index must be a nonnegative integer')
     if len(indices) > 1:
         raise ValueError('Conflicting static view indices')
     return next(iter(indices), None)
@@ -152,9 +154,23 @@ def static_view(row, origin):
 def static_view_indices(row, origin):
     """Resolve the same ordered static-view declaration at collection and authoring."""
     index = static_view(row, origin)
-    if 'view_indices' not in row:
-        return [] if index is None else [index]
-    indices = row['view_indices']
+    indices = row.get('view_indices', [] if index is None else [index])
+    observations = row.get('observations')
+    if (isinstance(observations, list) and observations and all(
+            isinstance(entry, dict) and entry.get('observation_type') == 'static_rgb' for entry in observations)):
+        for entry in observations:
+            if {'media', 'rgb', 'files', 'view_path', 'retained_frame', 'retained_frames'} & entry.keys():
+                raise ValueError('Use top-level media for static RGB files, or supply only accepted view indices')
+            for field in ('task_id', 'revision'):
+                if field in entry and field in origin and (
+                        type(entry[field]) is not type(origin[field]) or entry[field] != origin[field]):
+                    raise ValueError('Static observation and provenance refer to different scene revisions')
+        observed = [static_view(entry, {}) for entry in observations]
+        if ('view_indices' in row or index is not None) and observed != indices:
+            raise ValueError('Conflicting static view indices')
+        indices = observed
+    elif 'view_indices' not in row:
+        return indices
     if (not isinstance(indices, list) or not indices
             or any(type(entry) is not int or entry < 0 for entry in indices)
             or len(set(indices)) != len(indices)):
@@ -220,6 +236,19 @@ def capture_observation(row, base, receipt, *, origin=None):
         path = row.get('rgb_path') or row.get('rgb')
         if isinstance(path, str) and path:
             media = [path]
+            if (receipt.get('source_directory') and not origin.get('native_episode_id')
+                    and not retained_references(origin) and (indices := static_view_indices(row, origin))):
+                if len(indices) != 1 or row.get('rgb', path) != path:
+                    raise ValueError('Use one RGB path per accepted static view')
+                native = _static_rgb(row, origin, base, receipt, indices[0])
+                local = Path(base) / path
+                if local != Path(native) and path != f'capture/view_{indices[0]}.png':
+                    if not local.exists() and not Path(path).is_absolute() and current_access():
+                        local = workspace_path(path)
+                    with open_workspace_source(local) as stream:
+                        if not matches_native_rgb(stream, native):
+                            raise ValueError('Static RGB bytes differ from the accepted capture view')
+                    media = [native]
     if media is None:
         refs = retained_references(origin)
         if refs and all(refs):
@@ -254,6 +283,11 @@ def capture_observation(row, base, receipt, *, origin=None):
                     name = str(native)
             resolved.append(name)
         media = resolved
+    if (not media and not origin.get('native_episode_id') and not retained_references(origin)
+            and not row.get('assets') and not row.get('rgb_path') and not row.get('rgb')):
+        # Some JSONL writers emit [] for omitted attachments. Resolve only explicit
+        # RGB indices through the same receipt and byte checks as an omitted field.
+        media = [_static_rgb(row, origin, base, receipt, index) for index in static_view_indices(row, origin)]
     if not media:
         # A registered sensor table can itself be the observation. It does
         # not require a decorative RGB attachment to acquire an S3 identity.

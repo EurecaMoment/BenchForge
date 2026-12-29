@@ -39,6 +39,26 @@ def candidate_bindings(plan, bindings, prior_policies=None):
     return declared
 
 
+def static_candidate(step, ref):
+    """Expand one typed view selection. The S3 validator resolves and authenticates every image."""
+    from capabilities.dataset_authoring.evidence_contract import static_view_indices
+    from pipelines.benchmark.execution.capture_index import collection_capture_origin
+
+    arguments = step.get('arguments', {})
+    template = arguments.get('evidence_template')
+    required = {'task_id', 'revision'}
+    views = ref.keys() & {'view_index', 'view_indices'}
+    if (not template or arguments.get('validation_contract') != 'benchforge.observation-collection/v1'
+            or step.get('question_group_ids') or len(views) != 1
+            or not required <= ref.keys() <= required | views | {'split'}):
+        raise ValueError('Use task_id, revision and view_index or ordered view_indices for a static observation. '
+                         'Use a JSONL ledger for grouped items or extra fields.')
+    origin = collection_capture_origin(ref)
+    indices = static_view_indices(ref, origin)
+    return {'template_id': template, 'provenance': origin, 'view_indices': indices,
+            **({'split': ref['split']} if 'split' in ref else {})}
+
+
 def _candidate_line(line, base):
     """Normalize only file references whose meaning depends on the shard directory."""
     from capabilities.dataset_authoring.collection_recovery import _absolute_references

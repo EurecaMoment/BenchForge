@@ -12,6 +12,32 @@ from tests.test_collection_stage_separation import CollectionStageSeparationTest
 
 
 class CandidateSupplyTests(TestCase):
+    def test_static_references_expand_to_one_observation_per_entry(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.runner import step_evidence_bindings
+
+        step = {'id': 'capture', 'uses': 'collection.validate', 'arguments': {
+            'validation_contract': 'benchforge.observation-collection/v1', 'evidence_template': 'pair'}}
+        plan = {'steps': [step], 'assessment': True}
+        source = {'task_id': 'scene', 'revision': 0}
+        selection = {**source, 'view_indices': [2, 0], 'split': 'test'}
+        with TemporaryDirectory() as root:
+            def bind(refs):
+                supplied = {'evidence_by_step': {'capture': refs}}
+                result = step_evidence_bindings(plan, {'steps': {}}, supplied, {}, root, None, source_policy={})
+                return list(map(json.loads, Path(result['evidence_by_step']['capture']).read_text().splitlines()))
+
+            pair, single = bind([selection, {**source, 'view_index': 1}, selection])
+            self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0], 'split': 'test'})
+            self.assertEqual(single['view_indices'], [1])
+            for change in ({'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
+                           {'view_indices': []}, {'view_indices': [False]}, {'task_id': ''}):
+                with self.assertRaises(ValueError):
+                    bind([{**selection, **change}])
+            step['question_group_ids'] = ['group']
+            with self.assertRaises(ValueError):
+                bind([selection])
+
     def test_new_plan_separates_exact_delivery_from_reserved_candidates(self):
         steps = [
             {'id': 'collection_1', 'uses': 'collection.validate', 'question_group_count': 50,

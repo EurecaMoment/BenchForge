@@ -65,12 +65,12 @@ def _snapshot(run):
 def _identity(template, row, base):
     if not isinstance(row, dict):
         raise ValueError('Candidate row must be an object')
-    if not isinstance(row.get('provenance') or row.get('s3_provenance'), dict):
-        raise ValueError('Candidate requires observation provenance')
     if 'question_spec' not in row:
         from pipelines.benchmark.execution.source_collection import observation_identity
 
         return ('observation', observation_identity(row, base)),
+    if not isinstance(row.get('provenance') or row.get('s3_provenance'), dict):
+        raise ValueError('Candidate requires observation provenance')
     task, public = candidate_identity(template, row, base)
     return (('task', task), ('public', public))
 

@@ -280,6 +280,25 @@ def _collection_source(plan, question_step):
     return sources[0] if len(consumers) == 1 else None
 
 
+def _candidate_findings(result):
+    # Keep reserved candidates out of acceptance and expose only public repair
+    # instructions. Diagnostics can contain private oracle output and file paths.
+    for row in (result.get('candidate_pool') or {}).get('diagnostics', ()):
+        if not isinstance(row, dict):
+            continue
+        check = row.get('check')
+        if check not in _CORRECTIONS and check != 'native_episode':
+            check = 'collected_observation'
+        message = 'Candidate failed ' + check
+        fix = _CORRECTIONS.get(check, 'Use a registered native episode and its complete retained frame references.')
+        if row.get('issue') == 'A sensor-only capture index requires an explicit public registered sensor observation':
+            message = 'Empty media without a certified public sensor observation.'
+            fix = ('For static RGB, omit media and supply view_index or ordered view_indices with '
+                   'provenance.task_id and revision. For sensor data, bind registered episode assets.')
+        yield {'record': row.get('record'), 'template_id': row.get('template_id'),
+               'check': check, 'issue': message, 'next': fix}
+
+
 def step_tasks(step, result, *, plan=None):
     """Return work whose outputs can be submitted through existing pipeline bindings."""
     if result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed'):
@@ -290,6 +309,7 @@ def step_tasks(step, result, *, plan=None):
         return [_task(step, 'supply_binding', result, binding=missing[8:])]
     findings = list(_findings(result))
     if operation in COLLECTION_OPERATIONS:
+        findings.extend(_candidate_findings(result))
         if not (findings or result.get('shortfall') or result.get('required_items')
                 or result.get('state') == 'needs_evidence' and result.get('stage') == 'S3'):
             return []

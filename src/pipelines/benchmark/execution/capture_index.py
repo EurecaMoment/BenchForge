@@ -30,9 +30,32 @@ def capture_origin(origin):
     return origin
 
 
+def static_origin(row):
+    """Recognize an explicit flat scene reference before authoritative S2 validation."""
+    if (not {'view_index', 'view_indices', 'static_view_index'}.intersection(row)
+            or any(key in row for key in ('provenance', 's3_provenance', 'episode', 'native_episode_id',
+                                           'retained_frame', 'retained_frames', 'question_spec'))):
+        return None
+    if 'scene_task_id' in row or 'scene_revision' in row:
+        if 'revision' in row and (type(row['revision']) is not int or row.get('task_id') != row.get('scene_task_id')
+                                  or row['revision'] != row.get('scene_revision')):
+            raise ValueError('Conflicting scene references on a static observation')
+        source = {'task_id': row.get('scene_task_id'), 'revision': row.get('scene_revision')}
+    else:
+        source = {'task_id': row.get('task_id'), 'revision': row.get('revision')}
+    if 'observation_provenance' in row:
+        ref = row['observation_provenance']
+        if (not isinstance(ref, dict) or set(ref) - {'task_id', 'revision', 'source_kind', 'frame_reference'}
+                or any(type(ref[key]) is not type(value) or ref[key] != value
+                       for key, value in source.items() if key in ref)
+                or 'frame_reference' in ref and ref['frame_reference'] != f"view_{static_view(row, source)}"):
+            raise ValueError('Conflicting static observation provenance')
+    return source
+
+
 def collection_capture_origin(row):
     """Normalize frame references declared inside a registered episode index."""
-    source = row.get('provenance') or row.get('s3_provenance')
+    source = row.get('provenance') or row.get('s3_provenance') or static_origin(row)
     if (not isinstance(source, dict) or not isinstance(source.get('task_id'), str)
             or not source['task_id'] or type(source.get('revision')) is not int or source['revision'] < 0):
         raise ValueError('Observation provenance requires task_id and revision, which must be a nonnegative integer')
