@@ -2,19 +2,23 @@
 // not all eight headings or a particular answer length.
 function checkpointBody(text) {
   if (typeof text !== 'string') return;
-  const wrapped = text.trim().match(/^<compacted-summary>([\s\S]+)<\/compacted-summary>$/i);
-  if (wrapped) text = wrapped[1].trim();
-  if (/<\/?compacted-summary>/i.test(text)) return;
+  for (const pattern of [/^<compacted-summary>([\s\S]+)<\/compacted-summary>$/i,
+    /^<checkpoint>([\s\S]+)<\/checkpoint>$/i, /^\x60{3}(?:markdown|md)?\s*\n([\s\S]+)\n\x60{3}$/i]) {
+    const wrapped = text.trim().match(pattern);
+    if (wrapped) text = wrapped[1].trim();
+  }
+  if (/<\/?(?:compacted-summary|checkpoint)>/i.test(text)) return;
   const sections = new Set();
   for (const section of text.split(/^#{1,4}[ \t]+/m).slice(1)) {
     const [heading, ...body] = section.split('\n');
     const content = body.join(' ').replace(/^[\s*-]+/, '').trim();
     if (!content || /^(?:\(?none\)?|n\/a|tbd|\.{3})\.?$/i.test(content)) continue;
-    sections.add(heading.replace(/[*:]/g, '').trim().toLowerCase());
+    const label = heading.replace(/[*:]/g, '').replace(/^\s*\d+[.)]\s*/, '').trim().toLowerCase();
+    sections.add(label);
   }
-  if (sections.has('primary request and intent') &&
-    (sections.has('current work') || sections.has('pending jobs')) &&
-      (sections.has('next step') || sections.has('critical context'))) return text;
+  if ((sections.has('primary request and intent') || sections.has('primary request') || sections.has('user request')) &&
+      (sections.has('current work') || sections.has('pending jobs') || sections.has('current progress')) &&
+      (sections.has('next step') || sections.has('next steps') || sections.has('critical context'))) return text;
 }
 
 function summaryBody(summary) {
@@ -47,7 +51,11 @@ export function productionCompactor(engine, isCurrent) {
       const original = summaryBody(result.summary);
       const body = checkpointBody(original) || inlineCheckpoint(result.rawOutput);
       if (body && body === original) return result;
-      if (!body) throw new Error('Incomplete production checkpoint, preserving history');
+      if (!body) {
+        const error = new Error('Incomplete production checkpoint, preserving history');
+        error.code = 'checkpoint_incomplete';
+        throw error;
+      }
       return {...result, summary: [{type: 'text', text: body}]};
     }},
   });

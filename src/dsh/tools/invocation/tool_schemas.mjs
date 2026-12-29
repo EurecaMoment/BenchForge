@@ -16,7 +16,10 @@ export function fullToolSchema(tool) {
 function compactProperty(schema) {
   if (typeof schema !== 'object' || schema === null) return schema;
   const {type, enum: choices, const: constant, items} = schema;
+  const bounds = Object.fromEntries(['minimum','maximum','minLength','maxLength','minItems','maxItems']
+    .filter(key => schema[key] !== undefined).map(key => [key, schema[key]]));
   return {
+    ...bounds,
     ...(type === undefined ? {} : {type}),
     ...(choices === undefined ? {} : {enum: choices}),
     ...(constant === undefined ? {} : {const: constant}),
@@ -26,6 +29,23 @@ function compactProperty(schema) {
 
 /** Only defer large BenchForge parameter contracts. Keep native tools intact. */
 export function compactToolSchema(schema) {
+  // Native timeline validation lives in a Zod schema, outside the JSON
+  // contract. Keep its actual limits visible on the nested fields as well.
+  if (schema.name === 'timeline_tasks') {
+    const result = structuredClone(schema);
+    const fields = result.parameters.properties?.tasks?.items?.properties;
+    for (const [key, maxLength] of Object.entries({title:120,description:320,note:400,details:4000})) {
+      if (fields?.[key]) fields[key].maxLength = maxLength;
+    }
+    result.description = 'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
+    return result;
+  }
+  if (schema.name === 'benchforge_pipeline_catalog') {
+    const sections = schema.parameters.properties?.section?.enum;
+    if (sections?.length) schema = {...schema, description: 'Allowed section: ' + sections.join(', ') + '. ' + schema.description};
+  }
+  if (schema.name === 'subagent' || schema.name === 'subagent_fork')
+    return {...schema, description: 'BenchForge children have isolated workspaces. For parent files use benchforge_prepare with inputFiles. ' + schema.description};
   if (!schema.name.startsWith('benchforge_') || schema.deferLoading || !schema.parameters.properties ||
       JSON.stringify(schema.parameters).length < 1600) return schema;
   const {type, properties, required, additionalProperties} = schema.parameters;

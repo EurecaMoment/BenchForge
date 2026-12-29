@@ -18,6 +18,16 @@ export const Config = Schema.object({
 
 const reviewItemPath = /^synthesis\/item-quality-[a-f0-9]{32}(?:-retry-[12])?(?:-format)?\/item\.json$/;
 
+export function reviewAssigned(access, header, eligible) {
+  if (header?.origin !== 'subagent' || !eligible.has(header.parentSession)) return false;
+  const binding = access.get(header.id), parent = access.get(header.parentSession);
+  return Boolean(parent && binding?.rootPath === header.cwd &&
+    binding?.parentSessionId === header.parentSession &&
+    binding.grants.filter(grant => grant.kind === 'input' &&
+      grant.parentSessionId === header.parentSession &&
+      reviewItemPath.test(path.relative(parent.rootPath, grant.source).split(path.sep).join('/'))).length === 1);
+}
+
 export async function frozenReviewItem(access, agent, eligible) {
   if (!eligible.has(agent?.session?.header?.parentSession))
     throw new Error('Use the assigned review tool within its enabled parent session');
@@ -65,10 +75,7 @@ export async function apply(ctx,config) {
   const access=ctx.get('benchforgeAccess');
   ctx.systemPrompt.section({name:'benchforge-frozen-review-observation',order:550,text:({scope})=>{
     const header=scope?.session?.header;
-    if(header?.origin!=='subagent'||!eligible.has(header.parentSession))return '';
-    const binding=access.get(header.id),parent=access.get(header.parentSession);
-    if(!binding.grants.some(grant=>grant.kind==='input' &&
-        reviewItemPath.test(path.relative(parent.rootPath,grant.source).split(path.sep).join('/'))))return '';
+    if (!reviewAssigned(access, header, eligible)) return '';
     return 'Start the independent review with benchforge_review_item() to read the authorized public item and attachment paths. ' +
       'For interactive items, call benchforge_review_play({actions:[]}) and then issue public actions. The host handles the sealed token. ' +
       'Keep the encrypted episode out of model context. Use actual public observations to independently complete review.json and manifest.json.';
@@ -77,6 +84,7 @@ export async function apply(ctx,config) {
     workspace=>ctx.benchforgeSessions.preparation(workspace));
   const output={schema:{type:'object',additionalProperties:true},
     render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]};
+  const activation = {when: ({agent}) => reviewAssigned(access, agent?.session?.header, eligible)};
   ctx.tools.register(defineTool({
     name:'benchforge_review_item',
     description:'Read the assigned frozen public blind-review question and authorized attachment snapshot paths. An opaque episode token is handled internally.',
@@ -86,7 +94,7 @@ export async function apply(ctx,config) {
       const {item,episode}=await frozenReviewItem(access,agent,eligible);
       return {...item,review_play_available:typeof episode==='string'};
     },
-  }));
+  }), activation);
   ctx.tools.register(defineTool({
     name:'benchforge_review_play',
     description:'Play the assigned frozen public interactive review. Token is resolved from your immutable grant. Use actions=[] for the initial observation; use public_search or prefixes for supported symbolic controllers. Check the public result and submit the independent answer.',
@@ -116,7 +124,7 @@ export async function apply(ctx,config) {
       const {image_png_base64,...observation}=result.observation;
       return {...result,observation,observation_image:image};
     },
-  }));
+  }), activation);
   if(config.receiptPath) await fs.writeFile(config.receiptPath,JSON.stringify({state:'ready',
     sessionIds:[...eligible],tools:['benchforge_review_item','benchforge_review_play'],startedAt:Date.now(),pid:process.pid}),{mode:0o600});
 }

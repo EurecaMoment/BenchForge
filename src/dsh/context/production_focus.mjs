@@ -1,3 +1,5 @@
+import {receiptVersion} from './production_notices.mjs';
+import {resultReference} from './history_results.mjs';
 import path from 'node:path';
 import {readFileSync, realpathSync, statSync} from 'node:fs';
 import {freezeMessage} from '@deepseek-ai/dsh-llm';
@@ -41,7 +43,7 @@ export function delegatedFocus(ctx, session) {
 export function receiptMessage(view, createMessage, summarySeq) {
   const {decision, plan, run, stage} = view;
   const work = decision.recovery_work;
-  const focus = {plan, run, stage, state_rev: decision.state_rev, contract_rev: decision.contract_rev,
+  const focus = {plan, run, stage, state: view.state, state_rev: decision.state_rev, contract_rev: decision.contract_rev,
     next_action: decision.next_action, ready: decision.ready?.slice(0, 8), recovery_revision: work?.revision, in_flight: decision.in_flight,
     outstanding: [], task_count: work?.tasks.length ?? 0};
   // Limit the projection, never the underlying task or the authorized choices.
@@ -57,6 +59,12 @@ export function receiptMessage(view, createMessage, summarySeq) {
       break;
     }
   }
+  const remaining = work?.tasks.slice(8) ?? [];
+  if (remaining.length) {
+    const handles = remaining.map(task => task.task_id);
+    if (handles.every(Boolean) && JSON.stringify(handles).length <= 2048) focus.remaining_task_ids = handles;
+    else focus.remaining_scope = 'Refresh decision.recovery_work.tasks before selecting additional targets';
+  }
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +
@@ -66,7 +74,7 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const key = summarySeq == null ? ['benchforge/focus', run, decision.state_rev] :
     ['benchforge/checkpoint', run, summarySeq];
   return createMessage({source: {kind: 'benchforge/production-continue', form: 'notice',
-    noticeKey: JSON.stringify(key)}, content: [{type: 'text', text}]});
+    noticeKey: JSON.stringify(key), receiptVersion: receiptVersion(view)}, content: [{type: 'text', text}]});
 }
 
 // Re-evaluate at admission. A retained reference already reaches the model
@@ -103,7 +111,8 @@ function retainedReceipt(root, receipt) {
 function archiveReference(root, receipt, name, view, recent) {
   const {operation_id, run, stage, state, contract_rev, state_rev} = receipt;
   if (name === 'benchforge_pipeline_run' || name === 'benchforge_pipeline_status') {
-    if (!view || !Number.isSafeInteger(state_rev) || state_rev >= view.decision.state_rev ||
+    if (!Number.isSafeInteger(view?.decision?.state_rev) || !Number.isSafeInteger(state_rev) ||
+        state_rev >= view.decision.state_rev ||
         !sameWorkspacePath(root, run, view.run) || !retainedReceipt(root, receipt)) return;
     return {operation_id, full_receipt_in: receipt.full_receipt_in, run, stage, state, contract_rev, state_rev};
   }
@@ -132,7 +141,7 @@ function archiveReference(root, receipt, name, view, recent) {
 
 // Use the native shadow-price and replacement protocol. A file pointer keeps
 // structured output valid JSON and lets the model read detail on demand.
-export function pruneReceipts(session, view, meter) {
+export function pruneReceipts(session, view, meter, canRetrieve = false) {
   if (!meter?.estimateMessage || !session.append) return 0;
   let saved = 0;
   let results = 0;
@@ -143,10 +152,11 @@ export function pruneReceipts(session, view, meter) {
     if (historicalReplacement(event)) continue;
     const {message, meta} = event.data;
     const receipt = meta?.benchforgeReceipt;
-    if (!receipt || message.isError || message.content.length !== 1 ||
+    if (!message || message.isError || message.content.length !== 1 ||
         message.content[0].type !== 'text' || message.content[0].text.length <= 8192) continue;
-    const reference = archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
+    const file = receipt && archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
       view, results <= 4);
+    const reference = file || (canRetrieve && results > 6 && resultReference(session, event, seq));
     if (!reference) continue;
     const text = JSON.stringify({...reference, historical: true});
     const original = session.deriveEventMessage(event);

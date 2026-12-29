@@ -1,3 +1,4 @@
+import {historyTool} from './history_results.mjs';
 import {delegatedFocus, pruneReceipts, receiptMessage, withReceipt} from './production_focus.mjs';
 import {toolPairingBalancedAfter, toolPairingBalancedBefore} from '@deepseek-ai/dsh-compaction';
 import {productionCompactor, recoverCheckpoint} from './production_checkpoint.mjs';
@@ -10,7 +11,7 @@ function historyBudget(view, assignment) {
   if (assignment?.assignment) return referencedHistory;
   const work = view?.decision?.recovery_work;
   const tasks = work?.tasks;
-  if (!Array.isArray(tasks) || !tasks.length || tasks.length > 8 ||
+  if (!Array.isArray(tasks) || !tasks.length || JSON.stringify(tasks.slice(8).map(task => task.task_id)).length > 2048 ||
       !Number.isSafeInteger(work.revision) || !tasks.every(task =>
         task.task_id && task.step && task.completion?.binding && task.completion?.tool))
     return standardHistory;
@@ -39,6 +40,7 @@ function productionRange(session, measurement, {threshold, tail}) {
 // Only resumed production and explicitly delegated workers use this policy.
 export function productionHistory({ctx, projection, logger, createMessage}) {
   const retryAfter = new WeakMap();
+  const failures = new WeakMap();
   return async function checkpoint({agent, signal}, decision) {
     const {session} = agent;
     if (decision.kind !== 'enter') return decision;
@@ -47,10 +49,14 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
     let admission = decision;
     try {
       const assignment = child ? delegatedFocus(ctx, session) : null;
-      if (child && !assignment) return decision;
       const view = child ? null : current();
-      if (!child && (!view.active || !view.plan || !view.run || view.state === 'completed' ||
-          !Number.isSafeInteger(view.decision?.state_rev))) return decision;
+      const anchored = child ? Boolean(assignment) : (view.active && view.plan && view.run &&
+        view.state !== 'completed' && Number.isSafeInteger(view.decision?.state_rev));
+      const canRetrieve = Boolean(agent.ctx?.get?.('tools')?.executable?.(historyTool, agent));
+      // A recoverable local result needs no parent decision. Summaries still
+      // require an authoritative current plan or an explicit worker assignment.
+      if (!anchored && !(canRetrieve && session.header.agentPreset === 'benchforge' &&
+          (child || view?.active && view.state !== 'completed'))) return decision;
       signal.throwIfAborted();
       const {plan, run} = view ?? {};
       const ownerKey = JSON.stringify(assignment);
@@ -60,24 +66,24 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
         return owner.active && owner.plan === plan && owner.run === run && owner.state !== 'completed'
           && Number.isSafeInteger(owner.decision?.state_rev);
       };
-      const recovered = !child && recoverCheckpoint(session, view, createMessage);
+      const recovered = anchored && !child && recoverCheckpoint(session, view, createMessage);
       if (recovered) {
         const {seq, message} = recovered;
         logger.info({sessionId: agent.id, summarySeq: seq}, 'Recovered inline production checkpoint');
         const reference = receiptMessage(view, createMessage, seq);
         return {...decision, messages: [...decision.messages, message, reference]};
       }
-      if (!child) admission = withReceipt(session, decision, view, createMessage);
+      if (anchored && !child) admission = withReceipt(session, decision, view, createMessage);
       // Compaction is isolated inside the agent's mounted preset. Its revision may
       // differ from the host generation after a rolling update.
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
       const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
       const meter = service('tokenMeter');
-      const saved = pruneReceipts(session, view, meter);
-      if (saved) logger.info({sessionId: agent.id, stateRev: view?.decision.state_rev, child,
+      const saved = pruneReceipts(session, anchored ? view : null, meter, canRetrieve);
+      if (saved) logger.info({sessionId: agent.id, stateRev: view?.decision?.state_rev, child,
         estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
       // Backoff applies only to model summaries. Reference pruning is local.
-      if ((retryAfter.get(session) || 0) > Date.now()) return admission;
+      if (!anchored || (retryAfter.get(session) || 0) > Date.now()) return admission;
       const engine = service('compaction');
       if (!meter?.measure || !engine?.compactRegion) return admission;
       const budget = historyBudget(view, assignment);
@@ -88,9 +94,14 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const result = await guarded.compactRegion(range.start, range.end, agent, signal);
       signal.throwIfAborted();
       if (!isCurrent()) return decision;
-      if (!result) return admission;
+      if (!result) {
+        logger.info({sessionId: agent.id, event:'production_compaction', outcome:'not_committed',
+          historyTokens: range.history, threshold: budget.threshold}, 'Production checkpoint not committed');
+        return admission;
+      }
+      failures.delete(session);
       const latest = child ? null : current();
-      logger.info({sessionId: agent.id, historyTokens: range.history, retainedTokens: range.retained,
+      logger.info({event:'production_compaction', outcome:'committed', sessionId: agent.id, historyTokens: range.history, retainedTokens: range.retained,
         threshold: budget.threshold, summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
       const reference = child ? createMessage({
         source: {kind: 'benchforge/production-continue', form: 'notice',
@@ -102,7 +113,11 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
     } catch (error) {
       signal.throwIfAborted();
       retryAfter.set(session, Date.now() + 120_000);
-      logger.warn({sessionId: agent.id, reason: error.message}, 'Production compaction deferred');
+      const count = (failures.get(session) || 0) + 1;
+      failures.set(session, count);
+      logger.warn({event:'production_compaction', outcome:'deferred', sessionId:agent.id, child,
+        reason:error.message, code:error.code || 'checkpoint_error', consecutiveFailures:count,
+        retryAt:retryAfter.get(session)}, 'Production compaction deferred');
       return admission;
     }
   };

@@ -1,3 +1,4 @@
+import {projectNotices} from '../context/production_notices.mjs';
 import {productionHistory} from '../context/production_history.mjs';
 import {staticReview, reviewEffort, reviewGuidance} from './review_effort.mjs';
 import {automaticPreset} from '../production/permissions.mjs';
@@ -568,10 +569,16 @@ export async function apply(ctx, config) {
     }
     const admission=await production.preStep(payload,next);
     if (preparationLifetime.signal.aborted) return admission;
-    const decision=await checkpoint(payload, admission);
+    let decision=await checkpoint(payload, admission);
     // Compaction may retain this middleware while its host generation unloads.
     if (preparationLifetime.signal.aborted) return decision;
     const {agent}=payload;
+    if (decision.kind === 'enter') {
+      const child = agent.session.header.origin === 'subagent';
+      const view = child ? null : projection.stateOf(agent.session).view;
+      if (view?.active || (child && agent.session.header.agentPreset === 'benchforge'))
+        decision = projectNotices(agent.session, decision, view, createUserMessage);
+    }
     if (decision.kind==='enter' && agent.session?.header?.origin==='subagent') {
       const session = agent.session;
       if (!reviewBudgets.has(session)) {

@@ -114,3 +114,25 @@ test('full send_message calls release their listener on timeout or caller cancel
   await assert.rejects(cancelled, {name: 'AbortError'});
   assert.equal(listeners, 0);
 });
+
+test('the native child roster excludes only parent operations and the parent still sees them', async t => {
+  const {Context} = await import('@deepseek-ai/cordis');
+  const {default: Tools,defineTool} = await import('@deepseek-ai/dsh-tools');
+  const {default: SystemPrompt} = await import('@deepseek-ai/dsh-system-prompt');
+  const {createScope,scopeTarget} = await import('@deepseek-ai/dsh-scope');
+  const ctx = new Context();
+  t.after(()=>ctx.fiber.dispose());
+  await ctx.plugin(SystemPrompt,{});
+  await ctx.plugin(Tools);
+  for (const name of ['benchforge_task_code','benchforge_pipeline_run'])
+    ctx.tools.register(defineTool({name, description:name, parameters:{}, output:{schema:{type:'object',additionalProperties:true},render:()=>[]}, execute:async()=>({})}));
+  const policy={persona:'worker',parentTools:['benchforge_task_code','benchforge_pipeline_run']};
+  apply(ctx,policy);
+  const child={id:'c',session:{header:{origin:'subagent',id:'c',parentSession:'p',cwd:'/c'}}};
+  const childScope=createScope(ctx,child);
+  child.ctx=childScope.ctx;
+  await ctx.serial(scopeTarget(child),'agent/created',{agent:child});
+  assert.ok(ctx.tools.executable('benchforge_task_code',child));
+  assert.equal(Boolean(ctx.tools.executable('benchforge_pipeline_run',child)),false);
+  assert.ok(ctx.tools.executable('benchforge_pipeline_run'));
+});

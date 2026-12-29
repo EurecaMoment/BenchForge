@@ -107,8 +107,9 @@ export default class LiveBenchForgePreset {
         // hooks and Python calls while an inference keeps its existing roster.
         const observersOnly = changed.every(id => id === 'benchforge-workbench-ui' ||
           id === 'benchforge-session-operations' || id === 'benchforge-capture');
-        if (retiredIds.length) await boundary(adopt, {changesToolRoster: !observersOnly});
-        else await adopt();
+        // Preset-only updates also replace tools. A request already has its
+        // executable set before pre-step, even if no host service is retiring.
+        await boundary(adopt, {changesToolRoster: !observersOnly});
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins
             ?.filter(row => row.id?.startsWith('benchforge') || row.id === 'spatial-learning-tools')

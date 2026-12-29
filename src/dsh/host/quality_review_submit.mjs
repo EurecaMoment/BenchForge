@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import Schema from '@deepseek-ai/schemastery';
 import {defineTool} from '@deepseek-ai/dsh-tools';
-import {frozenReviewItem} from './quality_review_play.mjs';
+import {frozenReviewItem, reviewAssigned} from './quality_review_play.mjs';
 import {runWithAccessScope} from '../access/context.mjs';
 import {createTemplateReviewRuntime} from '../tools/benchmark/review_runtime.mjs';
 
@@ -74,7 +74,7 @@ export async function apply(ctx,config) {
     }
   });
   ctx.systemPrompt.section({name:'benchforge-public-execution-review-submission',order:560,text:({scope})=>{
-    if(!reviewChild(scope?.session?.header))return '';
+    if (!reviewAssigned(access, scope?.session?.header, eligible)) return '';
     return 'After an independent public replay returns state=completed and success=true, use benchforge_review_submit with your own evidence and findings. ' +
       'You may supply actions for replay. The host submits the exact successful public action array to prevent missing steps. ' +
       'Without a successful public replay, continue checking independently or deliver the original review format.';
@@ -113,7 +113,7 @@ export async function apply(ctx,config) {
       return {state:'review_submitted',item_id:item.item_id,actions:witness.actions.length,
         public_execution_receipt:witness.callId};
     },
-  }));
+  }), {when: ({agent}) => reviewAssigned(access, agent?.session?.header, eligible)});
   receipt.state='ready';
   await publish();
   } catch(error) {

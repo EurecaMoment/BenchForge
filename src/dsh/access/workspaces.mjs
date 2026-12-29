@@ -245,7 +245,15 @@ export class WorkspaceBindings {
       if(actual===parent.rootPath||!within(parent.rootPath,actual))throw new AccessError('Input leaves its owning workspace');
       if(child.parentSessionId!==parentId)throw new AccessError('Input parent identity differs');
       const versions=child.grants.filter(grant=>grant.source===actual);
-      if(!append && versions.length)return versions.at(-1).path;
+      if (!append && versions.length) {
+        const snapshot = versions.at(-1).path;
+        if (await fs.realpath(snapshot) !== snapshot)
+          throw new AccessError('The granted input snapshot path changed. Refresh the input before dispatch.');
+        const existing = await fs.stat(snapshot);
+        if (!existing.isFile() && !existing.isDirectory())
+          throw new AccessError('The granted input is no longer a file or directory.');
+        return snapshot;
+      }
       if(!append && child.state!=='reserved')throw new AccessError('Appending live inputs requires an explicit revision');
       signal?.throwIfAborted();
       const destination=path.join(this.resourceRoot,child.workspaceId,randomUUID(),path.basename(actual));

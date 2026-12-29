@@ -196,15 +196,16 @@ test('short history requires addressable work and retains at least 32 Ki tokens 
   }
 });
 
-test('short windows keep all task handles on large projections and leave larger queues on the original budget', async () => {
+test('short windows carry all handles and use the original budget when references do not fit', async () => {
   const f = fixture();
   const work = f.view.decision.recovery_work;
   work.tasks = Array.from({length:9}, (_, i) => ({...work.tasks[0],
     task_id:'ref-'+i, scope:{items:['x'.repeat(950)]}}));
   f.nodes[1].tokens = 80 * 1024;
+  work.tasks[8].task_id = 'x'.repeat(2100);
   await f.run();
   assert.equal(f.calls.length,0);
-  work.tasks.pop();
+  work.tasks[8].task_id = 'ref-8';
   const reply = await f.run();
   assert.equal(f.calls.length,1);
   for (const task of work.tasks) assert.ok(reply.messages.at(-1).content[0].text.includes(task.task_id));

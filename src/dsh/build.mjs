@@ -124,6 +124,8 @@ await build({
     'capture-runtime': 'dsh/tools/scene/capture/capture_runtime.mjs',
     'session-operations': 'dsh/host/session_operations.mjs',
     'quality-review-queue': 'dsh/host/quality_review_queue.mjs',
+    'quality-review-play': 'dsh/host/quality_review_play.mjs',
+    'quality-review-submit': 'dsh/host/quality_review_submit.mjs',
     examples: 'dsh/examples/host.mjs',
     'session-query': 'dsh/database/session_query.mjs',
     'live-release': 'dsh/presets/live_benchforge_preset.mjs',

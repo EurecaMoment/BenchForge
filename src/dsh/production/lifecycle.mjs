@@ -1,3 +1,4 @@
+import {receiptVersion} from '../context/production_notices.mjs';
 import {checkpointedCaptureId} from '../tools/scene/capture/retained_watch.mjs';
 import {stageName, stageSummary} from './stages.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
@@ -585,7 +586,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       (waiting||blocked&&!preparingScenes||view.state==='completed'?'':`Issue the real tool call directly in this step; report after receiving the result. Follow the plan ${view.plan || '(to be saved)'}.`+
         (review && ['elapsed','continued'].includes(review.state)?`${review.stage} review passed. Reuse the original receipt. `:'')+
         'Execute actions from the previous progress that have not yet been performed. If parameters are missing, use the read tool to obtain them. Handle non-blocking warnings according to task acceptance criteria.'),
-      {...reviewNotice(review,view.review),...(view.state==='completed'?{completedDelivery:true}:{})}));
+      {receiptVersion:receiptVersion(view),...reviewNotice(review,view.review),...(view.state==='completed'?{completedDelivery:true}:{})}));
   }
   function recoverDisposedRun(agent) {
     const pending=()=>{
@@ -658,7 +659,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
       agent.followup(notice('benchforge/production-continue',next,
         'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. '+
-        recoveryInstruction({...remaining,tasks:[task]},current,submitted)));
+        recoveryInstruction({...remaining,tasks:[task]},current,submitted), {receiptVersion:receiptVersion(current)}));
     },15000);
     entry.timer?.unref?.();
   }
@@ -694,7 +695,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if (pendingNotice(agent,next)) return;
     reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
     agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(outstanding,view,submitted) :
-      'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.'));
+      'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.',
+      {receiptVersion:receiptVersion(view)}));
   }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */
   async function resume(agent) {
