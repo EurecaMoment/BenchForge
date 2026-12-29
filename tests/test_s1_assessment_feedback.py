@@ -45,7 +45,12 @@ class AssessmentFeedbackTests(TestCase):
             self.assertEqual(data['selected'], saved['selected'])
             self.assertEqual(data['selection_path'], path)
             self.assertFalse(data['allow_new_scenes'])
-            self.assertEqual(resolve(path=path, selected=[])['selected'], [])
+            for field in ('selected', 'selected_scenes', 'sources'):
+                with self.subTest(field=field):
+                    self.assertEqual(resolve(path=path, **{field: []})[field], [])
+                    self.assertEqual(resolve(path=path, **{field: ['A']})[field], saved['selected'])
+                    with self.assertRaisesRegex(ValueError, 'exact saved scene'):
+                        resolve(path=path, **{field: ['absent']})
             for changed in ({'version': 2}, {'allow_new_scenes': True}, {'selection_path': '/other.json'},
                             {'session_id': 'another'}):
                 with self.subTest(changed=changed), self.assertRaises(ValueError):

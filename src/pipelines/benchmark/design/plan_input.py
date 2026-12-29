@@ -51,10 +51,10 @@ def complete_scene_selection(inputs, workspace, session):
     selection = inputs.get('scene_selection')
     if not session or not isinstance(selection, dict):
         return
-    refs = selection.get('selected')
-    shorthand = isinstance(refs, list) and any(isinstance(item, str) for item in refs)
-    reference_only = not any(key in selection for key in ('selected', 'selected_scenes', 'sources'))
-    if not reference_only and 'path' not in selection and not shorthand and {'schema', 'version'} <= selection.keys():
+    fields = [key for key in ('selected', 'selected_scenes', 'sources') if key in selection]
+    shorthand = [key for key in fields if isinstance(selection[key], list)
+                 and any(isinstance(item, str) for item in selection[key])]
+    if fields and 'path' not in selection and not shorthand and {'schema', 'version'} <= selection.keys():
         return
     from service_access.access_scope import current_access
     from service_access.resource_files import read_owned_resource
@@ -77,7 +77,7 @@ def complete_scene_selection(inputs, workspace, session):
             raise ValueError(f'Refresh the workbench scene selection before resolving scene IDs ({key})')
     selection['selection_path'] = str(canonical)
     selection.pop('path', None)
-    if reference_only:
+    if not fields:
         selection['selected'] = saved['selected']
     if 'allow_new_scenes' in saved:
         selection.setdefault('allow_new_scenes', saved['allow_new_scenes'])
@@ -85,15 +85,17 @@ def complete_scene_selection(inputs, workspace, session):
         versions = {}
         for ref in saved['selected']:
             versions.setdefault(ref['id'], []).append(ref)
-        resolved = []
-        for index, ref in enumerate(refs):
-            if isinstance(ref, str):
-                matches = versions.get(ref, [])
-                if len(matches) != 1:
-                    raise ValueError(f'inputs.scene_selection.selected[{index}] needs an exact saved scene ID and revision')
-                ref = dict(matches[0])
-            resolved.append(ref)
-        selection['selected'] = resolved
+        resolved = {}
+        for field in shorthand:
+            resolved[field] = []
+            for index, ref in enumerate(selection[field]):
+                if isinstance(ref, str):
+                    matches = versions.get(ref, [])
+                    if len(matches) != 1:
+                        raise ValueError(f'inputs.scene_selection.{field}[{index}] needs an exact saved scene ID and revision')
+                    ref = dict(matches[0])
+                resolved[field].append(ref)
+        selection.update(resolved)
     for key in ('schema', 'version'):
         selection.setdefault(key, saved[key])
 
