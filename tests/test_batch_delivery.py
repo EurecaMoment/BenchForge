@@ -176,6 +176,30 @@ class BatchDeliveryTests(TestCase):
         self.assertEqual(rows[item], early['pairs'][item])
         self.assertEqual(selected[item], interventions)
 
+    def test_frozen_target_intervention_changes_only_the_named_selector(self):
+        from capabilities.dataset_authoring import fixed_geometry
+
+        tid = next(key for key, fields in fixed_geometry.UNIQUE_TARGET_PARAMETERS.items()
+                   if fields == ('referring', 'label'))
+        template = next(row for row in all_templates() if row['id'] == tid)
+        record = {'parameters': {'referring': 'chair'}, 'question_spec': {'stem': 'Select the “chair”.'}}
+        receipt = {'source_directory': '.'}
+        with patch('capabilities.dataset_authoring.fixed_native.Capture') as capture, patch.dict(
+                fixed_geometry.PROGRAMS, {tid: lambda _, params: params['referring']}):
+            capture.return_value.entities.return_value = {
+                'a': {'label': 'chair'}, 'b': {'label': 'desk'}, 'c': {'label': 'cup'}, 'd': {'label': 'cup'}}
+            variant = question_controls.apply_public_control(
+                record, template, ('changed', 'target_selector', 'desk'), receipt=receipt)
+            self.assertEqual(variant['question_spec']['stem'], 'Select the “desk”.')
+            self.assertEqual(variant['question_spec']['parameter_bindings'], {'referring': 'desk'})
+            self.assertEqual(record['parameters']['referring'], 'chair')
+            for value in ('cup', 'not present', 'chair'):
+                with self.assertRaises(ValueError):
+                    question_controls.apply_public_control(
+                        record, template, ('changed', 'target_selector', value), receipt=receipt)
+            record['question_spec']['stem'] = 'Select the armchair.'
+            self.assertEqual(list(question_controls.selector_trials(record, template, receipt)), [])
+
     def test_projected_order_updates_public_query_and_axis_instruction(self):
         tid = 'C26-T01'
         template = next(row for row in all_templates() if row['id'] == tid)

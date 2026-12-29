@@ -134,3 +134,18 @@ def test_automatic_replay_uses_frozen_target_and_rejects_ambiguous_tasks(tmp_pat
     plan['steps'].append(question)
     with pytest.raises(ValueError, match='ambiguous'):
         resolve_recovery(plan, state, ref)
+
+def test_unique_control_handle_and_single_question_ledger():
+    from pipelines.benchmark.execution.recovery_handles import _expand
+
+    task = {'target_step': 'questions', 'scope': {'items': ['row']},
+            'completion': {'binding': 'question_quality_controls'}}
+    pair = {'changed': {'item_id': 'other'}, 'invariant': {'item_id': 'third'}}
+    assert _expand(task, {'value': pair}) == ('question_quality_controls', {'row': pair})
+    task['scope']['items'].append('another')
+    with pytest.raises(ValueError, match='item IDs'):
+        _expand(task, {'value': pair})
+    task['completion']['binding'] = 'question_evidence_by_step'
+    assert _expand(task, {'value': ['a.jsonl']}) == ('question_evidence_by_step', {'questions': 'a.jsonl'})
+    with pytest.raises(ValueError, match='JSONL'):
+        _expand(task, {'value': ['a.jsonl', 'b.jsonl']})

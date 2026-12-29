@@ -105,6 +105,8 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
         root = Path(workspace).resolve()
         for step, value in batch.items():
             prior = state['steps'].get(step, {})
+            if field == 'question_evidence_by_step' and isinstance(value, list) and len(value) == 1:
+                value = value[0]
             incremental = field == 'evidence_by_step' and isinstance(value, list)
             files, episodes = [], []
             for name in value if incremental else [value]:

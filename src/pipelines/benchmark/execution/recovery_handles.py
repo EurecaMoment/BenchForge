@@ -25,9 +25,16 @@ def _expand(task, request):
         return binding, {target: value}
     if binding in ('item_repairs', 'question_quality_controls'):
         items = task['scope'].get('items') or []
+        # Only the current, locked work receipt can supply the omitted item key.
+        if (binding == 'question_quality_controls' and len(items) == 1
+                and isinstance(value, dict) and set(value) == {'changed', 'invariant'}
+                and all(isinstance(entry, dict) for entry in value.values())):
+            value = {items[0]: value}
         if not isinstance(value, dict) or not value or not value.keys() <= set(items):
             raise ValueError('Use only item IDs listed in this recovery task')
         return binding, {target: value} if binding == 'item_repairs' else value
+    if binding == 'question_evidence_by_step' and isinstance(value, list) and len(value) == 1:
+        value = value[0]
     if not isinstance(value, str) or Path(value).suffix.lower() != '.jsonl':
         raise ValueError('Use the revised workspace JSONL path as the recovery value')
     if binding == 'question_evidence_by_step':

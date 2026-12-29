@@ -1330,6 +1330,20 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
             del pairs[item]
         else:
             pairs[item] = proposed
+    covered = {(entries[item]['template_id'], entries[item]['split']) for item in pairs}
+    covered.update((issue['template_id'], entries[issue['item_id']]['split']) for issue in issues)
+    for item, row in entries.items():
+        key = row['template_id'], row['split']
+        template = templates[key[0]]
+        if (key in covered or 'operator_program' in template or answers[item].get('retained_interaction')
+                or 'quality_input' not in answers[item]):
+            continue
+        # A sibling shard or an authored control may still complete the pair.
+        # Never discard the certified rows or move the independent review sample.
+        covered.add(key)
+        issues.append({'template_id': key[0], 'split': key[1], 'owner_stage': 'S4',
+                       'check': 'template_controls', 'required': ['changed', 'invariant'],
+                       'issue': 'No local replay pair. Check same-split sibling evidence or supply source-bound controls.'})
     return {'schema': COUNTERFACTUAL_PREFLIGHT, 'pairs': pairs, 'projections': projections, 'issues': issues}
 
 

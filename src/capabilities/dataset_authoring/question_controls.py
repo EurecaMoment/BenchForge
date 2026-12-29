@@ -119,7 +119,7 @@ def invariant_inputs(record, template):
         yield 'invariant', 'counting_set_order', list(reversed(candidates))
 
 
-NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw', 'calibrated_view'}
+NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw', 'calibrated_view', 'target_selector'}
 ROUTE_CONTROL_TEMPLATE = 'C53-T01'
 
 
@@ -226,12 +226,53 @@ def substitute_calibrated_view(record, template, value, receipt):
     return updated
 
 
+def selector_trials(record, template, receipt):
+    """Keep observations and candidate geometry fixed, changing only a uniquely bound target."""
+    from capabilities.dataset_authoring.fixed_geometry import PROGRAMS as geometry, UNIQUE_TARGET_PARAMETERS, unique_entity_targets
+    from capabilities.dataset_authoring.fixed_native import Capture
+
+    tid = execution_template_id(template)
+    if not receipt or tid not in UNIQUE_TARGET_PARAMETERS:
+        return
+    parameter, attribute = UNIQUE_TARGET_PARAMETERS[tid]
+    original = record['parameters'].get(parameter)
+    spec = record['question_spec']
+    stem = spec.get('stem', '')
+    if not isinstance(original, str) or not original.strip() or stem.count(original) != 1:
+        return
+    # Only substitute a standalone name. Rewriting a second mention in a
+    # condition or option could change the task instead of just the selector.
+    if not re.search(r'(?<!\w)' + re.escape(original) + r'(?!\w)', stem):
+        return
+    if any(original in str(spec.get(key, '')) for key in ('conditions', 'context', 'options', 'response')):
+        return
+    try:
+        capture = Capture(record, Path(receipt['source_directory']), receipt)
+        targets = unique_entity_targets(capture.entities(), attribute)
+        if original not in targets:
+            return
+        program = geometry[tid]
+        answer = program(capture, record['parameters'])
+    except (KeyError, ValueError, TypeError, OSError):
+        return
+    for target in targets:
+        if not isinstance(target, str) or not target.strip() or target == original:
+            continue
+        try:
+            alternate = program(capture, {**record['parameters'], parameter: target})
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            continue
+        if alternate != answer:
+            yield 'target_selector', target
+
+
 def native_control_trials(record, template, receipt=None, view_pool=()):
     """Build query-only interventions that keep the accepted scene and observations."""
     if 'operator_program' in template or template['protocol']['interaction_required']:
         return
     tid = execution_template_id(template)
     parameters = record['parameters']
+    yield from selector_trials(record, template, receipt)
     if tid == 'C11-T01':
         radius = parameters.get('radius')
         if type(radius) in (int, float) and math.isfinite(radius) and radius > 0:
@@ -329,7 +370,10 @@ def projected_controls(gold, template, replay_trial=None, receipt_for=None, view
     record = gold['quality_input']['record']
     tid = execution_template_id(template)
     if replay_trial is not None:
-        receipt = receipt_for(record) if receipt_for is not None and tid == 'C28-T03' else None
+        from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
+
+        needs_receipt = tid == 'C28-T03' or tid in UNIQUE_TARGET_PARAMETERS
+        receipt = receipt_for(record) if receipt_for is not None and needs_receipt else None
         for field, value in native_control_trials(record, template, receipt, view_pool):
             # The role is assigned from the independently replayed native truth.
             answer = replay_trial(gold, template, ('changed', field, value))
@@ -370,6 +414,16 @@ def apply_public_control(record, template, projection, *, receipt=None):
     if field in NATIVE_CONTROL_FIELDS:
         if (field, value) not in native_control_trials(record, template, receipt):
             raise ValueError('Native controls must use a registered intervention over the frozen observations')
+        if field == 'target_selector':
+            from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
+
+            parameter, _ = UNIQUE_TARGET_PARAMETERS[execution_template_id(template)]
+            updated = deepcopy(record)
+            spec = updated['question_spec']
+            spec['stem'] = spec['stem'].replace(updated['parameters'][parameter], value, 1)
+            updated['parameters'][parameter] = value
+            spec['parameter_bindings'] = updated['parameters']
+            return updated
         return apply_native_control(record, field, value)
     parameters = record['parameters']
     if any(projection == allowed for allowed in invariant_inputs(record, template)):
