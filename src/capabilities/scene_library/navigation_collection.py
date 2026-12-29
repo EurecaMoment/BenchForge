@@ -375,13 +375,16 @@ def _discover(scene, request):
     requested = request.get('template_id', 'C77-T01')
     base = {'task_id': request['task_id'], 'revision': request['revision'], 'template_id': requested}
     actors = sorted(key for key, entity in entities.items() if entity['dynamic'])
-    geometry = {key for room in program['rooms'] for key in room.get('geometry', {}).get('object_ids', [])}
+    rooms_in_scene = program.get('rooms') or []
+    if not rooms_in_scene:
+        rejected['no_room_bounds'] += 1
+    geometry = {key for room in rooms_in_scene for key in room.get('geometry', {}).get('object_ids', [])}
     if not program.get('cameras'):
         rejected['no_authored_camera'] += 1
     if not actors:
         rejected['no_dynamic_body'] += 1
     for identity in actors:
-        if not program.get('cameras'):
+        if not rooms_in_scene or not program.get('cameras'):
             break
         actor = entities[identity]
         initial = actor['world_transform'][-1][:3]
