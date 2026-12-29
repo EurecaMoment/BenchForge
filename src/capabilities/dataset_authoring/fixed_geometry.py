@@ -114,9 +114,44 @@ def complete_box_set(capture, p):
     return unique_choice(p['box_sets'], matches)
 
 
+WORLD_LEFT = 'world XYZ, left is -X'
+
+
+class ParameterError(ValueError):
+    """A deterministic contract violation with a machine-addressable correction."""
+
+    def __init__(self, field, expected):
+        self.field = 'parameters.' + field
+        self.expected = expected
+        super().__init__(f'{self.field}: {expected}')
+
+
+def world_left_frame(value):
+    if isinstance(value, str) and re.fullmatch(
+            r'\s*world\s+XYZ\s*[,;]\s*left\s+is\s+[-−]X\s*', value, re.IGNORECASE):
+        return WORLD_LEFT
+    raise ParameterError('frame', f'Use "{WORLD_LEFT}" for negative world X. Edit the solver field parameters.frame.')
+
+
+def validate_relation(entities, parameters):
+    world_left_frame(parameters.get('frame'))
+    anchor = parameters.get('anchor')
+    if not isinstance(anchor, str) or anchor not in entities:
+        raise ParameterError('anchor', 'Select an exact entity ID from this observation.')
+    kind = parameters.get('category')
+    candidates = [row for row in entities.values() if row.get('kind') == kind]
+    if not candidates or not isinstance(kind, str):
+        raise ParameterError('category', 'Select an exact geometric kind from the accepted entity table.')
+    x = center(entities, anchor)[0]
+    if sum(x - row['current_center'][0] > 1e-6 for row in candidates) != 1:
+        raise ParameterError('category', 'Change the anchor or geometric kind to select one target at smaller world X.')
+    boxes = parameters.get('boxes')
+    if not isinstance(boxes, dict) or len(boxes) < 2:
+        raise ParameterError('boxes', 'Map at least two distinct option IDs to world AABBs [min_xyz,max_xyz] in metres.')
+
+
 def left_box(capture, p):
-    if p['frame'] != 'world XYZ, left is -X':
-        raise ValueError('Define left along negative world X')
+    validate_relation(capture.entities(), p)
     return conjunctive_box(capture, {'boxes': p['boxes'],
                                      'conditions': [{'category': p['category']}, {'-X': p['anchor']}]})
 
@@ -489,6 +524,20 @@ def semantic_target_ids(capture, attribute):
             continue
         targets.append(identifier)
     return targets
+
+
+def semantic_inventory(receipt, attribute):
+    from pathlib import Path
+
+    from capabilities.dataset_authoring.fixed_native import Capture, has_native_geometry
+
+    if not has_native_geometry(receipt):
+        return []
+    try:
+        return semantic_target_ids(Capture({}, Path('.'), receipt), attribute)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
+        # An unreadable layer is not proof that the scene lacks a target.
+        return None
 
 
 def handle_point(capture, p):

@@ -92,21 +92,6 @@ SEMANTIC_REQUIREMENTS = {
 NATIVE_SEMANTIC_USD = SEMANTIC_PART_TEMPLATES | frozenset(SEMANTIC_ATTRIBUTES)
 
 
-def semantic_inventory(receipt, attribute):
-    from pathlib import Path
-
-    from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
-    from capabilities.dataset_authoring.fixed_native import Capture, has_native_geometry
-
-    if not has_native_geometry(receipt):
-        return []
-    try:
-        return semantic_target_ids(Capture({}, Path('.'), receipt), attribute)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
-        # An unreadable layer is not proof that the scene lacks a target.
-        return None
-
-
 def _part_target(prim, relation):
     paths = relation.GetTargets() if relation else []
     if (len(paths) != 1 or not paths[0].IsPrimPath() or paths[0] == prim.GetPath()

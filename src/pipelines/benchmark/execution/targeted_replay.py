@@ -168,6 +168,37 @@ def certified_replays(plan, state):
     return requests
 
 
+def _replace_conflicts(root, path, receipt, occupied):
+    """Accept either a full ledger or exactly one replacement per conflicting frozen row."""
+    from capabilities.dataset_authoring.ledger_input import ledger_rows
+    from pipelines.benchmark.execution.candidate_pool import _candidate_line, merge_candidate_ledgers
+    from pipelines.benchmark.execution.source_collection import observation_identity
+
+    incoming = ledger_rows(path, None)
+    original = receipt.get('collected_observations') or []
+    if not original or len(incoming) >= len(original):
+        return path
+    conflicts = {index for index, key in enumerate(original) if key in occupied}
+    if not conflicts or len(incoming) != len(conflicts) or not receipt.get('evidence_version'):
+        raise ValueError('Provide the complete S3 ledger or one replacement per conflicting observation')
+    source = Path(receipt['evidence'])
+    frozen = ledger_rows(source, receipt['evidence_version'])
+    if [observation_identity(row, source.parent) for row in frozen] != original:
+        raise ValueError('The frozen S3 ledger no longer matches the committed observation identities')
+    replacements = iter(incoming)
+    merged = []
+    for index, row in enumerate(frozen):
+        if index in conflicts:
+            candidate = next(replacements)
+            if not isinstance(candidate, dict) or candidate.get('template_id') != row['template_id']:
+                raise ValueError('Each replacement must use the original observation template')
+            row = json.loads(_candidate_line(json.dumps(candidate), Path(path).parent))
+        else:
+            row.pop('_observation_admission', None)
+        merged.append(row)
+    return str(merge_candidate_ledgers(root, [], None, {}, {}, episodes=merged))
+
+
 def prepare_replay(plan, state, request, workspace, documents, *, automatic=False, allow_item_delta=False):
     """Return isolated input changes and record the prior receipts before invalidation."""
     if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
@@ -257,12 +288,21 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         raise ValueError('Replay requires exactly one dependent question shard')
     question = questions[0]
     occupied = None
+    question_result = state['steps'].get(question, {}).get('result') or {}
+    if operation in COLLECTION_OPERATIONS and question_result.get('state') in ('needs_input', 'needs_evidence'):
+        from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
+
+        conflicts = prior_allocation_conflicts(
+            plan, state, members[question], question_result) or question_result.get('issues') or []
+        if any(row.get('check') == 'duplicate_observation' and row.get('dependency') for row in conflicts):
+            question_result = {**question_result, 'stage': 'S4', 'issues': conflicts}
+            report = None
     if not report:
         findings = []
         if operation in COLLECTION_OPERATIONS and request.get('evidence'):
             findings, occupied = _source_collision_findings(plan, state, members, target, question)
             if not findings and plan.get('requirement_contract'):
-                result = state['steps'].get(question, {}).get('result') or {}
+                result = question_result
                 witness = result.get('selection_witness') or {}
                 if result.get('stage') == 'S4' and result.get('state') in ('needs_input', 'needs_evidence'):
                     findings = [row for row in result.get('issues', ())
@@ -318,6 +358,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
             if (len(episodes) < original_count or any(not episode for episode in episodes)
                     or len(set(episodes)) != len(episodes) or set(episodes).intersection(occupied)):
                 raise ValueError('Replacement must provide enough distinct unused native episode observations')
+        if any(row.get('check') == 'duplicate_observation' for row in findings):
+            from pipelines.benchmark.execution.delivery_contract import reserved_observations
+
+            replacement = _replace_conflicts(root, replacement, current['result'],
+                                             reserved_observations(plan, state, target))
         changes['evidence_by_step'] = {target: replacement}
     if request.get('question_evidence'):
         path = request['question_evidence']
@@ -370,6 +415,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
     for name in affected:
         state['steps'].pop(name, None)
         revisions[name] = revision
+    if (operation in COLLECTION_OPERATIONS and not request.get('question_evidence')
+            and any(row.get('check') == 'duplicate_observation' for row in findings)):
+        # The old annotations refer to the invalidated S3 ledger.
+        state.get('bindings', {}).get('question_evidence_by_step', {}).pop(question, None)
+        for key in ('native_draft_sources', 'native_draft_outcomes'):
+            state.get(key, {}).pop(question, None)
     reviews = state.setdefault('replay_review_revisions', {})
     for stage in STAGES[STAGES.index(stage_of(members[target])):]:
         reviews[stage] = revision

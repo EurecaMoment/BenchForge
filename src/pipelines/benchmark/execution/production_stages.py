@@ -332,6 +332,41 @@ def resolve_question_attachment(name, base, workspace):
     return str(workspace_path(candidate) if current_access() else candidate)
 
 
+def _pilot_rows(candidates, issues, pilots):
+    """Run representative rows through the real validator before expanding each route."""
+    for index, row in candidates:
+        tid = row.get('template_id')
+        if not isinstance(tid, str) or row.get('question_group') or row.get('s3_provenance'):
+            yield index, row
+            continue
+        mode = 'native' if row.get('native_question') is True else 'authored'
+        pilot = pilots.setdefault(tid, {}).setdefault(mode, {'tested': 0, 'passed': 0, 'deferred': 0})
+        if pilot.get('blocked'):
+            pilot['deferred'] += 1
+            issues.append({'record': index, 'template_id': tid, 'evidence_row_id': row.get('evidence_row_id'),
+                           'check': 'pilot_deferred', 'issue': 'Deferred after repeated structural pilot failures. '
+                           'Fix the sample and resubmit this ledger.'})
+            continue
+        start = len(issues)
+        yield index, row
+        if pilot['tested'] >= 3:
+            continue
+        pilot['tested'] += 1
+        if len(issues) == start:
+            pilot['passed'] += 1
+        elif not pilot['passed']:
+            failure = issues[start]
+            cause = [failure['check'], failure.get('field'), failure.get('issue')]
+            if pilot['tested'] == 1:
+                pilot['first_failure'] = cause
+            elif cause != pilot.get('first_failure'):
+                pilot.pop('first_failure', None)
+            if (pilot['tested'] == 3 and pilot.get('first_failure') and not failure.get('dependency')
+                    and failure['check'] in ('template_parameters', 'annotation_fields', 'native_question',
+                                             'derived_annotation', 'question_and_answer')):
+                pilot['blocked'] = True
+
+
 @with_replay_cache
 def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False,
                                  selections=None):
@@ -570,7 +605,9 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         workspace = Path(access.root_path) if access else Path(environment.get('_workspace') or directory)
         calibration_output = workspace / '.benchforge-collections' / uuid4().hex / 'public-rgbd'
     published_calibrations, question_asset_copies = {}, {}
-    for index, record in candidates:
+    pilots = {}
+    validation_rows = _pilot_rows(candidates, issues, pilots) if checked_rows is not None else candidates
+    for index, record in validation_rows:
         identity = {'record': index, 'template_id': record.get('template_id'), 'item_id': record.get('item_id')}
         if isinstance(record.get('evidence_row_id'), str):
             identity['evidence_row_id'] = record['evidence_row_id']
@@ -734,7 +771,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                         record['question_spec']['parameter_bindings'] = dict(bound)
                         media_dependencies.update(capture.dependencies)
             except (ValueError, KeyError, TypeError, IndexError, OSError) as error:
-                issues.append({**identity, 'check': 'template_parameters', 'issue': str(error)})
+                issues.append({**identity, 'check': 'template_parameters', 'issue': str(error),
+                               **evidence_finding(error)})
                 continue
             try:
                 from capabilities.dataset_authoring.source_binding import prepare_certified_answer
@@ -1202,6 +1240,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
              'submitted_evidence': str(submitted), 'parameter_repairs': repairs,
              'items': admitted, 'required_items': sum(counts.values()), 'per_template': dict(totals), 'shortfall': shortfall,
              'row_replay': dict(row_replay),
+             **({'validation_pilots': pilots} if pilots else {}),
              'repair_progress': repair_progress,
              'collection': {'records': admitted, 'scenes': len(groups), 'media_files': len(media_files),
                             'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},

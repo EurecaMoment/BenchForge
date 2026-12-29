@@ -19,9 +19,10 @@ from capabilities.dataset_authoring.source_binding import (
     derive_source_answer, observation_sources, prepare_certified_answer,
 )
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
+from capabilities.dataset_authoring.fixed_geometry import semantic_inventory
 from capabilities.dataset_authoring.stock_object_views import (
     NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
-    semantic_inventory, semantic_part_targets,
+    semantic_part_targets,
 )
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
@@ -64,8 +65,18 @@ def _require_certified_public_views(record, template, base):
 def _preflight_declared_query(record, template, base, receipt):
     """Check complete requests for deterministic truth before spending on question writing."""
     dependencies = set()
-    from capabilities.task_catalog.execution_support import execution_template_id
+    from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
 
+    family = STATIC_INSTANCE_FAMILIES.get(template['id'])
+    if (family and not record.get('parameters') and len(record.get('media', ())) == 1
+            and receipt.get('source_directory') and not record['provenance'].get('native_episode_id')
+            and 'operator_program' not in template):
+        from capabilities.dataset_authoring.fixed_native import Capture
+        from capabilities.dataset_authoring.spatial_bindings import static_instance
+
+        capture = Capture(record, base, receipt)
+        static_instance(capture, family)
+        dependencies.update(capture.dependencies)
     if execution_template_id(template) == 'C53-T02' and 'operator_program' not in template:
         parameters = record.get('parameters')
         if isinstance(parameters, dict) and {'map', 'costs', 'routes', 'start', 'goal'} <= parameters.keys():
@@ -799,6 +810,15 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                                                'check': check, 'issue': message})
                 continue
             track = (template['id'], origin['task_id'], origin['revision'], origin.get('native_episode_id'))
+            owner = environment.get('_reserved_observations', {}).get(identity)
+            if owner:
+                check = 'duplicate_observation'
+                message = f'Observation already reserved by {owner}. Replace this row with an independent view or episode.'
+                if tag or candidate_pool:
+                    raise ValueError(message)
+                redundant_observations.append({'record': index, 'template_id': template['id'],
+                                               'check': check, 'issue': message})
+                continue
             if identity in identities or track in camera_tracks:
                 message = ('Duplicate observation cannot fill another collection slot. '
                            'Keep the first admitted row. Replace this duplicate with an independent accepted '
@@ -865,6 +885,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             recovery = {
                 'evidence_partition': 'select_source_in_plan_partition',
                 'native_episode': 'bind_or_collect_native_episode',
+                'duplicate_observation': 'replace_reserved_observation',
                 'public_view_binding': 'bind_or_capture_required_views',
                 'query_truth_feasibility': 'revise_query_or_bind_compatible_observation',
             }.get(check)

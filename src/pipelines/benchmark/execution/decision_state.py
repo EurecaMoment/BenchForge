@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
+from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
 from pipelines.benchmark.execution.recovery_reference import work_reference
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
 
@@ -42,6 +43,9 @@ def transition(plan, state, *, documents=None):
     accepted, authored, validated = Counter(), Counter(), Counter()
     receipts, issues, retry_times = {}, {}, []
     delivered = 0
+    certified = 0
+    streamed = streaming_template_ids(plan)
+    observations = set()
     queue = state.get('ready_queue', {}).get('items', {})
     for step in plan['steps']:
         name, op = step['id'], step['uses']
@@ -51,7 +55,14 @@ def transition(plan, state, *, documents=None):
         if entry.get('retry_at') and entry.get('state') in ('waiting', 'failed'):
             retry_times.append(entry['retry_at'])
         if op == 'collection.validate':
-            accepted.update(result.get('per_template', {}))
+            counts = Counter(result.get('per_template', {}))
+            certified += counts.total()
+            tid = step.get('arguments', {}).get('evidence_template')
+            if tid in streamed and result.get('collected_observations'):
+                keys = set(result['collected_observations'])
+                counts[tid] = min(counts[tid], len(keys - observations))
+                observations.update(keys)
+            accepted.update(counts)
         if op == 'templates.produce':
             if row.get('state') == 'completed':
                 authored.update(result.get('per_template', {}))
@@ -77,11 +88,20 @@ def transition(plan, state, *, documents=None):
     # Spare observations remain available for replacement but cannot fill
     # another template's open slots or renew its recovery budget.
     certified_coverage = accepted & expected
-    validated_coverage = validated & expected
+    validated_questions = validated.total()
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
+    for task in recovery_tasks:
+        if task['operation'] == 'replace_collection_evidence' and 'duplicate_observation' in task['checks']:
+            name = task['step']
+            issue = issues.setdefault(name, {'issue': 'Cross-shard observation conflict', 'coverage': {}})
+            issue.update(gaps=task['scope']['missing'], repair=[task['id']])
+            # Individually valid questions still need replacement at conflicting positions.
+            product = state['steps'][name]['result'].get('per_template') or {}
+            validated.subtract(Counter(product) & Counter(task['scope']['missing']))
+    validated_coverage = validated & expected
     last_decision = state.get('decision') or {}
     previous = last_decision.get('recovery_work') or {'revision': last_decision.get('recovery_revision', 0)}
     work = recovery_work(
@@ -114,10 +134,10 @@ def transition(plan, state, *, documents=None):
     revision = state.get('state_rev', 0) + 1
     view = {'schema': 'benchforge.decision/v2', 'contract_rev': state['contract_rev'],
             'state_rev': revision, 'workflow_state': state.get('state'),
-            'certified': sum(accepted.values()), 'certified_coverage': certified_coverage.total(),
+            'certified': certified, 'certified_coverage': certified_coverage.total(),
             'evidence_shortfall': dict(expected - accepted), 'authored': sum(authored.values()),
             'validated_coverage': validated_coverage.total(),
-             'validated_questions': sum(validated.values()),
+             'validated_questions': validated_questions,
             'packaged': delivered, 'delivered': delivered if state.get('release') else 0,
             'target': sum(expected.values()), 'quantity_status': quantity['quantity_status'],
             'remaining': dict(expected - authored), 'issues': issues,
@@ -154,7 +174,8 @@ def refresh_recovery_view(plan, state, *, documents=None):
     snapshot = transition(plan, dict(state), documents=documents)['decision']
     view = {**previous, 'recovery_tasks': snapshot['recovery_tasks'],
             'recovery_revision': snapshot['recovery_revision']}
-    for key in ('certified_coverage', 'validated_coverage', 'evidence_shortfall'):
+    for key in ('certified', 'certified_coverage', 'validated_coverage', 'validated_questions',
+                'evidence_shortfall', 'question_shortfall', 'issues'):
         view[key] = snapshot[key]
     if 'recovery_work' in snapshot:
         view['recovery_work'] = snapshot['recovery_work']

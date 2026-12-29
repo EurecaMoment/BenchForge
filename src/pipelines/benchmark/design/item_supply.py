@@ -6,14 +6,18 @@ import json
 
 from capabilities.dataset_authoring.collection_recovery import candidate_identity
 from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, LEDGER_LINES
+from capabilities.dataset_authoring.fixed_geometry import semantic_inventory
 from capabilities.dataset_authoring.stock_object_views import (
     NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
-    semantic_inventory, semantic_part_targets,
+    semantic_part_targets,
 )
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.task_catalog.allocation import counts_for, instance_quotas
-from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id
+from capabilities.task_catalog.execution_support import (
+    NATIVE_QUESTION_TEMPLATES, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES,
+    episode_requirements, execution_template_id,
+)
 from capabilities.task_catalog.observation_contracts import SENSOR_CHANNELS, minimum_public_views, observation_channels
 from service_access.access_scope import current_access, workspace_path
 from storage.confined_files import read_bytes
@@ -22,6 +26,8 @@ from storage.confined_files import read_bytes
 # Reuse the physical minimums of these fixed native replay programs. Other
 # templates expose inventory without treating a generic view as a fitted slot.
 _VIEW_REQUIREMENTS = {
+    **{tid: ({'rgb'}, 'current_center', 3 if family in ('axial_order', 'relative_box') else 2)
+       for tid, family in STATIC_INSTANCE_FAMILIES.items()},
     'C03-T01': ({'rgb'}, 'current_center', 1),
     'C09-T01': ({'rgb'}, 'geometry_parts', 2),
     'C27-T01': ({'rgb', 'depth'}, None, 0),
@@ -276,7 +282,20 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
         missing.append('formal_question_admission')
         stats = candidates.get(tid, {})
         provisional = stats.get('unique_slots', 0)
+        automatic = (tid in NATIVE_QUESTION_TEMPLATES and 'operator_program' not in template
+                     and not plan['inputs'].get('question_groups'))
+        auto_capture = (tid in STATIC_RGB_SOURCES and not planned_new and views_needed == 1
+                        and not any(plan['inputs'].get(key) for key in
+                                    ('question_groups', 'template_candidates', 'preserve_source_splits', 'evidence'))
+                        and not any(required[key] for key in ('registered_trajectory', 'interactive_episode', 'history_access')))
         per_template[tid] = {
+            'production_route': {
+                'static_seed_supported': auto_capture,
+                'native_draft_supported': automatic,
+                'instance_probe': STATIC_INSTANCE_FAMILIES.get(tid),
+                'authoring_required': not automatic,
+                'pilot_items': min(count, 3),
+            },
             'required_items': count, 'certified_items': 0,
             'items_without_provisional_candidate': max(0, count - provisional),
             'provisional_candidate_slots': provisional, 'candidate_stats': dict(stats),

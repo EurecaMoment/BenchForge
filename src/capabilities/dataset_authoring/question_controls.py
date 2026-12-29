@@ -13,7 +13,9 @@ from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.stock_plan_variants import history_trials, plan_trials, route_trials, shortest_route_trials
 from capabilities.dataset_authoring.fixed_constraints import PROGRAMS, maximum_occupancy_trials
 from capabilities.dataset_authoring.fixed_programs import PUBLIC_CONTROL_TRIALS, PUBLIC_PROGRAMS
-from capabilities.task_catalog.execution_support import DEPTH_LABELS, NATIVE_CENTER_COUNT, PUBLIC_PROGRAM_IDS, execution_template_id
+from capabilities.task_catalog.execution_support import (
+    DEPTH_LABELS, NATIVE_CENTER_COUNT, PUBLIC_PROGRAM_IDS, STATIC_INSTANCE_FAMILIES, execution_template_id,
+)
 
 
 def valid_control_record(record, template_id):
@@ -119,7 +121,7 @@ def invariant_inputs(record, template):
         yield 'invariant', 'counting_set_order', list(reversed(candidates))
 
 
-NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw', 'calibrated_view', 'target_selector'}
+NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw', 'calibrated_view', 'target_selector', 'roster_order'}
 ROUTE_CONTROL_TEMPLATE = 'C53-T01'
 
 
@@ -321,7 +323,16 @@ def native_control_trials(record, template, receipt=None, view_pool=()):
     tid = execution_template_id(template)
     parameters = record['parameters']
     yield from selector_trials(record, template, receipt)
-    if tid == 'C11-T01':
+    if STATIC_INSTANCE_FAMILIES.get(tid) == 'axial_order':
+        # Reverse a public roster only when each ID has its own matching region.
+        # The native solver and scorer must independently verify the effect.
+        objects = parameters.get('objects')
+        context = record.get('question_spec', {}).get('context')
+        if (isinstance(objects, list) and isinstance(context, list) and len(objects) == len(context)
+                and len(objects) >= 3 and all(isinstance(name, str) and isinstance(line, str)
+                    and line.startswith(name + ' at image region ') for name, line in zip(objects, context))):
+            yield 'roster_order', list(reversed(objects))
+    elif tid == 'C11-T01':
         radius = parameters.get('radius')
         if type(radius) in (int, float) and math.isfinite(radius) and radius > 0:
             for factor in (.5, 2., .125, 8., .015625, 64., .95, 1.05):
@@ -380,6 +391,11 @@ def apply_native_control(record, field, value):
         return substitute_views(record, value)
     original = record['question_spec']
     parameters = record['parameters'].copy()
+    if field == 'roster_order':
+        parameters['objects'] = value
+        return {**record, 'parameters': parameters,
+                'question_spec': {**original, 'context': list(reversed(original['context'])),
+                                  'parameter_bindings': parameters}}
     context = ['Original question, retained here to identify the same objects and views: ' + original['stem']]
     if field == 'count_radius':
         parameters['radius'] = value

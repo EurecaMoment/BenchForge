@@ -311,12 +311,17 @@ def draft_source(step, plan, state):
     name = step['id']
     entry = state['steps'].get(name, {})
     result = entry.get('result') or {}
-    if (entry.get('state') not in ('needs_input', 'needs_evidence') or result.get('question_collection')
+    if (result.get('repair_stalled') or entry.get('state') not in ('needs_input', 'needs_evidence')
+            or result.get('question_collection')
             or not (result.get('issues') or result.get('authoring_required') or _accepted_partial(result))
             or result.get('items') and not (result.get('submitted_evidence') and result.get('evidence_version'))):
         return None
     allocation = native_allocation(step, plan)
     if not allocation:
+        return None
+    from pipelines.benchmark.execution.delivery_contract import legacy_source_conflicts
+
+    if legacy_source_conflicts(plan, state, step):
         return None
     parent = state['steps'].get(allocation[0], {})
     source = (parent.get('result') or {}).get('evidence')

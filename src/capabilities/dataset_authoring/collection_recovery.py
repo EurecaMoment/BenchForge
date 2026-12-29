@@ -274,6 +274,13 @@ def prepare_parameters(template, row, *, authored_options=False):
             parameters = {**parameters, 'options': normalize_metre_options(parameters['options'])}
         if 'options' in bindings:
             bindings = {**bindings, 'options': normalize_metre_options(bindings['options'])}
+    if authored_options and execution_template_id(template) == 'C13-T02' and 'operator_program' not in template:
+        from capabilities.dataset_authoring.fixed_geometry import world_left_frame
+
+        if 'frame' in parameters:
+            parameters = {**parameters, 'frame': world_left_frame(parameters['frame'])}
+        if 'frame' in bindings:
+            bindings = {**bindings, 'frame': world_left_frame(bindings['frame'])}
     conflicts = [key for key in parameters.keys() & bindings.keys() if parameters[key] != bindings[key]]
     if conflicts:
         raise ValueError('Conflicting public parameter bindings: ' + ', '.join(sorted(conflicts)))

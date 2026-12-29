@@ -10,7 +10,7 @@ from capabilities.dataset_authoring.evidence_dependency import EvidenceDependenc
 from capabilities.dataset_authoring.fixed_native import Capture, cameras, center_projections
 from capabilities.dataset_authoring.stock_object_views import _mask, bind_instance_markers, matching_candidates
 from capabilities.task_catalog.execution_support import (
-    NATIVE_QUESTION_TEMPLATES, execution_template_id, template_program_binding,
+    NATIVE_QUESTION_TEMPLATES, STATIC_INSTANCE_FAMILIES, execution_template_id, template_program_binding,
 )
 
 
@@ -361,11 +361,17 @@ def draft_native_question(record, template, base, receipt):
         raise ValueError('Observation recipe conflicts with the registered program')
     record['provenance'] = origin
     capture = Capture(record, base, receipt)
-    count = 1 if tid in {'C01-T01', 'C14-T01', 'C24-T03'} else 2
+    count = 1 if tid in STATIC_INSTANCE_FAMILIES or tid in {'C01-T01', 'C14-T01', 'C24-T03'} else 2
     if len(capture.media) != count or len(set(capture.media)) != count:
         raise ValueError(f'{tid} requires exactly {count} distinct accepted RGB slots')
     rng = Random(str(record['evidence_row_id']))
-    if tid == 'C27-T03':
+    if tid in STATIC_INSTANCE_FAMILIES:
+        from capabilities.dataset_authoring.spatial_bindings import static_instance
+
+        parameters, question = static_instance(capture, STATIC_INSTANCE_FAMILIES[tid])
+        if 'frame' in parameters:
+            record.setdefault('reference_frame', parameters['frame'])
+    elif tid == 'C27-T03':
         parameters, question = _correspondence(capture, rng)
     elif tid in {'C15-T01', 'C15-T03'}:
         parameters, question = _camera_motion(capture, tid, rng)
@@ -387,3 +393,21 @@ def draft_native_question(record, template, base, receipt):
     record.setdefault('reference_frame', 'Public RGB images in the supplied order, USD camera coordinates')
     del record['native_question']
     return capture.dependencies
+
+
+def probe_static_instance(template, image, receipt):
+    """Exercise one proposal before spending a collection slot. No publication or admission."""
+    from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+    from capabilities.dataset_authoring.quality import validate_choice
+    from capabilities.dataset_authoring.question_writing import validate_spec
+    from capabilities.dataset_authoring.source_binding import derive_source_answer, prepare_certified_answer
+
+    row = {'template_id': template['id'], 'evidence_row_id': 'probe', 'native_question': True,
+           'media': [str(image)], 'provenance': {'task_id': receipt['task_id'], 'revision': receipt['revision']}}
+    draft_native_question(row, template, image.parent, receipt)
+    prepare_parameters(template, row, authored_options=True)
+    if not prepare_certified_answer(row, template, image.parent, receipt):
+        raise ValueError('Missing certified answer program')
+    answer, _ = derive_source_answer(template, row, image.parent, receipt)
+    presentation = validate_spec(row['question_spec'], row['parameters'], 1)
+    validate_choice(template, answer, presentation, parameters=row['parameters'])

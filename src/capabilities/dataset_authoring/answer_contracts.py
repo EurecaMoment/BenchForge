@@ -519,14 +519,21 @@ def production_binding_issue(template, execution):
     except AnswerContractError as error:
         return str(error)
     derivation = execution.get('native_derivation')
-    if not derivation:
+    if not isinstance(derivation, dict) or not derivation:
         return 'missing executable answer program'
     missing = [field for field in ('oracle', 'inputs') if field not in derivation]
     if missing:
         return 'catalog native derivation is missing ' + ', '.join(missing)
+    from capabilities.task_catalog.execution_support import template_program_binding
     from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template, contract_required
 
     template_id = template['id']
+    program = template_program_binding(template)
+    if not program or derivation['oracle'] != program:
+        return f'answer program differs from the registered oracle for {template_id}'
+    inputs = derivation['inputs']
+    if not (isinstance(inputs, dict) and inputs or isinstance(inputs, str) and inputs.strip()):
+        return f'missing executable input contract for {template_id}'
     if contract_required(template_id) and contract_for_template(template_id) is None:
         return f'missing mandatory public observation policy for {template_id}'
     return None

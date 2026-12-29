@@ -8,4 +8,8 @@ class EvidenceDependencyError(ValueError):
 
 
 def evidence_finding(error):
-    return {'dependency': error.dependency} if isinstance(error, EvidenceDependencyError) else {}
+    if isinstance(error, EvidenceDependencyError):
+        return {'dependency': error.dependency}
+    if isinstance(error, ValueError) and isinstance(getattr(error, 'field', None), str):
+        return {'field': error.field, 'next': str(error)}
+    return {}

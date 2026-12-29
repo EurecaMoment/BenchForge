@@ -342,13 +342,19 @@ def _retained_support(adapter, requirements=None):
 
 # Report whether templates include built-in procedural generators and evidence binding capabilities, clarifying verification scope.
 # A single accepted static RGB observation can seed these acquisition contracts.
+# These adapters construct a witness from the same inputs used by the oracle.
+STATIC_INSTANCE_FAMILIES = {
+    'C05-T01': 'axial_comparison', 'C05-T02': 'range_comparison',
+    'C05-T03': 'axial_order', 'C13-T02': 'relative_box',
+}
+
 # Multiview, trajectory and interactive sources require an explicit selection.
-STATIC_RGB_SOURCES = frozenset({
-    'C01-T01', 'C12-T01', 'C12-T02', 'C12-T03', 'C13-T01', 'C13-T02', 'C13-T03',
+STATIC_RGB_SOURCES = frozenset(STATIC_INSTANCE_FAMILIES) | frozenset({
+    'C01-T01', 'C12-T01', 'C12-T02', 'C12-T03', 'C13-T01', 'C13-T03',
     'C14-T01', 'C24-T03', 'P002-T01',
 })
 
-NATIVE_QUESTION_TEMPLATES = frozenset({
+NATIVE_QUESTION_TEMPLATES = frozenset(STATIC_INSTANCE_FAMILIES) | frozenset({
     'C01-T01', 'C14-T01', 'C15-T01', 'C15-T03', 'C21-T01', 'C21-T03', 'C24-T03', 'C27-T03',
 })
 
@@ -356,12 +362,21 @@ NATIVE_QUESTION_TEMPLATES = frozenset({
 def _native_question_hint(template_id):
     if template_id not in NATIVE_QUESTION_TEMPLATES:
         return {}
+    guidance = {}
+    if STATIC_INSTANCE_FAMILIES.get(template_id) == 'relative_box':
+        guidance['solver_fields'] = {
+            'parameters.anchor': 'accepted entity ID',
+            'parameters.category': 'exact geometric kind',
+            'parameters.frame': 'world XYZ, left is -X',
+            'parameters.boxes': 'candidate IDs to world AABBs [[xmin,ymin,zmin],[xmax,ymax,zmax]] in metres',
+        }
     return {'native_question': {
+        **guidance,
         'stage': 'S4',
         'request': {'evidence_row_id': '<accepted S3 row ID>', 'native_question': True},
         'instructions': 'Use this minimal row for a new native draft. Preserve allocated seed and slot in '
                         'question_spec.difficulty when assigned. Use one accepted RGB frame for center distance, '
-                        'point localization or world-axis selection, '
+                        'depth, range, box, point localization or world-axis selection, '
                         'or two ordered RGB frames for camera or matching tasks. All S4 checks still apply.',
     }}
 
@@ -469,6 +484,7 @@ def supports(template_id, *, observation_requirements=None):
         return {
             "program_generator": False,
             "evidence_binding": True,
+            **_native_question_hint(template_id),
             "scope": "optical-axis depth ordering for two objects in an accepted camera frame",
             "validation": "replay using the certified camera transform and accepted object centers",
             "native_derivation": {

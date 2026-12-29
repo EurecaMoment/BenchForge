@@ -1,5 +1,6 @@
 """Reconcile every delivered shard with the immutable production plan."""
 
+import json
 from collections import Counter, defaultdict
 from capabilities.benchmark_design.requirements import allocation_limits, quantity_rules
 from capabilities.dataset_authoring.quantity import evaluate_allocation
@@ -55,8 +56,7 @@ def streaming_template_ids(plan):
     """Templates whose independent ledgers share a frozen allocation."""
     counts = Counter(step['arguments']['evidence_template'] for step in plan.get('steps', [])
                      if step.get('uses') == 'collection.validate'
-                     and step.get('arguments', {}).get('evidence_template')
-                     and ('question_group_count' in step or 'question_group_count' in step.get('arguments', {})))
+                     and step.get('arguments', {}).get('evidence_template'))
     return {tid for tid, count in counts.items() if count > 1}
 
 
@@ -91,6 +91,92 @@ def scene_allocation_issues(plan, products):
     return {item_id: ' | '.join(messages) for item_id, messages in issues.items()}
 
 
+class AllocationConflict(ValueError):
+    """All offending rows, grouped by the operation needed to replace them."""
+
+    def __init__(self, findings):
+        self.findings = findings
+        super().__init__(findings[0]['issue'])
+
+
+def reserved_observations(plan, state, current):
+    """Rebuild reservations from committed S3 receipts within the run lock."""
+    selected = streaming_template_ids(plan)
+    if not selected:
+        return {}
+    owners = {}
+    for step in plan['steps']:
+        name = step['id']
+        if name == current or step.get('uses') != 'collection.validate':
+            continue
+        receipt = state['steps'].get(name, {})
+        if receipt.get('state') != 'completed':
+            continue
+        for key in receipt['result'].get('collected_observations', ()):
+            if json.loads(key)[0] in selected:
+                owners.setdefault(key, name)
+    return owners
+
+
+def legacy_source_conflicts(plan, state, question):
+    """Retain completed products first, then honor plan order for pre-reservation runs."""
+    from pipelines.benchmark.execution.bindings import binding_roots
+
+    selected = streaming_template_ids(plan)
+    sources = binding_roots(question.get('arguments', {}).get('evidence'))
+    if not selected or len(sources) != 1:
+        return []
+    source = sources[0]
+    steps = state['steps']
+    ledger = steps.get(source, {}).get('result') or {}
+    observations = ledger.get('collected_observations') or []
+    if not observations or steps[source].get('state') != 'completed':
+        return []
+    frozen = {name for step in plan['steps'] if step.get('uses') == 'templates.produce'
+              and steps.get(step['id'], {}).get('state') == 'completed'
+              for name in binding_roots(step.get('arguments', {}).get('evidence'))}
+    owners = {}
+    for member in plan['steps']:
+        name = member['id']
+        if name == source:
+            break
+        if member.get('uses') == 'collection.validate':
+            frozen.add(name)
+    for name in sorted(frozen - {source}):
+        receipt = steps.get(name, {})
+        if receipt.get('state') == 'completed':
+            for key in receipt['result'].get('collected_observations', ()):
+                owners.setdefault(key, name)
+    findings = []
+    for index, key in enumerate(observations, 1):
+        if key in owners and (tid := json.loads(key)[0]) in selected:
+            findings.append({'record': index, 'template_id': tid, 'check': 'duplicate_observation',
+                             'issue': f'S3 row already allocated to {owners[key]}. Replace this observation.',
+                             'dependency': {'stage': 'S3', 'check': 'duplicate_observation',
+                                            'required': 'another independent observation'}})
+    return findings
+
+
+def prior_allocation_conflicts(plan, state, step, result):
+    """Reconstruct legacy unstructured refusals from the product, never from error text."""
+    if step.get('uses') != 'templates.produce' or result.get('state') not in ('needs_input', 'needs_evidence'):
+        return []
+    if not result.get('dataset') or result.get('issues') or not result.get('question_collection'):
+        return legacy_source_conflicts(plan, state, step)
+    prior = [state['steps'][other['id']]['result'] for other in plan['steps']
+             if other.get('uses') == 'templates.produce' and other['id'] != step['id']
+             and state['steps'].get(other['id'], {}).get('state') == 'completed'
+             and state['steps'][other['id']].get('result', {}).get('dataset')]
+    try:
+        verify_streaming_shard_uniqueness(plan, [*prior, result])
+    except AllocationConflict as error:
+        return error.findings
+    except (OSError, ValueError, KeyError):
+        # A missing or unreadable legacy product cannot authorize an upstream replay.
+        return []
+    return []
+
+
 def verify_streaming_shard_uniqueness(plan, products):
     """Compare only metadata, so previously reviewed frames are never reread."""
     from capabilities.dataset_authoring.collection_recovery import record_identity
@@ -100,12 +186,13 @@ def verify_streaming_shard_uniqueness(plan, products):
     if not selected:
         return
     used = {}
+    conflicts = []
     for product in products:
         root = physical_path(product['dataset']).resolve()
         questions = rows(root / 'questions.jsonl')
         authority = {row['item_id']: row for row in rows(root / 'authority.jsonl')}
         templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
-        for question in questions:
+        for position, question in enumerate(questions, 1):
             tid = question['template_id']
             if tid not in selected:
                 continue
@@ -123,9 +210,21 @@ def verify_streaming_shard_uniqueness(plan, products):
             if 'slot' in difficulty:
                 keys.append(('difficulty_slot', (tid, difficulty.get('seed'), difficulty['slot'])))
             for key in keys:
-                if key in used:
-                    raise ValueError(f'{item_id}: {key[0]} duplicates previously allocated item {used[key]}')
-                used[key] = item_id
+                if key not in used:
+                    used[key] = item_id
+                    continue
+                kind = key[0]
+                finding = {'check': 'duplicate_' + kind, 'record': position, 'item_id': item_id,
+                           'template_id': tid, 'existing_item_id': used[key],
+                           'issue': f'{item_id}: {kind} duplicates previously allocated item {used[key]}'}
+                if record.get('evidence_row_id'):
+                    finding['evidence_row_id'] = record['evidence_row_id']
+                if kind == 'observation':
+                    finding['dependency'] = {'stage': 'S3', 'check': 'duplicate_observation',
+                                             'required': 'another independent observation'}
+                conflicts.append(finding)
+    if conflicts:
+        raise AllocationConflict(conflicts)
 
 
 def quality_inputs(products):
@@ -177,6 +276,26 @@ def _review_anchors(questions, datasets, streaming):
             key = (datasets[row['item_id']], row['template_id'], row.get('split'))
             anchors.setdefault(key, row['item_id'])
     return set(anchors.values())
+
+
+def has_global_quality_checks(contract):
+    return any(contract.get(key) for key in (
+        'blind_review_fraction', 'limits', 'layout_counts', 'layout_quota', 'label_counts'))
+
+
+def closed_package_scope(step, allocation, unfinished, contract):
+    """Permit incremental S5 only for complete independent template populations."""
+    from pipelines.benchmark.execution.bindings import binding_roots
+
+    if not unfinished:
+        return True
+    if has_global_quality_checks(contract):
+        return False
+    roots = binding_roots(step.get('arguments', {}).get('dataset'))
+    if len(roots) != 1 or not allocation.get(roots[0]) or roots[0] in unfinished:
+        return False
+    templates = set(allocation[roots[0]])
+    return all(allocation.get(name) and templates.isdisjoint(allocation[name]) for name in unfinished)
 
 
 def batch_quality(products, *, review_fraction=0, control_pool=None, streaming=()):
@@ -479,7 +598,7 @@ def verify_difficulty(root, authority, expected):
 
 def verify_batch_bindings(plan, steps, run, *, documents):
     from capabilities.dataset_authoring.item_bindings import collection_ref, verify_binding
-    from pipelines.benchmark.execution.artifact_graph import binding_roots
+    from pipelines.benchmark.execution.bindings import binding_roots
 
     authoring_steps = {step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce'}
     failures = {}

@@ -445,7 +445,12 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                     if issue:
                         unavailable.append(f'{tid} ({issue})')
                         continue
+                    from capabilities.dataset_authoring.source_binding import executable_replay
+
                     derivation = execution['native_derivation']
+                    if not executable_replay(template, derivation):
+                        unavailable.append(f'{tid} (missing registered replay implementation)')
+                        continue
                     value['evidence_supply'][tid] = {
                         'answer_program': derivation['oracle'],
                         'inputs': derivation['inputs'],
