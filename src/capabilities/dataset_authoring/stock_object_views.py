@@ -236,8 +236,25 @@ def bind_match_markers(parameters, spec):
                              'marker IDs ' + ', '.join(views['viewB']) + ' or omit the marker menu.')
 
 
+def _public_view_indices(capture, parameters):
+    """Resolve a complete pair of native frame numbers, never guess a partial binding."""
+    views = [parameters.get(name) for name in ('viewA', 'viewB')]
+    if (len(capture.media) != 2 or any(capture.references)
+            or not all(isinstance(view, dict) and type(view.get('index')) is int for view in views)):
+        return parameters
+    indices = [view['index'] for view in views]
+    if max(indices) < len(capture.media) or min(indices) < 0 or indices[0] == indices[1]:
+        return parameters
+    frames = [path.stem for path in capture.media]
+    if {f'view_{index}' for index in indices} != set(frames):
+        return parameters
+    return {**parameters, **{name: {**view, 'index': frames.index(f'view_{index}')}
+                            for name, view, index in zip(('viewA', 'viewB'), views, indices)}}
+
+
 def bind_instance_markers(capture, parameters):
     """Resolve explicit author bindings before freezing public pixels."""
+    parameters = _public_view_indices(capture, parameters)
     bound = dict(parameters)
     for name in ('viewA', 'viewB'):
         desc = parameters.get(name)
@@ -263,6 +280,17 @@ def bind_instance_markers(capture, parameters):
             nearest = np.argmin((rows - rows.mean()) ** 2 + (cols - cols.mean()) ** 2)
             markers[label] = [int(cols[nearest]), int(rows[nearest])]
         bound[name] = {'index': desc['index'], 'markers': markers}
+    # Some source ledgers enumerate the private entities instead of marker
+    # IDs. Translate only an exact bijection verified at the declared pixels.
+    objects = bound.get('objects')
+    source = bound.get('viewA')
+    if (isinstance(objects, list) and all(isinstance(key, str) for key in objects)
+            and isinstance(source, dict) and isinstance(source.get('markers'), dict)
+            and len(set(objects)) == len(objects) == len(source['markers'])
+            and set(objects).isdisjoint(source['markers'])):
+        _, markers = _marked_objects(capture, source)
+        if set(objects) == markers.keys():
+            bound['objects'] = [markers[key] for key in objects]
     return bound
 
 

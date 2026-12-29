@@ -69,6 +69,32 @@ class CorrespondenceBindings(TestCase):
         self.assertEqual(source.keys() & target.keys(), {'wall', 'box'})
         self.assertEqual(landmarks, {'lamp', 'box'})
 
+    def test_native_matching_tries_separated_foreground_alternatives_before_background(self):
+        from random import Random
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from capabilities.dataset_authoring.native_questions import _correspondence
+
+        with TemporaryDirectory() as folder:
+            media = [Path(folder) / f'view_{index}.png' for index in range(2)]
+            for path in media:
+                Image.new('RGB', (240, 120)).save(path)
+            points = {'pavement': [120, 80], 'box': [40, 60], 'lamp': [44, 61], 'tree': [160, 60]}
+            rows = [{'object_id': key, 'mask': {'area_px': area}}
+                    for key, area in zip(points, [12000, 1200, 900, 700])]
+            capture = SimpleNamespace(media=media, entities=lambda: {key: {} for key in points},
+                                      view=lambda _: {'objects': rows})
+
+            def bind(_, request):
+                name, desc = next(iter(request.items()))
+                return {name: {'markers': {label: points[key] for label, key in desc['marker_entities'].items()}}}
+
+            with patch('capabilities.dataset_authoring.native_questions.bind_instance_markers', bind):
+                params, _ = _correspondence(capture, Random(2))
+            for name in ('viewA', 'viewB'):
+                self.assertCountEqual(params[name]['markers'].values(), [points['box'], points['tree']])
+
     def test_marker_layout_uses_free_sides_without_moving_measurement_points(self):
         markers = {'A': [60, 30], 'B': [60, 47], 'C': [60, 64]}
         _, placements = marker_layout((120, 96), markers)
@@ -114,6 +140,19 @@ class CorrespondenceBindings(TestCase):
             bound = bind_instance_markers(source, authored)
             self.assertNotIn('first', str(bound))
             self.assertEqual(match_objects(source, bound), {'matches': {'A': 'Y', 'B': 'X'}})
+            legacy = {'objects': ['second', 'first'],
+                      'viewA': {**bound['viewA'], 'index': 4},
+                      'viewB': {**bound['viewB'], 'index': 7}}
+            self.assertEqual(bind_instance_markers(source, legacy), {**bound, 'objects': ['B', 'A']})
+            self.assertEqual(legacy['viewA']['index'], 4)
+            unknown = {**legacy, 'objects': ['first', 'wrong']}
+            with self.assertRaisesRegex(ValueError, 'source markers'):
+                match_objects(source, bind_instance_markers(source, unknown))
+            mixed = {**legacy, 'viewA': bound['viewA']}
+            with self.assertRaisesRegex(ValueError, 'zero-based'):
+                match_objects(source, bind_instance_markers(source, mixed))
+            self.assertEqual(list(draft['parameters']['viewA']['markers']), ['A', 'B'])
+            self.assertEqual(list(draft['parameters']['viewB']['markers']), ['C', 'D'])
             self.assertEqual(bind_instance_markers(source, bound), bound)
             record.update(parameters=bound, question_spec={
                 'stem': 'Match the objects in Figure 1 and Figure 2.', 'context': [],

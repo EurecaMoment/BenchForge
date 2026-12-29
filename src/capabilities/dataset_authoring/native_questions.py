@@ -14,50 +14,92 @@ from capabilities.task_catalog.execution_support import (
 )
 
 
-def _correspondence(capture, rng):
+def _correspondence_parameters(capture, rng):
     # Visibility summaries rank candidates only. Both masks and every absence
     # are checked again by the correspondence program before publication.
     entities = capture.entities()
     source, target, landmarks = matching_candidates(capture, capture.view(0), capture.view(1))
+    from PIL import Image
+    from capabilities.dataset_authoring.camera_publication import marker_layout
+
+    # A large ground plane or a building shell can cover more pixels than
+    # every distinct object. Keep it as a fallback, never as the first choice.
+    def background(key):
+        name = key + ' ' + str(entities[key].get('label', ''))
+        return key not in landmarks or bool(re.search(
+            r'(?:^|[_ -])(?:wall|facade|pavement|deck|ground|ceiling|floor)(?:$|[_ -])|墙体|地坪|天花板',
+            name, re.I))
+
     common = sorted(source.keys() & target.keys(),
-                    key=lambda key: (key not in landmarks, -min(source[key], target[key]), key))
+                    key=lambda key: (background(key), -min(source[key], target[key]), key))
     if not common or len(source) < 2 or len(target) < 2:
         raise EvidenceDependencyError(
             'Choose two accepted views with two visible entities each and one shared entity',
             'visible_marker_candidates', source_candidates=len(source), target_candidates=len(target))
-    first = common[0]
-    # Prefer a different silhouette over a second copy of the same model.
-    # Scale and pose can change; shape is a ranking signal, not proof of identity.
+
     def shape(key):
         return tuple(sorted(round(length, 3) for length in (entities[key].get('size') or ())))
 
-    first_shape = shape(first)
+    def family(key):
+        return re.sub(r'[_ -](?:[a-z]|\d+)$', '', key.casefold())
 
-    def priority(key):
-        repeated = bool(first_shape) and shape(key) == first_shape
-        return key not in landmarks, repeated, key not in target
+    sizes = []
+    for path in capture.media:
+        with Image.open(path) as image:
+            sizes.append(image.size)
+    pixels = {}
 
-    ranked = sorted(source.keys() - {first}, key=lambda key: (
-        *priority(key), -min(source[key], target.get(key, source[key])), key))
-    for second in ranked:
-        # Subthreshold fragments can be omitted from visibility summaries.
-        # They prove neither absence nor eligibility for a destination marker.
-        if second in target or not _mask(capture, capture.view(1), entities[second]['prim_path']).any():
-            break
-    else:
-        raise EvidenceDependencyError(
-            'Choose a second source object with verified destination visibility or absence',
-            'verified_marker_visibility', source_candidates=len(source), target_candidates=len(target))
-    other = second if second in target else min(
-        target.keys() - {first}, key=lambda key: (*priority(key), -target[key], key))
-    left, right = [first, second], [first, other]
+    def pair(name, index, keys, labels):
+        positions = {}
+        for key, label in zip(keys, labels):
+            if (index, key) not in pixels:
+                single = {name: {'index': index, 'marker_entities': {label: key}}}
+                pixels[index, key] = bind_instance_markers(capture, single)[name]['markers'][label]
+            positions[label] = pixels[index, key]
+        # Never serialize the order in which matching entities were chosen.
+        positions = dict(sorted(positions.items()))
+        if marker_layout(sizes[index], positions) is not None:
+            return {'index': index, 'markers': positions}
+
+    left, right = list('AB'), list('CD')
     rng.shuffle(left)
     rng.shuffle(right)
-    parameters = bind_instance_markers(capture, {
-        'objects': ['A', 'B'],
-        'viewA': {'index': 0, 'marker_entities': dict(zip('AB', left))},
-        'viewB': {'index': 1, 'marker_entities': dict(zip('CD', right))},
-    })
+    absent = {}
+    for first in common:
+        if first not in landmarks:
+            continue
+        first_shape = shape(first)
+
+        def priority(key):
+            repeated = (bool(first_shape) and shape(key) == first_shape) or family(first) == family(key)
+            return background(key), key not in target, repeated
+
+        ranked = sorted(source.keys() - {first}, key=lambda key: (
+            *priority(key), -min(source[key], target.get(key, source[key])), key))
+        for second in ranked:
+            view_a = pair('viewA', 0, (first, second), left)
+            if not view_a:
+                continue
+            if second in target:
+                others = [second]
+            else:
+                # A subthreshold destination fragment still rules out null.
+                if second not in absent:
+                    absent[second] = not _mask(capture, capture.view(1), entities[second]['prim_path']).any()
+                if not absent[second]:
+                    continue
+                others = sorted(target.keys() - {first}, key=lambda key: (*priority(key), -target[key], key))
+            for other in others:
+                view_b = pair('viewB', 1, (first, other), right)
+                if view_b:
+                    return {'objects': ['A', 'B'], 'viewA': view_a, 'viewB': view_b}
+    raise EvidenceDependencyError(
+        'Choose two views with separated visible marker locations and verified destination visibility or absence',
+        'verified_marker_visibility', source_candidates=len(source), target_candidates=len(target))
+
+
+def _correspondence(capture, rng):
+    parameters = _correspondence_parameters(capture, rng)
     return parameters, {
         'stem': 'Which markers in Figure 2 identify the same physical objects as A and B in Figure 1?',
         'context': ['The two images show the same scene from different viewpoints.'],
