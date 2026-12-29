@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
+import {holdAfterBatch} from '../tools/invocation/resident.mjs';
 
 function benchForgeAgent(agent) {
   return agent?.session?.header?.agentPreset === 'benchforge' ||
@@ -12,6 +13,7 @@ function benchForgeAgent(agent) {
 export function releaseOptions(changed) {
   return {
     changesToolRoster: changed.some(id => id !== 'benchforge-workbench-ui'),
+    replacesAccess: changed.includes('benchforge-access'),
     sessionOnly: changed.length === 1 && changed[0] === 'benchforge-session-operations',
   };
 }
@@ -42,6 +44,26 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
   const admitting = new WeakSet();
   const parked = new WeakSet();
   let active = 0, preparing = 0, gate, nextSteps, pending = false;
+  let heldBatches;
+
+  function holdResident(agent) {
+    if (!heldBatches) return false;
+    const {session} = agent;
+    if (heldBatches.has(session)) return true;
+    const barrier = nextSteps;
+    const release = holdAfterBatch(agent, () => park(session, barrier));
+    if (!release) return false;
+    heldBatches.set(session, release);
+    return true;
+  }
+
+  async function park(session, barrier) {
+    if (!barrier || barrier !== nextSteps) return;
+    parked.add(session);
+    try { await barrier; }
+    finally { parked.delete(session); }
+  }
+
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
 
@@ -52,6 +74,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       if (!benchForgeAgent(agent)) return false;
       // Idle agents may retain a step/start from an interrupted turn.
       if (agent.status === 'idle' || parked.has(agent.session)) return false;
+      holdResident(agent);
       if (admitting.has(agent.session)) return true;
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       const started = openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
@@ -99,6 +122,9 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
     const decision = await next();
     if (!nextSteps || exec.parent || !benchForgeAgent(exec.agent)) return decision;
     const {session} = exec.agent;
+    // New drivers can join while another step is draining. A resident
+    // executor must cross its batch boundary before its host can be retired.
+    if (holdResident(exec.agent)) return decision;
     const {lastStepBoundary} = ctx.get('agents').turnBoundaryOf(session);
     if (lastStepBoundary?.kind !== 'start' || !session.eventAt) return decision;
     for (let seq = session.seq - 1; seq > lastStepBoundary.seq; seq--) {
@@ -106,9 +132,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       if (event?.type !== 'assistant/message') continue;
       const last = event.data.message.content.findLast(block => block.type === 'tool-call');
       if (last?.id === exec.callId && last.name === exec.name) {
-        parked.add(session);
-        try { await nextSteps; }
-        finally { parked.delete(session); }
+        await park(session, nextSteps);
       }
       break;
     }
@@ -122,7 +146,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
     try { return await inherited.run(true, next); }
     finally { active--; }
   }, {prepend: true});
-  return async (operation, {changesToolRoster = true, sessionOnly = false} = {}) => {
+  return async (operation, {changesToolRoster = true, sessionOnly = false, replacesAccess = false} = {}) => {
     if (pending) throw new Error('Another BenchForge release is being applied');
     pending = true;
     const deadline = Date.now() + timeoutMs;
@@ -134,6 +158,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
     const reservations = [];
     try {
       if (changesToolRoster) {
+        if (replacesAccess) heldBatches = new Map();
         nextSteps = new Promise(resolve => { releaseSteps = resolve; });
         while (openSteps(sessionOnly)) await wait('model steps are still open');
       }
@@ -159,6 +184,10 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       if (changesToolRoster && openSteps(sessionOnly)) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
     } finally {
+      if (heldBatches) {
+        for (const release of heldBatches.values()) release();
+        heldBatches = undefined;
+      }
       pending = false;
       gate = undefined;
       nextSteps = undefined;

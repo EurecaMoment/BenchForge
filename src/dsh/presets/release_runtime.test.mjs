@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createReleaseBoundary, releaseOptions} from './release_runtime.mjs';
+import {residentInvocations} from '../tools/invocation/resident.mjs';
 
 test('a release drains current tools and queues successor tools until adoption completes', async () => {
   let execute;
@@ -377,4 +378,47 @@ test('a running driver between steps still owns admission, and rollback releases
   agent.runMaintenance = async task => { await task(); released = true; };
   await assert.rejects(boundary(() => { throw Error('reconcile'); }), /reconcile/);
   assert.equal(released, true);
+});
+
+test('access adoption waits for journal commit and never restores the retired resident executor', async () => {
+  const {boundary, agent, session, post} = liveStep({timeoutMs: 2000});
+  const order = [];
+  agent.status = 'running';
+  const block = {type:'tool-call', id:'op', name:'bash'};
+  session.seq = 5;
+  session.eventAt = seq => seq === 3 ? {type:'assistant/message', data:{message:{content:[block]}}} : undefined;
+  const previous = {
+    describe: tools => tools,
+    async execute() {
+      await post({callId:block.id, name:block.name}, () => ({kind:'accept'}));
+      order.push('commit');
+      return 'original-result';
+    },
+  };
+  const lease = {executor:previous};
+  residentInvocations.set(agent, lease);
+  const replacement = {execute:() => 'next-result'};
+  const publishing = boundary(() => {
+    order.push('publish');
+    lease.executor = replacement;
+  }, releaseOptions(['benchforge-access']));
+  assert.deepEqual(lease.executor.describe(['bash']), ['bash']);
+  assert.equal(await lease.executor.execute(), 'original-result');
+  order.push('next step');
+  await publishing;
+  assert.deepEqual(order, ['commit', 'publish', 'next step']);
+  assert.equal(lease.executor, replacement);
+});
+
+test('an already started resident batch drains normally and a timed-out release removes its barrier', async () => {
+  const {boundary, agent, post} = liveStep({timeoutMs: 0});
+  agent.status = 'running';
+  const original = {execute: async () => post({callId:'active', name:'bash'}, () => 'recorded')};
+  const lease = {executor:original};
+  residentInvocations.set(agent, lease);
+  const active = original.execute();
+  await assert.rejects(boundary(assert.fail, releaseOptions(['benchforge-access'])), /deferred/);
+  assert.equal(await active, 'recorded');
+  assert.equal(lease.executor, original);
+  assert.equal(await lease.executor.execute(), 'recorded');
 });

@@ -3,6 +3,14 @@ import {recoveryUsage} from '../../production/recovery_input.mjs';
 import {resolveToolName} from './identifiers.mjs';
 
 export const schemaToolName = 'benchforge_tool_schema';
+export const timelineBounds = {title:120, description:320, note:400, details:4000};
+export const jobActions = ['status', 'wait', 'cancel', 'download'];
+const jobHint = 'For ' + jobActions.join('/') + ' copy job_id from the native job receipt in its original session. For a collection checkpoint reuse the returned resume arguments.';
+
+export function jobCorrection(args) {
+  if (jobActions.includes(args?.action) && (typeof args.job_id !== 'string' || !args.job_id.trim()))
+    return jobHint;
+}
 
 /** Preserve the complete model-facing schema after removing host-owned inputs. */
 export function fullToolSchema(tool) {
@@ -35,16 +43,25 @@ export function compactToolSchema(schema) {
   if (schema.name === 'timeline_tasks') {
     const result = structuredClone(schema);
     const fields = result.parameters.properties?.tasks?.items?.properties;
-    for (const [key, maxLength] of Object.entries({title:120,description:320,note:400,details:4000})) {
+    for (const [key, maxLength] of Object.entries(timelineBounds)) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
     result.description = 'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
+  if (schema.name === 'benchforge_isaac_sim' && schema.parameters.properties?.job_id) {
+    const result = structuredClone(schema);
+    const fields = result.parameters.properties;
+    fields.job_id.description = jobHint;
+    if (fields.request) fields.request.description =
+      'For action=invoke with feature_id=benchforge.prepare_trajectory_batch copy completion.dispatch_batch.request or send {routes:[{request_id,plan_path}]} with 1..8 routes. ' +
+      (fields.request.description || 'Read the full action contract with ' + schemaToolName + '.');
+    return result;
+  }
   if (schema.name === 'benchforge_pipeline_run' && schema.parameters.properties?.bindings) {
     const result = structuredClone(schema);
     result.parameters.properties.bindings.description = recoveryUsage +
-      ' For controls use value={item_id:{changed,invariant}}. Use separate direct bindings without recovery.';
+      ' Submit an object. For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
     return result;
   }
   if (schema.name === 'benchforge_pipeline_catalog') {

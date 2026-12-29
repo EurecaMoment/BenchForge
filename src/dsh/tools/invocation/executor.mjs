@@ -3,8 +3,40 @@ import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
+import {residentInvocations} from './resident.mjs';
 import {resolveReadArguments} from './workspace.mjs';
-import {compactToolSchema, fullToolSchema, invocationContract, registerToolSchema, schemaToolName} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, invocationContract, registerToolSchema, schemaToolName, timelineBounds} from './tool_schemas.mjs';
+
+// Never quote the rejected payload. Large values can contain private evidence.
+function objectHint(field, value) {
+  let detail = '';
+  if (typeof value === 'string') {
+    try {
+      JSON.parse(value);
+      detail = ' Send the JSON object directly without string encoding.';
+    } catch (error) {
+      const position = error.message.match(/position (\d+)/)?.[1];
+      detail = position ? ' Invalid JSON at character offset ' + position + '.' : ' Check JSON syntax and closing delimiters.';
+    }
+  }
+  const form = field === 'bindings'
+    ? ' For long control pairs, save {changed,invariant} in a workspace JSON file and pass bindings.question_quality_controls={item_id:{path}}. Keep recovery separate.' : '';
+  return 'Set ' + field + ' to a JSON object.' + detail + form;
+}
+
+function timelineHint(tasks) {
+  const issues = [];
+  for (const [index, task] of (Array.isArray(tasks) ? tasks : []).entries()) {
+    for (const [field, max] of Object.entries(timelineBounds)) {
+      const value = task?.[field];
+      if (typeof value === 'string' && value.trim().length > max)
+        issues.push('tasks[' + index + '].' + field + ' ' + value.trim().length + '/' + max);
+    }
+    if (issues.length >= 6) break;
+  }
+  return 'Shorten ' + (issues.length ? issues.join(', ') : 'the reported field') +
+    '. Put the full evidence in details (up to 4000 characters) or a separate file. Keep note brief.';
+}
 
 // Give a next action only for a recognized contract failure. The native error
 // and its code remain authoritative. Never retry a state-changing call here.
@@ -12,14 +44,19 @@ function correctionFor(exec, result, tools) {
   if (!result.isError || exec.signal?.aborted) return;
   const message = result.content?.find(block => block.type === 'text')?.text || '';
   const name = exec.name;
-  if (result.error?.info?.code === 'UNKNOWN_TOOL' && name.startsWith('benchforge_')) {
+  if (result.error?.info?.code === 'UNKNOWN_TOOL') {
     const child = exec.agent?.session?.header?.origin === 'subagent';
     return 'This tool is unavailable for the current step. Check the current tool list before retrying. ' +
       (child ? 'Use your granted snapshots and local tools. Return parent-owned actions to the parent.' :
         'Use an admitted tool or refresh the current run status. Never guess an alternative tool name.');
   }
-  if (name === 'timeline_tasks' && /too big|too long/i.test(message))
-    return 'Shorten the reported field. Limits in characters: title 120, description 320, note 400, details 4000. Store longer material in a file.';
+  if (name === 'timeline_tasks' && /too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);
+  const field = message.match(/invalid arguments: "(bindings|request)" must be an object/i)?.[1];
+  if (field && name.startsWith('benchforge_')) return objectHint(field, exec.arguments?.[field]);
+  if (name === 'benchforge_isaac_sim' && /Provide routes with stable|Provide discover=true|Unexpected retained camera list fields|candidates and batch_size/i.test(message))
+    return 'Use action=capture_views with request={task_id,revision,cameras:[{position,target}]} for stills. ' +
+      'For routes invoke benchforge.prepare_trajectory_batch with request={routes:[{request_id,plan_path}]} or copy completion.dispatch_batch.request. ' +
+      'In navigation_preview use discover=true, template_id, batch_size 1..4 and 1..8 candidates with task_id, integer revision and optional exclude_targets. Use validate_only only with routes.';
   if (name === 'benchforge_pipeline_catalog' && /section.*must be one of/i.test(message)) {
     const choices = tools.executable(name, exec.agent, exec.toolSet)?.parameters?.properties?.section?.enum;
     if (choices?.length) return 'Select one exact section from ' + choices.join(', ') + '.';
@@ -48,12 +85,15 @@ export class BenchForgeExecutor {
 
   /** Wrap the native tool execution pipeline to populate the session workspace and resolve compatible names and file references before native validation. */
   constructor(ctx) {
+    // The last result may resume after the registering host was retired.
+    // Retain the same registry as the native pipeline for the admitted batch.
+    const tools = ctx.tools;
     const native = new ToolExecutionPipeline(ctx);
     const corrections = new WeakMap();
     /** Parse current executable tool names and bind the workspace parameter of BenchForge tools to the current session directory. */
     const identity = input => {
-      const name = resolveToolName(ctx.tools, input);
-      const tool = ctx.tools.executable(name, input.agent, input.toolSet);
+      const name = resolveToolName(tools, input);
+      const tool = tools.executable(name, input.agent, input.toolSet);
       const cwd = input.agent?.session?.header?.cwd, args = input.arguments;
       const bound = name.startsWith('benchforge_') && tool?.parameters?.properties?.workspace?.type === 'string' &&
         cwd && args && typeof args === 'object' && !Array.isArray(args) &&
@@ -66,7 +106,7 @@ export class BenchForgeExecutor {
       /** Normalize readable file parameters before calling the native preparation flow, and record explicit parameter corrections that need to be fed back to the model. */
       prepare: async input => {
         const resolved = identity(input);
-        if (!input.signal.aborted && ctx.tools.executable(resolved.name, input.agent, input.toolSet)) {
+        if (!input.signal.aborted && tools.executable(resolved.name, input.agent, input.toolSet)) {
           try {
             resolved.arguments = await resolveReadArguments(resolved.name, resolved.arguments,
               input.agent?.session?.header?.cwd, input.signal, input.agent, ctx.get('benchforgeAccess'));
@@ -92,7 +132,7 @@ export class BenchForgeExecutor {
       /** Complete native tool settlement first, then attach feedback to explicit inputs requiring correction. */
       complete: async (exec, outcome) => {
         let result = await native.complete(exec, outcome);
-        const hint = correctionFor(exec, result, ctx.tools);
+        const hint = correctionFor(exec, result, tools);
         if (hint) {
           const message = createUserMessage({source:{kind:'benchforge/invocation', form:'notice'},
             content:[{type:'text', text:hint}]});
@@ -135,7 +175,6 @@ function inputCorrection({requested, resolved}) {
 // DSH retains an immutable preset generation for a running conversation and
 // its native children. Update only the invocation adapter of legacy leases.
 // The scoped registration belongs to the agent and survives a host reload.
-const residentInvocations = globalThis[Symbol.for('benchforge.residentInvocations')] ??= new WeakMap();
 
 export function refreshResidentInvocation(agent, ctx) {
   const tools = agent.ctx?.get?.('tools');

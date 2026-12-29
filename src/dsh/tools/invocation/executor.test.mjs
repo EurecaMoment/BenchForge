@@ -9,7 +9,7 @@ import {Context} from '@deepseek-ai/cordis';
 import Tools, {defineTool} from '@deepseek-ai/dsh-tools';
 import {BenchForgeExecutor} from './executor.mjs';
 import * as Invocation from './executor.mjs';
-import {fullToolSchema, schemaToolName} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, jobCorrection, schemaToolName} from './tool_schemas.mjs';
 import {reviewDenial} from '../../production/review_policy.mjs';
 
 // Resolve the services from the installed SDK's own dependency graph so these
@@ -278,4 +278,70 @@ test('a retained preset inherits current invocation hints without adding tools o
   assert.match(invalid.additionalContexts[0].content[0].text,/templates, protocol/);
   await invoke('templates');
   assert.deepEqual(admitted,['resident']);
+});
+
+test('invalid object arguments give an actionable correction without copying the payload or retrying', async t => {
+  const {ctx, call, invocations} = await runtime(t);
+  const name = 'benchforge_pipeline_run';
+  ctx.tools.register(defineTool({name, description:'Submit active work',
+    parameters:{bindings:{type:'object',additionalProperties:true}},
+    output:{schema:{type:'string'}, render:()=>[]},
+    execute:args=>{invocations.push(args);return 'ok';}}));
+  for (const input of ['{"private":"body"', '{"private":"body"}']) {
+    const reply = await call(name, {bindings:input});
+    assert.equal(reply.results[0].result.isError,true);
+    const hint = reply.additionalContexts[0].content[0].text;
+    assert.match(hint,/bindings.*JSON object.*workspace JSON file/);
+    assert.doesNotMatch(hint,/private|body/);
+  }
+  assert.equal(invocations.length,0);
+  await call(name, {bindings:{recovery:{task_id:'a'}}});
+  assert.equal(invocations.length,1);
+});
+
+test('job operations require the native handle while trajectory resume retains the request handle', () => {
+  const schema = {name:'benchforge_isaac_sim',parameters:{properties:{job_id:{type:'string'},request:{type:'object'}}}};
+  const compact = compactToolSchema(schema).parameters.properties;
+  assert.match(compact.job_id.description,/status.*wait.*job_id/);
+  assert.match(compact.request.description,/dispatch_batch/);
+  for (const action of ['wait','cancel','status','download']) {
+    assert.match(jobCorrection({action,request_id:'route'}),/job_id/);
+    assert.equal(jobCorrection({action,job_id:'native'}),undefined);
+  }
+  assert.equal(jobCorrection({action:'collect_trajectories', request_id:'route'}),undefined);
+  assert.equal(schema.parameters.properties.job_id.description,undefined);
+});
+
+test('timeline reports all oversized fields without echoing evidence', async t => {
+  const {ctx, call} = await runtime(t);
+  ctx.tools.register(defineTool({name:'timeline_tasks', description:'Update tasks',
+    parameters:{tasks:{type:'array',items:{type:'object',additionalProperties:true}}},
+    output:{schema:{type:'string'},render:()=>[]},
+    execute:()=>{throw new Error('Invalid Timeline argument. Too big');}}));
+  const reply=await call('timeline_tasks',{tasks:[{description:'a'.repeat(322),note:'b'.repeat(421)}]});
+  assert.equal(reply.results[0].result.isError,true);
+  assert.match(reply.additionalContexts[0].content[0].text,/322\/320.*421\/400.*details/);
+});
+
+test('a disposed host cannot turn an admitted tool result into a lost batch', async t => {
+  const {ctx, register, agent, events, invocations} = await runtime(t);
+  const name = 'benchforge_pipeline_catalog';
+  register(name);
+  let executor;
+  const generation = ctx.plugin(Object.assign(host => {
+    executor = new BenchForgeExecutor(host);
+  }, {inject:['tools']}));
+  await generation;
+  ctx.on('tools/post-execute', async (_exec, _result, next) => {
+    const decision = await next();
+    await generation.dispose();
+    return decision;
+  });
+  const batch = await executor.execute({
+    calls:[{type:'tool-call', id:'before-adoption', name, arguments:JSON.stringify({section:'tasks'})}],
+    signal:new AbortController().signal, agent, log:{turn:1, step:1},
+  });
+  assert.equal(invocations.length, 1);
+  assert.equal(batch.results[0].result.isError, false);
+  assert.deepEqual(events.filter(e => e.type === 'tool/result').map(e => e.data.message.toolCallId), ['before-adoption']);
 });

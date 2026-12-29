@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import {registerHistoryTool} from '../context/history_results.mjs';
 import {projectRoleTools} from '../presets/subagent_policy.mjs';
 import {refreshResidentInvocation} from '../tools/invocation/executor.mjs';
+import {jobCorrection} from '../tools/invocation/tool_schemas.mjs';
 import {handoffCorrection} from '../tools/invocation/handoff.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -246,8 +247,12 @@ export async function apply(ctx, config) {
     if (early) refreshRole(agent);
   });
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!['subagent', 'subagent_fork', 'benchforge_prepare'].includes(exec.name) ||
+    if (!['subagent', 'subagent_fork', 'benchforge_prepare', 'benchforge_isaac_sim'].includes(exec.name) ||
         !exec.agent || !managedAgent(exec.agent) || !active.has(exec.agent.session)) return next();
+    if (exec.name === 'benchforge_isaac_sim') {
+      const reason = jobCorrection(exec.arguments);
+      return reason ? {kind:'deny', reason, info:{name:'BenchForgeInputError', code:'JOB_ID_REQUIRED'}} : next();
+    }
     const reason = await handoffCorrection(exec);
     if (!reason) return next();
     return {kind: 'deny', reason, info: {name: 'BenchForgeInputError', code: 'INPUT_SNAPSHOT_REQUIRED'}};
