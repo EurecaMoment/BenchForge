@@ -164,3 +164,27 @@ def test_only_formal_completed_receipts_close_the_plan():
     assert incomplete_steps(plan, state) == ['s4_a']
     state['steps']['s4_a']['state'] = 'completed'
     assert incomplete_steps(plan, state) == []
+
+
+def test_validator_upgrade_reopens_rejection_once_and_keeps_released_package(tmp_path):
+    plan_path = tmp_path / 'plan.json'
+    plan_path.write_text('{}')
+    plan = {'steps': [{'id': step, 'uses': 'data.package', 'arguments': {}}
+                      for step in ('blocked', 'released')]}
+    state = {'run_id': 'run-1', 'steps': {}}
+    refresh_ready_queue(plan, state, plan_path, workspace=tmp_path)
+    claim_step(state, 'blocked', 'owner')
+    settle_step(state, 'blocked', 'waiting', result_state='needs_input')
+    state['steps']['blocked'] = {'state': 'needs_input', 'result': {'issues_by_check': {'template_controls': 1}}}
+    state['steps']['released'] = {'state': 'completed'}
+    entry = state['ready_queue']['items']['blocked']
+    entry['last_attempt_input_version'] = {**entry['last_attempt_input_version'],
+                                           'validator_revision': 'native-counterfactuals-and-certified-replay/v3'}
+    queue = refresh_ready_queue(plan, state, plan_path, workspace=tmp_path)
+    assert queue['items']['blocked']['state'] == 'ready'
+    assert queue['items']['released']['state'] == 'completed'
+    claim_step(state, 'blocked', 'owner')
+    settle_step(state, 'blocked', 'waiting', result_state='needs_input')
+    queue = refresh_ready_queue(plan, state, plan_path, workspace=tmp_path)
+    assert queue['items']['blocked']['state'] == 'waiting'
+    assert queue['items']['released']['state'] == 'completed'

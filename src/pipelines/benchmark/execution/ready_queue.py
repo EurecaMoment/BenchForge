@@ -111,8 +111,8 @@ def _input_version(step, plan, state, dependencies, plan_path, workspace):
         'plan': _path_version(str(plan_path), workspace),
         'operation': step.get('uses'),
         **({'validator_revision': validator} if (validator := {
-            'templates.produce': 'frozen-observation-packet/v5',
-            'data.package': 'native-counterfactuals-and-certified-replay/v3',
+            'templates.produce': 'frozen-observation-packet/v6',
+            'data.package': 'native-counterfactuals-and-certified-replay/v4',
         }.get(step.get('uses'))) else {}),
         'bindings': bindings,
         'dependencies': dependency_versions,
