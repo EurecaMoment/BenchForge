@@ -398,7 +398,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           'Call benchforge_pipeline_run once with ' + JSON.stringify({plan:view.plan, run:view.run}) +
           ' and no new bindings. The runner checks the current approval, allocation and scope. ' +
           'Continue from the returned outstanding items only if accepted. If still superseded, ' +
-          'honor the active plan and do not repeat the same request.'));
+          'honor the active plan and do not repeat the same request.', {receiptVersion:receiptVersion(view)}));
       }
     }
     // An old run can outlive its collector. A resumed goal otherwise sees the
@@ -416,10 +416,14 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           'collect_trajectories supports validate_only with navigation_preview containing template_id, ' +
           'discover=true and candidates (up to eight accepted task_id and revision pairs). Check other ' +
           'accepted sources if needed. Execute and register the route before submitting evidence. ' +
-          'For motion, the collector can now verify extra ordered frame pairs from a registered trajectory.'));
+          'For motion, the collector can now verify extra ordered frame pairs from a registered trajectory.',
+          {receiptVersion:receiptVersion(view)}));
       }
     }
-    const result=messages.length===decision.messages.length?decision:{...decision,messages};
+    // Dropping an obsolete wake-up and adding a new one can preserve length.
+    const unchanged = messages.length === decision.messages.length &&
+      messages.every((message, index) => message === decision.messages[index]);
+    const result = unchanged ? decision : {...decision,messages};
     const review=observed?.reviewReceipt;
     if(!review || review.state===view.review?.state || view.state==='completed' ||
         !view.active || view.workflowTurn!==view.turn || agent.status!=='running' || exhaustedCapture(agent,view))return result;
@@ -469,7 +473,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const message = notice('benchforge/production-continue', key, waiting
         ? 'Check the pending receipt for run ' + current.run +
           ' once with benchforge_pipeline_status. Keep active operations running and use the updated decision.'
-        : 'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.');
+        : 'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.',
+        {receiptVersion:receiptVersion(current)});
       if (agent.status === 'running') agent.steer(message);
       else agent.followup(message);
     }, Math.max(0, due - now()));
@@ -615,7 +620,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           ' For formal artifacts of [context], call present to supplement delivery and provide artifact links.' :
           'Host reload interrupted the production round. First read the original run'+view.run+
           'Official status and job receipts; use original plan and job IDs to continue unfinished stages.',
-        delivery ? {completedDelivery:true} : {}));
+        delivery ? {completedDelivery:true} : {receiptVersion:receiptVersion(view)}));
       } catch(error) {
         if(!disposed)onError(error);
       } finally {

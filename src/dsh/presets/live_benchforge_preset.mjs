@@ -45,13 +45,14 @@ function normalizeRevisions(patches) {
 export default class LiveBenchForgePreset {
   static inject = ['hmr', 'profileContext', 'agents'];
   static Config = Schema.object({overlayPath: Schema.string().required(), hostOnly: Schema.boolean().default(false),
-    receiptPath: Schema.string().default('')});
+    receiptPath: Schema.string().default(''), drainTimeoutMs: Schema.number().default(180000)});
 
   constructor(ctx, config) {
     this.ctx = ctx;
     this.overlayPath = config.overlayPath;
     this.hostOnly = config.hostOnly;
     this.receiptPath = config.receiptPath;
+    this.drainTimeoutMs = config.drainTimeoutMs;
   }
 
   async *[Service.init]() {
@@ -68,7 +69,7 @@ export default class LiveBenchForgePreset {
     const lookup = (patches, id) => id === rowId ? presetRow(patches)
       : hostRows.includes(id) ? hostRow(patches, id) : presetPluginRow(patches, id);
     const root = ctx[Context.root];
-    const boundary = createReleaseBoundary(ctx, {timeoutMs: 180000});
+    const boundary = createReleaseBoundary(ctx, {timeoutMs: this.drainTimeoutMs});
     let queue = Promise.resolve();
     const record = async values => {
       if (!this.receiptPath) return;

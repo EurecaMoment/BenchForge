@@ -692,6 +692,32 @@ test('retained views park the turn and wake the original owner once, even after 
   await h.dispose();
 });
 
+test('delegated checkpoints acquire one live watch before the worker stops, without a parent plan', async () => {
+  const terminal = Promise.withResolvers();
+  const reads = [];
+  const h = harness({advanceTrajectory: async ({request}, owner) => {
+    reads.push([request,owner.id]);
+    return terminal.promise;
+  }});
+  const receipt = {action:'collect_trajectories',request_id:'route-1',state:'RUNNING',
+    samples_completed:0,samples_total:2};
+  h.append('turn/start',{turn:1});
+  h.call('benchforge_isaac_sim',receipt);
+  const notice = await h.runtime.reconcileRetained(h.agent);
+  assert.match(notice.content[0].text,/trajectory:route-1/);
+  assert.equal(h.runtime.hasPendingWait(h.agent),true);
+  h.call('benchforge_isaac_sim',receipt);
+  assert.equal(await h.runtime.reconcileRetained(h.agent),undefined);
+  await nextTick();
+  assert.deepEqual(reads,[['route-1',h.agent.id]]);
+  terminal.resolve({...receipt,state:'SUCCEEDED',samples_completed:2,episodes:[{id:'episode-1'}]});
+  await h.runtime.settled();
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].source.capture.state,'SUCCEEDED');
+  assert.equal(await h.runtime.reconcileRetained(h.agent),undefined);
+  await h.dispose();
+});
+
 test('trajectory checkpoints advance in parallel and wake their original owner exactly once',async()=>{
   const first=Promise.withResolvers(), second=Promise.withResolvers();
   const reads=[];

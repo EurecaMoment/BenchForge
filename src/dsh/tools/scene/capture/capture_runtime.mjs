@@ -182,8 +182,16 @@ export async function apply(ctx, config) {
   ctx.on('agent/pre-step', /** After official admission is allowed, synchronize the parent production session’s capture association and continuation state, then proceed to the next step. */ async ({agent,signal}, next) => {
     const decision = await next();
     if (decision.kind !== 'enter') return decision;
-    const cwd = agent.session.header?.cwd;
-    if (cwd && roots(cwd, agent.id).length && agent.session.header?.origin !== 'subagent') {
+    const {cwd, origin, agentPreset, parentSession} = agent.session.header;
+    if (origin === 'subagent') {
+      // Only this child's own authenticated native receipts may start a watch.
+      // Never register parent run associations or import a parent's evidence.
+      if (agentPreset !== 'benchforge' || !parentSession || !cwd) return decision;
+      const notice = await continuation.reconcileRetained(agent);
+      signal?.throwIfAborted();
+      return notice ? {...decision, messages:[...decision.messages, notice]} : decision;
+    }
+    if (cwd && roots(cwd, agent.id).length) {
       await associations.record(agent, agent.session.snapshotEvents().slice(-64));
       await continuation.reconcile(agent,{signal});
     }

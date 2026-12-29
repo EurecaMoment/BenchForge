@@ -520,7 +520,8 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
       (row.state==='completed' || row.request && row.state==='failed' && row.seq>record.retained.seq));
   }
   async function reconcileRetained(agent,context=history(agent.session)) {
-    if (context.interrupted || context.completed || !canObserve(agent.id)) return;
+    if (closed || context.interrupted || context.completed || !canObserve(agent.id)) return;
+    const accepted = [];
     for (const row of context.retained) {
       if (!(row.request ? advanceTrajectory : observeRetained)) continue;
       const key = keyOf(agent.id,row.run_id), stored = table.get(key);
@@ -536,11 +537,20 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         const retry=row.request && stored && ['delivered','settled','observer_failed'].includes(stored.state) &&
           stored.observation?.state!=='SUCCEEDED' && row.seq>(stored.retained.seq ?? 0) &&
           (!stored.finished_at || !row.submitted_at || row.submitted_at>=stored.finished_at);
-        if (!stored || retry || context.activeTurn && stored.state==='paused')
-          await register(agent,{...row,retained:row,...(retry && {retry:true,call_id:String(row.seq)})},
+        if (!stored || retry || context.activeTurn && stored.state==='paused') {
+          const result = await register(agent,{...row,retained:row,...(retry && {retry:true,call_id:String(row.seq)})},
             {resume:stored?.state==='paused'});
+          if (result.watch?.accepted) accepted.push(row.run_id);
+        }
       }
     }
+    if (!accepted.length || !hasPendingWait(agent)) return;
+    return createMessage({
+      source:{kind:'benchforge/capture-watch-start',form:'notice'},
+      content:[{type:'text',text:'The host accepted background tracking for ' + JSON.stringify(accepted) +
+        '. It will deliver terminal receipts here. Continue independent work or finish this turn while waiting. ' +
+        'Avoid shell sleeps, duplicate submissions and manual polling of these handles. Only a successful receipt establishes completion.'}],
+    });
   }
   // An accepted background wait may have no capture submission, or predate the latest one.
   // A durable watching row alone cannot park a turn. Reattach its original generation first.

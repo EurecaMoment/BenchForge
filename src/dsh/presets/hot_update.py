@@ -130,7 +130,7 @@ def release_modules(components, revision, dsh=base.DSH_ROOT, build_root=None):
     return modules
 
 
-def bind_release(profile, modules, revision):
+def bind_release(profile, modules, revision, *, drain_timeout=210):
     rows = list(profile_rows(profile))
     declared = {row['id']: row for row in RELEASE_COMPONENTS['host']}
     for component, module in modules.items():
@@ -147,6 +147,7 @@ def bind_release(profile, modules, revision):
         if row.get('id') == 'benchforge-live-preset':
             row['name'] = (base.DSH_ROOT / 'dist' / ('live-release-' + revision + '.mjs')).as_uri()
             row.setdefault('config', {})['receiptPath'] = str(ROOT / '.benchforge/run' / ('dsh-live-release-' + revision + '.json'))
+            row['config']['drainTimeoutMs'] = observer_timeout_ms(drain_timeout)
     managed_ids = {row['id'] for group in ('host', 'preset') for row in RELEASE_COMPONENTS.get(group, [])}
     roots = [unquote(urlparse(row['name']).path) for row in rows
              if row.get('id') in managed_ids and row.get('name', '').startswith('file:')]
@@ -211,6 +212,14 @@ def reconcile_release_observer(pid, module):
         raise RuntimeError('Native release observer reconciliation failed: ' + result.stderr.strip())
 
 
+def observer_timeout_ms(timeout):
+    # Leave time for the host to publish the adoption or rollback receipt before
+    # the client expires. A single step may include several serial native calls.
+    if not 0 < timeout < float('inf'):
+        raise ValueError('The release drain timeout must be finite and positive')
+    return max(1, int((timeout - min(30, timeout / 3)) * 1000))
+
+
 def rolling_tool_update(profile, overlay, url, components, timeout=210, build_root=None):
     """Update built tool bundles and verify adoption by the detached, running Host."""
     declared = {row['id']: row for group in ('host', 'preset')
@@ -230,7 +239,7 @@ def rolling_tool_update(profile, overlay, url, components, timeout=210, build_ro
 
     def update(content):
         patches = yaml.load(content.decode(), Loader=Loader)
-        bind_release(patches, modules, revision)
+        bind_release(patches, modules, revision, drain_timeout=timeout)
         return yaml.dump(patches, Dumper=Dumper, sort_keys=False, allow_unicode=True).encode()
 
     def active_backend_tools():
@@ -266,7 +275,7 @@ def rolling_tool_update(profile, overlay, url, components, timeout=210, build_ro
     if watcher is None:
         watcher = {'id': 'benchforge-live-preset',
                    'name': (base.DSH_ROOT / 'dist' / ('live-release-' + revision + '.mjs')).as_uri(),
-                   'config': {'overlayPath': str(overlay),
+                   'config': {'overlayPath': str(overlay), 'drainTimeoutMs': observer_timeout_ms(timeout),
                               'receiptPath': str(run / ('dsh-live-release-' + revision + '.json'))}}
         staged.append({'insert': [watcher]})
         incoming.append({'insert': [watcher]})

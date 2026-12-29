@@ -303,6 +303,15 @@ class DshPresetTests(unittest.TestCase):
                 release_modules([base.WORKBENCH_PLUGIN_ID], '123', root, build)
 
 
+    def test_rolling_release_carries_the_configured_drain_budget_to_the_host(self):
+        from dsh.presets.hot_update import bind_release
+        for timeout, expected in [(210, 180000), (930, 900000), (60, 40000)]:
+            watcher = {'id': 'benchforge-live-preset', 'name': 'previous'}
+            bind_release([{'insert': [watcher]}], {}, 'test', drain_timeout=timeout)
+            self.assertEqual(watcher['config']['drainTimeoutMs'], expected)
+        with self.assertRaises(ValueError):
+            bind_release([{'insert': [watcher]}], {}, 'test', drain_timeout=0)
+
     def test_partial_release_keeps_all_installed_modules_and_one_rollback(self):
         from dsh.presets.hot_update import write_release_receipt
         with tempfile.TemporaryDirectory() as directory:
