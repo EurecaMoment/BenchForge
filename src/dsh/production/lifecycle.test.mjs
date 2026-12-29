@@ -1560,6 +1560,33 @@ test('a checkpoint after a review schedules one same-run retry', async t=>{
   assert.equal(h.sent.length,1);
 });
 
+test('an unobserved in-flight operation gets one status check across revision changes', async t => {
+  const h = harness();
+  const runtime = h.create();
+  t.after(() => runtime.dispose());
+  h.plan();
+  h.agent.status = 'idle';
+  const pending = state_rev => h.receipt('benchforge_pipeline_run',{
+    state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev,next_action:'await_receipt',in_flight:['active'],
+      due_at:null,certified:1,authored:0,delivered:0,target:2,issues:{},quantity_status:'unmet'},
+  });
+  pending(1);
+  await runtime.stopping({agent:h.agent,turn:1});
+  runtime.resumeRecovery(h.agent);
+  pending(2);
+  assert.equal(h.sent.length,0);
+  assert.equal(h.timers.length,1);
+  h.timers.shift().fn();
+  const message = h.agent.inbox.nextTurn.shift();
+  assert.match(message.content[0].text,/benchforge_pipeline_status/);
+  h.event('user/message',message);
+  pending(3);
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.timers.length,0);
+  assert.equal(h.sent.length,1);
+});
+
 test('a restored production summary omits cleared optional fields and retains explicit values', () => {
   const state = productionProjection.init({cwd: '/workspace'});
   const saved = {...state, view:{...state.view, decision:undefined, repairProgress:undefined,
@@ -1640,6 +1667,109 @@ test('status reads and unrelated submissions cannot exhaust the bound repair bud
   runtime.resumeRecovery(h.agent);
   assert.equal(closed,1);
   assert.equal(h.sent.length,4);
+});
+
+test('recovery tracks the failed strategy across revision churn and renews on actual progress', t => {
+  let exhausted = 0;
+  const h = harness(undefined, undefined, {maxStopRecoveries:1, onRecoveryExhausted:() => exhausted++});
+  const runtime = h.create();
+  t.after(() => runtime.dispose());
+  h.plan();
+  h.agent.status = 'idle';
+  const run = '/workspace/run';
+  const step = 'collection';
+  function receipt(rev, {check='native_episode', batch=false, coverage=1, ready=[], in_flight=[]} = {}) {
+    const task = {
+      id:step+'/collect', task_id:'work-'+rev, operation:'collect_evidence', step, target_step:step,
+      scope:{missing:{template:5-coverage},rows:[rev]}, checks:[check],
+      corrections:[{check,reason:'Invalid recording '+rev+'.jsonl'}],
+      completion:{tool:'benchforge_pipeline_run', binding:'evidence_by_step', step,
+        preflight:{action:'collect_trajectories',request:{candidate:'candidate-'+rev}},
+        ...(batch ? {dispatch_batch:{feature_id:'prepare_batch'}} : {})},
+    };
+    return {state:'needs_evidence', stage:'S3', run, decision:{
+      schema:'benchforge.decision/v2',contract_rev:7,state_rev:rev,due_at:null,ready,in_flight,
+      next_action:in_flight.length?'await_receipt':ready.length?'dispatch':'dispatch_recovery',
+      certified:coverage,authored:0,delivered:0,target:5,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:rev,progress:[coverage,0,0],tasks:[task]},
+    }};
+  }
+  function remind() {
+    runtime.resumeRecovery(h.agent);
+    const notice = h.agent.inbox.nextTurn.shift();
+    if (notice) h.event('user/message',notice);
+    return notice?.content[0].text;
+  }
+  function submit(rev, options) {
+    const callId = 'dispatch-'+rev;
+    const ref = {task_id:'work-'+rev,state_rev:rev,value:['batch-'+rev+'.jsonl']};
+    h.event('tool/call',{name:'benchforge_pipeline_run',callId,
+      arguments:JSON.stringify({run,bindings:{recovery:ref}})});
+    h.event('tool/result',{message:{source:{callId},content:[
+      {type:'text',text:JSON.stringify(receipt(rev+1, options))},
+    ]}});
+  }
+  h.receipt('benchforge_pipeline_run',receipt(1));
+  assert.match(remind(),/native_episode/);
+  submit(1);
+  const restored = productionProjection.stateSchema.parse(
+    h.events.reduce(productionProjection.apply,productionProjection.init({cwd:'/workspace'})));
+  assert.equal(restored.view.decision.contract_rev,7);
+  assert.equal(restored.view.decision.recovery_work.tasks[0].task_id,'work-2');
+  assert.equal(restored.recoveryRounds.count,1);
+  h.receipt('benchforge_pipeline_run',receipt(3,{in_flight:[step]}));
+  assert.equal(remind(),undefined);
+  assert.equal(exhausted,0);
+  h.receipt('benchforge_pipeline_run',receipt(4,{ready:[step]}));
+  assert.match(remind(),/dispatch them/);
+  assert.equal(exhausted,0);
+  h.receipt('benchforge_pipeline_run',receipt(5,{batch:true}));
+  assert.match(remind(),/prepare_batch/);
+  submit(5,{check:'query_feasibility'});
+  assert.match(remind(),/query_feasibility/);
+  submit(6);
+  assert.equal(remind(),undefined);
+  assert.equal(exhausted,1);
+  h.receipt('benchforge_pipeline_run',receipt(8,{coverage:2}));
+  assert.match(remind(),/template x 3/);
+});
+
+test('a recovery array charges only matching current references and skips stale handles', t => {
+  const h = harness();
+  const runtime = h.create();
+  t.after(() => runtime.dispose());
+  h.plan();
+  h.agent.status = 'idle';
+  const run = '/workspace/run';
+  const tasks = ['left','right','other'].map(step => ({
+    id:step+'/repair',task_id:'work-'+step,step,target_step:step,operation:'repair_questions',
+    scope:{rows:[1]},checks:['public_observation'],
+    completion:{tool:'benchforge_pipeline_run',binding:'question_evidence_by_step',step},
+  }));
+  const receipt = rev => ({state:'needs_input',stage:'S4',run,decision:{
+    schema:'benchforge.decision/v2',state_rev:rev,next_action:'repair',due_at:null,
+    certified:3,authored:0,delivered:0,target:3,issues:{},quantity_status:'unmet',
+    recovery_work:{revision:rev,progress:[3,0,0],tasks},
+  }});
+  function remind() {
+    runtime.resumeRecovery(h.agent);
+    const notice = h.agent.inbox.nextTurn.shift();
+    h.event('user/message',notice);
+    return notice.content[0].text;
+  }
+  h.receipt('benchforge_pipeline_run',receipt(8));
+  assert.match(remind(),/at left/);
+  const recovery = tasks.slice(0,2).map(task => ({task_id:task.task_id,state_rev:8,value:'draft.jsonl'}));
+  h.event('tool/call',{name:'benchforge_pipeline_run',callId:'batch',
+    arguments:JSON.stringify({run,bindings:{recovery}})});
+  h.event('tool/result',{message:{source:{callId:'batch'},content:[{type:'text',text:JSON.stringify(receipt(9))}]}});
+  const text = remind();
+  assert.match(text,/at other/);
+  assert.doesNotMatch(text,/at left|at right/);
+  h.event('tool/call',{name:'benchforge_pipeline_run',callId:'stale',
+    arguments:JSON.stringify({run,bindings:{recovery:{task_id:'work-other',state_rev:8,value:'old.jsonl'}}})});
+  h.event('tool/result',{message:{source:{callId:'stale'},content:[{type:'text',text:JSON.stringify(receipt(10))}]}});
+  assert.doesNotMatch(remind(),/at left|at right/);
 });
 
 test('a quiet recovery reconciles once and sends a bounded delayed handoff', t => {

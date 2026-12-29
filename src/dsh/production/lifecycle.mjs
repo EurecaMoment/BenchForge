@@ -4,24 +4,38 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
+import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
 export function actionableRecovery(view, review=view?.review) {
   const work=view?.decision?.recovery_work;
-  if (!view?.active || !view.plan || !view.run || view.serviceBlock ||
+  if (!view?.active || !view.plan || !view.run || view.serviceBlock || awaitingReceipt(view) ||
       !['needs_evidence','needs_input','needs_repair','check_failed'].includes(view.state) ||
       ['paused','waiting_user','needs_input','superseded'].includes(review?.state) ||
       !Number.isSafeInteger(work?.revision) || work.revision<1 || !work.tasks?.length) return null;
   return work;
 }
 
-function prioritizeOutstanding(work, rounds, key) {
+function awaitingReceipt(view) {
+  return view.decision?.in_flight?.length > 0 || view.decision?.next_action === 'await_receipt';
+}
+
+// Re-evaluate against the current task set. A status read can add a new
+// strategy, resolve one shard or return to a previously rejected approach.
+function recoveryPriority(view, work, rounds, key) {
   const attempts = rounds?.key === key && rounds.attempts;
-  if (!attempts) return work;
-  const tasks = work.tasks.filter(task => (attempts[task.id] || 0) <= rounds.count);
-  return tasks.length ? {...work,tasks} : work;
+  if (!work || !attempts || view.decision?.ready?.length) return {submitted:0, outstanding:work};
+  const counts = work.tasks.map(task => attempts[recoveryAttemptKey(task)] || 0);
+  const submitted = Math.min(...counts);
+  const tasks = work.tasks.filter((_, index) => counts[index] === submitted);
+  return {submitted, outstanding:{...work,tasks}};
 }
 
 export function recoveryInstruction(work, view, submitted) {
+  if (view?.decision?.next_action === 'dispatch' && view.decision.ready?.length) {
+    return 'The runner has ready steps (' + view.decision.ready.slice(0,8).join(', ') +
+      '). Resume benchforge_pipeline_run on the existing run ' + view.run +
+      ' to dispatch them before revisiting old repair findings. Read the resulting receipt for remaining gaps.';
+  }
   const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks, corrections}) => {
     const missing = Object.entries(scope?.missing || {}).slice(0, 6)
       .map(([template, count]) => template+' x '+count).join(', ');
@@ -53,7 +67,7 @@ export function recoveryInstruction(work, view, submitted) {
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
     (view?.run ? 'Resume run '+view.run+'. ' : '')+
-    (submitted === 0 ? 'No matching submission recorded for this recovery revision. ' :
+    (submitted === 0 ? 'No matching submission recorded for this outstanding work. ' :
       'Change the failing input using the saved findings. ')+
     'Use the formal findings as diagnostic data. Choose a feasible task. Test a representative row before regenerating a whole shard. '+
     'When reusing observations, follow the registered evidence contract. If the available source cannot support the query, '+
@@ -62,8 +76,6 @@ export function recoveryInstruction(work, view, submitted) {
     'Submit the revised evidence through the indicated binding. Status checks alone cannot fill a gap. '+
     'If one path is blocked, try another authorized task. If all are blocked, report the concrete unmet prerequisite for each.';
 }
-
-const recoveryKey=(agent,view,work)=>JSON.stringify(['benchforge/recovery',agent.id,view.run,work.revision]);
 
 export function deferRecoveryQuestion(view) {
   const work=actionableRecovery(view);
@@ -358,7 +370,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if(kind==='benchforge/production-progress')return false;
       if (kind==='benchforge/production-continue' && noticeKey?.startsWith('["benchforge/recovery",')) {
         const work=actionableRecovery(view,authoritative || view.review);
-        if (!work || !noticeKey.startsWith(recoveryKey(agent,view,work)+':recovery:') ||
+        if (!work || !noticeKey.startsWith(recoveryKey(agent.id,view,work)+':recovery:') ||
             state.notices.includes(noticeKey)) return false;
       }
       if(['benchforge/production-resume','benchforge/production-check-failed'].includes(kind) && queuedReview) {
@@ -418,10 +430,18 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     return message?{...result,messages:[...messages,message]}:result;
   }
   function scheduleRetry(agent, view, {restored=false} = {}) {
-    const due = Date.parse(view.decision?.due_at);
-    const eligible = view.active && view.state === 'waiting' && view.decision?.next_action === 'wait' &&
-      Number.isFinite(due) && !view.review && !view.serviceBlock && !table.get(agent.id)?.suspended;
-    const key = [agent.id, view.run, view.decision?.state_rev, due].join('/');
+    // A restored host may have missed the operation's terminal event. Recheck
+    // once per outstanding set without using a changing state_rev as a wake-up.
+    const waiting = Boolean(view.run && awaitingReceipt(view) &&
+      ['running','waiting','needs_input','needs_evidence','needs_repair'].includes(view.state));
+    const due = waiting ? now() + 30000 : Date.parse(view.decision?.due_at);
+    const deferred = view.state === 'waiting' && view.decision?.next_action === 'wait' && Number.isFinite(due);
+    const eligible = view.active && (waiting || deferred) &&
+      !view.review && !view.serviceBlock && !table.get(agent.id)?.suspended;
+    const receiptKey = current => JSON.stringify(['benchforge/receipt-check', agent.id, current.run,
+      current.decision?.contract_rev, [...(current.decision?.in_flight || [])].sort(),
+      current.productionProgress?.counts ?? current.decision?.recovery_work?.progress]);
+    const key = waiting ? receiptKey(view) : [agent.id, view.run, view.decision?.state_rev, due].join('/');
     if (eligible && projection.stateOf(agent.session).notices.includes(key)) return false;
     const previous = retryTimers.get(agent.id);
     if (previous && eligible && previous.key === key) return true;
@@ -434,15 +454,21 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if (retryTimers.get(agent.id)?.key !== key) return;
       retryTimers.delete(agent.id);
       const current = viewOf(agent);
-      if (disposed || !canDrive(agent) || current.run !== view.run || current.decision?.state_rev !== view.decision.state_rev ||
-          !current.active || current.state !== 'waiting' || current.decision?.next_action !== 'wait' ||
-          Date.parse(current.decision.due_at) !== due || current.review || current.serviceBlock ||
+      if (waiting) {
+        if (agent.status !== 'idle' || inbox(agent).length || !awaitingReceipt(current) ||
+            current.state !== view.state || receiptKey(current) !== key) return;
+      } else if (current.decision?.state_rev !== view.decision.state_rev || current.state !== 'waiting' ||
+                 current.decision?.next_action !== 'wait' || Date.parse(current.decision.due_at) !== due) return;
+      if (disposed || !canDrive(agent) || current.run !== view.run ||
+          !current.active || current.review || current.serviceBlock ||
           table.get(agent.id)?.suspended || checks.get(agent.id)?.controller.signal.aborted ||
           hasPendingWait(agent) || waitingForCapture(agent) || waitingForScenes(agent,current) ||
           waitingForPreparation(agent,current) || pendingNotice(agent, key) ||
           projection.stateOf(agent.session).notices.includes(key)) return;
-      const message = notice('benchforge/production-continue', key,
-        'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.');
+      const message = notice('benchforge/production-continue', key, waiting
+        ? 'Check the pending receipt for run ' + current.run +
+          ' once with benchforge_pipeline_status. Keep active operations running and use the updated decision.'
+        : 'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.');
       if (agent.status === 'running') agent.steer(message);
       else agent.followup(message);
     }, Math.max(0, due - now()));
@@ -508,6 +534,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     view={...view,...changes};
     const review=view.review;
     if (!review && scheduleRetry(agent, view)) return;
+    if (view.state !== 'completed' && !review && awaitingReceipt(view)) return;
     const waiting=['waiting_user','paused','needs_input','check_failed','superseded'].includes(review?.state);
     const blocked=['needs_input','needs_evidence','needs_plan_revision','blocked','failed','paused','budget_exhausted'].includes(view.state);
     const visible=state.lastResponse?.visible ?? view.lastTextSeq>=0;
@@ -522,7 +549,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const retainedProgress=Object.entries(state.retainedProgress || {}).map(([run,status])=>run+'='+status).sort().join(',');
     // Files created for diagnostics are not evidence of new work in a formal run.
     const progress=view.run ? state.receiptProgressSeq : state.progressSeq;
-    const key=work ? recoveryKey(agent,view,work) :
+    const key=work ? recoveryKey(agent.id,view,work) :
       `${agent.id}:${turn}:${progress || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
     const last=reminders.get(agent.id);
     if(last?.stop===key && last.response===state.lastResponse?.seq)return;
@@ -531,7 +558,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       value.startsWith(key+':tools:') && value.includes(':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
     if(attempts && pendingNotice(agent,key+':recovery:'+attempts))return;
-    const submitted=state.recoveryRounds?.key===key ? state.recoveryRounds.count : 0;
+    const {submitted,outstanding}=recoveryPriority(view,work,state.recoveryRounds,key);
     const budget=reportOnly || view.state==='completed' ? 1 : Math.min(maxStopRecoveries,maxStopsWithoutProgress);
     if (work && !reportOnly && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
       return reconcileQuiet(agent, view, key, attempts, submitted);
@@ -548,7 +575,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           view.decision.certified) + ', authored ' + view.decision.authored +
         ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
         'Reuse verified work and address the remaining requirements in the receipt. ' : '';
-    const action=work?recoveryInstruction(prioritizeOutstanding(work,state.recoveryRounds,key),view,submitted):preparingScenes?
+    const action=work?recoveryInstruction(outstanding,view,submitted):preparingScenes?
       'Coordinate the scenario queue along the original S2 job. The host assigns one formal child session per scenario; child sessions complete production, submission, and formal acceptance. The parent session only coordinates slots, retains specific blockers, and aggregates formal receipts using the original runner. Continue other scenarios if a single scenario is blocked.':
       repairing?(repairActions[view.stage] || collectionRepair):waiting?'The current audit still requires waiting for or processing user instructions; explain the current status to the user.':blocked?'Truthfully describe current blockers, saved artifacts, and required inputs.':
       !view.plan?'Save the plan draft using the read contract and call benchforge_pipeline_plan.':
@@ -615,9 +642,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const state=projection.stateOf(agent.session);
       const current=state.view;
       const remaining=actionableRecovery(current);
-      if (!remaining || recoveryKey(agent,current,remaining)!==key ||
+      if (!remaining || recoveryKey(agent.id,current,remaining)!==key ||
           waitingForScenes(agent,current) || waitingForPreparation(agent,current)) return;
-      const count=state.recoveryRounds?.key===key ? state.recoveryRounds.count : 0;
+      const {submitted:count,outstanding}=recoveryPriority(current,remaining,state.recoveryRounds,key);
       if (count!==submitted) return resumeRecovery(agent);
       if (pendingNotice(agent,next) || state.notices.includes(next)) return;
       const last=reminders.get(agent.id);
@@ -627,7 +654,6 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
           ' at revision '+remaining.revision+'. Pending steps: '+remaining.tasks.map(task=>task.step).join(', ')));
         return;
       }
-      const outstanding=prioritizeOutstanding(remaining,state.recoveryRounds,key);
       const task=outstanding.tasks[attempts % outstanding.tasks.length];
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
       agent.followup(notice('benchforge/production-continue',next,
@@ -641,6 +667,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
         table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
     const {view,notices,receiptProgressSeq,recoveryRounds}=projection.stateOf(agent.session);
+    if (awaitingReceipt(view)) {
+      scheduleRetry(agent,view);
+      return;
+    }
     const work=actionableRecovery(view);
     const settled = endedSceneWait && view.active && view.stage==='S2' && view.state==='needs_evidence' &&
       view.plan && view.run && endedSceneWait===JSON.stringify([view.plan,view.run]) &&
@@ -648,12 +678,12 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       !['paused','waiting_user','needs_input','check_failed','superseded'].includes(view.review?.state);
     if ((!work && !settled) || waitingForCapture(agent) || waitingForScenes(agent,view) || waitingForPreparation(agent,view))
       return;
-    const key=work ? recoveryKey(agent,view,work) :
+    const key=work ? recoveryKey(agent.id,view,work) :
       JSON.stringify(['benchforge/scene-wait-ended',agent.id,view.plan,view.run,receiptProgressSeq || 0,view.sceneProgress?.accepted || 0]);
     const last=reminders.get(agent.id);
     const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
     const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
-    const submitted=recoveryRounds?.key===key ? recoveryRounds.count : 0;
+    const {submitted,outstanding}=recoveryPriority(view,work,recoveryRounds,key);
     if (work && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
       return reconcileQuiet(agent, view, key, attempts, submitted);
     if (work ? submitted>=maxStopRecoveries : attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
@@ -663,7 +693,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const next=key+':recovery:'+(attempts+1);
     if (pendingNotice(agent,next)) return;
     reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
-    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(prioritizeOutstanding(work,recoveryRounds,key),view,submitted) :
+    agent.followup(notice('benchforge/production-continue',next,work ? recoveryInstruction(outstanding,view,submitted) :
       'The S2 dispatch wait ended without a new receipt. Read the original run, aggregate existing scene receipts and inspect remaining blockers before continuing. Preserve existing tasks and acceptance requirements.'));
   }
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */

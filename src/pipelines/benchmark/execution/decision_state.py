@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
+from pipelines.benchmark.execution.recovery_handles import work_reference
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
 
 
@@ -26,7 +27,7 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
     }
     # Diagnostic wording can vary even when the same repair remains outstanding.
     def scope(tasks):
-        return [{key: value for key, value in task.items() if key != 'corrections'} for task in tasks]
+        return [{key: value for key, value in task.items() if key not in ('corrections', 'task_id')} for task in tasks]
 
     unchanged = (work['progress'] == previous.get('progress')
                  and scope(work['tasks']) == scope(previous.get('tasks') or []))
@@ -127,6 +128,10 @@ def transition(plan, state):
     if work is not None:
         # Keep the same scope identity if a rejected repair only replaces a
         # candidate file. DSH can resume the committed tasks after a turn ends.
+        if plan.get('assessment'):
+            for task in work['tasks']:
+                if reference := work_reference(state, task):
+                    task['task_id'] = reference
         view['recovery_work'] = work
     view['recovery_revision'] = work['revision'] if work else last_decision.get('recovery_revision', 0)
     if plan.get('measurement_feedback'):

@@ -7,7 +7,7 @@ import {createSynthesisSessions} from '../workbench/sessions/synthesis.mjs';
 import {defineDomain, domainTable} from '@deepseek-ai/dsh-storage-domain';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
-import {sameWorkspacePath} from '../production/receipts.mjs';
+import {historicalReplacement, sameWorkspacePath} from '../production/receipts.mjs';
 import {productionProjection} from '../production/projection.mjs';
 import {actionableRecovery, createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
 import {autonomousSessions, autonomousToolDecision, dispatchIsPaused, isQuestionTool} from './production_autonomy.mjs';
@@ -604,7 +604,7 @@ export async function apply(ctx, config) {
   },{prepend:true});
   ctx.on('session/event',(session,event)=>{
     const agent = ctx.agents.get(session.header.id);
-    if (!agent) return;
+    if (!agent || historicalReplacement(event)) return;
     if (session.header.origin==='subagent') {
       if (event.type==='tool/call' && event.data.name==='wait_agent' && !dispatchPaused()) {
         const parent = ctx.agents.get(session.header.parentSession);

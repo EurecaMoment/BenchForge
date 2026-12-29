@@ -1,3 +1,4 @@
+import {delegatedFocus, pruneReceipts, receiptMessage, withReceipt} from './production_focus.mjs';
 import {toolPairingBalancedAfter, toolPairingBalancedBefore} from '@deepseek-ai/dsh-compaction';
 import {productionCompactor, recoverCheckpoint} from './production_checkpoint.mjs';
 
@@ -24,73 +25,74 @@ function productionRange(session, measurement) {
   return {start: surface[first], end: surface[cut - 1], history, retained};
 }
 
-function productionReference(view, summarySeq, createMessage) {
-  const {decision, plan, run, stage} = view;
-  const work = decision.recovery_work;
-  const reference = {plan, run, stage, state_rev: decision.state_rev, next_action: decision.next_action,
-    recovery_revision: work?.revision, in_flight: decision.in_flight,
-    outstanding: work?.tasks.slice(0, 8).map(({id, step, operation, completion}) =>
-      ({id, step, operation, binding: completion.binding, tool: completion.tool}))};
-  const text = 'Production receipt at checkpoint: ' + JSON.stringify(reference) +
-    '. Use the latest saved decision and its recovery_work for exact item IDs, evidence and corrections. ' +
-    'Newer receipts take precedence. Continue existing work without duplicating jobs.';
-  return createMessage({source: {kind: 'benchforge/production-continue', form: 'notice',
-    noticeKey: JSON.stringify(['benchforge/checkpoint',run,summarySeq])}, content: [{type: 'text', text}]});
-}
-
-/** Run native compaction after ordinary admission, leaving subagents and static reviews on their own policy. */
+// Only resumed production and explicitly delegated workers use this policy.
 export function productionHistory({ctx, projection, logger, createMessage}) {
   const retryAfter = new WeakMap();
   return async function checkpoint({agent, signal}, decision) {
     const {session} = agent;
-    if (decision.kind !== 'enter' || session.header.origin === 'subagent' ||
-        (retryAfter.get(session) || 0) > Date.now()) return decision;
+    if (decision.kind !== 'enter') return decision;
+    const child = session.header.origin === 'subagent';
     const current = () => projection.stateOf(session).view;
-    const view = current();
-    if (!view.active || !view.plan || !view.run || view.state === 'completed' ||
-        !Number.isSafeInteger(view.decision?.state_rev)) return decision;
-    const {plan, run} = view;
+    let admission = decision;
     try {
-      const recovered = recoverCheckpoint(session, view, createMessage);
+      const assignment = child ? delegatedFocus(ctx, session) : null;
+      if (child && !assignment) return decision;
+      const view = child ? null : current();
+      if (!child && (!view.active || !view.plan || !view.run || view.state === 'completed' ||
+          !Number.isSafeInteger(view.decision?.state_rev))) return decision;
+      signal.throwIfAborted();
+      const {plan, run} = view ?? {};
+      const ownerKey = JSON.stringify(assignment);
+      const isCurrent = () => {
+        if (child) return JSON.stringify(delegatedFocus(ctx, session)) === ownerKey;
+        const owner = current();
+        return owner.active && owner.plan === plan && owner.run === run && owner.state !== 'completed'
+          && Number.isSafeInteger(owner.decision?.state_rev);
+      };
+      const recovered = !child && recoverCheckpoint(session, view, createMessage);
       if (recovered) {
         const {seq, message} = recovered;
         logger.info({sessionId: agent.id, summarySeq: seq}, 'Recovered inline production checkpoint');
-        const reference = productionReference(view, seq, createMessage);
+        const reference = receiptMessage(view, createMessage, seq);
         return {...decision, messages: [...decision.messages, message, reference]};
       }
+      if (!child) admission = withReceipt(session, decision, view, createMessage);
       // Compaction is isolated inside the agent's mounted preset. Its revision may
       // differ from the host generation after a rolling update.
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
       const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
       const meter = service('tokenMeter');
-      const engine = service('compaction');
-      if (!meter?.measure || !engine?.compactRegion) {
-        throw new Error('Missing token meter or compaction service in the active preset');
+      if ((retryAfter.get(session) || 0) > Date.now()) return admission;
+      if (!child) {
+        const saved = pruneReceipts(session, view, meter);
+        if (saved) logger.info({sessionId: agent.id, stateRev: view.decision.state_rev,
+          estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
       }
-      signal.throwIfAborted();
+      const engine = service('compaction');
+      if (!meter?.measure || !engine?.compactRegion) return admission;
       const range = productionRange(session, meter.measure(session));
-      if (!range) return decision;
-      // Bound repeated summary attempts when the provider is unavailable or a single tool result dominates.
+      if (!range) return admission;
       retryAfter.set(session, Date.now() + 120_000);
-      const guarded = productionCompactor(engine, () => {
-        const owner = current();
-        return owner.active && owner.plan === plan && owner.run === run && owner.state !== 'completed'
-          && Number.isSafeInteger(owner.decision?.state_rev);
-      });
+      const guarded = productionCompactor(engine, isCurrent);
       const result = await guarded.compactRegion(range.start, range.end, agent, signal);
       signal.throwIfAborted();
-      const latest = current();
-      if (!result || !latest.active || latest.state === 'completed' || latest.run !== run ||
-          latest.plan !== plan || !Number.isSafeInteger(latest.decision?.state_rev)) return decision;
+      if (!isCurrent()) return decision;
+      if (!result) return admission;
+      const latest = child ? null : current();
       logger.info({sessionId: agent.id, historyTokens: range.history, retainedTokens: range.retained,
-        summarySeq: result.summarySeq, stateRev: latest.decision.state_rev}, 'Production history compacted');
-      const reference = productionReference(latest, result.summarySeq, createMessage);
+        summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
+      const reference = child ? createMessage({
+        source: {kind: 'benchforge/production-continue', form: 'notice',
+          noticeKey: JSON.stringify(['benchforge/assignment', session.header.id, result.summarySeq])},
+        content: [{type: 'text', text: 'Resume only your delegated work from the granted snapshot: ' + ownerKey +
+          '. Check submitted jobs and local results before starting more work.'}],
+      }) : receiptMessage(latest, createMessage, result.summarySeq);
       return {...decision, messages: [...decision.messages, reference]};
     } catch (error) {
       signal.throwIfAborted();
       retryAfter.set(session, Date.now() + 120_000);
       logger.warn({sessionId: agent.id, reason: error.message}, 'Production compaction deferred');
-      return decision;
+      return admission;
     }
   };
 }

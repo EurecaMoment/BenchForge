@@ -581,6 +581,16 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     documents = RunDocuments(run_root)
     previous_plan = documents.load('plan.json')
     state = documents.load('state.json') or {'schema': 'benchforge.pipeline-state/v1', 'steps': {}, 'state': 'running'}
+    raw_bindings = production_bindings(args.get('bindings'), plan)
+    by_reference = 'recovery' in raw_bindings
+    if by_reference:
+        from pipelines.benchmark.execution.recovery_handles import resolve_recovery
+
+        if (set(raw_bindings) != {'recovery'} or logical_value(previous_plan) != logical_value(plan)
+                or logical_value(state.get('run_path')) != str(logical_path(run_root))
+                or logical_value(state.get('source_plan')) != str(logical_path(plan_path))):
+            raise ValueError('Use recovery alone with the original plan and run from pipeline_status')
+        raw_bindings = resolve_recovery(plan, state, raw_bindings['recovery'])
     graph = ArtifactGraph(run_root, committed=state)
     state['run_path'] = str(logical_path(run_root))
     rebind = validate_rebinding(previous_plan, plan, state)
@@ -681,14 +691,14 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         except (FileNotFoundError, UnicodeError, ValueError):
             pass
         write(result_path, prior['result'])
-    bindings = production_bindings(args.get('bindings'), plan)
+    bindings = raw_bindings
     if plan.get('assessment'):
         bindings = route_question_ledgers(bindings, state)
     automatic_replay = False
     isolated_submission = (bool(bindings)
                            and bindings.keys() <= {'question_evidence_by_step', 'evidence_by_step'}
                            and all(isinstance(batch, dict) and batch for batch in bindings.values()))
-    if ('replay_deficient_step' not in bindings and 'replay_deficient_steps' not in bindings
+    if (not by_reference and 'replay_deficient_step' not in bindings and 'replay_deficient_steps' not in bindings
             and not rebind and not args.get('_review_nested') and (isolated_submission or not bindings.keys() & {
                 'scene_sources', 'evidence', 'question_evidence', 'evidence_by_step', 'question_evidence_by_step',
                 'item_repairs', 'service_config',
@@ -1920,6 +1930,8 @@ def pipeline_run(args, directory, config=None):
     # Core operations directory is workspace/operations/id.
     args = {**args, '_workspace': str(operation_workspace(directory))}
     bindings = production_bindings(args.get('bindings'), {'assessment': True})
+    if 'recovery' in bindings and set(bindings) != {'recovery'}:
+        raise ValueError('Submit bindings.recovery independently of other bindings')
     if bindings.get('s3_preflight_only') is True:
         from pipelines.benchmark.execution.production_stages import scene_acceptance, validate_collection
         root = resolve_run_root(args, directory)

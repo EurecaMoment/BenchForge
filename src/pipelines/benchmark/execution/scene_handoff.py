@@ -18,7 +18,7 @@ def production_bindings(bindings, plan):
     if plan.get('assessment') and isinstance(nested, dict):
         fields = ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
                   'question_evidence_by_step', 'item_repairs', 's3_preflight_only', 'replay_deficient_step', 'replay_deficient_steps',
-                  'candidate_evidence_by_step', 'candidate_fallback_by_step')
+                  'candidate_evidence_by_step', 'candidate_fallback_by_step', 'recovery')
         for name in fields:
             if name in nested:
                 values.setdefault(name, nested[name])

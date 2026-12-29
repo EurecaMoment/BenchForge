@@ -19,14 +19,14 @@ export const ProductionView = z.object({
   repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
   productionStartedAt:z.number().optional(),
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
-  decision:z.object({state_rev:z.number(),next_action:z.string().nullable(),due_at:z.string().nullable(),
+  decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
     certified_coverage:z.number().optional(),validated_coverage:z.number().optional(),packaged:z.number().optional(),
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
     release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
-    in_flight:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
+    in_flight:z.array(z.string()).optional(),ready:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
     recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
-      tasks:z.array(z.object({id:z.string(),operation:z.string(),step:z.string(),target_step:z.string(),
+      tasks:z.array(z.object({id:z.string(),task_id:z.string().optional(),operation:z.string(),step:z.string(),target_step:z.string(),
         scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
         corrections:z.array(z.object({check:z.string(),reason:z.string(),fix:z.string().optional()}).passthrough()).optional(),
         completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
@@ -49,6 +49,26 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
+// Backend revisions track freshness. The retry window advances on verified
+// coverage or a new trajectory checkpoint, even when the task list is stable.
+export function recoveryKey(agentId, view, work) {
+  const progress = view.productionProgress?.counts ?? [...work.progress, view.decision.authored];
+  return JSON.stringify(['benchforge/recovery', agentId, view.run, view.decision.contract_rev ?? null,
+    progress, view.trajectoryProgress || 0]);
+}
+
+// Keep parallel shards and genuinely different repairs independent. File names,
+// diagnostics, candidate IDs and preview arguments can rotate on every failure.
+export function recoveryAttemptKey(task) {
+  const {step, target_step, operation, completion, scope} = task;
+  const checks = task.checks?.length ? task.checks : (task.corrections || []).map(row => row.check);
+  const codes = [...new Set(checks.filter(check => /^[a-zA-Z][\w.-]*$/.test(check)))].sort();
+  const templates = Object.keys(scope?.missing || {}).sort();
+  const replay = completion.automatic_bindings?.replay_deficient_step?.question_evidence;
+  return JSON.stringify([step, target_step, operation, templates, codes, completion.tool, completion.binding,
+    completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null]);
+}
+
 // Carry a small binding identity across the call/result boundary. Failed
 // transport, status reads and replay for a different shard cost no repair round.
 function submission(state, name, raw) {
@@ -59,11 +79,15 @@ function submission(state, name, raw) {
   if (!args?.bindings || args.preflight_only || args.validate_only ||
       (args.run && !sameWorkspacePath(view.workspace, args.run, view.run)) ||
       (args.plan && !sameWorkspacePath(view.workspace, args.plan, view.plan))) return;
-  const [, , run, revision] = parse(rounds.key) || [];
-  if (view.run !== run || revision !== work.revision) return;
-  const ids = work.tasks.filter(({completion,scope}) => {
+  const agentId = parse(rounds.key)?.[1];
+  if (rounds.key !== recoveryKey(agentId, view, work)) return;
+  const recovery = args.bindings.recovery;
+  const references = Array.isArray(recovery) ? recovery : [recovery];
+  const ids = work.tasks.filter(({completion,scope,task_id}) => {
     const {binding,step} = completion;
     if (completion.tool !== name) return false;
+    if (task_id && references.some(ref => ref?.task_id === task_id && ref.state_rev === view.decision.state_rev))
+      return true;
     const value = args.bindings[binding];
     if (binding === 'replay_deficient_step') {
       const batch = args.bindings.replay_deficient_steps;
@@ -73,7 +97,7 @@ function submission(state, name, raw) {
     if (binding === 'question_quality_controls' && scope.items?.length)
       return scope.items.some(item => Object.hasOwn(value,item));
     return Object.hasOwn(value,step) && Boolean(value[step]);
-  }).map(task=>task.id);
+  }).map(recoveryAttemptKey);
   if (ids.length) return {key:rounds.key, ids};
 }
 
@@ -81,7 +105,8 @@ function settleSubmission(state, match, message) {
   const rounds = state.recoveryRounds;
   if (!match || rounds?.key !== match.key || message?.isError) return state;
   const work = state.view.decision?.recovery_work;
-  if (!work?.tasks.length) return state;
+  if (!work?.tasks.length || state.view.decision.in_flight?.length ||
+      recoveryKey(parse(match.key)[1], state.view, work) !== match.key) return state;
   const attempts = {...rounds.attempts};
   const seen = new Set(rounds.seen);
   for (const id of match.ids) {
@@ -89,7 +114,7 @@ function settleSubmission(state, match, message) {
     seen.add(id);
     attempts[id] = (attempts[id] || 0) + 1;
   }
-  const count = Math.min(...work.tasks.map(task=>attempts[task.id] || 0));
+  const count = Math.min(...work.tasks.map(task => attempts[recoveryAttemptKey(task)] || 0));
   return {...state, recoveryRounds:{key:match.key, submitted:true, count, attempts, seen:[...seen]}};
 }
 
@@ -160,7 +185,8 @@ export const productionProjection = {
       if (keys.includes(notice) && notice?.startsWith('["benchforge/recovery",')) {
         const key = notice.replace(/:recovery:\d+$/, '');
         const parts = parse(key);
-        if (Array.isArray(parts) && parts[2] === view.run && parts[3] === view.decision?.recovery_work?.revision) {
+        const work = view.decision?.recovery_work;
+        if (work && Array.isArray(parts) && key === recoveryKey(parts[1], view, work)) {
           const previous = state.recoveryRounds?.key === key ? state.recoveryRounds : null;
           state = {...state, recoveryRounds:{key, submitted:false, count:previous?.count || 0,
             attempts:previous?.attempts || {}, seen:[]}};
@@ -228,8 +254,7 @@ export const productionProjection = {
     const match = resolved ? submission(state, resolved.name, resolved.arguments) : call?.recovery;
     const projected = projectToolResult(state, event);
     if (!call || !match || projected.view.run !== state.view.run ||
-        projected.view.decision?.state_rev <= state.view.decision?.state_rev ||
-        projected.view.decision?.recovery_work?.revision !== state.view.decision?.recovery_work?.revision)
+        !(projected.view.decision?.state_rev > state.view.decision?.state_rev))
       return projected;
     return settleSubmission(projected, match, message);
   },
