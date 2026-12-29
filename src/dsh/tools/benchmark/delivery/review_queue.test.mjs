@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {attachReviewQueue, loadReviewQueueState, nextReadyQueueRetry, reviewWork, saveReviewQueueState} from './review_queue.mjs';
+import {attachReviewQueue, loadReviewQueueState, nextReadyQueueRetry, reviewProgress, reviewWork, saveReviewQueueState} from './review_queue.mjs';
 
 test('reviewWork batches full and omitted blind reviews from the current production receipt', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-review-work-'));
@@ -28,6 +28,18 @@ test('reviewWork batches full and omitted blind reviews from the current product
     }));
     const jobs = await reviewWork(root, {run, plan: path.join(root, 'plan.json')});
     assert(jobs.every(job => /^\d+:\d+$/.test(job.reportRevision)));
+    const target = {run, plan:path.join(root,'plan.json')};
+    const key = ({dataset,item_id,omit}) => JSON.stringify({dataset,item_id,omit});
+    await saveReviewQueueState(root,target,{jobs:new Map([
+      [key(jobs[0]),{state:'accepted',reportRevision:jobs[0].reportRevision}],
+      [key(jobs[1]),{state:'failed',reportRevision:'stale'}],
+      [key(jobs[2]),{state:'review_retry_exhausted',reportRevision:jobs[2].reportRevision}],
+    ])});
+    const progress = await reviewProgress(root,target);
+    assert.deepEqual(progress.counts,{accepted:1,pending:1,review_retry_exhausted:1});
+    assert.equal(progress.attention.length,1);
+    assert.equal(progress.attention[0].omit,2);
+    assert.equal((await reviewProgress(root,null)).state,'no_active_review');
     assert.deepEqual(jobs.map(({reportRevision, ...job})=>job), [
       {dataset, item_id: 'item_1'},
       {dataset, item_id: 'item_1', omit: 0},

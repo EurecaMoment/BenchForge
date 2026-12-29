@@ -57,7 +57,7 @@ export function compactToolSchema(schema) {
     for (const [key, maxLength] of Object.entries(timelineBounds)) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
-    result.description = 'Only set status, done and remaining on leaves. A task used as parent derives them from its children. Use active for work in progress. New IDs require title. Parent is a task ID, never the tree ID. Omit parent for a new root. Use note (singular) when changing progress, status, parent or estimates. Verify IDs with timeline_read. ' +
+    result.description = 'Every tasks entry requires its own id. Only set status, done and remaining on leaves. A task used as parent derives them from its children. Use active for work in progress. New IDs require title. Parent is a task ID, never the tree ID. Omit parent for a new root. Use note (singular) when changing progress, status, parent or estimates. Verify IDs with timeline_read. ' +
       'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
@@ -93,7 +93,8 @@ export function compactToolSchema(schema) {
   }
   if (schema.name === 'benchforge_pipeline_catalog') {
     const sections = schema.parameters.properties?.section?.enum;
-    if (sections?.length) schema = {...schema, description: 'Allowed section: ' + sections.join(', ') + '. ' + schema.description};
+    if (sections?.length) schema = {...schema, description: 'Allowed section: ' + sections.join(', ') +
+      '. Use query for topic words, capability for a catalog node ID or exact name, and template_ids for template codes in templates. ' + schema.description};
   }
   if (schema.name === 'subagent' || schema.name === 'subagent_fork') {
     const result = structuredClone(schema);

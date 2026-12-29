@@ -433,10 +433,15 @@ test('reuse only intact read receipts with the same session, authorization and r
   let runs = 0;
   const lookup = args => read('pipeline_catalog',args,exec,access,async () =>
     ({operation_id:'test',artifact_dir:directory,runs:++runs}));
+  const paired = await Promise.all([lookup({section:'tasks',offset:0,limit:12}),lookup({section:'tasks'})]);
+  assert.equal(paired[0].runs, paired[1].runs);
+  assert.equal(paired.filter(row => row.reused_operation_id).length,1);
+  assert.equal((await lookup({section:'tasks',offset:1})).reused_operation_id,undefined);
+  const priorRuns = runs;
   const prefix = 'x'.repeat(170);
   await lookup({section:'tasks',query:prefix+'a'});
   assert.equal((await lookup({query:prefix+'a',section:'tasks'})).reused_operation_id,'test');
-  assert.equal((await lookup({query:prefix+'b',section:'tasks'})).runs,2);
+  assert.equal((await lookup({query:prefix+'b',section:'tasks'})).runs,priorRuns+2);
   assert.equal(calls,1);
   access.policy_epoch++;
   assert.equal((await request()).calls,2);

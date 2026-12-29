@@ -5,7 +5,7 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
-import {recoveryUsage} from './recovery_input.mjs';
+import {presentationPatch, recoveryUsage} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
 export function actionableRecovery(view, review=view?.review) {
@@ -46,6 +46,8 @@ export function recoveryInstruction(work, view, submitted) {
     const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
     let target = completion.binding+' for '+completion.step;
     if (completion.binding.endsWith('_by_step')) target = 'bindings.'+completion.binding+'['+completion.step+']';
+    if (completion.binding === 'item_repairs')
+      target = 'bindings.item_repairs[' + completion.step + '][item_id]. ' + presentationPatch;
     if (completion.binding === 'question_quality_controls')
       target = 'bindings.question_quality_controls[item_id] with distinct changed and invariant records';
     if (completion.binding === 'replay_deficient_step') {
@@ -114,7 +116,7 @@ export const recoverableStageWork = (view, review) => Boolean(view?.plan && view
 const collectionRepair = 'Continue the original plan and execution. If the S3 review returns check_failed, call benchforge_stage_review(action=retry); the executor will fix and re-verify. If deficiencies remain, revise the draft ledger according to the receipt, pass artifact=the revised JSONL path, and retry. If the normal collection receipt is needs_evidence, read issues and shortfall, correct the corresponding records or collect missing observations, then use benchforge_pipeline_run for pre-checks and formal submission, proceeding to the next stage via review.';
 const repairActions = {
   S4: 'Resume the existing run. Author or repair only the deficient question shards from their certified observations. Use the stored row-level rejection reasons and submit the JSONL for those steps in bindings.question_evidence_by_step. Preserve the measurement, truth and finished shards. Do the tool work before reporting.',
-  S5: 'Resume the existing run. Read the item_quality report. Keep sealed reviews and passed checks. Fix only the outstanding verified controls, public wording or upstream evidence required by the report, then rerun the pending package. Let independent reviewers finish their assigned work. Do the tool work before reporting.',
+  S5: 'Resume the existing run. Read the item_quality report. Keep sealed reviews and passed checks. Fix only the outstanding verified controls, public wording or upstream evidence required by the report, then rerun the pending package. The host runs and collects independent reviews. For a queue snapshot use benchforge_template_review(action=quality_status). Do the tool work before reporting.',
 };
 const productionNotices=new Set(['benchforge/production-resume','benchforge/production-check-failed',
   'benchforge/production-continue']);

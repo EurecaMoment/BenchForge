@@ -39,9 +39,11 @@ export async function apply(ctx, config) {
     attachScopedQualityReviewQueue(ctx, config, review);
   ctx.tools.register(defineTool({
     name: 'benchforge_template_review',
-    description: 'Get BenchForge template authoring instructions or start and collect an isolated review of a candidate revision.',
+    description: 'Template authoring and independent review. Template status needs candidate_key and round. ' +
+      'For delivery use quality_status alone to read the automatic review queue. ' +
+      'Individual quality_start, quality_submit and quality_auto require dataset and item_id from S4.',
     parameters: {
-      action: {type: 'string', required: true, enum: ['guide', 'design', 'preview', 'start', 'status', 'admit', 'quality_start', 'quality_submit', 'quality_auto']},
+      action: {type: 'string', required: true, enum: ['guide', 'design', 'preview', 'start', 'status', 'admit', 'quality_status', 'quality_start', 'quality_submit', 'quality_auto']},
       dataset: {type: 'string', description: 'Item quality only. S4 dataset directory from the completed templates.produce result.'},
       item_id: {type: 'string', description: 'Item quality only. S4 item ID.'},
       omit: {type: 'integer', description: 'Item quality only. Zero-based public evidence entry to withhold (attachment or declared context fact). Omit this field for full blind review.'},
