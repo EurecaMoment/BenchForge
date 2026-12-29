@@ -500,11 +500,15 @@ class RegistrationEntryTests(unittest.TestCase):
 
     def _accepted_inventory(self, *ids):
         (self.root / 'program.json').write_text(json.dumps({
-            'objects': [{'id': name, 'dynamic': True} for name in ids]}))
+            'objects': [{'id': name, 'dynamic': True} for name in ids] + [{'id': 'wall'}]}))
         capture = self.root / 'capture'
         capture.mkdir(exist_ok=True)
-        (capture / 'evidence.json').write_text(json.dumps({'entities': {
-            name: {'world_aabb': {'min': [0, 0, 0], 'max': [.6, .8, 1]}} for name in ids}}))
+        entities = {'wall': {'world_aabb': {'min': [4, 4, 0], 'max': [5, 5, 2]}}}
+        for n, name in enumerate(ids):
+            x = 2 * n - 1
+            entities[name] = {'world_aabb': {'min': [x-.3, 1.6, 0], 'max': [x+.3, 2.4, 1]},
+                              'world_transform': [[1,0,0,x], [0,1,0,2], [0,0,1,.5], [0,0,0,1]]}
+        (capture / 'evidence.json').write_text(json.dumps({'entities': entities}))
         scene = {'source_directory': str(self.root)}
         return patch('capabilities.scene_library.trajectory_inventory.accepted_scene_source',
                      return_value=(scene, None, None))
@@ -558,6 +562,13 @@ class RegistrationEntryTests(unittest.TestCase):
             args['request']['validate_only'] = True
             preview = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
             self.assertEqual(preview['ready'], 2)
+            evidence = self.root / 'capture' / 'evidence.json'
+            contents = json.loads(evidence.read_text())
+            contents['entities']['wall']['world_aabb'] = {'min': [-2, 1, 0], 'max': [0, 2, 1]}
+            evidence.write_text(json.dumps(contents))
+            rejected = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual(rejected['ready'], 0)
+            self.assertIn('overlaps static obstacle wall', rejected['routes'][0]['issue'])
             source.side_effect = PermissionError('Scene grant expired')
             denied = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
             self.assertEqual(denied['ready'], 0)

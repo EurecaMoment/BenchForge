@@ -117,7 +117,9 @@ def _plan(value, *, validate_only=False):
             or len(set(indices)) != len(indices)):
         raise ValueError('Capture indices must be distinct zero-based sample indices')
     if (indices or (event and event['observations'])) and len(cameras) != len(tracks):
-        raise ValueError('Each track needs a camera when requesting rendered keyframes')
+        raise ValueError('Each track needs a camera when requesting rendered keyframes. Use one track '
+                         'per distinct camera, pair a carrier on that same track, and declare stationary '
+                         'bodies in clearance.parked_paths. For body-only measurements use capture.indices=[].')
     if not indices and not bodies:
         raise ValueError('A sensor-only collection requires a tracked rigid body for native measurements')
     if (not isinstance(physics, dict) or set(physics) - {'steps', 'dt', 'contacts', 'sensor_history'}
@@ -189,11 +191,14 @@ def _verified_mount_offsets(plan, native_session, import_root, result, arguments
     return offsets
 
 
-def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
+def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None, snapshot=None):
     """Read the complete accepted native object inventory before a world can be edited."""
-    root = Path(scene['source_directory'])
-    program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
-    evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
+    if snapshot is None:
+        root = Path(scene['source_directory'])
+        program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
+        evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
+    else:
+        program, evidence = snapshot
     if stationary_sensor(plan):
         # A mounted sensor can sample an accepted, unedited physical world.
         # There is no authored path to audit; native sampling and registration

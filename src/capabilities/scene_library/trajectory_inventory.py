@@ -29,13 +29,13 @@ def inventory_check(store):
     lock = Lock()
 
     @lru_cache(maxsize=32)
-    def radii(task_id, revision):
+    def inventory(task_id, revision):
         scene, _, _ = accepted_scene_source(store, task_id, revision)
         root = Path(scene['source_directory'])
         program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
         dynamic = [obj['id'] for obj in program['objects'] if obj.get('dynamic')]
         if not dynamic:
-            return {}
+            return scene, program, None, {}
         evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
         result = {}
         for identity in dynamic:
@@ -44,7 +44,7 @@ def inventory_check(store):
             if not _vector(low, 3) or not _vector(high, 3) or any(a >= b for a, b in zip(low, high)):
                 raise ValueError('Frozen native clearance bounds are missing for ' + identity)
             result[identity] = math.hypot(high[0] - low[0], high[1] - low[1]) / 2
-        return result
+        return scene, program, evidence, result
 
     def check(plan):
         if 'navigation' in plan or 'camera_observation_sequence' in plan or stationary_sensor(plan):
@@ -52,7 +52,7 @@ def inventory_check(store):
         if not isinstance(plan['task_id'], str) or type(plan['revision']) is not int:
             raise ValueError('Use the accepted task_id and integer revision')
         with lock:
-            required = radii(plan['task_id'], plan['revision'])
+            scene, program, evidence, required = inventory(plan['task_id'], plan['revision'])
         if not required:
             return
         clearance = plan['clearance']
@@ -70,5 +70,12 @@ def inventory_check(store):
         if issues:
             raise ValueError('Declare each movable body once in tracks or clearance.parked_paths '
                              'with its full native path and sufficient radius: ' + ', '.join(issues))
+
+        if clearance['parked_paths'] and not plan.get('sensor_mount_contract'):
+            # Reuse the same sweep with frozen poses before consuming a world.
+            # The native import prefix and mount still require verification at launch.
+            from capabilities.scene_library.trajectory_collection import _frozen_native_clearance
+
+            _frozen_native_clearance(scene, plan, '/World/', snapshot=(program, evidence))
 
     return check
