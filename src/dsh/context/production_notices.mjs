@@ -4,14 +4,15 @@ const continuation = 'benchforge/production-continue';
 const snapshots = new Set(['time-context', 'skill-catalog', 'runtime-context']);
 
 export function receiptVersion(view) {
-  return {run: view.run, plan: view.plan, stage: view.stage, state: view.state,
+  const version = {run: view.run, plan: view.plan, stage: view.stage, state: view.state,
     rev: view.decision?.state_rev, contract: view.decision?.contract_rev};
+  return Object.fromEntries(Object.entries(version).filter(([, value]) => value !== undefined));
 }
 
 function obsolete(owner, view) {
   if (!owner || !view) return false;
   const current = receiptVersion(view);
-  return Object.keys(current).some(key => current[key] !== owner[key]);
+  return [...Object.keys(current), ...Object.keys(owner)].some(key => current[key] !== owner[key]);
 }
 
 function category(source, text) {

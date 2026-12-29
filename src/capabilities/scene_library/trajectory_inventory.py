@@ -6,22 +6,11 @@ from pathlib import Path
 from threading import Lock
 
 from capabilities.scene_library.acceptance import accepted_scene_source, selected_scene_pins
+from capabilities.scene_library.trajectory_preflight import (
+    _frozen_native_clearance, _plan, moving_paths, stationary_sensor,
+)
 from capabilities.scene_library.trajectory_samples import _vector
 from storage.files import safe_path
-
-
-def stationary_sensor(plan):
-    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
-
-    return (plan.get('sensor_mount_contract') == MOUNT_CONTRACT and not any(plan['samples'])
-            and not any(key in plan for key in ('navigation', 'event', 'camera_observation_sequence')))
-
-
-def moving_paths(plan):
-    paths = {track['body_path'] for track in plan['tracks'] if 'body_path' in track}
-    if event := plan.get('event'):
-        paths.add(event['subject_path'])
-    return paths
 
 
 def inventory_check(store):
@@ -74,8 +63,6 @@ def inventory_check(store):
         if clearance['parked_paths'] and not plan.get('sensor_mount_contract'):
             # Reuse the same sweep with frozen poses before consuming a world.
             # The native import prefix and mount still require verification at launch.
-            from capabilities.scene_library.trajectory_collection import _frozen_native_clearance
-
             _frozen_native_clearance(scene, plan, '/World/', snapshot=(program, evidence))
 
     return check
@@ -84,7 +71,6 @@ def inventory_check(store):
 def camera_alternatives(store, access, drafts):
     """Suggest static scenes for rejected camera tracks without launching a new world."""
     from capabilities.scene_library.camera_observation_sequence import camera_index
-    from capabilities.scene_library.trajectory_collection import _frozen_native_clearance, _plan
 
     eligible = {}
     for key, plan in drafts.items():

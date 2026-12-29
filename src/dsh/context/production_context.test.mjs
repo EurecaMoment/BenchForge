@@ -34,6 +34,14 @@ function history() {
 const text = (value, source) => createUserMessage({source,content:[{type:'text',text:value}]});
 const version = {run:'run', plan:'plan',stage:'S4',state:'needs_input',decision:{state_rev:10}};
 
+test('early production notices survive session JSON persistence before a decision exists', () => {
+  const early = receiptVersion({state:'active'});
+  assert.deepEqual(early, {state:'active'});
+  const decided = receiptVersion({state:'active', decision:{state_rev:0, contract_rev:1}});
+  assert.deepEqual(decided, {state:'active', rev:0, contract:1});
+  assert.deepEqual(JSON.parse(JSON.stringify([early, decided])), [early, decided]);
+});
+
 test('stale and repeated wake-ups leave user, receipt and preparation messages intact', () => {
   const session = history();
   const source = {kind:'benchforge/production-continue',noticeKey:'key:recovery:1',receiptVersion:receiptVersion(version)};
