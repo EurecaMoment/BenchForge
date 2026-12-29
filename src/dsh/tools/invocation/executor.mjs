@@ -58,6 +58,8 @@ function correctionFor(exec, result, tools) {
       return 'Include note (singular) explaining each changed task. Use timeline_read for the current task state.';
     if (/derives progress and status/i.test(message))
       return 'The batch was rejected. Resend the whole tree. Omit status, done and remaining on every parent row. Include those fields only on leaves.';
+    if (/missing required property "tasks\[\d+\]\.id"/i.test(message))
+      return 'Every row needs id. Use timeline_read to copy existing task IDs. For a new row supply both id and title.';
     if (/Unknown parent/i.test(message))
       return 'Use an existing task ID as parent. Omit parent for a new root. The tree ID is a separate field.';
     if (/too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);

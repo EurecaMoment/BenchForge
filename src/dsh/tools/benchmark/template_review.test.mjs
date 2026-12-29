@@ -60,6 +60,13 @@ async function fixture(t) {
   return {root, image, data, calls, invoke, run: () => invoke({action: 'admit'})};
 }
 
+test('delivery status is read-only and bound to the current parent', async t => {
+  const {invoke,calls} = await fixture(t);
+  assert.equal((await invoke({action:'quality_status'})).state,'no_active_review');
+  await assert.rejects(invoke({action:'quality_status'}, 'other'), /current parent/);
+  assert.equal(calls.length,0);
+});
+
 test('pending candidate review receipts omit absent optional values', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-pending-candidate-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));

@@ -54,7 +54,8 @@ export function createTemplateReviewRuntime(ctx, config, preparation) {
     }
     return call(action, request);
   };
-  const review = createTemplateReview(preparation, verifyTemplate);
+  const review = createTemplateReview(preparation, verifyTemplate,
+    session => ctx.benchforgeSessions.qualityTarget(session));
   return {verifyTemplate, review};
 }
 

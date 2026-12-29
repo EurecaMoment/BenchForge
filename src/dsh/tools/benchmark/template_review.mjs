@@ -3,6 +3,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {author, candidateKeyHelp, designExample, designPathHelp, rounds, reviewFormat} from './template_prompts.mjs';
+import {reviewProgress} from './delivery/review_queue.mjs';
 import {currentAccessScope} from '../../access/context.mjs';
 
 const composedSchemas = new Set(['benchforge.template-proposal/v2', 'benchforge.template-proposal/v3']);
@@ -118,7 +119,7 @@ function validateReview(review, itemIds, stage) {
   return review;
 }
 
-export function createTemplateReview(preparation, verify) {
+export function createTemplateReview(preparation, verify, qualityTarget) {
   // Keep only the last diagnosis for this parent. Always re-read and recompile edited files.
   const diagnoses = new WeakMap();
   function feedback(agent, candidate, result) {
@@ -153,6 +154,9 @@ export function createTemplateReview(preparation, verify) {
       throw new Error('Template review requires the current parent conversation');
     }
     const root = await fs.realpath(scope.root_path);
+    if (args.action === 'quality_status') return reviewProgress(root, qualityTarget?.(agent.session));
+    if (args.action === 'status' && !args.candidate_key && (args.dataset || args.item_id))
+      throw new Error('For the current delivery review queue use action=quality_status alone. Template status requires candidate_key and round.');
     if (args.action === 'guide') return {
       author, reviewFormat, sequence: stages, ...await verify('guide', root, {}, signal),
     };

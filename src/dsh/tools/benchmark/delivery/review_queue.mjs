@@ -127,6 +127,31 @@ export async function reviewWork(root, target) {
   return [...new Map(groups.flatMap(group=>group.jobs).map(job=>[jobKey(job),job])).values()];
 }
 
+// Join only the outstanding jobs in the current formal report. Historical
+// queue rows may describe an earlier public packet or a different plan.
+export async function reviewProgress(root, target) {
+  if (!target) return {state:'no_active_review', next:'Check the current production receipt.'};
+  const work = await reviewWork(root, target);
+  const queue = await loadReviewQueueState(root, target);
+  const saved = new Map(queue.jobs);
+  const counts = {};
+  const attention = [];
+  for (const job of work) {
+    const entry = saved.get(jobKey(job));
+    const state = entry?.reportRevision === job.reportRevision ? entry.state : 'pending';
+    counts[state] = (counts[state] || 0) + 1;
+    if (['review_retry_exhausted','review_missing','review_format_invalid','failed'].includes(state)
+        && attention.length < 8) {
+      attention.push({item_id:job.item_id, omit:job.omit, state});
+    }
+  }
+  return {state:'review_snapshot', outstanding:work.length, counts, attention,
+    advance_pending:queue.advancePending, next:attention.length
+      ? 'Inspect the listed findings in the current package receipt before choosing a repair.'
+      : work.length ? 'The host collects independent reviews and rechecks the package. Continue other ready work or await its receipt.'
+        : 'Use the pipeline receipt for other checks and formal delivery.'};
+}
+
 function jobKey({dataset, item_id, omit}) {
   return JSON.stringify({dataset, item_id, omit});
 }
@@ -233,7 +258,8 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
         record.ready = false;
         const available = jobs.filter(job=>{
           const latest = record.jobs.get(jobKey(job));
-          if (latest?.state==='review_retry_exhausted') return false;
+          // A repaired public packet may reuse its item ID and dataset path.
+          // The verifier checks the actual packet and its own attempt budget.
           return !latest || (terminals.has(latest.state) ? latest.reportRevision !== job.reportRevision
             || latest.state === 'failed' && Date.now() >= latest.retryAfter
             : settled.has(latest.child_id) || !isActive(latest.child_id));

@@ -1,5 +1,8 @@
 import {sameWorkspacePath} from './receipts.mjs';
 
+export const presentationPatch = 'Presentation fields only, e.g. {stem:"revised wording"}. Keep item_id outside the patch. ' +
+  'Keep the same target, truth and option IDs. For a source or scoring conflict replay the affected S4 step with corrected evidence.';
+
 export const recoveryUsage = 'Use bindings={recovery:{state_rev,task_id,value}} alone. For a batch put the array inside recovery, with distinct targets and one binding. Omit value only for automatic replay.';
 
 function automaticReplay({operation, completion, target_step}) {
@@ -22,7 +25,7 @@ export function recoveryInput(task) {
       input.value_shape = '{item_id:{changed,invariant}}. Use distinct frozen {item_id}, {path} or native records. Change then preserve the answer.';
       break;
     case 'item_repairs':
-      input.value_shape = '{item_id:repair}';
+      input.value_shape = '{item_id:repair}. ' + presentationPatch;
       break;
     case 'question_evidence_by_step':
     case 'replay_deficient_step':
