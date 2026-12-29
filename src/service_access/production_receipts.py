@@ -63,11 +63,14 @@ class SceneReceipts:
         if not self.config_path:
             raise ValueError('Production acceptance requires the configured BenchForge service')
         requested = {}
+        inventory = set()
         for source in sources:
             task_id, revision = source.get('task_id'), source.get('revision')
             if not task_id or type(revision) is not int:
                 raise ValueError('Evidence provenance must include the captured task_id and revision')
             key = (task_id, revision)
+            if source.get('discover_camera_recordings') is True:
+                inventory.add((task_id, revision))
             frames, episodes = requested.setdefault(key, ({}, {}))
             episode_ids = source.get('native_episode_ids', [])
             if not isinstance(episode_ids, list) or any(not isinstance(item, str) or not item for item in episode_ids):
@@ -87,6 +90,8 @@ class SceneReceipts:
             combined_episodes = {**known_episodes, **episodes}
             updated_claims[key] = (combined_frames, combined_episodes)
             pending[key] = {'task_id': key[0], 'revision': key[1]}
+            if key in inventory:
+                pending[key]['discover_camera_recordings'] = True
             if combined_frames:
                 pending[key]['retained_frames'] = list(combined_frames.values())
             if combined_episodes:

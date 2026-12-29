@@ -250,6 +250,9 @@ def _camera_motion(capture, tid, rng):
 
     episode = Trajectory(capture.record, capture.receipt)
     capture.dependencies.add(episode.path)
+    # S3 can retain a transient registration response path. The fresh native
+    # recipe is rooted in the accepted scene and the exact versioned episode.
+    capture.record['provenance']['path'] = str(capture.file('evidence.json'))
     frames = {'start_index': 0, 'end_index': 1, 'count': 2}
     directions = native_domain('C15-T01', {})
     context = ['Figure 1 is the starting view and Figure 2 is the ending view.',

@@ -96,7 +96,7 @@ class CameraPairSupplyTests(TestCase):
         from storage.artifacts import read
 
         templates = {item['id']: item for item in all_templates()}
-        receipt = {'source_directory': str(self.fixture.scene), 'artifacts': [], 'native_episodes': [self.episode]}
+        receipt = {'source_directory': str(self.fixture.scene), 'artifacts': [str(self.fixture.source)], 'native_episodes': [self.episode]}
         request = {'native_question': True, 'evidence_row_id': 'seed', 'provenance': self.seed['provenance'],
                    'media': [f['rgb_path'] for f in self.episode['frames'][:2]]}
         base = self.fixture.workspace
@@ -121,3 +121,50 @@ class CameraPairSupplyTests(TestCase):
         self.assertEqual(len(mixed['question_spec']['options']), 4)
         with self.assertRaisesRegex(ValueError, 'excludes camera rotation'):
             draft_native_question(dict(request), templates['C15-T01'], base, receipt)
+
+    def test_trajectory_key_does_not_count_two_pairs_from_one_recording(self):
+        from copy import deepcopy
+
+        self.fixture.environment['_assessment'] = {
+            'dataset': {'deduplication': 'No duplicate (scene_id, template_id, trajectory_id) tuples.'}}
+        second = deepcopy(self.seed)
+        second['row_id'] = 'different-pair'
+        second['provenance']['retained_frames'] = self.episode['frames'][1:]
+        result = self.fixture.collect([self.seed, second])
+        self.assertEqual(result['items'], 1)
+        self.assertEqual(result['shortfall'], {'C15-T01': 2})
+        self.assertEqual(result['issues'][0]['check'], 'duplicate_observation')
+
+    def test_inventory_is_scoped_and_discovered_frames_need_fresh_acceptance(self):
+        from copy import deepcopy
+        from capabilities.scene_library.acceptance import _camera_inventory
+
+        self.fixture.environment['_assessment'] = {'dataset': {'deduplication': 'Unique key: native_episode_id'}}
+        extra = deepcopy(self.episode)
+        extra['id'] = 'trajectory-' + 'c' * 32
+        for frame in extra['frames']:
+            frame['batch_id'] = extra['id']
+        root = self.fixture.scene / 'registered_trajectories'
+        (root / extra['id']).mkdir(parents=True)
+        self.lookup.side_effect = PermissionError('no handoff')
+        self.assertEqual(_camera_inventory({'source_directory': str(self.fixture.scene)}, set()), [])
+        self.lookup.side_effect = [[self.episode], [extra], PermissionError('revoked')]
+        self.assertEqual(self.fixture.collect([self.seed])['items'], 1)
+        self.lookup.side_effect = [[self.episode], [extra], [self.episode, extra]]
+        result = self.fixture.collect([self.seed])
+        self.assertEqual(result['items'], 2)
+        self.assertEqual(result['additional_camera_pairs'], 1)
+        self.assertEqual(result['collection']['native_episodes'], 2)
+
+    def test_batch_recovery_respects_selected_identity(self):
+        from pipelines.benchmark.execution.recovery_tasks import _collection_preview
+
+        plan = {'evidence_supply': {'C15-T03': {'answer_program': 'c15-t03/v1'}},
+                'assessment': {'dataset': {'deduplication': 'No duplicate (scene_id, template_id, trajectory_id)'}}}
+        task = {'scope': {'missing': {'C15-T03': 5}}, 'completion': {}}
+        _collection_preview(task, plan, {})
+        self.assertIn('distinct trajectory ID', task['completion']['value'])
+        self.assertIn('prepare_trajectory_batch', task['completion']['value'])
+        plan['assessment']['dataset']['deduplication'] = 'No duplicate view pairs.'
+        _collection_preview(task, plan, {})
+        self.assertNotIn('distinct trajectory ID', task['completion']['value'])

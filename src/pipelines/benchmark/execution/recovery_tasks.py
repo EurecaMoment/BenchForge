@@ -343,6 +343,22 @@ def _collection_preview(task, plan, state):
     template = next(iter(missing))
     supply = (plan.get('evidence_supply') or {}).get(template) or {}
     program = supply.get('answer_program')
+    if program in ('c15-t01/v1', 'c15-t02/v1', 'c15-t03/v1'):
+        from pipelines.benchmark.execution.camera_pairs import unique_camera_tracks
+
+        motion = {'c15-t01/v1': 'pure translation without rotation',
+                  'c15-t02/v1': 'a single rotation with fixed optical center',
+                  'c15-t03/v1': 'dominant translation plus yaw about starting camera +Y without pitch or roll'}
+        unit = ('Use a distinct trajectory ID for each item. '
+                if unique_camera_tracks(plan.get('assessment') or {}) else '')
+        task['completion']['value'] = (
+            f"Keep accepted rows and fill {missing[template]} observations of {motion[program]}. " + unit +
+            'Use registered native RGB pairs first. For missing tracks save approved camera plans, '
+            'then invoke benchforge.prepare_trajectory_batch with request.routes containing up to eight '
+            'independent {request_id, plan_path} entries. Reuse stable IDs when resuming. '
+            'Bind episode.id, episode.frames and two ordered frame_indices to the accepted scene revision. '
+            'Resume S3 with the combined evidence ledger.')
+        return
     if program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
         return
     covered = {}

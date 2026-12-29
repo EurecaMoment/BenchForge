@@ -1,5 +1,6 @@
 """Additional S3 observations from the same authorized native camera recording."""
-from itertools import combinations
+from itertools import chain, combinations, islice
+import re
 from urllib.error import HTTPError
 
 from service_access.production_receipts import retained_references
@@ -8,9 +9,48 @@ from service_access.production_receipts import retained_references
 CAMERA_TEMPLATES = frozenset({'C15-T01', 'C15-T02', 'C15-T03'})
 
 
-def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids):
+def unique_camera_tracks(assessment):
+    """Respect plans that name the trajectory itself as a deduplication key."""
+    rule = (assessment.get('dataset') or {}).get('deduplication')
+    if not isinstance(rule, str):
+        return False
+    return any(re.search(r'\b(?:trajectory_id|native_episode_id)\b', clause, re.I)
+               and re.search(r'\b(?:no duplicates?|unique(?: key)?|distinct|deduplicate)\b', clause, re.I)
+               for clause in re.split(r'[.;\n]', rule))
+
+
+def _unused_tracks(seeds):
+    checked = set(seeds)
+    for (tid, task, revision, _), (split, _, original, _) in seeds.items():
+        for episode in original.get('camera_recordings', []):
+            key = (tid, task, revision, episode['id'])
+            if key not in checked:
+                checked.add(key)
+                yield key, (split, episode, original, set())
+
+
+def _compatible(tid, source, episode):
+    from capabilities.dataset_authoring.fixed_temporal import (
+        Trajectory, camera_motion, camera_turn_label, combined_camera_components,
+    )
+
+    try:
+        trajectory = Trajectory({'provenance': source}, {'native_episodes': [episode]})
+        if tid == 'C15-T01':
+            camera_motion(trajectory, {})
+        elif tid == 'C15-T02':
+            camera_turn_label(trajectory, {})
+        else:
+            combined_camera_components(trajectory)
+    except (ValueError, OSError, KeyError, TypeError, IndexError):
+        return False
+    return True
+
+
+def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids, *, distinct_tracks=False):
     """Run only after explicit rows. Never copy their question, answer, or role bindings."""
-    for (template_id, task, revision, identifier), (split, episode, original, used) in seeds.items():
+    candidates = _unused_tracks(seeds) if distinct_tracks else seeds.items()
+    for (template_id, task, revision, identifier), (split, episode, original, used) in candidates:
         if remaining <= 0:
             return
         if accepted[template_id] >= counts[template_id]:
@@ -21,6 +61,16 @@ def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids):
             continue
         source = {'kind': 'simulation', 'task_id': task, 'revision': revision,
                   'native_episode_id': identifier}
+        indices = combinations(range(len(refs)), 2)
+        if distinct_tracks:
+            # The inventory is only a shortlist. Admission requires a fresh
+            # exact receipt and the ordinary S3 checks below.
+            compatible = ((a, b) for a, b in islice(indices, 256) if _compatible(template_id, {
+                **source, 'retained_frames': [refs[a], refs[b]]}, episode))
+            first_match = next(compatible, None)
+            if first_match is None:
+                continue
+            indices = chain([first_match], compatible)
         # Request the complete set through the original service scope. A client
         # episode.frames list cannot grant access to any additional capture.
         try:
@@ -35,7 +85,10 @@ def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids):
         fresh = next((item for item in receipt.get('native_episodes', ()) if item['id'] == identifier), None)
         if not fresh or fresh.get('version') != episode['version'] or fresh.get('path') != episode['path']:
             continue
-        for first, last in combinations(range(len(refs)), 2):
+        before = accepted[template_id]
+        for first, last in indices:
+            if distinct_tracks and accepted[template_id] > before:
+                break
             if remaining <= 0:
                 return
             if accepted[template_id] >= counts[template_id]:

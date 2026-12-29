@@ -234,6 +234,33 @@ def accepted_scene_source(store, task_id, revision, *, snapshots=None, read_gran
 
 
 # Load scenarios by explicit task and revision reference, validate service acceptance item-by-item, and return a trusted snapshot.
+def _camera_inventory(scene, exclude, **authority):
+    """List only replayable recordings within the same authorized scene scope."""
+    root = Path(scene['source_directory']) / 'registered_trajectories'
+    if not root.is_dir() or root.resolve() != root:
+        return []
+    recordings = []
+    budget = 512
+    for folder in sorted(root.iterdir(), key=lambda p: p.name)[:256]:
+        if folder.name in exclude or not re.fullmatch(r'trajectory-[0-9a-f]{32}', folder.name):
+            continue
+        try:
+            episode, = registered_native_episodes(scene, [folder.name], **authority)
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            continue
+        frames = episode.get('frames', [])
+        if (episode.get('action') != 'record_trajectory' or not episode.get('succeeded')
+                or episode.get('camera_observation_sequence') or not 2 <= len(frames) <= budget):
+            continue
+        recordings.append({key: episode[key] for key in ('id', 'path', 'version', 'dt', 'succeeded')})
+        recordings[-1]['frames'] = [{key: frame[key] for key in ('batch_id', 'job_id', 'view_id')}
+                                   for frame in frames]
+        budget -= len(frames)
+        if budget < 2:
+            break
+    return recordings
+
+
 def accepted_scenes(store, sources, *, read_grants=None):
     if not isinstance(sources, list) or not 1 <= len(sources) <= 1000:
         raise ValueError('scene_sources must contain 1..1000 task_id/revision references')
@@ -275,10 +302,12 @@ def accepted_scenes(store, sources, *, read_grants=None):
         same_library = (caller and (declaration_owner is None or
             (declaration_owner.scope.host_id, declaration_owner.scope.owner_id)
             == (caller.scope.host_id, caller.scope.owner_id)))
-        registered = registered_native_episodes(
-            scene, registered_ids, reader_owner=declaration_owner, allowed_owners=allowed_owners,
-            handoff_engine=engine if same_library and not caller.scene_assignment and allowed_owners is None else None,
-        ) if registered_ids else []
+        authority = dict(reader_owner=declaration_owner, allowed_owners=allowed_owners,
+                         handoff_engine=engine if same_library and not caller.scene_assignment and allowed_owners is None else None)
+        registered = registered_native_episodes(scene, registered_ids, **authority) if registered_ids else []
+        if (source.get('discover_camera_recordings') is True and same_library and registered
+                and not caller.scene_assignment and allowed_owners is None):
+            scene['camera_recordings'] = _camera_inventory(scene, set(registered_ids), **authority)
         scene['native_episodes'].extend(registered)
         if 'retained_frames' in source:
             refs = source['retained_frames']

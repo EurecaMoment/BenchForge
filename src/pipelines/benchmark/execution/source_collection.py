@@ -31,7 +31,7 @@ from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.task_catalog.observation_contracts import minimum_public_views
 from capabilities.dataset_authoring.evidence_contract import static_view_indices
 from capabilities.dataset_authoring.ledger_input import ledger_text
-from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, additional_pairs, resolve_pair_media
+from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, additional_pairs, resolve_pair_media, unique_camera_tracks
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
@@ -598,7 +598,14 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         except ValueError as error:
             rejected[index] = str(error)
     receipts = receipts_factory(environment['inputs'].get('service_config'), client)
-    _require_collection_receipts(receipts, arguments['scene_sources'], origins, rejected)
+    distinct_tracks = unique_camera_tracks(environment.get('_assessment') or {})
+    claims = dict(origins)
+    if distinct_tracks and not all_planned and group_ids is None:
+        for index, raw in records:
+            if (index in origins and raw['template_id'] in CAMERA_TEMPLATES
+                    and origins[index].get('native_episode_id')):
+                claims[index] = {**origins[index], 'discover_camera_recordings': True}
+    _require_collection_receipts(receipts, arguments['scene_sources'], claims, rejected)
     annotations = (environment.get('_assessment') or {}).get('annotations', {})
     planned = all_planned if group_ids is None else [group for group in all_planned
                                                    if group['id'] in group_ids]
@@ -639,7 +646,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     remaining = limit - len(records) - len(syntax) if candidate_pool else max(256, 8 * sum(counts.values()))
     row_ids = {row.get('row_id') for _, row in records if isinstance(row, dict)
                and isinstance(row.get('row_id'), str)}
-    extras = additional_pairs(seeds, receipts, counts, accepted_counts, remaining, row_ids)
+    extras = additional_pairs(seeds, receipts, counts, accepted_counts, remaining, row_ids,
+                              distinct_tracks=distinct_tracks)
+    camera_tracks = set()
     original = ((index, raw, None) for index, raw in records)
     generated = ((None, raw, receipt) for raw, receipt in extras)
     extra_ids = set()
@@ -726,7 +735,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 redundant_observations.append({'record': index, 'template_id': template['id'],
                                                'check': check, 'issue': message})
                 continue
-            if identity in identities:
+            track = (template['id'], origin['task_id'], origin['revision'], origin.get('native_episode_id'))
+            if identity in identities or track in camera_tracks:
                 message = ('Duplicate observation cannot fill another collection slot. '
                            'Keep the first admitted row. Replace this duplicate with an independent accepted '
                            'view or episode under the same template and split. Row IDs do not establish independence.')
@@ -768,13 +778,15 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if navigation_key:
                 navigation_instances.add(navigation_key)
             identities.add(identity)
+            if distinct_tracks and template['id'] in CAMERA_TEMPLATES and episode:
+                camera_tracks.add(track)
             accepted_counts[template['id']] += 1
             if extra_receipt is not None:
                 extra_ids.add(identity)
             elif (template['id'] in CAMERA_TEMPLATES and not all_planned and group_ids is None
                   and not tag and not assets and 'question_spec' not in raw
                   and episode and episode.get('action') == 'record_trajectory'
-                  and episode.get('path') and episode.get('version') and len(episode.get('frames', ())) > 2):
+                  and episode.get('path') and episode.get('version') and (distinct_tracks or len(episode.get('frames', ())) > 2)):
                 key = (template['id'], origin['task_id'], origin['revision'], episode['id'])
                 _, _, _, used = seeds.setdefault(key, (split, episode, receipt, set()))
                 used.add(tuple(ref['job_id'] for ref in retained_references(origin) if ref))
