@@ -154,6 +154,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         source = draft_source(members[target], plan, state)
         if not source:
             raise ValueError('Refresh the certified observation receipt or repair remaining rows manually')
+        admitted = (current.get('result') or {}).get('items', 0)
         try:
             value = write_native_draft(root, members[target], plan, state)
         except (OSError, ValueError) as error:
@@ -161,11 +162,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 state.setdefault('native_draft_sources', {})[target] = source
                 state.setdefault('native_draft_outcomes', {})[target] = {
                     'source': source, 'state': 'preparation_failed', 'receipt_binding': 'committed_step',
+                    'admitted': admitted,
                     'issue': str(error)}
             raise ValueError(str(error)) from error
         state.setdefault('native_draft_sources', {})[target] = source
         state.setdefault('native_draft_outcomes', {})[target] = {
-            'source': source, 'state': 'prepared', 'ledger': value}
+            'source': source, 'state': 'prepared', 'ledger': value, 'admitted': admitted}
         return {'question_evidence_by_step': {target: value}}
     auto_choice = request.get('question_evidence') == 'auto:choice'
     if auto_choice and (operation != 'templates.produce' or 'evidence' in request):

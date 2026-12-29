@@ -439,3 +439,54 @@ def test_native_repair_keeps_unaffected_positions_and_certified_holes(tmp_path):
     assert draft[1]['question_spec']['difficulty']['slot'] == 6
     assert draft[3]['question_spec']['difficulty']['slot'] == 9
     assert len({row['evidence_row_id'] for row in draft}) == len(draft) == 4
+
+
+def test_native_completion_preserves_valid_prefix_and_requires_new_progress(tmp_path):
+    from pathlib import Path
+
+    from pipelines.benchmark.execution.native_draft import rejected_draft_steps
+    from pipelines.benchmark.execution.targeted_replay import certified_replays, prepare_replay
+    from storage.file_versions import file_version
+
+    source = tmp_path / 'observations.jsonl'
+    source.write_text(''.join(json.dumps({'row_id': key, 'template_id': 'C24-T03'}) + '\n'
+                              for key in ('a', 'b', 'c', 'd', 'spare')))
+    receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    prior = tmp_path / 'questions.jsonl'
+    prefix = [{'evidence_row_id': 'd', 'question_spec': {'difficulty': {'seed': 7, 'slot': 3}}},
+              {'evidence_row_id': 'b', 'question_spec': {'stem': 'Existing approved question'}}]
+    prior.write_text(''.join(json.dumps(row) + '\n' for row in prefix))
+    result = {'state': 'needs_evidence', 'stage': 'S4', 'accepted_collection': str(source),
+              'submitted_evidence': str(prior), 'evidence': str(prior), 'evidence_version': file_version(prior),
+              'required_items': 4, 'items': 2, 'submitted_rows': 2, 'shortfall': {'C24-T03': 2}}
+    step = {'id': 'items', 'uses': 'templates.produce',
+            'arguments': {'selections': '$inputs.selections', 'evidence': '$obs.evidence'}}
+    plan = {'assessment': True, 'inputs': {'seed': 7, 'selections': [
+        {'template_ids': ['C24-T03'], 'count': 4}]}, 'steps': [step]}
+    submitted = {'items': str(prior)}
+    state = {'execution_mode': 'production', 'state': 'needs_evidence',
+             'steps': {'obs': {'state': 'completed', 'result': receipt},
+                       'items': {'state': 'needs_evidence', 'result': result}},
+             'ready_queue': {'items': {'items': {'state': 'waiting'}}},
+             'bindings': {'question_evidence_by_step': submitted},
+             'native_draft_sources': {'items': str(source)},
+             'native_draft_outcomes': {'items': {'source': str(source), 'state': 'prepared', 'ledger': 'old.jsonl'}}}
+    assert rejected_draft_steps(plan, state, submitted, tmp_path) == {'items'}
+    request, = certified_replays(plan, state)
+    changes = prepare_replay(plan, state, request, tmp_path, None, automatic=True)
+    draft = Path(changes['question_evidence_by_step']['items'])
+    rows = list(map(json.loads, draft.read_text().splitlines()))
+    assert rows[:2] == prefix
+    assert [row['evidence_row_id'] for row in rows[2:]] == ['a', 'c']
+    assert {row['question_spec']['difficulty']['slot'] for row in rows[2:]} == {0, 2}
+    assert not certified_replays(plan, state)
+    other = tmp_path / 'renamed.jsonl'
+    other.write_bytes(prior.read_bytes())
+    submitted['items'] = str(other)
+    result.update(submitted_evidence=str(other), evidence=str(other), evidence_version=file_version(other))
+    assert not certified_replays(plan, state)
+    result.update(items=3, submitted_rows=3, shortfall={'C24-T03': 1})
+    assert certified_replays(plan, state) == [request]
+    result['shortfall'] = {'C24-T03': 2}
+    assert not certified_replays(plan, state)

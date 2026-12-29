@@ -91,7 +91,7 @@ def _preserved_rows(result, observations, source, count, offset):
             difficulty_slots.add(slot)
         # Full ledgers already assign item IDs by position. A difficulty slot
         # is an independent constraint, not permission to move an accepted item.
-        if complete:
+        if complete or not rejected:
             fixed[original_slot] = row
         elif difficulty is not None:
             fixed[slot] = row
@@ -108,11 +108,29 @@ def _preserved_rows(result, observations, source, count, offset):
     return fixed, used, reserved, difficulty_slots
 
 
+def _accepted_partial(result):
+    """Allow completion only when every submitted row passed and quantity alone is short."""
+    admitted = result.get('items')
+    required = result.get('required_items')
+    missing = result.get('shortfall')
+    return (type(admitted) is int and type(required) is int and 0 < admitted < required
+            and result.get('submitted_rows') == admitted and not result.get('issues')
+            and isinstance(missing, dict) and len(missing) == 1
+            and next(iter(missing.values())) == required - admitted
+            and result.get('evidence') == result.get('submitted_evidence')
+            and bool(result.get('evidence_version')))
+
+
 def draft_attempted(state, name, source, result):
     if state.get('native_draft_sources', {}).get(name) != source:
         return False
     outcome = state.get('native_draft_outcomes', {}).get(name, {})
     if outcome.get('source') == source:
+        # A different authored ledger may have made measurable progress on
+        # this source. Never repeat the same prefix, even under a new filename.
+        if (_accepted_partial(result) and result['items'] > outcome.get('admitted', 0)
+                and outcome.get('ledger') != result.get('submitted_evidence')):
+            return False
         # Earlier preparers queried a projection that was never committed as a
         # standalone document. Retry failed preparation once with the step receipt.
         return not (outcome.get('state') == 'preparation_failed' and not outcome.get('ledger')
@@ -194,7 +212,7 @@ def draft_source(step, plan, state):
     entry = state['steps'].get(name, {})
     result = entry.get('result') or {}
     if (entry.get('state') not in ('needs_input', 'needs_evidence') or result.get('question_collection')
-            or not (result.get('issues') or result.get('authoring_required'))
+            or not (result.get('issues') or result.get('authoring_required') or _accepted_partial(result))
             or result.get('items') and not (result.get('submitted_evidence') and result.get('evidence_version'))):
         return None
     allocation = native_allocation(step, plan)
@@ -242,7 +260,7 @@ def rejected_draft_steps(plan, state, submitted, workspace):
         name = request['step']
         result = state['steps'][name]['result']
         path = submitted.get(name)
-        if (not path or not result.get('issues') or not result.get('shortfall')
+        if (not path or not (result.get('issues') or _accepted_partial(result)) or not result.get('shortfall')
                 or not result.get('evidence_version') or not result.get('submitted_evidence')
                 or result.get('stage') != 'S4' or result.get('stage_review')
                 or state.get('ready_queue', {}).get('items', {}).get(name, {}).get('state') != 'waiting'):
