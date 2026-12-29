@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createReleaseBoundary} from './release_runtime.mjs';
+import {createReleaseBoundary, releaseOptions} from './release_runtime.mjs';
 
 test('a release drains current tools and queues successor tools until adoption completes', async () => {
   let execute;
@@ -274,6 +274,7 @@ test('only session operations may switch during an isolated native inbox wait', 
 test('an idle interrupted turn cannot indefinitely defer new work', async () => {
   const {boundary, agent} = liveStep({timeoutMs: 0});
   agent.status = 'idle';
+  agent.runMaintenance = task => task();
   assert.equal(await boundary(() => 'adopt', {sessionOnly: true}), 'adopt');
   agent.status = 'running';
   await assert.rejects(boundary(assert.fail, {sessionOnly: true}), /deferred/);
@@ -339,4 +340,41 @@ test('rolling updates wait for the original dispatches even if later collectors 
   }, {backendSnapshot: async () => new Set(snapshots.shift())});
   await boundary(() => assert.equal(snapshots.length,3));
   await boundary(() => assert.equal(snapshots.length,0));
+});
+
+test('host dependencies never expose a partial tool set to a newly woken driver', async () => {
+  for (const changes of [['benchforge-session-operations'], ['benchforge-capture'],
+    ['benchforge-session-operations', 'benchforge-capture']]) {
+    const {boundary, agent} = liveStep({timeoutMs: 1000});
+    const entered = Promise.withResolvers();
+    const restore = Promise.withResolvers();
+    let held, registration = 'old';
+    agent.status = 'idle';
+    agent.runMaintenance = task => (held = task());
+    const update = boundary(async () => {
+      registration = undefined;
+      entered.resolve();
+      await restore.promise;
+      registration = 'new';
+    }, releaseOptions(changes));
+    await entered.promise;
+    assert.ok(held);
+    const admitted = held.then(() => registration);
+    restore.resolve();
+    await update;
+    assert.equal(await admitted, 'new');
+  }
+  assert.equal(releaseOptions(['benchforge-workbench-ui']).changesToolRoster, false);
+});
+
+test('a running driver between steps still owns admission, and rollback releases idle inboxes', async () => {
+  const {boundary, agent, step} = liveStep({timeoutMs: 0});
+  agent.status = 'running';
+  step('end');
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  agent.status = 'idle';
+  let released = false;
+  agent.runMaintenance = async task => { await task(); released = true; };
+  await assert.rejects(boundary(() => { throw Error('reconcile'); }), /reconcile/);
+  assert.equal(released, true);
 });

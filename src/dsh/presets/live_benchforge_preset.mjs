@@ -1,4 +1,4 @@
-import {createReleaseBoundary, publishHostGeneration} from './release_runtime.mjs';
+import {createReleaseBoundary, publishHostGeneration, releaseOptions} from './release_runtime.mjs';
 import components from '../production/release-components.json' with {type: 'json'};
 import {isAbsolute} from 'node:path';
 import fs from 'node:fs/promises';
@@ -102,15 +102,13 @@ export default class LiveBenchForgePreset {
           catch (error) {
             await publish(before);
             throw error;
+          } finally {
+            // The access service can mount before its dependent tools. Rebuild
+            // masks against the settled generation before releasing any inbox.
+            ctx.get('benchforgeAccess')?.refreshActiveRoles?.();
           }
         };
-        // These host components own no model tool registrations. Drain their
-        // hooks and Python calls while an inference keeps its existing roster.
-        const observersOnly = changed.every(id => id === 'benchforge-workbench-ui' ||
-          id === 'benchforge-session-operations' || id === 'benchforge-capture');
-        // Preset-only updates also replace tools. A request already has its
-        // executable set before pre-step, even if no host service is retiring.
-        await boundary(adopt, {changesToolRoster: !observersOnly});
+        await boundary(adopt, releaseOptions(changed));
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins
             ?.filter(row => row.id?.startsWith('benchforge') || row.id === 'spatial-learning-tools')

@@ -7,6 +7,15 @@ function benchForgeAgent(agent) {
     agent?.ctx?.get?.('agentPresets')?.composedPreset(agent.ctx) === 'benchforge';
 }
 
+// Session and capture services are injected into the preset tool plugins.
+// Retiring either temporarily unregisters those plugins, including on rollback.
+export function releaseOptions(changed) {
+  return {
+    changesToolRoster: changed.some(id => id !== 'benchforge-workbench-ui'),
+    sessionOnly: changed.length === 1 && changed[0] === 'benchforge-session-operations',
+  };
+}
+
 // A single already-dispatched harness job is independent of session operations.
 // Match the actual call before allowing its lease to span an update.
 function nativeWait(session, start) {
@@ -45,12 +54,19 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       if (agent.status === 'idle' || parked.has(agent.session)) return false;
       if (admitting.has(agent.session)) return true;
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
-      return openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
-        lastStepBoundary.seq > openTurnStartSeq &&
-        !(sessionOnly && nativeWait(agent.session, lastStepBoundary.seq));
+      const started = openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
+        lastStepBoundary.seq > openTurnStartSeq;
+      if (started && sessionOnly && nativeWait(agent.session, lastStepBoundary.seq)) return false;
+      // A driver can be resolving tools before pre-step or between two steps.
+      return started || agent.status === 'running';
     });
   }
 
+  // Newly created drivers must also wait before tools.resolve(), which runs
+  // before agent/pre-step and cannot refresh a partially assembled tool set.
+  ctx.on('agent/created', async ({agent}) => {
+    if (benchForgeAgent(agent) && gate) await gate;
+  }, {prepend: true});
   ctx.on('session/event', (session, event) => {
     if (event.type === 'step/start' || event.type === 'turn/end') admitting.delete(session);
   });
@@ -115,12 +131,25 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       await delay(50, undefined, {signal: lifetime.signal});
     };
     let resume, releaseSteps;
+    const reservations = [];
     try {
       if (changesToolRoster) {
         nextSteps = new Promise(resolve => { releaseSteps = resolve; });
         while (openSteps(sessionOnly)) await wait('model steps are still open');
       }
       gate = new Promise(resolve => { resume = resolve; });
+      if (changesToolRoster) {
+        // Claim idle drivers synchronously before the first await. Native
+        // maintenance preserves their inbox and replays any wake after release.
+        for (const agent of ctx.get('agents').list()) {
+          if (agent.status !== 'idle' || !benchForgeAgent(agent)) continue;
+          try {
+            reservations.push(agent.runMaintenance(() => gate));
+          } catch (cause) {
+            throw new Error('BenchForge release deferred: an idle agent is under maintenance', {cause});
+          }
+        }
+      }
       // Our hooks hold every new root dispatch at the gate. Only invocations
       // already in progress can predate those hooks. A background collector
       // may keep starting independent processes for the entire experiment.
@@ -135,6 +164,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       nextSteps = undefined;
       resume?.();
       releaseSteps?.();
+      await Promise.allSettled(reservations);
     }
   };
 }

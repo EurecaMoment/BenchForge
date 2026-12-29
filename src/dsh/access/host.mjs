@@ -114,14 +114,16 @@ export async function apply(ctx, config) {
     if (release) roleMasks.set(agent, release);
     else roleMasks.delete(agent);
   }
-  ctx.on('ready', () => {
+  function refreshActiveRoles() {
     for (const agent of ctx.get('agents')?.list() || []) refreshRole(agent);
-  });
+  }
+  ctx.on('ready', refreshActiveRoles);
   ctx.effect(() => () => {
     for (const agent of ctx.get('agents')?.list() || []) roleMasks.get(agent)?.();
   }, 'benchforge-role-tools');
   const service = {
     projectsRoleTools: true,
+    refreshActiveRoles,
     historyAvailable,
     revision: config.revision || 'live-production-v1',
     /** Bind workbench and collection file root directories to the trusted session for querying. */
