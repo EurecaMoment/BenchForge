@@ -225,6 +225,27 @@ def bind_frozen_public_query(template, parameters, spec):
             spec['context'] = [*retained_context, binding]
 
 
+def _bind_candidate_boxes(parameters):
+    """Canonicalize explicit world AABBs without inferring IDs, units, geometry or option order."""
+    rows = parameters.get('boxes')
+    if not isinstance(rows, list) or not any(isinstance(row, dict) and 'aabb_min_m' in row for row in rows):
+        return
+    boxes = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'candidate_id', 'aabb_min_m', 'aabb_max_m'}:
+            raise ValueError('Use a single candidate ID to [min, max] map of world AABBs in metres')
+        key = row['candidate_id']
+        if not isinstance(key, str) or not key.strip() or key in boxes:
+            raise ValueError('World AABB candidates require distinct explicit IDs')
+        bounds = [row['aabb_min_m'], row['aabb_max_m']]
+        if (not all(isinstance(point, list) and len(point) == 3 and
+                    all(type(v) in (int, float) and math.isfinite(v) for v in point) for point in bounds)
+                or any(lo >= hi for lo, hi in zip(*bounds))):
+            raise ValueError('Each world AABB needs finite, increasing [min, max] XYZ coordinates in metres')
+        boxes[key] = bounds
+    parameters['boxes'] = boxes
+
+
 def prepare_parameters(template, row, *, authored_options=False):
     parameters = row.get('parameters', {})
     spec = row.get('question_spec')
@@ -307,6 +328,8 @@ def prepare_parameters(template, row, *, authored_options=False):
         _bind_annotated_points(merged, row)
     if authored_options and 'operator_program' not in template:
         template_id = execution_template_id(template)
+        if template_id in {'C12-T01', 'C13-T01', 'C13-T02', 'C13-T03'}:
+            _bind_candidate_boxes(merged)
         if (template_id == 'C72-T01' and row.get('derive_answer') is True
                 and not (row.get('provenance') or {}).get('native_episode_id')):
             from capabilities.dataset_authoring.history_sequence import bind_location_query

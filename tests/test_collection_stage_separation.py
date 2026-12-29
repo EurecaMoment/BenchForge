@@ -17,6 +17,23 @@ class CollectionStageSeparationTests(TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_typed_world_candidates_preserve_ids_and_reject_conflicts(self):
+        from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+        from capabilities.task_catalog.benchmark import all_templates
+
+        template = next(row for row in all_templates() if row['id'] == 'C13-T01')
+        box = {'candidate_id': 'west', 'aabb_min_m': [0, 1, 2], 'aabb_max_m': [1, 2, 3]}
+        params = {'scene': 'room', 'referring': 'desk', 'boxes': [box]}
+        draft = {'parameters': params, 'question_spec': {'parameter_bindings': deepcopy(params)}}
+        prepare_parameters(template, draft, authored_options=True)
+        self.assertEqual(draft['parameters']['boxes'], {'west': [[0, 1, 2], [1, 2, 3]]})
+        self.assertEqual(draft['question_spec']['parameter_bindings'], draft['parameters'])
+        self.assertEqual(prepare_parameters(template, draft, authored_options=True), [])
+        for invalid in [[box, box], [{**box, 'aabb_max_m': [1, 0, 3]}], [{**box, 'unit': 'mm'}]]:
+            with self.assertRaises(ValueError):
+                prepare_parameters(template, {'parameters': {**params, 'boxes': invalid}, 'question_spec': {}},
+                                   authored_options=True)
+
     def test_visibility_view_roles_follow_the_certified_public_media_order(self):
         from capabilities.dataset_authoring.collection_recovery import prepare_parameters
         from capabilities.task_catalog.benchmark import all_templates

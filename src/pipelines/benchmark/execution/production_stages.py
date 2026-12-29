@@ -696,6 +696,15 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 issues.append({**identity, 'check': 'native_question', 'issue': str(error),
                                **evidence_finding(error)})
                 continue
+        # An approved derivation already pins the answer program. An explicit
+        # version remains subject to the same replay checks, including conflicts.
+        if (record.get('derive_answer') is True and 'answer_selector' not in record
+                and 'oracle_version' not in record and record.get('evidence_row_id')):
+            from capabilities.task_catalog.execution_support import template_program_binding
+
+            binding = template_program_binding(template)
+            if binding:
+                record['oracle_version'] = binding
         missing = [key for key in ('provided_information', 'oracle_version',
                                    'reference_frame', 'question_spec') if key not in record]
         eligible = record.get('production_eligible') is not False and record.get('non_production') is not True
@@ -735,12 +744,12 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 issues.append({**identity, 'check': 'derived_annotation', 'issue': str(error),
                                **evidence_finding(error)})
                 continue
-        if not derive_answer and 'answer_selector' not in record:
-            missing.append('answer_selector')
-        if not record['provenance'].get('path'):
-            missing.append('provenance.path')
-        if not record['provenance'].get('kind'):
-            missing.append('provenance.kind')
+            if not derive_answer and 'answer_selector' not in record:
+                missing.append('answer_selector')
+            if not record['provenance'].get('path'):
+                missing.append('provenance.path')
+            if not record['provenance'].get('kind'):
+                missing.append('provenance.kind')
         if missing or not eligible:
             issue = ('Missing source-bound annotation fields: ' + ', '.join(missing)
                      if missing else 'This annotation is marked ineligible for production')
