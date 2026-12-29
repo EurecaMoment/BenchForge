@@ -521,10 +521,25 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
     path = Path(source['path'])
     if not path.is_absolute():
         path = base/path
-    workspace_source = receipt and current_access() is not None and str(path) not in receipt.get('artifacts', [])
+    # Registered trajectories have their own scene-scoped receipt. For an
+    # executed oracle, use its verified metadata without reading the private
+    # episode as a workspace answer file or exposing internal fields.
+    episode = None
+    if (receipt and verified_admission is not None and derived_answer is not _UNSPECIFIED_ANSWER
+            and source.get('native_episode_id') and source.get('task_id') == receipt.get('task_id')
+            and source.get('revision') == receipt.get('revision')):
+        episode = next((entry for entry in receipt.get('native_episodes', ())
+                        if entry.get('id') == source['native_episode_id'] and entry.get('succeeded')
+                        and entry.get('path') == str(path)), None)
+    workspace_source = (not episode and receipt and current_access() is not None
+                        and str(path) not in receipt.get('artifacts', []))
     if workspace_source:
         path = workspace_path(path)
     source_stat = path.stat()
+    if episode:
+        if (path.resolve() != path or [source_stat.st_size, source_stat.st_mtime_ns] != episode.get('version')):
+            raise ValueError('Registered trajectory changed after certification')
+        _require_production_evidence(episode)
     source_version = (source_stat.st_size, source_stat.st_mtime_ns, source_stat.st_ctime_ns)
     if workspace_source:
         def load():
@@ -534,7 +549,7 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
         def load():
             return read(path)
     try:
-        raw = cached_file(path, 'answer_sources', load, capacity=32)
+        raw = {} if episode else cached_file(path, 'answer_sources', load, capacity=32)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError(
             f'provenance.path ({path.name}) must contain one UTF-8 JSON answer object. '

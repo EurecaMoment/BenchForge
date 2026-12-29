@@ -832,6 +832,13 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                                              'oracle_executed': True})
                 else:
                     sample = bind_record(template, record, source.parent, receipt)
+            except PermissionError as error:
+                if error.errno is not None:
+                    raise
+                issues.append({**identity, 'check': 'annotation_source',
+                               'issue': f'{error}. Use the certified evidence_row_id and its original native '
+                                        'episode, or supply a permitted workspace annotation.'})
+                continue
             except (ValueError, FileNotFoundError, KeyError, IndexError, TypeError) as error:
                 if auto_static:
                     index_checks[index] = str(error)

@@ -752,6 +752,42 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
                 verify_import(client, resources, attempt, {'session_id': 'production'}, arguments,
                               set(), {}, verified_import=True)
 
+    def test_derived_answer_uses_only_registered_episode_metadata(self):
+        from capabilities.dataset_authoring.production import bind_record
+        from service_access.access_scope import TrustedAccess, access_context
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        workspace = root / 'workspace'
+        workspace.mkdir()
+        path = root / 'episode.json'
+        path.write_text('{"private": 1}')
+        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
+        episode = {'id': 'trajectory-1', 'path': str(path), 'succeeded': True,
+                   'version': [path.stat().st_size, path.stat().st_mtime_ns]}
+        receipt = {'task_id': 'scene', 'revision': 0, 'native_episodes': [episode]}
+        provenance = {'path': str(path), 'kind': 'simulation', 'native_episode_id': episode['id'],
+                      'task_id': 'scene', 'revision': 0}
+        row = {'provenance': provenance, 'parameters': {}, 'provided_information': [],
+               'oracle_version': 'v1', 'reference_frame': 'camera'}
+        template = {'id': 'trajectory', 'protocol': {'history_access_required': False}}
+        admission = {'oracle_executed': True}
+        with access_context(TrustedAccess(scope, str(workspace), 'test-key')):
+            def derive():
+                return bind_record(template, row, workspace, receipt, derived_answer='translation',
+                                   verified_admission=admission)
+
+            result = derive()
+            self.assertEqual(result['oracle'], 'translation')
+            self.assertNotIn('private', result['source'])
+            with self.assertRaises(PermissionError):
+                bind_record(template, row, workspace, receipt)
+            for key, value in [('revision', 1), ('native_episode_id', 'other'), ('task_id', 'other')]:
+                with patch.dict(provenance, {key: value}), self.assertRaises(PermissionError):
+                    derive()
+            path.write_text('{"changed": true}')
+            with self.assertRaisesRegex(ValueError, 'changed after certification'):
+                derive()
+
     def test_private_receipt_binding_and_file_versions(self):
         tmp_path = Path(self.enterContext(TemporaryDirectory()))
         owner = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
