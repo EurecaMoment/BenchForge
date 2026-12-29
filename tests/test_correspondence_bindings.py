@@ -51,6 +51,7 @@ class CorrespondenceBindings(TestCase):
 
     def test_matching_requires_recognizable_overlap_and_keeps_supported_surfaces(self):
         from types import SimpleNamespace
+        from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
         from capabilities.dataset_authoring.stock_object_views import matching_candidates
 
         entities = {'wall': {'id': 'wall', 'size': [3, .1, 5]}, 'lamp': {}, 'box': {}}
@@ -61,8 +62,9 @@ class CorrespondenceBindings(TestCase):
 
         left = view(wall=50000, lamp=6000, box=3500)
         for right in (view(wall=30000), view(wall=30000, lamp=140), view(box=75)):
-            with self.assertRaisesRegex(ValueError, 'overlapping view'):
+            with self.assertRaisesRegex(EvidenceDependencyError, 'overlapping view') as failure:
                 matching_candidates(capture, left, right)
+            self.assertEqual(failure.exception.dependency['kind'], 'shared_visible_landmark')
         source, target, landmarks = matching_candidates(capture, left, view(wall=40000, box=3200, lamp=150))
         self.assertEqual(source.keys() & target.keys(), {'wall', 'box'})
         self.assertEqual(landmarks, {'lamp', 'box'})

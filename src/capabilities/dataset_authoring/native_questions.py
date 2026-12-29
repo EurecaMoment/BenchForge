@@ -6,6 +6,7 @@ from random import Random
 
 import numpy as np
 
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
 from capabilities.dataset_authoring.fixed_native import Capture, cameras, center_projections
 from capabilities.dataset_authoring.stock_object_views import _mask, bind_instance_markers, matching_candidates
 from capabilities.task_catalog.execution_support import (
@@ -21,7 +22,9 @@ def _correspondence(capture, rng):
     common = sorted(source.keys() & target.keys(),
                     key=lambda key: (key not in landmarks, -min(source[key], target[key]), key))
     if not common or len(source) < 2 or len(target) < 2:
-        raise ValueError('Choose two accepted views with two visible entities each and one shared entity')
+        raise EvidenceDependencyError(
+            'Choose two accepted views with two visible entities each and one shared entity',
+            'visible_marker_candidates', source_candidates=len(source), target_candidates=len(target))
     first = common[0]
     # Prefer a different silhouette over a second copy of the same model.
     # Scale and pose can change; shape is a ranking signal, not proof of identity.
@@ -42,7 +45,9 @@ def _correspondence(capture, rng):
         if second in target or not _mask(capture, capture.view(1), entities[second]['prim_path']).any():
             break
     else:
-        raise ValueError('Choose a second source object with verified destination visibility or absence')
+        raise EvidenceDependencyError(
+            'Choose a second source object with verified destination visibility or absence',
+            'verified_marker_visibility', source_candidates=len(source), target_candidates=len(target))
     other = second if second in target else min(
         target.keys() - {first}, key=lambda key: (*priority(key), -target[key], key))
     left, right = [first, second], [first, other]

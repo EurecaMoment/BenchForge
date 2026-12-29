@@ -3,6 +3,7 @@ import re
 
 import numpy as np
 
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
 from capabilities.dataset_authoring.fixed_native import entity
 from capabilities.dataset_authoring.native_primitives import visible
@@ -315,8 +316,10 @@ def matching_candidates(capture, left, right):
         del source[key], target[key]
     landmarks = {key for key in entities if not _room_surface(entities[key])}
     if not (common - fragments) & landmarks:
-        raise ValueError('Choose another accepted view pair or collect an authorized overlapping view. '
-                         'Matching requires a shared visible landmark beyond room surfaces and fragments.')
+        raise EvidenceDependencyError(
+            'Choose another accepted view pair or collect an authorized overlapping view. '
+            'Matching requires a shared visible landmark beyond room surfaces and fragments.',
+            'shared_visible_landmark', source_candidates=len(source), target_candidates=len(target))
     return source, target, landmarks
 
 
@@ -328,8 +331,10 @@ def correspondence_edges(capture, parameters):
     edges = {}
     for name, view, marked, eligible in (('viewA', left, source, first), ('viewB', right, target, second)):
         if not marked.keys() <= eligible.keys():
-            raise ValueError(f'{name} contains a fragment or ineligible marker. Select clearer objects '
-                             'visible at comparable scales, or choose another accepted view pair.')
+            invalid = sorted(marked[key] for key in marked.keys() - eligible.keys())
+            raise ValueError(f'{name} contains a fragment or ineligible marker: {invalid}. '
+                             'Choose clearer marker_entities in the same accepted media. '
+                             f'Eligible entity IDs for {name}: {sorted(eligible)[:24]}')
         pixels = _instance_pixels(capture, view)
         edge = np.zeros_like(pixels, dtype=bool)
         for key in marked:
