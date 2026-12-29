@@ -280,6 +280,22 @@ def requires_question_authoring(source, environment):
     return False
 
 
+def addressable_observations(rows):
+    """Keep unique public IDs and give every ambiguous frozen row a stable address."""
+    names = Counter()
+    for row in rows:
+        names.update({value for value in (row.get('row_id'), row.get('item_id'))
+                      if isinstance(value, str) and value})
+    for index, row in enumerate(rows, 1):
+        identifier = row.get('row_id') or row.get('item_id')
+        if not isinstance(identifier, str) or not identifier or names[identifier] != 1:
+            identifier = f'observation-{index}' if not identifier else f'observation-row-{index}'
+            while identifier in names:
+                identifier += '-row'
+            names[identifier] = 1
+        yield {**row, 'row_id': identifier}
+
+
 def _observation_rows(collection, accepted):
     """Index only rows in the unchanged, sealed S3 ledger."""
     if not collection.get('evidence') or not collection.get('evidence_version'):
@@ -290,6 +306,7 @@ def _observation_rows(collection, accepted):
     if owner:
         path = workspace_path(path)
     identifiers = defaultdict(list)
+    rows = []
     with ledger_text(path) as (stream, _):
         if not matches_version(path, expected):
             raise ValueError('The frozen S3 ledger changed before S4')
@@ -299,6 +316,7 @@ def _observation_rows(collection, accepted):
             frozen = json.loads(line)
             if observation_identity(frozen, path.parent) not in accepted:
                 raise ValueError('The frozen S3 ledger includes an uncertified observation')
+            rows.append(frozen)
             # Older ledgers may have separate row and item IDs. Both refer to
             # this exact certified record; conflicting aliases stay ambiguous.
             for identifier in dict.fromkeys(
@@ -307,6 +325,11 @@ def _observation_rows(collection, accepted):
                 identifiers[identifier].append(frozen)
         if not matches_version(path, expected):
             raise ValueError('The frozen S3 ledger changed during S4')
+    # For a legacy ledger keep an ambiguous original ID ambiguous. Use the
+    # deterministic alias only when it cannot shadow an existing reference.
+    for row in addressable_observations(rows):
+        if row['row_id'] not in identifiers:
+            identifiers[row['row_id']].append(row)
     return identifiers
 
 
@@ -857,9 +880,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         workspace = environment.get('_workspace') or str(source.parent)
         if partition_claims:
             claim_partitions(workspace, partition_claims)
+        indexed = addressable_observations([record for record, _, _, _ in observations])
         frozen, versions = freeze_collection(workspace, source,
-            [({'row_id': record.get('item_id') or f'observation-{index + 1}', **record}, index)
-             for index, (record, _, _, _) in enumerate(observations)], {}, versions)
+            [(record, index) for index, record in enumerate(indexed)], {}, versions)
         from capabilities.dataset_authoring.question_group_receipts import register_collection_evidence
 
         evidence_index = register_collection_evidence(

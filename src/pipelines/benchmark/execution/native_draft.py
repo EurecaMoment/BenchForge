@@ -133,7 +133,11 @@ def unbound_observations(result, parent):
     except (ValueError, OSError, RecursionError):
         return []
     tid, = result['shortfall']
-    available = [row.get('row_id') for row in source if isinstance(row, dict) and row.get('template_id') == tid]
+    from pipelines.benchmark.execution.source_collection import addressable_observations
+
+    if any(not isinstance(row, dict) for row in source):
+        return []
+    available = [row['row_id'] for row in addressable_observations(source) if row.get('template_id') == tid]
     used = [row.get('evidence_row_id') for row in submitted if isinstance(row, dict)]
     if (len(available) != result['required_items'] or len(used) != result['items']
             or not all(isinstance(key, str) and key for key in available + used)):
@@ -144,6 +148,36 @@ def unbound_observations(result, parent):
     return [key for key in available if key not in selected]
 
 
+def retain_partial(current, previous, documents, name):
+    """Track an immutable improvement under the exact same observation receipt."""
+    if (not previous or not current.get('accepted_collection')
+            or current.get('accepted_collection') != previous.get('accepted_collection')
+            or current.get('required_items') != previous.get('required_items')
+            or current.get('stage') != 'S4' or current.get('state') not in ('needs_input', 'needs_evidence')):
+        return
+    best = previous.get('retained_questions') or {}
+    if previous.get('items', 0) > best.get('items', 0):
+        receipt = documents.step_receipts.get(name)
+        if not receipt or receipt[1].get('result') != previous:
+            return
+        best = {'items': previous['items'], 'receipt': receipt[0]}
+    if best.get('items', 0) > current.get('items', 0):
+        current['retained_questions'] = best
+
+
+def retained_input(result, documents):
+    """A retained submission is a draft source only. It still passes every S4 check."""
+    retained = result.get('retained_questions')
+    if not retained or documents is None:
+        return result
+    earlier = (documents.load(retained['receipt']) or {}).get('result', {})
+    if (earlier.get('accepted_collection') and earlier['accepted_collection'] == result.get('accepted_collection')
+            and earlier.get('required_items') == result.get('required_items')
+            and earlier.get('items') == retained['items'] and not changed_sources(earlier)):
+        return earlier
+    return result
+
+
 def draft_attempted(state, name, source, result):
     if state.get('native_draft_sources', {}).get(name) != source:
         return False
@@ -151,13 +185,18 @@ def draft_attempted(state, name, source, result):
     if outcome.get('source') == source:
         # A different authored ledger may have made measurable progress on
         # this source. Never repeat the same prefix, even under a new filename.
-        if (_accepted_partial(result) and result['items'] > outcome.get('admitted', 0)
+        best = (result.get('retained_questions') or {}).get('items', result.get('items', 0))
+        if (best > outcome.get('admitted', 0)
+                and result.get('evidence_version') and result.get('submitted_evidence')
+                and result.get('evidence') == result['submitted_evidence']
                 and outcome.get('ledger') != result.get('submitted_evidence')):
             return False
         # Earlier preparers queried a projection that was never committed as a
         # standalone document. Retry failed preparation once with the step receipt.
         return not (outcome.get('state') == 'preparation_failed' and not outcome.get('ledger')
-                    and 'receipt_binding' not in outcome)
+                    and ('receipt_binding' not in outcome or
+                         (outcome.get('issue') == 'Native drafts require enough distinct certified observations for this template'
+                          and not outcome.get('addressed_rows'))))
     # Older runs recorded the source even on preparation failure. Allow
     # one migration only for a versioned, rejected non-native submission.
     submitted = result.get('submitted_evidence')
@@ -166,7 +205,7 @@ def draft_attempted(state, name, source, result):
                 and not Path(submitted).name.startswith('native-draft-'))
 
 
-def write_native_draft(workspace, step, plan, state):
+def write_native_draft(workspace, step, plan, state, *, documents=None):
     allocation = native_allocation(step, plan)
     if not allocation:
         raise ValueError('Use an authored ledger for grouped, shared, or unsupported question sources')
@@ -186,6 +225,7 @@ def write_native_draft(workspace, step, plan, state):
         raise ValueError('Refresh the question receipt against the active collection')
     if draft_attempted(state, step['id'], receipt['evidence'], result):
         raise ValueError('Native drafting already attempted for this collection. Repair the remaining rows.')
+    result = retained_input(result, documents)
     seed = plan['inputs']['seed']
     offset = step.get('question_group_slot_start', 0)
     if 'question_group_slot_start' not in step:
@@ -198,7 +238,9 @@ def write_native_draft(workspace, step, plan, state):
                     selections = plan['inputs']['selections']
                 offset += counts_for(selections)[tid]
     rows = ledger_rows(receipt['evidence'], receipt['evidence_version'])
-    candidates = [row for row in rows if row.get('template_id') == tid and row.get('row_id')]
+    from pipelines.benchmark.execution.source_collection import addressable_observations
+
+    candidates = [row for row in addressable_observations(rows) if row.get('template_id') == tid]
     observations = {row['row_id']: row for row in candidates}
     if len(observations) < count or len(observations) != len(candidates):
         raise ValueError('Native drafts require enough distinct certified observations for this template')

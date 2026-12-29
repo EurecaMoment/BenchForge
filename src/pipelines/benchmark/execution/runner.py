@@ -1520,6 +1520,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                               'next': 'Replace the duplicate question using an independent accepted observation; retain completed sibling shards.'}
             if question_revision:
                 verify_revision(question_revision, result, documents)
+            if operation == 'templates.produce' and prior:
+                from pipelines.benchmark.execution.native_draft import retain_partial
+
+                retain_partial(result, prior.get('result'), documents, step['id'])
             if environment.get('_bind_production_items') and (recovery := step_tasks(step, result, plan=plan)):
                 result = {**result, 'recovery_tasks': recovery,
                           'next': recovery_guidance(recovery) + (result.get('next') or '')}

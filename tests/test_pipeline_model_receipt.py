@@ -490,3 +490,39 @@ def test_native_completion_preserves_valid_prefix_and_requires_new_progress(tmp_
     assert certified_replays(plan, state) == [request]
     result['shortfall'] = {'C24-T03': 2}
     assert not certified_replays(plan, state)
+
+
+def test_legacy_duplicate_ids_stay_ambiguous_with_distinct_replay_addresses(tmp_path):
+    from pipelines.benchmark.execution.source_collection import addressable_observations
+
+    rows = [{'row_id': 'old'}, {'row_id': 'old'}, {'item_id': 'observation-row-2'},
+            {'row_id': 'unique'}, {}]
+    resolved = list(addressable_observations(rows))
+    assert len({row['row_id'] for row in resolved}) == len(rows)
+    assert all(row['row_id'] != 'old' for row in resolved)
+    assert resolved[2]['row_id'] == 'observation-row-2'
+    assert resolved[3] == rows[3]
+    assert resolved == list(addressable_observations(resolved))
+
+
+def test_regressed_questions_reuse_only_a_current_version_of_the_same_source(tmp_path):
+    from types import SimpleNamespace
+
+    from pipelines.benchmark.execution.native_draft import retain_partial, retained_input
+    from storage.file_versions import file_version
+
+    ledger = tmp_path / 'questions.jsonl'
+    ledger.write_text('{}')
+    accepted = {'stage': 'S4', 'items': 3, 'required_items': 4, 'state': 'needs_evidence',
+                'evidence': str(ledger), 'evidence_version': file_version(ledger),
+                'accepted_collection': 'frozen-1'}
+    earlier = {'result': accepted}
+    docs = SimpleNamespace(step_receipts={'questions': ('path', earlier)}, load=lambda key: earlier)
+    failed = {**accepted, 'items': 0}
+    retain_partial(failed, accepted, docs, 'questions')
+    assert failed['items'] == 0
+    assert retained_input(failed, docs) == accepted
+    other = {**failed, 'accepted_collection': 'frozen-2'}
+    assert retained_input(other, docs) == other
+    ledger.write_text('changed')
+    assert retained_input(failed, docs) == failed
