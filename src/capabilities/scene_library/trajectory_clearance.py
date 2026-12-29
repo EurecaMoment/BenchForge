@@ -203,7 +203,9 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
                                            ("margin_m", "body_radius_m", "camera_radius_m"))
     if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
            for v in (margin, body_radius, camera_radius)):
-        raise ValueError("clearance radii and margin must be finite nonnegative metres")
+        raise ValueError("clearance radii and margin must be finite nonnegative metres. "
+                         "Use nonnegative margin_m, body_radius_m and camera_radius_m. Resolve collisions "
+                         "by changing the route or selecting a compatible approved scene.")
     parked, obstacles = contract["parked_paths"], contract["static_obstacles"]
     if not isinstance(obstacles, list):
         raise ValueError("clearance.static_obstacles must be a list")

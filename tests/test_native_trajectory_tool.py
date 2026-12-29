@@ -542,6 +542,13 @@ class RegistrationEntryTests(unittest.TestCase):
                              [{'request_id': 'r1', 'task_id': 'sf_ok.scene0', 'revision': 1,
                                'tracks': [{'camera_path': camera}]}])
             self.assertEqual(plan['task_id'], 'sf_a.scene0')
+            invalid = {**plan, 'clearance': {**plan['clearance'], 'margin_m': -.08}}
+            suggestion, = inventory.camera_alternatives(self.store, self.owner, {'retry': invalid})
+            self.assertEqual(suggestion['margin_m'], .08)
+            self.assertEqual(sweep.call_args.args[1]['clearance']['margin_m'], .08)
+            self.assertEqual(invalid['clearance']['margin_m'], -.08)
+            with self.assertRaisesRegex(ValueError, 'nonnegative'):
+                collection._plan(invalid, validate_only=True)
             body = '/World/Objects/mobile'
             combined = {**plan, 'tracks': [{'camera_path': camera, 'body_path': body}]}
             suggestion, = inventory.camera_alternatives(self.store, self.owner, {'r': combined})

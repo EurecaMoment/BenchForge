@@ -91,6 +91,16 @@ def camera_alternatives(store, access, drafts):
         if not isinstance(plan, dict) or set(plan) - {
                 'task_id', 'revision', 'tracks', 'samples', 'physics', 'capture', 'clearance', 'template_id'}:
             continue
+        # A bad clearance sign blocks the original launch. Preflight a separate
+        # proposal at the positive distance, without mutating the submitted plan.
+        clearance = plan.get('clearance')
+        if not isinstance(clearance, dict):
+            continue
+        margin = clearance.get('margin_m')
+        correction = {}
+        if type(margin) in (int, float) and margin < 0:
+            correction = {'margin_m': -margin}
+            plan = {**plan, 'clearance': {**clearance, **correction}}
         try:
             cameras, _ = _plan(plan, validate_only=True)
             # An author may have added idle body tracks in response to a parked-body
@@ -101,7 +111,8 @@ def camera_alternatives(store, access, drafts):
                     or plan['clearance']['static_obstacles'] or set(plan['physics']) - {'steps', 'dt'}):
                 continue
             tracks = [{'camera_path': path} for path in cameras if path in edited]
-            eligible[key] = {**plan, 'tracks': tracks}, max(camera_index(path) for path in edited)
+            eligible[key] = ({**plan, 'tracks': tracks}, max(camera_index(path) for path in edited),
+                             correction)
         except (ValueError, TypeError, KeyError, IndexError):
             continue
     if not eligible:
@@ -117,7 +128,7 @@ def camera_alternatives(store, access, drafts):
             evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             continue
-        for key, (plan, index) in eligible.items():
+        for key, (plan, index, correction) in eligible.items():
             if task == plan['task_id'] or index >= len(program.get('cameras', ())):
                 continue
             candidate = {**plan, 'task_id': task, 'revision': revision,
@@ -127,7 +138,8 @@ def camera_alternatives(store, access, drafts):
                 _frozen_native_clearance(scene, candidate, '/World/', snapshot=(program, evidence))
             except (ValueError, OSError, TypeError, KeyError, IndexError):
                 continue
-            matches.append({'request_id': key, 'task_id': task, 'revision': revision, 'tracks': plan['tracks']})
+            matches.append({'request_id': key, 'task_id': task, 'revision': revision,
+                            'tracks': plan['tracks'], **correction})
         if len(matches) >= 8:
             break
     return matches[:8]

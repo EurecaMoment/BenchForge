@@ -270,7 +270,8 @@ def prepare_trajectory_batch(store, config, directory, args):
             retry['camera_alternatives'] = {
                 'preflight_only': True, 'matches': alternatives,
                 'next': 'For camera-only measurements, copy the matching plan to a new path. Use the listed '
-                        'task_id, revision and tracks with the original camera samples. Clear clearance.parked_paths '
+                        'task_id, revision and tracks with the original camera samples. When a match includes '
+                        'margin_m, set clearance.margin_m to that positive distance. Clear clearance.parked_paths '
                         'for the static scene and use a new request_id. Body interaction needs a separate physical route. '
                         'Check scene constraints and the actual view before submitting native evidence.'}
     revised = [row.pop('revised_route') for row in result if row.get('code') == 'bound_plan_changed']
