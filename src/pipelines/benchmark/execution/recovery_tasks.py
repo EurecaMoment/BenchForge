@@ -123,6 +123,12 @@ def control_feedback(row):
         reason = 'The replay did not produce the required effect.'
     elif 'partition' in detail or 'lineage' in detail:
         reason = 'Select controls in the same split and approved scene lineage.'
+    elif 'provenance' in detail:
+        reason = 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.'
+    elif 'question_spec' in detail or 'parameters object' in detail:
+        reason = 'A replay needs both parameters and question_spec objects from the bound observation.'
+    elif 'template_id' in detail:
+        reason = 'Use the same template_id as the frozen S4 item.'
     elif roles:
         reason = 'The submitted replay did not pass source validation. Check the item quality report.'
     else:
@@ -131,8 +137,9 @@ def control_feedback(row):
         reason = 'Recheck ' + ' and '.join(roles) + '. ' + reason
     return {'issue': reason,
             'next': 'Keep three distinct bindings. With the original answer or actions, changed must fail '
-                    'and invariant must succeed. Reuse a verified S4 item ID or a complete source-bound '
-                    'record. If either outcome is missing, collect a compatible alternative.'}
+                    'and invariant must succeed. Each role can use {"item_id":"<other frozen S4 item>"} or '
+                    'a complete native replay. Save large changed/invariant pairs as a workspace JSON file. '
+                    'Pass question_quality_controls={"<item_id>":{"path":"<pair.json>"}} inside bindings.'}
 
 
 def _restore_quality_actions(result, findings):

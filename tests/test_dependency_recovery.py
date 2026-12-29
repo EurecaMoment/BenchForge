@@ -138,6 +138,12 @@ def test_control_rejection_recovered_from_same_item_without_sealed_content(tmp_p
     assert not control_feedback({'check': 'review_finding', 'issue': 'sealed'})
     repeated = control_feedback({**check, 'issue': 'Counterfactual controls need distinct evidence or parameter bindings. invariant: repeats the original.'})
     assert 'Recheck invariant.' in repeated['issue']
+    for message, field in [('expected native replay provenance', 'provenance.path'),
+                           ('A parameters object and a question_spec object are required', 'question_spec'),
+                           ('template_id must match', 'template_id')]:
+        feedback = control_feedback({**check, 'issue': f'changed: {message} private detail'})
+        assert field in feedback['issue'] and 'private' not in str(feedback)
+        assert 'question_quality_controls' in feedback['next'] and len(feedback['next']) <= 360
 
 
 def test_partial_questions_schedule_only_missing_bindings():
