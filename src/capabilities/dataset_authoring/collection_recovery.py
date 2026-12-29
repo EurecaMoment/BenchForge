@@ -444,6 +444,10 @@ def candidate_identity(template, row, base):
     try:
         presentation = validate_spec(candidate.get('question_spec'), candidate['parameters'],
                                      len(candidate.get('media', [])), candidate.get('assets', []))
+        protocol = template.get('protocol') or {}
+        if (protocol.get('interaction_required') and protocol.get('history_access_required')
+                and row.get('derive_answer') is True and not row.get('history_access_mode')):
+            raise ValueError('History template needs a frozen history access mode')
     except ValueError as error:
         if (template.get('protocol') or {}).get('interaction_required') and row.get('derive_answer') is True:
             raise ValueError(f'{error}. {_interactive_writing_feedback(template, row)}') from error

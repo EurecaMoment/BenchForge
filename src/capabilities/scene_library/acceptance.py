@@ -152,8 +152,8 @@ def scene_acceptance_read_grants(rows):
     return grants
 
 
-def selected_revisions(caller, task_id):
-    """Look up exact pins in the reader's own selection. Acceptance still verifies ownership."""
+def selected_scene_pins(caller):
+    """Read the caller's exact pins. Every use still requires service acceptance."""
     path = Path(caller.root_path) / 'scene-library' / 'selections' / (caller.scope.session_id + '.json')
     try:
         raw, _ = read_owned_resource(path, limit=2 * 1024 * 1024)
@@ -165,8 +165,13 @@ def selected_revisions(caller, task_id):
     pins = selection.get('selected')
     if not isinstance(pins, list):
         return set()
-    return {row['revision'] for row in pins if isinstance(row, dict) and row.get('id') == task_id
+    return {(row['id'], row['revision']) for row in pins
+            if isinstance(row, dict) and isinstance(row.get('id'), str)
             and type(row.get('revision')) is int and row['revision'] >= 0}
+
+
+def selected_revisions(caller, task_id):
+    return {revision for name, revision in selected_scene_pins(caller) if name == task_id}
 
 
 def _declaration_owner(store, task, receipt, read_grants):

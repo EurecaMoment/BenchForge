@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from threading import Lock
 
-from capabilities.scene_library.acceptance import accepted_scene_source
+from capabilities.scene_library.acceptance import accepted_scene_source, selected_scene_pins
 from capabilities.scene_library.trajectory_samples import _vector
 from storage.files import safe_path
 
@@ -79,3 +79,51 @@ def inventory_check(store):
             _frozen_native_clearance(scene, plan, '/World/', snapshot=(program, evidence))
 
     return check
+
+
+def camera_alternatives(store, access, drafts):
+    """Suggest static scenes for rejected camera tracks without launching a new world."""
+    from capabilities.scene_library.camera_observation_sequence import camera_index
+    from capabilities.scene_library.trajectory_collection import _frozen_native_clearance, _plan
+
+    eligible = {}
+    for key, plan in drafts.items():
+        if not isinstance(plan, dict) or set(plan) - {
+                'task_id', 'revision', 'tracks', 'samples', 'physics', 'capture', 'clearance', 'template_id'}:
+            continue
+        try:
+            cameras, _ = _plan(plan, validate_only=True)
+            if (not cameras or any(set(track) != {'camera_path'} for track in plan['tracks'])
+                    or any(set(change['path'] for change in sample) != set(cameras) for sample in plan['samples'])
+                    or plan['clearance']['static_obstacles'] or set(plan['physics']) - {'steps', 'dt'}):
+                continue
+            eligible[key] = plan, max(camera_index(camera) for camera in cameras)
+        except (ValueError, TypeError, KeyError, IndexError):
+            continue
+    if not eligible:
+        return []
+    matches = []
+    for task, revision in sorted(selected_scene_pins(access))[:32]:
+        try:
+            scene, _, _ = accepted_scene_source(store, task, revision)
+            root = Path(scene['source_directory'])
+            program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
+            if any(obj.get('dynamic') for obj in program['objects']):
+                continue
+            evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
+        except (ValueError, OSError, KeyError, TypeError, AttributeError):
+            continue
+        for key, (plan, index) in eligible.items():
+            if task == plan['task_id'] or index >= len(program.get('cameras', ())):
+                continue
+            candidate = {**plan, 'task_id': task, 'revision': revision,
+                         'clearance': {**plan['clearance'], 'parked_paths': []}}
+            try:
+                _plan(candidate, validate_only=True)
+                _frozen_native_clearance(scene, candidate, '/World/', snapshot=(program, evidence))
+            except (ValueError, OSError, TypeError, KeyError, IndexError):
+                continue
+            matches.append({'request_id': key, 'task_id': task, 'revision': revision})
+        if len(matches) >= 8:
+            break
+    return matches[:8]

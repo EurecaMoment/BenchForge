@@ -513,6 +513,41 @@ class RegistrationEntryTests(unittest.TestCase):
         return patch('capabilities.scene_library.trajectory_inventory.accepted_scene_source',
                      return_value=(scene, None, None))
 
+    def test_rejected_camera_routes_only_suggest_selected_authorized_static_scenes(self):
+        from capabilities.scene_library import trajectory_inventory as inventory
+        from capabilities.scene_library import trajectory_collection as collection
+
+        camera = '/World/Scene/Cameras/View0'
+        plan = {'task_id': 'sf_a.scene0', 'revision': 0, 'tracks': [{'camera_path': camera}],
+                'physics': {'steps': 8, 'dt': .02}, 'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 1.)],
+                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                              'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
+                              'static_obstacles': []}}
+        folder = self.root / 'accepted'
+        (folder / 'capture').mkdir(parents=True)
+        (folder / 'capture/evidence.json').write_text('{}')
+        program = folder / 'program.json'
+        program.write_text('{"objects":[],"cameras":[{}]}')
+        pins = {('sf_denied.scene0', 2), ('sf_ok.scene0', 1)}
+        def authorized(store, task, revision):
+            if task != 'sf_ok.scene0':
+                raise PermissionError('unauthorized')
+            return {'source_directory': str(folder)}, None, None
+        drafts = {'r1': plan, 'mounted': {**plan, 'mount_job_id': 'old'}}
+        with patch.object(inventory, 'selected_scene_pins', return_value=pins), \
+                patch.object(inventory, 'accepted_scene_source', side_effect=authorized), \
+                patch.object(collection, '_frozen_native_clearance') as sweep:
+            self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts),
+                             [{'request_id': 'r1', 'task_id': 'sf_ok.scene0', 'revision': 1}])
+            self.assertEqual(plan['task_id'], 'sf_a.scene0')
+            sweep.side_effect = ValueError('collision')
+            self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts), [])
+            self.assertEqual(sweep.call_count, 2)
+            program.write_text('{"objects":[{"dynamic":true}],"cameras":[{}]}')
+            self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts), [])
+            self.assertEqual(sweep.call_count, 2)
+
     def test_batch_preview_and_launch_share_confined_plan_paths(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch
         from capabilities.scene_library import trajectory_collection as collection

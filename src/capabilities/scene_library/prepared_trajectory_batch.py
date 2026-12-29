@@ -12,7 +12,7 @@ from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
 from capabilities.isaac_sim.tool_api import execute
 from capabilities.scene_library.registered_trajectory import verified_mount_offsets
 from capabilities.scene_library.trajectory_collection import _plan, collect_trajectories
-from capabilities.scene_library.trajectory_inventory import inventory_check
+from capabilities.scene_library.trajectory_inventory import camera_alternatives, inventory_check
 from service_access.access_scope import current_access
 from storage.confined_files import read_bytes
 from storage.execution_lock import RunBusyError
@@ -253,6 +253,25 @@ def prepare_trajectory_batch(store, config, directory, args):
         pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
         result=[work.result() for work in pending]
     retry = {}
+    failed = {}
+    for route, status in zip(routes, result):
+        if (status['state'] != 'BLOCKED' or status.get('code') or drafts or 'mount_path' in route):
+            continue
+        try:
+            failed[route['request_id']] = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+        except (ValueError, OSError):
+            continue
+    if failed:
+        try:
+            alternatives = camera_alternatives(store, access, failed)
+        except (ValueError, OSError, grpc.RpcError, RunBusyError):
+            alternatives = []
+        if alternatives:
+            retry['camera_alternatives'] = {
+                'preflight_only': True, 'matches': alternatives,
+                'next': 'Copy a matching camera plan to a new path. Set the listed task_id and revision, '
+                        'clear clearance.parked_paths for the static scene and use a new request_id. '
+                        'Check scene constraints and the actual view before submitting native evidence.'}
     revised = [row.pop('revised_route') for row in result if row.get('code') == 'bound_plan_changed']
     if revised:
         retry['launch_revised'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',

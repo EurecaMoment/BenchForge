@@ -83,7 +83,10 @@ def _plan(value, *, validate_only=False):
             raise ValueError('Each track requires camera_path or a measured native body_path')
         paths = [path for key, path in track.items() if key != 'reference_body_paths']
         references = track.get('reference_body_paths', [])
-        if (not isinstance(references, list) or ('reference_body_paths' in track and ('body_path' not in track or not 1 <= len(references) <= 32))
+        if 'reference_body_paths' in track and 'body_path' not in track:
+            raise ValueError('reference_body_paths requires a tracked body_path. For camera-only motion declare '
+                             'stationary movable objects in clearance.parked_paths with path and radius_m.')
+        if (not isinstance(references, list) or ('reference_body_paths' in track and not 1 <= len(references) <= 32)
                 or any(not isinstance(path, str) or not path.startswith('/World/') for path in [*paths, *references])
                 or len(set(paths + references)) != len(paths) + len(references)):
             raise ValueError('Track paths and explicit reference bodies must be distinct absolute native prim paths')
