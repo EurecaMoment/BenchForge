@@ -6,33 +6,61 @@ const sources = new Set(['read', 'bash', 'benchforge_pipeline_catalog', 'benchfo
   'benchforge_workflow_guide', 'benchforge_spatial_catalog', 'benchforge_task_code',
   'benchforge_scene_evidence', 'benchforge_template_play', 'benchforge_tool_schema']);
 const cursors = new WeakMap();
+const repeatedSources = new Set([...sources, 'timeline_read', 'timeline_pull', 'get_goal',
+  'benchforge_records', 'list_agents', 'job_list', 'wait_agent']);
+const repeatThreshold = 512;
 
 // Native read and bash have no BenchForge metadata. Match the original call
 // within the same step, not by filename or an argument prefix.
-function callNames(session) {
+function callIndex(session) {
   let index = cursors.get(session);
   if (!index || session.seq < index.cursor) {
-    index = {cursor: 0, names: new Map()};
+    index = {cursor: 0, calls: new Map()};
     cursors.set(session, index);
   }
   while (index.cursor < session.seq) {
     const event = session.eventAt(index.cursor++);
     if (event?.type !== 'tool/call') continue;
-    const {turn, step, callId, name} = event.data;
-    index.names.set(JSON.stringify([turn, step, callId]), name);
+    const {turn, step, callId} = event.data;
+    index.calls.set(JSON.stringify([turn, step, callId]), event.seq);
   }
-  return index.names;
+  return index.calls;
 }
 
-export function resultReference(session, event, seq) {
+function origin(session, event) {
   const {turn, step, message} = event.data;
-  const name = callNames(session).get(JSON.stringify([turn, step, message.toolCallId]));
-  if (!sources.has(name) || !message.toolCallId || message.isError || historicalReplacement(event)) return;
+  const seq = callIndex(session).get(JSON.stringify([turn, step, message.toolCallId]));
+  if (seq !== undefined && seq < event.seq) return session.eventAt(seq)?.data;
+}
+
+// Compare the entire recorded arguments and successful response. Mutable reads,
+// waits and commands still execute anew. Only the older copy is shortened.
+export function repeatedResult(session, event, seen) {
+  const message = event.data.message;
   const text = message.content[0].text;
-  if (text.length <= 16384) return;
+  if (text.length <= repeatThreshold) return false;
+  const call = origin(session, event);
+  if (!repeatedSources.has(call?.name) || typeof call.arguments !== 'string') return false;
+  let requests = seen.get(text);
+  if (!requests) seen.set(text, requests = new Map());
+  let args = requests.get(call.name);
+  if (!args) requests.set(call.name, args = new Set());
+  if (args.has(call.arguments)) return true;
+  args.add(call.arguments);
+  return false;
+}
+
+export function resultReference(session, event, seq, repeated = false) {
+  const {message} = event.data;
+  const name = origin(session, event)?.name;
+  if (!message.toolCallId || message.isError || historicalReplacement(event)) return;
+  const text = message.content[0].text;
+  if (repeated ? !repeatedSources.has(name) || text.length <= repeatThreshold :
+      !sources.has(name) || text.length <= 16384) return;
   // The immutable session event is the archive. Never repeat a shell command
   // or re-open a potentially changed source file to reconstruct this result.
-  return {tool: name, characters: text.length, preview: text.slice(0, 384),
+  return {tool: name, characters: text.length,
+    ...(repeated ? {repeated:true} : {preview:text.slice(0, 384)}),
     retrieve: {tool: historyTool, seq, call_id: message.toolCallId}};
 }
 
@@ -54,7 +82,7 @@ export function readResult(session, {seq, call_id, offset = 0}) {
   });
   const original = session.eventAt(seq);
   if (!visible || original?.type !== 'tool/result' ||
-      original.data.message.toolCallId !== call_id || !resultReference(session, original, seq))
+      original.data.message.toolCallId !== call_id || !resultReference(session, original, seq, true))
     throw new Error('Use a visible archived tool result from this session only.');
   const text = original.data.message.content[0].text;
   if (offset >= text.length) throw new Error('Offset must be smaller than the original result length.');

@@ -240,3 +240,47 @@ test('queued reminders coalesce across attempts only for equivalent recovery not
   const result = projectNotices(history(), {messages}, version, createUserMessage);
   assert.deepEqual(result.messages,[user, review, waiting, newer]);
 });
+
+test('repeated successes share one visible body while distinct long arguments, errors and later revisions survive', () => {
+  const s = history();
+  const meter = {estimateMessage:m=>m.content[0].text.length};
+  const value = 'measured view '.repeat(110);
+  const fullPath = 'tasks/' + 'd'.repeat(180);
+  function add(id, suffix, content, isError=false) {
+    const args = {file_path:fullPath+suffix};
+    s.append('tool/call',{name:'read',turn:2,step:id,callId:String(id),arguments:JSON.stringify(args)});
+    s.append('tool/result',{turn:2,step:id,message:{role:'tool',id:'m'+id,toolCallId:String(id),
+      content:[{type:'text',text:content}],source:{kind:'tool',callId:String(id)},isError}});
+  }
+  add(1,'a',value);
+  add(2,'b',value);
+  add(3,'a',value,true);
+  add(4,'a',value+' new');
+  add(5,'a',value);
+  assert.equal(pruneReceipts(s,null,meter,false),0);
+  const metrics={repeated_results:0};
+  assert.ok(pruneReceipts(s,null,meter,true,metrics)>800);
+  assert.equal(metrics.repeated_results,1);
+  const texts=s.surface.nodes.map(seq=>s.eventAt(seq).data.message.content[0].text);
+  assert.deepEqual(texts.slice(1),[value,value,value+' new',value]);
+  assert.equal(readResult(s,JSON.parse(texts[0]).retrieve).text,value);
+  assert.equal(pruneReceipts(s,null,meter,true,metrics),0);
+  assert.equal(metrics.repeated_results,1);
+});
+
+test('native recovery distinguishes an interrupted call from an undispatched call and a settled result', async () => {
+  const {ToolCallRecovery, TOOL_OUTCOME_UNKNOWN, TOOL_NOT_STARTED} = await import('@deepseek-ai/dsh-session');
+  const recovery = new ToolCallRecovery();
+  const turn=7, step=3;
+  let seq=0;
+  const event=(type,data,surfaceOp)=>recovery.observe({seq:seq++,time:300,type,data:{turn,step,...data},surfaceOp});
+  event('assistant/message',{message:{content:['ok','pending','skipped'].map(id=>({type:'tool-call',id,name:'read',arguments:'{}'}))}},'append');
+  event('tool/call',{callId:'ok'});
+  event('tool/result',{message:{source:{callId:'ok'},toolCallId:'ok'}},'append');
+  event('tool/call',{callId:'pending'});
+  const recovered=recovery.results();
+  assert.deepEqual(recovered.map(e=>[e.data.message.toolCallId,e.data.error.code]),
+    [['pending',TOOL_OUTCOME_UNKNOWN],['skipped',TOOL_NOT_STARTED]]);
+  for (const e of recovered) recovery.observe(e);
+  assert.deepEqual(recovery.results(),[]);
+});

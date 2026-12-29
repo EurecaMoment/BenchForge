@@ -5,7 +5,7 @@ import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
 import {residentInvocations} from './resident.mjs';
 import {resolveReadArguments} from './workspace.mjs';
-import {compactToolSchema, fullToolSchema, invocationContract, registerToolSchema, schemaToolName, timelineBounds} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, toolProjection, invocationContract, registerToolSchema, schemaToolName, timelineBounds} from './tool_schemas.mjs';
 
 // Never quote the rejected payload. Large values can contain private evidence.
 function objectHint(field, value) {
@@ -157,7 +157,8 @@ export class BenchForgeExecutor {
 
   /** Keep all callable names advertised and defer only large parameter details. */
   describe(tools) {
-    return {schemas: tools.map(tool => compactToolSchema(fullToolSchema(tool)))};
+    return {schemas: tools.map(tool => tool.name.startsWith('benchforge_')
+      ? structuredClone(toolProjection(tool).compact) : compactToolSchema(fullToolSchema(tool)))};
   }
 
   /** Execute tool batches along the wrapped native pipeline, using a unified batch concurrency limit. */

@@ -1,6 +1,6 @@
 import {recoveryInput, recoveryUsage} from '../production/recovery_input.mjs';
 import {receiptVersion} from './production_notices.mjs';
-import {resultReference} from './history_results.mjs';
+import {repeatedResult, resultReference} from './history_results.mjs';
 import path from 'node:path';
 import {readFileSync, realpathSync, statSync} from 'node:fs';
 import {freezeMessage} from '@deepseek-ai/dsh-llm';
@@ -161,10 +161,11 @@ function archiveReference(root, receipt, name, view, recent) {
 
 // Use the native shadow-price and replacement protocol. A file pointer keeps
 // structured output valid JSON and lets the model read detail on demand.
-export function pruneReceipts(session, view, meter, canRetrieve = false) {
+export function pruneReceipts(session, view, meter, canRetrieve = false, metrics) {
   if (!meter?.estimateMessage || !session.append) return 0;
   let saved = 0;
   let results = 0;
+  const seen = new Map();
   for (const seq of [...session.surface.nodes].reverse()) {
     const event = session.eventAt(seq);
     if (event?.type !== 'tool/result') continue;
@@ -173,10 +174,13 @@ export function pruneReceipts(session, view, meter, canRetrieve = false) {
     const {message, meta} = event.data;
     const receipt = meta?.benchforgeReceipt;
     if (!message || message.isError || message.content.length !== 1 ||
-        message.content[0].type !== 'text' || message.content[0].text.length <= 8192) continue;
+        message.content[0].type !== 'text') continue;
+    const repeated = canRetrieve && repeatedResult(session, event, seen);
+    if (!repeated && message.content[0].text.length <= 8192) continue;
     const file = receipt && archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
       view, results <= 4);
-    const reference = file || (canRetrieve && results > 6 && resultReference(session, event, seq));
+    const reference = file || (canRetrieve && (repeated || results > 6) &&
+      resultReference(session, event, seq, repeated));
     if (!reference) continue;
     const text = JSON.stringify({...reference, historical: true});
     const original = session.deriveEventMessage(event);
@@ -189,6 +193,7 @@ export function pruneReceipts(session, view, meter, canRetrieve = false) {
     session.append('tool/result', {...event.data, message: replacement}, {
       surfaceOp: {op: 'replace', startSeq: seq, endSeq: seq}, sourceEventSeqs: [seq],
     });
+    if (metrics && reference.repeated) metrics.repeated_results++;
     saved += delta;
   }
   return saved;

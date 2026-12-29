@@ -305,6 +305,7 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
       host_revision: 'workbench-runtime-v3',
       preset_id: 'benchforge', preset_name: 'BenchForge',
       session_operations_revision: limits._sessionOperationsRevision?.() || null,
+      production_context: limits._contextMetrics?.() || null,
       stage_release: Boolean(limits._stageRelease && limits._stageReleaseAvailable?.()),
       components: limits._componentVersions?.() || {},
       preset_components: limits._presetComponents?.() || {}};
@@ -514,6 +515,7 @@ export async function apply(ctx, config) {
   await ctx.sessionProjections.register(artifactProjection);
   const baseDispatch = createWorkbenchDispatcher({...config, workspacePaths: [],
     _sessionOperationsRevision: () => ctx.benchforgeSessions.revision,
+    _contextMetrics: () => ctx.benchforgeSessions.contextMetrics?.(),
     _componentVersions: () => {
       const loaded = new Map([...ctx.loader.entries()].map(entry => [entry.options.id, entry.options.name]));
       return Object.fromEntries(components.host.map(component => [component.id, {

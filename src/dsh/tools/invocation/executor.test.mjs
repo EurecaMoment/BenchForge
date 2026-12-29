@@ -9,7 +9,7 @@ import {Context} from '@deepseek-ai/cordis';
 import Tools, {defineTool} from '@deepseek-ai/dsh-tools';
 import {BenchForgeExecutor} from './executor.mjs';
 import * as Invocation from './executor.mjs';
-import {compactToolSchema, fullToolSchema, jobCorrection, schemaToolName} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, jobCorrection, schemaToolName, toolProjection} from './tool_schemas.mjs';
 import {reviewDenial} from '../../production/review_policy.mjs';
 
 // Resolve the services from the installed SDK's own dependency graph so these
@@ -220,10 +220,21 @@ test('large tools keep their native names and admission while full arguments are
   assert.equal(invalid.results[0].result.isError, true);
   assert.equal(invocations.length, 1);
 
+  const first = toolProjection(definition);
   const lookup = await call(schemaToolName, {name}, {toolSet});
+  assert.equal(toolProjection(definition), first);
   const result = JSON.parse(lookup.results[0].result.content[0].text);
   assert.deepEqual(result, fullToolSchema(definition));
   assert.equal(result.parameters.properties.workspace, undefined);
+  const updated = {...definition, parameters:structuredClone(definition.parameters)};
+  const cached = toolProjection(updated);
+  assert.notEqual(cached, first);
+  updated.parameters.properties.scene.maxLength = 60;
+  const projected = toolProjection(updated);
+  assert.notEqual(projected, cached);
+  assert.equal(projected.compact.parameters.properties.scene.maxLength, 60);
+  assert.equal(projected.full.parameters.properties.scene.maxLength, 60);
+  assert.equal(first.full.parameters.properties.scene.maxLength, undefined);
 
   let scope;
   const owner = ctx.plugin(Object.assign(inner => {scope = createScope(inner, agent);}, {inject: ['tools', 'systemPrompt']}));

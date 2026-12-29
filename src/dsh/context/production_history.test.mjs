@@ -30,7 +30,7 @@ function fixture() {
   const decision = {kind: 'enter', messages: [{content: 'existing'}]};
   const controller = new AbortController();
   const run = () => checkpoint({agent: {ctx, session}, signal: controller.signal}, decision);
-  return {nodes, view, session, events, services, decision, controller, calls, run};
+  return {nodes, view, session, events, services, decision, controller, calls, run, checkpoint};
 }
 
 test('only balanced history is compacted and the reference uses the latest receipt', async () => {
@@ -209,4 +209,37 @@ test('short windows carry all handles and use the original budget when reference
   const reply = await f.run();
   assert.equal(f.calls.length,1);
   for (const task of work.tasks) assert.ok(reply.messages.at(-1).content[0].text.includes(task.task_id));
+});
+
+test('a verified stage boundary segments long work once, without reopening previous stages', async () => {
+  const f=fixture();
+  f.view.decision.recovery_work.tasks[0].task_id='repair';
+  Object.assign(f.view.decision,{target:200, certified_coverage:199, authored:166});
+  f.nodes[1].tokens=39*1024;
+  f.nodes[3].tokens=32*1024;
+  await f.run();
+  assert.equal(f.calls.length,0);
+  f.view.stage='S4';
+  f.view.decision.certified_coverage=200;
+  await f.run();
+  assert.deepEqual(f.calls,[[1,1]]);
+  assert.equal(f.checkpoint.metrics().stage_checkpoints,1);
+  f.view.stage='S3';
+  f.view.decision.certified_coverage=198;
+  await f.run();
+  assert.equal(f.calls.length,1);
+});
+
+test('checkpoint failure counters survive admission backoff without exposing any request data', async () => {
+  const f=fixture();
+  f.services.compaction.compactRegion=async()=>{throw Object.assign(Error('private'),{code:'checkpoint_incomplete'});};
+  await f.run();
+  await f.run();
+  const report=f.checkpoint.metrics();
+  assert.equal(report.attempts,1);
+  assert.equal(report.deferred,1);
+  assert.equal(report.incomplete,1);
+  assert.ok(!JSON.stringify(report).includes('private'));
+  report.deferred=0;
+  assert.equal(f.checkpoint.metrics().deferred,1);
 });

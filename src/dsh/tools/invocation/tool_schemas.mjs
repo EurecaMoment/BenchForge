@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {defineTool, projectToolSchema} from '@deepseek-ai/dsh-tools';
 import {recoveryUsage} from '../../production/recovery_input.mjs';
 import {resolveToolName} from './identifiers.mjs';
@@ -94,6 +95,23 @@ export function compactToolSchema(schema) {
     ...(typeof additionalProperties === 'boolean' ? {additionalProperties} : {})}};
 }
 
+// The registry checks admission for each step. Cache only a definition's
+// projection, never availability, user results or mutable tool executions.
+const projections = new WeakMap();
+
+export function toolProjection(definition) {
+  const entry = projections.get(definition);
+  if (entry && entry.source.name === definition.name &&
+      entry.source.description === definition.description &&
+      entry.source.deferLoading === (definition.deferLoading || undefined) &&
+      isDeepStrictEqual(entry.source.parameters, definition.parameters)) return entry;
+  const source = projectToolSchema(definition, true);
+  const full = fullToolSchema(source);
+  const projection = {source, full, compact: compactToolSchema(full)};
+  projections.set(definition, projection);
+  return projection;
+}
+
 export const invocationContract = Symbol.for('benchforge.invocation.contract.v2');
 
 /** Return the exact full schema from the calling agent's native execution set. */
@@ -110,7 +128,7 @@ export function registerToolSchema(ctx) {
       const resolved = resolveToolName(ctx.tools, {...exec, name});
       const tool = ctx.tools.executable(resolved, exec.agent, exec.toolSet);
       if (!tool?.name.startsWith('benchforge_')) return {error: 'Unknown BenchForge tool in this session.', name};
-      return fullToolSchema(tool);
+      return structuredClone(toolProjection(tool).full);
     },
   });
   Object.defineProperty(definition, invocationContract, {value: true});

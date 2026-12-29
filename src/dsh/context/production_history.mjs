@@ -7,6 +7,14 @@ import {productionCompactor, recoverCheckpoint} from './production_checkpoint.mj
 const standardHistory = {threshold: 192 * 1024, tail: 64 * 1024};
 const referencedHistory = {threshold: 96 * 1024, tail: 32 * 1024};
 
+// Crossing an accepted quota is a checkpoint opportunity. The earliest
+// pending stage can move backwards as independent shards finish.
+function milestone(view) {
+  const {target, certified_coverage, authored} = view.decision;
+  if (!Number.isSafeInteger(target) || target <= 0 || !(certified_coverage >= target)) return 0;
+  return authored >= target ? 2 : 1;
+}
+
 function historyBudget(view, assignment) {
   if (assignment?.assignment) return referencedHistory;
   const work = view?.decision?.recovery_work;
@@ -41,7 +49,10 @@ function productionRange(session, measurement, {threshold, tail}) {
 export function productionHistory({ctx, projection, logger, createMessage}) {
   const retryAfter = new WeakMap();
   const failures = new WeakMap();
-  return async function checkpoint({agent, signal}, decision) {
+  const phases = new WeakMap();
+  const metrics = {started_at: Date.now(), attempts:0, committed:0, stage_checkpoints:0, not_committed:0,
+    deferred:0, incomplete:0, recovered:0, repeated_results:0, estimated_tokens_removed:0};
+  async function checkpoint({agent, signal}, decision) {
     const {session} = agent;
     if (decision.kind !== 'enter') return decision;
     const child = session.header.origin === 'subagent';
@@ -70,6 +81,7 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       };
       const recovered = anchored && !child && recoverCheckpoint(session, view, createMessage);
       if (recovered) {
+        metrics.recovered++;
         const {seq, message} = recovered;
         logger.info({sessionId: agent.id, summarySeq: seq}, 'Recovered inline production checkpoint');
         const reference = receiptMessage(view, createMessage, seq);
@@ -81,7 +93,8 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
       const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
       const meter = service('tokenMeter');
-      const saved = pruneReceipts(session, anchored ? view : null, meter, canRetrieve);
+      const saved = pruneReceipts(session, anchored ? view : null, meter, canRetrieve, metrics);
+      metrics.estimated_tokens_removed += saved;
       if (saved) logger.info({sessionId: agent.id, stateRev: view?.decision?.state_rev, child,
         estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
       // Backoff applies only to model summaries. Reference pruning is local.
@@ -89,22 +102,32 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const engine = service('compaction');
       if (!meter?.measure || !engine?.compactRegion) return admission;
       const budget = historyBudget(view, assignment);
-      const range = productionRange(session, meter.measure(session), budget);
+      const phase = !child && milestone(view);
+      const owner = !child && JSON.stringify([plan, run, view.decision.contract_rev]);
+      if (!child && phases.get(session)?.owner !== owner) phases.set(session, {owner, phase});
+      const crossing = !child && phase > phases.get(session).phase && budget === referencedHistory;
+      const limit = crossing ? {threshold:2 * budget.tail, tail:budget.tail} : budget;
+      const range = productionRange(session, meter.measure(session), limit);
       if (!range) return admission;
+      metrics.attempts++;
       retryAfter.set(session, Date.now() + 120_000);
       const guarded = productionCompactor(engine, isCurrent);
       const result = await guarded.compactRegion(range.start, range.end, agent, signal);
       signal.throwIfAborted();
       if (!isCurrent()) return decision;
       if (!result) {
+        metrics.not_committed++;
         logger.info({sessionId: agent.id, event:'production_compaction', outcome:'not_committed',
-          historyTokens: range.history, threshold: budget.threshold}, 'Production checkpoint not committed');
+          historyTokens: range.history, threshold: limit.threshold}, 'Production checkpoint not committed');
         return admission;
       }
+      metrics.committed++;
+      if (crossing) metrics.stage_checkpoints++;
+      if (!child) phases.get(session).phase = Math.max(phase, phases.get(session).phase);
       failures.delete(session);
       const latest = child ? null : current();
       logger.info({event:'production_compaction', outcome:'committed', sessionId: agent.id, historyTokens: range.history, retainedTokens: range.retained,
-        threshold: budget.threshold, summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
+        threshold: limit.threshold, summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
       const reference = child ? createMessage({
         source: {kind: 'benchforge/production-continue', form: 'notice',
           noticeKey: JSON.stringify(['benchforge/assignment', session.header.id, result.summarySeq])},
@@ -117,10 +140,16 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       retryAfter.set(session, Date.now() + 120_000);
       const count = (failures.get(session) || 0) + 1;
       failures.set(session, count);
+      metrics.deferred++;
+      if (error.code === 'checkpoint_incomplete') metrics.incomplete++;
+      if (count === 2) logger.error({event:'repeated_compaction_failure',sessionId:agent.id,
+        consecutiveFailures:count, code:error.code || 'checkpoint_error'}, 'Production checkpoint repeatedly deferred');
       logger.warn({event:'production_compaction', outcome:'deferred', sessionId:agent.id, child,
         reason:error.message, code:error.code || 'checkpoint_error', consecutiveFailures:count,
         retryAt:retryAfter.get(session)}, 'Production compaction deferred');
       return admission;
     }
-  };
+  }
+  checkpoint.metrics = () => ({...metrics});
+  return checkpoint;
 }
