@@ -19,6 +19,7 @@ from capabilities.isaac_sim.retained_views import _source
 from capabilities.scene_library.acceptance import accepted_scenes
 from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance, validate_parked_paths
 from capabilities.scene_library.trajectory_geometry import native_geometry
+from capabilities.scene_library.trajectory_inventory import inventory_check, moving_paths, stationary_sensor
 from capabilities.scene_library.registered_episode_receipts import authored_camera_id, registered_native_episodes
 from capabilities.scene_library.registered_trajectory import (
     _owned_job, _register_episode, _registration, _requests, _validate, verified_mount_offsets,
@@ -193,10 +194,7 @@ def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
     root = Path(scene['source_directory'])
     program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
     evidence = json.loads(safe_path(root, 'capture/evidence.json', must_exist=True).read_bytes())
-    from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
-
-    if (plan.get('sensor_mount_contract') == MOUNT_CONTRACT and not any(plan['samples'])
-            and not any(key in plan for key in ('navigation', 'event', 'camera_observation_sequence'))):
+    if stationary_sensor(plan):
         # A mounted sensor can sample an accepted, unedited physical world.
         # There is no authored path to audit; native sampling and registration
         # still validate the actual measured bodies, mounted frames and ticks.
@@ -210,9 +208,7 @@ def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
         return {'authority': 'accepted-native-unedited-sensor-observations',
                 'samples': len(plan['samples']), 'tracks': len(plan['tracks']),
                 'physical_route_certified': False}
-    moving = {track['body_path'] for track in plan['tracks'] if 'body_path' in track}
-    if event := plan.get('event'):
-        moving.add(event['subject_path'])
+    moving = moving_paths(plan)
     cameras = {track['camera_path'] for track in plan['tracks'] if 'camera_path' in track}
     parked = {row['path'] for row in plan['clearance']['parked_paths']}
     inventory, initial, geometry = [], {}, {}
@@ -351,7 +347,7 @@ def _submission(value):
     return plan, background
 
 
-def collect_trajectories(store, config, value, key):
+def collect_trajectories(store, config, value, key, *, check_inventory=None):
     access = current_access()
     if access is None:
         raise PermissionError('Trajectory collection requires a verified original conversation')
@@ -384,6 +380,9 @@ def collect_trajectories(store, config, value, key):
             route = certified_clearance(scene, plan)
             preview.update(clearance_authority='accepted_navigation_geometry', physical_route_certified=False,
                            navigation_shortest_path=route['shortest_path'])
+        else:
+            check = check_inventory or inventory_check(store)
+            check(plan)
         return {'action': 'collect_trajectories', 'state': 'NATIVE_CLEARANCE_PENDING',
                 'preflight_only': True, **preview,
                 'samples_total': len(plan['samples']), 'tracks': len(plan['tracks']), 'tracked_bodies': len(bodies)}

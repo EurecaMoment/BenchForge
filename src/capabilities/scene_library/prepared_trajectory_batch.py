@@ -11,13 +11,14 @@ from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
 from capabilities.isaac_sim.tool_api import execute
 from capabilities.scene_library.registered_trajectory import verified_mount_offsets
 from capabilities.scene_library.trajectory_collection import _plan, collect_trajectories
+from capabilities.scene_library.trajectory_inventory import inventory_check
 from service_access.access_scope import current_access
 from storage.confined_files import read_bytes
 from storage.execution_lock import RunBusyError
 from storage.files import safe_path, write_json
 
 
-def _prepare_route(store, config, directory, root, context, route, *, draft=None):
+def _prepare_route(store, config, directory, root, context, route, *, check_inventory, draft=None):
     request_id = route['request_id']
     if draft is None:
         # Use the same confined descriptor read as single-route validation.
@@ -42,6 +43,7 @@ def _prepare_route(store, config, directory, root, context, route, *, draft=None
             plan = {key: value for key, value in plan.items() if key not in ('import_job_id', 'mount_job_id')}
         elif not route.get('mount_path'):
             return collect_trajectories(store, config, {**plan, 'background': True}, request_id)
+    check_inventory(plan)
     output = directory / request_id
     output.mkdir(parents=True, exist_ok=True)
 
@@ -188,6 +190,8 @@ def prepare_trajectory_batch(store, config, directory, args):
             if first != route['request_id']:
                 conflicts.update((first, route['request_id']))
 
+    check_inventory = inventory_check(store)
+
     def prepare(route):
         try:
             if route['request_id'] in conflicts:
@@ -198,12 +202,10 @@ def prepare_trajectory_batch(store, config, directory, args):
             if preview_only:
                 preview = collect_trajectories(store, config, {
                     'plan_path': route['plan_path'], 'validate_only': True,
-                }, None)
+                }, None, check_inventory=check_inventory)
                 return {**preview, 'request_id': route['request_id']}
-            if drafts:
-                return _prepare_route(store, config, Path(directory), root, context, route,
-                                      draft=drafts[route['request_id']])
-            return _prepare_route(store, config, Path(directory), root, context, route)
+            return _prepare_route(store, config, Path(directory), root, context, route,
+                                  check_inventory=check_inventory, draft=drafts.get(route['request_id']))
         except RunBusyError:
             # A concurrent retry already owns this import or mount. Keep its
             # idempotent request and allow the rest of the batch to advance.

@@ -304,7 +304,7 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertCountEqual([call.args[-1] for call in prepare.call_args_list], routes)
             from storage.execution_lock import RunBusyError
 
-            def competing(store, config, directory, root, context, route):
+            def competing(store, config, directory, root, context, route, **kwargs):
                 if route == routes[0]:
                     raise RunBusyError(self.root)
                 return {'request_id': route['request_id'], 'state': 'RUNNING'}
@@ -498,6 +498,17 @@ class RegistrationEntryTests(unittest.TestCase):
                 publish_navigation(self.store, self.root, complete)
         self.assertFalse((self.root / 'navigation-candidate.jsonl').exists())
 
+    def _accepted_inventory(self, *ids):
+        (self.root / 'program.json').write_text(json.dumps({
+            'objects': [{'id': name, 'dynamic': True} for name in ids]}))
+        capture = self.root / 'capture'
+        capture.mkdir(exist_ok=True)
+        (capture / 'evidence.json').write_text(json.dumps({'entities': {
+            name: {'world_aabb': {'min': [0, 0, 0], 'max': [.6, .8, 1]}} for name in ids}}))
+        scene = {'source_directory': str(self.root)}
+        return patch('capabilities.scene_library.trajectory_inventory.accepted_scene_source',
+                     return_value=(scene, None, None))
+
     def test_batch_preview_and_launch_share_confined_plan_paths(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch
         from capabilities.scene_library import trajectory_collection as collection
@@ -518,7 +529,7 @@ class RegistrationEntryTests(unittest.TestCase):
             [str(file), file.name, str(link), '../camera.json', str(self.root.parent / 'outside.json')])]
         args = {'_dsh_context': {'session_id': self.owner.scope.session_id},
                 'request': {'routes': routes, 'validate_only': True}}
-        with access_context(self.owner), patch.object(batch, 'execute') as native, \
+        with access_context(self.owner), self._accepted_inventory(), patch.object(batch, 'execute') as native, \
                 patch.object(collection, 'A100Client') as client:
             result = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
             self.assertEqual(result['state'], 'PARTIAL')
@@ -532,6 +543,26 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(native.call_count, 4)
             self.assertFalse((self.root / 'bound').exists())
 
+        with access_context(self.owner), self._accepted_inventory('cart', 'crate') as source, \
+                patch.object(batch, 'execute') as native:
+            args['request'] = {'routes': routes[:2]}
+            blocked = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            source.assert_called_once_with(self.store, plan['task_id'], plan['revision'])
+            native.assert_not_called()
+            for row in blocked['routes']:
+                self.assertEqual(row['state'], 'BLOCKED')
+                self.assertRegex(row['issue'], 'cart.*0.5.*crate.*0.5')
+            plan['clearance']['parked_paths'] = [
+                {'path': '/World/Scene/Objects/' + name, 'radius_m': .5} for name in ('cart', 'crate')]
+            file.write_text(json.dumps(plan))
+            args['request']['validate_only'] = True
+            preview = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual(preview['ready'], 2)
+            source.side_effect = PermissionError('Scene grant expired')
+            denied = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual(denied['ready'], 0)
+            native.assert_not_called()
+
     def test_same_world_is_detected_before_import_and_recovery_keeps_original_plan(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch
 
@@ -542,7 +573,8 @@ class RegistrationEntryTests(unittest.TestCase):
         routes = [{'request_id': p[0], 'plan_path': p} for p in paths]
         args = {'_dsh_context': {'session_id': self.owner.scope.session_id}, 'request': {'routes': routes}}
         with access_context(self.owner), patch.object(batch, 'execute') as native, \
-                patch.object(batch, 'collect_trajectories') as collect, patch.object(batch, '_plan'):
+                patch.object(batch, 'collect_trajectories') as collect, patch.object(batch, '_plan'), \
+                patch.object(batch, 'inventory_check'):
             blocked = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
             self.assertEqual([v['code'] for v in blocked['routes']], ['shared_import'] * 2)
             native.assert_not_called()
@@ -584,7 +616,7 @@ class RegistrationEntryTests(unittest.TestCase):
         file = self.root / 'route.json'
         file.write_text(json.dumps(plan))
         request = {'plan_path': file.name, 'validate_only': True}
-        with access_context(self.owner), patch.object(collection, 'A100Client') as client:
+        with access_context(self.owner), self._accepted_inventory(), patch.object(collection, 'A100Client') as client:
             result = collection.collect_trajectories(self.store, self.config, request, None)
             self.assertTrue(result['preflight_only'])
             self.assertEqual((result['state'], result['samples_total']), ('NATIVE_CLEARANCE_PENDING', 3))
