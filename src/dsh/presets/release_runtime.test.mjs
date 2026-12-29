@@ -329,3 +329,14 @@ test('observer publication drains pre-step hooks without waiting for an unrelate
   await Promise.all([first, publishing, following]);
   assert.deepEqual(events, ['publish', 'next']);
 });
+
+test('rolling updates wait for the original dispatches even if later collectors overlap or reuse a PID', async () => {
+  const snapshots = [
+    ['101:12','202:8'], ['202:8','305:40'], ['101:95','305:40'], ['305:40'], ['305:40','987:60'], ['987:60'],
+  ];
+  const boundary = createReleaseBoundary({
+    get: () => ({list: () => []}), on() {}, effect() {},
+  }, {backendSnapshot: async () => new Set(snapshots.shift())});
+  await boundary(() => assert.equal(snapshots.length,3));
+  await boundary(() => assert.equal(snapshots.length,0));
+});

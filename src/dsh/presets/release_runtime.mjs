@@ -28,7 +28,7 @@ function nativeWait(session, start) {
 }
 
 /** Wait for the model's tool roster to expire before replacing shared Host services. */
-export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = activeBackendProcesses} = {}) {
+export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, backendSnapshot = backendProcesses} = {}) {
   const inherited = new AsyncLocalStorage();
   const admitting = new WeakSet();
   const parked = new WeakSet();
@@ -121,7 +121,11 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
         while (openSteps(sessionOnly)) await wait('model steps are still open');
       }
       gate = new Promise(resolve => { resume = resolve; });
-      while (preparing || active || await backendActive()) await wait('tool calls have not drained');
+      // Our hooks hold every new root dispatch at the gate. Only invocations
+      // already in progress can predate those hooks. A background collector
+      // may keep starting independent processes for the entire experiment.
+      const draining = backendActive || await backendDrain(backendSnapshot);
+      while (preparing || active || await draining()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
       if (changesToolRoster && openSteps(sessionOnly)) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
@@ -135,9 +139,27 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
   };
 }
 
-/** Catch Python invocations that predate installation of the release observer. */
-export async function activeBackendProcesses() {
-  if (process.platform !== 'linux') return false;
+async function backendDrain(snapshot) {
+  const initial = await snapshot();
+  return async () => {
+    if (!initial.size) return false;
+    const current = await snapshot(initial);
+    for (const identity of initial) if (current.has(identity)) return true;
+    return false;
+  };
+}
+
+/** Use the PID and Linux process start ticks to distinguish a recycled PID. */
+async function backendProcesses(initial) {
+  const identities = new Set();
+  if (process.platform !== 'linux') return identities;
+  if (initial) {
+    for (const key of initial) {
+      const pid = key.split(':')[0];
+      if (await processIdentity(pid) === key) identities.add(key);
+    }
+    return identities;
+  }
   const children = new Set();
   for (const thread of await fs.readdir('/proc/' + process.pid + '/task')) {
     const file = '/proc/' + process.pid + '/task/' + thread + '/children';
@@ -153,10 +175,27 @@ export async function activeBackendProcesses() {
       throw error;
     });
     if (command.toString().split('\0').some(argument =>
-        ['server.cli', 'server.operations', 'server.stage_review_cli', 'server.plan_request_cli'].includes(argument)))
-      return true;
+        ['server.cli', 'server.operations', 'server.stage_review_cli', 'server.plan_request_cli'].includes(argument))) {
+      const identity = await processIdentity(pid);
+      if (identity) identities.add(identity);
+    }
   }
-  return false;
+  return identities;
+}
+
+async function processIdentity(pid) {
+  try {
+    const stat = await fs.readFile('/proc/' + pid + '/stat', 'utf8');
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return fields[0] === 'Z' ? null : pid + ':' + fields[19];
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+    return null;
+  }
+}
+
+export async function activeBackendProcesses() {
+  return (await backendProcesses()).size > 0;
 }
 
 /** Retire storage owners fully before mounting their successor generation. */
