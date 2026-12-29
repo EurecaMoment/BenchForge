@@ -119,7 +119,7 @@ def invariant_inputs(record, template):
         yield 'invariant', 'counting_set_order', list(reversed(candidates))
 
 
-NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw'}
+NATIVE_CONTROL_FIELDS = {'count_radius', 'depth_tolerance', 'observer_roles', 'view_substitution', 'camera_yaw', 'calibrated_view'}
 ROUTE_CONTROL_TEMPLATE = 'C53-T01'
 
 
@@ -149,7 +149,84 @@ def static_view_trials(record, receipt):
 
 
 
-def native_control_trials(record, template, receipt=None):
+def calibrated_views(record):
+    """Collect paired RGB and calibration references in public presentation order."""
+    from service_access.production_receipts import retained_references
+
+    origin = record['provenance']
+    if origin.get('native_episode_id') or retained_references(origin) or record.get('question_assets'):
+        return ()
+    refs = record.get('question_spec', {}).get('observation_inputs') or ()
+    if len(refs) != 4 or any(len(record.get(key, ())) != 2 for key in ('media', 'assets')):
+        return ()
+    for source, role in (('media', 'rgb'), ('assets', 'calibration')):
+        indices = [ref.get('index') for ref in refs if ref.get('source') == source and ref.get('role') == role]
+        if indices != [0, 1]:
+            return ()
+    if not all(Path(f).is_absolute() for f in (*record['media'], *record['assets'])):
+        return ()
+    return tuple(zip(record['media'], record['assets']))
+
+
+def camera_pair_trials(record, pool):
+    """Change exactly one calibrated observation from the same accepted capture."""
+    views = calibrated_views(record)
+    if not views:
+        return
+    for image, card in pool:
+        if image not in record['media']:
+            for slot in range(len(views)):
+                yield 'calibrated_view', [slot, image, card]
+
+
+def substitute_calibrated_view(record, template, value, receipt):
+    from capabilities.dataset_authoring.camera_publication import _matches_camera_calibration, _readable_calibration
+    from capabilities.dataset_authoring.fixed_native import Capture
+    from capabilities.dataset_authoring.native_questions import _camera
+
+    if (not receipt or execution_template_id(template) != 'C21-T01' or 'operator_program' in template
+            or template['protocol']['interaction_required']
+            or not isinstance(value, list) or len(value) != 3 or type(value[0]) is not int
+            or value[0] not in (0, 1) or not all(isinstance(x, str) for x in value[1:])
+            or not calibrated_views(record)):
+        raise ValueError('An angle control needs a different accepted RGB and its calibration')
+    slot, image, card = value
+    if (not Path(image).is_absolute() or not Path(card).is_absolute() or
+            Path(image).resolve() in {Path(path).resolve() for path in record['media']}):
+        raise ValueError('Choose a new calibrated image in the accepted capture')
+    updated = deepcopy(record)
+    updated['media'][slot] = image
+    updated['assets'][slot] = card
+    capture = Capture(updated, Path(receipt['source_directory']), receipt)
+    indices = []
+    for index, (photo, file) in enumerate(zip(updated['media'], updated['assets'])):
+        match = re.fullmatch(r'view_([0-9]+)[.]png', Path(photo).name)
+        if not match:
+            raise ValueError('Control needs a numbered native camera view')
+        indices.append(int(match.group(1)))
+        calibration = _readable_calibration(Path(file), capture.approved)
+        if ('camera_rotation_to_world_3x3' not in calibration
+                or not _matches_camera_calibration(calibration, capture.view(index)['camera'])):
+            raise ValueError('Control calibration must match the selected native view')
+    params, spec = _camera(capture, execution_template_id(template), None)
+    params['media'] = list(updated['media'])
+    refs = [{key: ref[key] for key in ('source', 'index', 'label', 'representation', 'role')}
+            for ref in record['question_spec']['observation_inputs']]
+    updated['parameters'] = params
+    updated['question_spec'] = {**spec, 'options': [], 'parameter_bindings': params,
+                                'observation_inputs': refs, 'media_labels': [ref['label'] for ref in refs
+                                                                           if ref['source'] == 'media']}
+    updated['provided_information'] = ['Two RGB views and the camera calibration for each view.']
+    updated['provenance'] = {key: record['provenance'][key] for key in ('kind', 'task_id', 'revision', 'path')}
+    updated.pop('view_indices', None)
+    updated.pop('view_index', None)
+    updated['provenance'].update(view_indices=indices, view_index=indices[0], second_view_index=indices[1],
+                                 derivation={'schema': 'benchforge.native-derivation/v1',
+                                             'oracle': record['oracle_version']})
+    return updated
+
+
+def native_control_trials(record, template, receipt=None, view_pool=()):
     """Build query-only interventions that keep the accepted scene and observations."""
     if 'operator_program' in template or template['protocol']['interaction_required']:
         return
@@ -174,6 +251,8 @@ def native_control_trials(record, template, receipt=None):
         for order in permutations(roles):
             if order != roles:
                 yield 'observer_roles', list(order)
+    elif tid == 'C21-T01':
+        yield from camera_pair_trials(record, view_pool)
     elif tid == 'C28-T03':
         yield from static_view_trials(record, receipt)
     elif tid == 'C55-T01':
@@ -245,13 +324,13 @@ def apply_native_control(record, field, value):
                               'response': response, 'parameter_bindings': parameters}}
 
 
-def projected_controls(gold, template, replay_trial=None, receipt_for=None):
+def projected_controls(gold, template, replay_trial=None, receipt_for=None, view_pool=()):
     """Propose only registered interventions over already accepted evidence."""
     record = gold['quality_input']['record']
     tid = execution_template_id(template)
     if replay_trial is not None:
         receipt = receipt_for(record) if receipt_for is not None and tid == 'C28-T03' else None
-        for field, value in native_control_trials(record, template, receipt):
+        for field, value in native_control_trials(record, template, receipt, view_pool):
             # The role is assigned from the independently replayed native truth.
             answer = replay_trial(gold, template, ('changed', field, value))
             if answer is not None:
@@ -286,6 +365,8 @@ def projected_controls(gold, template, replay_trial=None, receipt_for=None):
 def apply_public_control(record, template, projection, *, receipt=None):
     """Reconstruct a selected projection without accepting supplied truth."""
     _, field, value = projection
+    if field == 'calibrated_view':
+        return substitute_calibrated_view(record, template, value, receipt)
     if field in NATIVE_CONTROL_FIELDS:
         if (field, value) not in native_control_trials(record, template, receipt):
             raise ValueError('Native controls must use a registered intervention over the frozen observations')
@@ -517,6 +598,11 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
         index = None
         if mixed or (projections is not None and len(candidates) > 1):
             index = _ControlCandidates(candidates, template, public_program)
+        views = defaultdict(dict)
+        if execution_template_id(template) == 'C21-T01' and 'operator_program' not in template:
+            for candidate, _, source in candidates:
+                for view in calibrated_views(candidate['quality_input']['record']):
+                    views[source[:2]][view] = None
         hybrid = None
         for position, (gold, layout, identity) in enumerate(candidates):
             if gold['item_id'] not in local:
@@ -555,7 +641,9 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
             if projections is None or hybrid is not None:
                 continue
             choices = {}
-            for role, field, value in projected_controls(gold, template, replay_trial=replay_trial, receipt_for=receipt_for):
+            for role, field, value in projected_controls(
+                    gold, template, replay_trial=replay_trial, receipt_for=receipt_for,
+                    view_pool=views.get(identity[:2], ())):
                 if role not in pair:
                     choices.setdefault(role, (role, field, value))
                 if len(pair) + len(choices) == 2:

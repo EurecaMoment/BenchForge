@@ -317,6 +317,21 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
     return answer, dependencies
 
 
+def resolve_question_attachment(name, base, workspace):
+    """Prefer ledger-relative inputs. Recover explicit workspace references only for public datasets."""
+    path = Path(name)
+    if (path.is_absolute() or '..' in path.parts or path.parts[:1] != ('operations',)
+            or 'steps' not in path.parts or (base / path).exists()):
+        return name
+    if not any(parent.name in ('assets', 'media') and parent.parent.name in ('dataset', 'repaired-dataset')
+               for parent in path.parents):
+        return name
+    candidate = workspace / path
+    if not candidate.is_file() or candidate.resolve() != candidate or not candidate.is_relative_to(workspace):
+        return name
+    return str(workspace_path(candidate) if current_access() else candidate)
+
+
 @with_replay_cache
 def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False,
                                  selections=None):
@@ -410,13 +425,16 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 spec.setdefault('observation_inputs', identity['observation_inputs'])
         if environment.get('_allow_question_assets') and 'question_assets' in identity:
             try:
-                identity['assets'] = question_asset_paths(identity)
+                access = current_access()
+                owner = Path(access.root_path) if access else Path(environment.get('_workspace') or directory)
+                identity['assets'] = [resolve_question_attachment(name, source.parent, owner)
+                                      for name in question_asset_paths(identity)]
             except ValueError as error:
                 issues.append({'record': index, 'template_id': identity.get('template_id'),
                                'item_id': identity.get('item_id'), 'evidence_row_id': identity.get('evidence_row_id'),
                                'check': 'question_assets', 'issue': str(error)})
                 continue
-            identity.pop('question_assets')
+            identity.pop('question_assets', None)
         origin = identity.get('provenance')
         from_index = not isinstance(origin, dict) and isinstance(identity.get('s3_provenance'), dict)
         if from_index:

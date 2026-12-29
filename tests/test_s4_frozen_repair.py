@@ -228,3 +228,21 @@ def test_wording_only_ledger_routes_by_frozen_question_id_and_keeps_source_edits
     assert route(rows[0], rows[1]) is None
     state['bindings'] = {'item_repairs': {'q': {'1': {'stem': 'prior'}}}}
     assert route(changed, rows[1]) is None
+
+
+def test_repair_resolves_public_dataset_assets_without_shadowing_ledger(tmp_path):
+    from pipelines.benchmark.execution.production_stages import resolve_question_attachment
+
+    base = tmp_path / 'tasks' / 'work'
+    base.mkdir(parents=True)
+    name = 'operations/run/pipeline_run/steps/questions/replay-1/dataset/assets/marker.png'
+    published = tmp_path / name
+    published.parent.mkdir(parents=True)
+    published.touch()
+    assert resolve_question_attachment(name, base, tmp_path) == str(published)
+    private = 'operations/run/pipeline_run/steps/questions/replay-1/dataset/authority.jsonl'
+    (tmp_path / private).touch()
+    assert resolve_question_attachment(private, base, tmp_path) == private
+    (base / name).parent.mkdir(parents=True)
+    (base / name).touch()
+    assert resolve_question_attachment(name, base, tmp_path) == name

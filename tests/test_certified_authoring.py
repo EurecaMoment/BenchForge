@@ -595,6 +595,49 @@ class CertifiedAuthoringTests(TestCase):
             self.assertEqual(observed, {'changed', 'invariant'})
             self.assertEqual(record['parameters']['turn'], 0)
 
+    def test_camera_controls_require_a_matching_accepted_calibration(self):
+        from capabilities.dataset_authoring.fixed_native import Capture, camera_angle, optical_rotation
+        from capabilities.dataset_authoring.question_controls import calibrated_views, camera_pair_trials
+
+        template = next(t for t in all_templates() if t['id'] == 'C21-T01')
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            capture = root / 'capture'
+            capture.mkdir()
+            images, cards, files = [], [], []
+            for index, angle in enumerate((0, 60, -60)):
+                c, s = np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))
+                camera = {'matrix_layout': 'usd_row_vectors',
+                          'T_world_camera_usd': [[c, 0, s, 0], [0, 1, 0, 0], [-s, 0, c, 0], [0, 0, 0, 1]],
+                          'K': [[1., 0, 1.], [0, 1., 1.], [0, 0, 1.]], 'pixel_center_offset_px': [.5, .5]}
+                image = capture / f'view_{index}.png'
+                Image.new('RGB', (2, 2)).save(image)
+                write(image.with_suffix('.json'), {'frame_id': image.stem, 'image': image.name, 'camera': camera})
+                card = root / f'calibration_{index}.json'
+                write(card, {'schema': 'benchforge.camera-calibration/v1', 'image_size': [2, 2],
+                             'K': camera['K'], 'pixel_center_offset_px': [.5, .5],
+                             'camera_rotation_to_world_3x3': optical_rotation(camera).tolist()})
+                images.append(str(image))
+                cards.append(str(card))
+                files.extend([str(image), str(image.with_suffix('.json'))])
+            receipt = {'source_directory': str(root), 'artifacts': files}
+            refs = [{'source': source, 'index': i, 'role': role, 'representation': representation, 'label': f'{role} {i}'}
+                    for source, role, representation in [('media', 'rgb', 'image'), ('assets', 'calibration', 'public_json')]
+                    for i in range(2)]
+            record = {'provenance': {'kind': 'simulation', 'task_id': 'scene', 'revision': 0, 'path': 'source.json'},
+                      'oracle_version': 'c21-t01/v1', 'media': images[:2], 'assets': cards[:2],
+                      'question_spec': {'observation_inputs': refs}}
+            pool = calibrated_views({**record, 'media': images[1:], 'assets': cards[1:]})
+            answers = []
+            for field, value in camera_pair_trials(record, pool):
+                trial = apply_public_control(record, template, ('changed', field, value), receipt=receipt)
+                answers.append(round(camera_angle(Capture(trial, root, receipt), trial['parameters'])['degrees']))
+            self.assertEqual(answers, [120, 60])
+            self.assertEqual(record['media'], images[:2])
+            for image, card in [(images[2], cards[0]), (images[0], cards[0]), (str(root / 'view_2.png'), cards[2])]:
+                with self.assertRaises(ValueError):
+                    apply_public_control(record, template, ('changed', 'calibrated_view', [0, image, card]), receipt=receipt)
+
     def test_visibility_controls_replace_one_accepted_real_view(self):
         from capabilities.dataset_authoring.question_controls import native_control_trials
         from capabilities.dataset_authoring.question_writing import validate_spec
