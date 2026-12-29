@@ -131,7 +131,7 @@ export async function apply(ctx, config) {
     input_files:{type:'array',items:{type:'string'},description:'Parent-owned files or dependency directories to snapshot for append_inputs or deficit workers.'},
     run:{type:'string',description:'For deficits, the existing S3 runner directory. Defaults to the saved plan managed runner.'},
     workspace:{type:'string',description:'Required for start. Absolute managed workspace of the current parent.'},
-    plan_path:{type:'string',description:'Required for start. Saved plan associated with the current parent conversation.'},
+    plan_path:{type:'string',description:'Required for start. For deficits supply the saved parent plan or omit to resolve the active plan.'},
     batch_key:{type:'string',description:'Stable batch identity for start/status. Deficits derives one from the existing runner report when omitted; reuse the returned key on retry or status.'},
     tasks:{type:'array',description:'Required for start. Provide a distinct parent handoff directory for each task.',items:{type:'object',additionalProperties:false,properties:{
       key:{type:'string',required:true},label:{type:'string',required:true},
@@ -148,5 +148,5 @@ export async function apply(ctx, config) {
     ...value, tasks:(value.tasks || []).map(({inputFiles,inputSnapshots,reasoningSelection,...task}) => task),
     ...(value.recordPath ? {assignment_details_in:value.recordPath} : {})
   })}]},execute:createPreparationHandler(workspace =>
-    ctx.benchforgeSessions.preparation(workspace))}));
+    ctx.benchforgeSessions.preparation(workspace), session => ctx.benchforgeSessions.activePreparationPlan?.(session))}));
 }

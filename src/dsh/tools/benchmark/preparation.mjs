@@ -18,6 +18,8 @@ async function readJson(file) {
 export async function savedPreparationPlan(workspace, planPath, agent, signal) {
   signal?.throwIfAborted();
   if (!agent || agent.id !== agent.session?.header?.id) throw new Error('Preparation needs the current parent Agent');
+  if (typeof planPath !== 'string' || !planPath.trim())
+    throw new Error('Use benchforge_pipeline_status to copy plan_path for this parent run before requesting deficits.');
   const root = await fs.realpath(workspace);
   const cwd = await fs.realpath(agent.session.header.cwd);
   const file = await fs.realpath(path.resolve(root, planPath));
@@ -39,7 +41,7 @@ export async function savedPreparationPlan(workspace, planPath, agent, signal) {
 }
 
 /** Initiate preparation work using the validated parent plan, or claim the preparation draft from the parent session's own batch. */
-export function createPreparationHandler(preparation) {
+export function createPreparationHandler(preparation, activePlan) {
   return async (args, {agent, signal}) => {
     if (['status', 'append_inputs', 'pause', 'resume'].includes(args.action)) {
       const header = agent?.session?.header;
@@ -53,7 +55,10 @@ export function createPreparationHandler(preparation) {
       return batches.read(identity, signal);
     }
     if (args.action==='deficits') {
-      const scope=await savedPreparationPlan(args.workspace ?? agent?.session?.header?.cwd,args.plan_path,agent,signal);
+      // Resolve only omitted references. readCollectionDispatch rechecks
+      // source_plan, run ownership and the current preflight receipt.
+      const plan = args.plan_path === undefined ? activePlan?.(agent?.session) : args.plan_path;
+      const scope = await savedPreparationPlan(args.workspace ?? agent?.session?.header?.cwd, plan, agent, signal);
       return preparation(scope.workspacePath).deficits({
         parentId:scope.parentId,planPath:scope.planPath,run:args.run,
         batchKey:args.batch_key,inputFiles:args.input_files,

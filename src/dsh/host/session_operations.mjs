@@ -686,6 +686,11 @@ export async function apply(ctx, config) {
     revision: config.revision,
     contextMetrics: checkpoint.metrics,
     focusTools: checkpoint.focusTools,
+    activePreparationPlan(session) {
+      if (!session?.header || session.header.origin === 'subagent') return;
+      const view = projection.stateOf(session).view;
+      if (view.active && view.run && view.state !== 'completed') return view.plan;
+    },
     dispatchPaused,
     productionClosure: control.receipt,
     productionClosed: control.isClosedId,

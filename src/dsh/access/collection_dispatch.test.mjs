@@ -77,7 +77,10 @@ test('S3 deficits enter the existing native preparation queue concurrently and r
     assert.ok(spec.prompt[0].text.includes('action=screen'));
     assert.ok(spec.prompt[0].text.includes('only template'));
   }
-  const restarted=await handle(args,{agent:h.parent});
+  const byReceipt = createPreparationHandler(()=>h.factory(), session => session === h.parent.session ? h.plan : undefined);
+  await assert.rejects(handle({action:'deficits',run:h.run},{agent:h.parent}),/copy plan_path/);
+  await assert.rejects(byReceipt({...args,plan_path:''},{agent:h.parent}),/copy plan_path/);
+  const restarted=await byReceipt({action:'deficits',run:h.run},{agent:h.parent});
   assert.equal(restarted.batchKey,first.batchKey);
   assert.deepEqual(restarted.tasks.map(row=>row.childId),first.tasks.map(row=>row.childId));
   assert.equal(h.starts.length,2);

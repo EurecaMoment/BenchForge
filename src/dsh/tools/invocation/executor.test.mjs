@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {Context} from '@deepseek-ai/cordis';
 import Tools, {defineTool} from '@deepseek-ai/dsh-tools';
-import {stageFocus} from './stage_tools.mjs';
+import {retainMenu, stageFocus} from './stage_tools.mjs';
 import {catalogReader} from './catalog_reuse.mjs';
 import {BenchForgeExecutor} from './executor.mjs';
 import * as Invocation from './executor.mjs';
@@ -395,6 +395,7 @@ test('authorized cross-stage tools are discoverable, callable and pinned until s
   assert.match(discover,/benchforge_capture/);
   assert.doesNotMatch(discover,/benchforge_diffusion/);
   assert.equal((await call(schemaToolName,{name:'benchforge_capture'})).results[0].result.isError,false);
+  retainMenu(agent);
   focus('S4',2);
   assert.ok((await menu()).some(t=>t.name==='benchforge_capture'));
   focus('S5',3);
@@ -440,4 +441,22 @@ test('reuse only intact read receipts with the same session, authorization and r
   assert.equal((await request('pipeline_catalog','template_inventory')).reused_operation_id,undefined);
   await fs.unlink(artifact);
   assert.equal((await request()).reused_operation_id,undefined);
+});
+
+test('rolling adoption preserves legacy agents and pins new S1 catalogs only to one request', async t => {
+  const {agent,ctx,register} = await runtime(t);
+  const {receiptKey} = await import('./stage_tools.mjs');
+  const focus = (owner, start) => stageFocus(owner,{active:true,stage:'S1',productionStartedAt:start});
+  register('benchforge_capture');
+  retainMenu(agent);
+  focus(agent,1);
+  assert.equal(receiptKey(agent),undefined);
+  const fresh = {session:{}};
+  focus(fresh,1);
+  const key = receiptKey(fresh);
+  assert.ok(key);
+  retainMenu(fresh);
+  focus(fresh,2);
+  assert.notEqual(receiptKey(fresh),key);
+  assert.ok(ctx.tools.executable('benchforge_capture'));
 });

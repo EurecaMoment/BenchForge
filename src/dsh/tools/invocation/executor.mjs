@@ -54,6 +54,10 @@ function correctionFor(exec, result, tools) {
         'Use an admitted tool or refresh the current run status. Never guess an alternative tool name.');
   }
   if (name === 'timeline_tasks') {
+    if (/needs a note|needs a reason|\\.notes.*not a declared property/i.test(message))
+      return 'Include note (singular) explaining each changed task. Use timeline_read for the current task state.';
+    if (/Unknown parent/i.test(message))
+      return 'Use an existing task ID as parent. Omit parent for a new root. The tree ID is a separate field.';
     if (/too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);
     if (/"path"\s*:\s*\[\s*"title"\s*\]/.test(message) && /invalid_type/.test(message))
       return 'The batch was rejected. Check existing task IDs with timeline_read. Include a title of 1 to 120 characters for each new task. For updates reuse the exact existing ID.';
@@ -72,6 +76,10 @@ function correctionFor(exec, result, tools) {
     return 'Recover the job in its submitting session on its original simulator endpoint. Use the resume arguments from that receipt. Do not resubmit the job.';
   if (/No trusted pipeline state exists for this run/i.test(message))
     return 'Read the last accepted plan and pipeline receipt for this conversation. Copy that run reference exactly before submitting further bindings.';
+  if (name === 'benchforge_scene_evidence' && /JSON pointer/i.test(message))
+    return 'Keep the task_id, revision and file. Omit json_pointer to inspect the available root keys, then use an exact listed pointer.';
+  if (/outside this execution.s readable roots/i.test(message) && /dsh-spill-/.test(exec.arguments?.file_path || ''))
+    return 'Copy the exact spill path from the current tool result. Never construct a spill filename. For a workflow guide request its section directly.';
   if (/outside this execution.s readable roots/i.test(message))
     return 'Use a workspace-relative path or an explicit granted input snapshot. Ask the parent agent to supply missing inputFiles through benchforge_prepare.';
 }

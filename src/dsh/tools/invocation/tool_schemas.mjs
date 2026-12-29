@@ -47,7 +47,7 @@ export function compactToolSchema(schema) {
     for (const [key, maxLength] of Object.entries(timelineBounds)) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
-    result.description = 'New IDs require title. Verify existing IDs with timeline_read before a title-less update. ' +
+    result.description = 'New IDs require title. Parent is a task ID, never the tree ID. Omit parent for a new root. Use note (singular) when changing progress, status, parent or estimates. Verify IDs with timeline_read. ' +
       'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
@@ -66,6 +66,10 @@ export function compactToolSchema(schema) {
       ' Submit an object. For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
     return result;
   }
+  if (schema.name === 'benchforge_pipeline_plan') {
+    schema = {...schema,description:'For a new production request, first read benchforge_pipeline_catalog section=plan_template. ' +
+      'Submit the complete assessment_path with selected scenes, seed, and coverage matching the selection counts. ' + schema.description};
+  }
   if (schema.name === 'benchforge_pipeline_catalog') {
     const sections = schema.parameters.properties?.section?.enum;
     if (sections?.length) schema = {...schema, description: 'Allowed section: ' + sections.join(', ') + '. ' + schema.description};
@@ -79,7 +83,7 @@ export function compactToolSchema(schema) {
   }
   if (schema.name === 'benchforge_prepare') {
     const result = structuredClone(schema);
-    result.description = 'Start workers using plan_path, batch_key and tasks. Each task needs key, label, prompt, outputDirectory and explicit inputFiles for parent files. Use status with the same batch_key to collect drafts. Use deficits for S3 gaps. For full instructions, use ' + schemaToolName + '.';
+    result.description = 'Start workers using plan_path, batch_key and tasks. Each task needs key, label, prompt, outputDirectory and explicit inputFiles for parent files. Use status with the same batch_key to collect drafts. For S3 gaps use action=deficits with run and its saved plan_path. For full instructions, use ' + schemaToolName + '.';
     const fields = result.parameters.properties?.tasks?.items?.properties;
     for (const [key, property] of Object.entries(fields || {})) {
       if (key !== 'inputFiles' && key !== 'outputDirectory') fields[key] = compactProperty(property);

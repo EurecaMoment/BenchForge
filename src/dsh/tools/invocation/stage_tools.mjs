@@ -2,9 +2,12 @@
 const scopes = globalThis[Symbol.for('benchforge.stageTools.v1')] ??= new WeakMap();
 // Existing conversations keep their previous menu and history policy at rollout.
 // Do not retain the agent or its journal after eviction.
+const enrolled = globalThis[Symbol.for('benchforge.enrolledMenus.v1')] ??= new WeakSet();
 const retained = globalThis[Symbol.for('benchforge.retainedMenus.v1')] ??= new WeakSet();
 
 export function retainMenu(agent) {
+  // A later rolling update must preserve the reader of an already segmented session.
+  if (enrolled.has(agent) || scopes.has(agent)) return;
   retained.add(agent);
   scopes.delete(agent);
 }
@@ -28,6 +31,7 @@ const stageTools = {
 
 export function stageFocus(agent, view, assignment) {
   if (retainedMenu(agent)) return;
+  enrolled.add(agent);
   const stage = assignment?.design_id ? 'S2' : assignment?.assignment ? 'S3' :
     view?.stage || (view?.active && !view.plan ? 'S1' : undefined);
   if (!Object.hasOwn(stageTools, stage) || (!assignment && (!view?.active || view.state === 'completed'))) {
@@ -45,7 +49,8 @@ export function stageFocus(agent, view, assignment) {
     }
     if (task.completion?.dispatch_batch) suggested.add('benchforge_isaac_sim');
   }
-  const revision = view?.decision?.state_rev ?? assignment?.revision;
+  const revision = view?.decision?.state_rev ?? assignment?.revision ??
+    (stage === 'S1' ? view?.productionStartedAt : undefined);
   scopes.set(agent, {stage, key, requested, suggested, revision});
 }
 
