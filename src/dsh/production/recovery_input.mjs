@@ -16,7 +16,7 @@ export function recoveryInput(task) {
   const input = automatic ? {automatic:true} : {};
   switch (completion.binding) {
     case 'evidence_by_step':
-      input.value_shape = 'array of new JSONL paths or registered camera groups';
+      input.value_shape = 'array of new JSONL paths or registered camera groups. Single-template static steps also accept {task_id,revision,view_index} entries when supported. For one multi-view row use ordered view_indices';
       break;
     case 'question_quality_controls':
       input.value_shape = '{item_id:{changed,invariant}}. Use distinct frozen {item_id}, {path} or native records. Change then preserve the answer.';

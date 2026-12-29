@@ -36,8 +36,7 @@ export function catalogReader() {
     if (!access?.root_path || !access.session_id || access.session_id !== exec.agent?.session?.id) return invoke();
     const section = tool === 'pipeline_catalog' ? request.section ?? 'pipelines' : null;
     const stable = releaseSections.has(section);
-    const registry = workspaceSections.has(section) ||
-      (section === 'template_inventory' && typeof request.item_id === 'string' && request.item_id.length > 0);
+    const registry = workspaceSections.has(section) || section === 'template_inventory';
     if (!stable && !registry && section !== 'protocol' &&
         !(tool === 'spatial_catalog' && request.section === 'graph')) return invoke();
     exec.signal?.throwIfAborted();

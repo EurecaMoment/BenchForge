@@ -448,9 +448,16 @@ test('reuse only intact read receipts with the same session, authorization and r
     const first = await request(tool);
     assert.equal((await request(tool)).calls,first.calls+1);
   }
-  assert.equal((await request('pipeline_catalog','template_inventory')).reused_operation_id,undefined);
+  const inventory = {section:'template_inventory',template_ids:['one','two'],executable_only:true};
+  const fetched = await lookup(inventory);
+  assert.equal((await lookup({...inventory})).runs, fetched.runs);
+  assert.equal((await lookup({...inventory,template_ids:['two','one']})).reused_operation_id,undefined);
+  assert.equal((await lookup({...inventory,executable_only:false})).reused_operation_id,undefined);
+  await request('pipeline_catalog','template_inventory');
+  assert.equal((await request('pipeline_catalog','template_inventory')).reused_operation_id,'test');
   const plan = await request('pipeline_catalog','plan_template');
   focus(3);
+  assert.equal((await lookup(inventory)).reused_operation_id,undefined);
   assert.equal((await request('pipeline_catalog','plan_template')).calls, plan.calls);
   for (const section of ['templates','template_inventory']) {
     const args = {section,item_id:'example'};

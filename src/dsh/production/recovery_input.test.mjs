@@ -60,6 +60,7 @@ test('compact schemas and checkpoint receipts preserve value shapes for old and 
   assert.match(projection,/value_shape.*item_id:.*changed,invariant/);
   assert.match(projection,/item-a/);
   assert.match(projection,/array of new JSONL/);
+  assert.match(projection,/task_id,revision,view_index/);
   assert.match(projection,/automatic.*omit value/);
   assert.match(projection,/recovery.*alone/);
 });

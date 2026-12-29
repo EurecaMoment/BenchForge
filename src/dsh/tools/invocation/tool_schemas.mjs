@@ -61,6 +61,10 @@ export function compactToolSchema(schema) {
       'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
+  if (schema.name === 'benchforge_scene_evidence') {
+    return {...schema, description: 'List each selected revision first. Shared receipts may exclude scene_acceptance.json. ' +
+      'Camera and object pointers /camera and /objects belong to a listed capture/view_N.json. ' + schema.description};
+  }
   if (schema.name === 'benchforge_isaac_sim' && schema.parameters.properties?.job_id) {
     const result = structuredClone(schema);
     const fields = result.parameters.properties;
@@ -73,7 +77,8 @@ export function compactToolSchema(schema) {
   if (schema.name === 'benchforge_pipeline_run' && schema.parameters.properties?.bindings) {
     const result = structuredClone(schema);
     result.parameters.properties.bindings.description = recoveryUsage +
-      ' Submit an object. For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
+      ' S3 static RGB: use accepted view_index with provenance={task_id,revision}. Omit media to resolve the original. ' +
+      'For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
     return result;
   }
   if (schema.name === 'benchforge_wait') {
@@ -84,7 +89,7 @@ export function compactToolSchema(schema) {
   }
   if (schema.name === 'benchforge_pipeline_plan') {
     schema = {...schema,description:'For a new production request, first read benchforge_pipeline_catalog section=plan_template. ' +
-      'Submit assessment_path with selections[].count, seed and scene revisions. For a saved selection use inputs.scene_selection.selection_path. ' + schema.description};
+      'Submit assessment_path with selections[].count, seed and scene revisions. Quality thresholds are fractions or percentages. For a saved selection use inputs.scene_selection.selection_path. ' + schema.description};
   }
   if (schema.name === 'benchforge_pipeline_catalog') {
     const sections = schema.parameters.properties?.section?.enum;
