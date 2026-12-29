@@ -364,6 +364,23 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return view.state!=='completed' || !productionNotices.has(kind) ||
         message.source?.newRequest===true || message.source?.completedDelivery===true&&!view.delivered;
     });
+    // An append may have superseded a valid production with an incomplete
+    // selector-only plan. Only the runner can authorize restoring the contract.
+    const appendReview = authoritative || view.review;
+    if (view.active && !state.subagent && state.requestAction === 'append' &&
+        view.run && view.plan && !view.serviceBlock && view.state !== 'completed' &&
+        view.decision?.next_action === 'plan_superseded' &&
+        (!appendReview || ['elapsed', 'continued', 'approved'].includes(appendReview.state))) {
+      const key = JSON.stringify(['benchforge/append-recovery', view.run, state.requestSeq]);
+      if (!state.notices.includes(key)) {
+        messages.push(notice('benchforge/production-continue', key,
+          'Check whether the existing run is recoverable after the append. ' +
+          'Call benchforge_pipeline_run once with ' + JSON.stringify({plan:view.plan, run:view.run}) +
+          ' and no new bindings. The runner checks the current approval, allocation and scope. ' +
+          'Continue from the returned outstanding items only if accepted. If still superseded, ' +
+          'honor the active plan and do not repeat the same request.'));
+      }
+    }
     // An old run can outlive its collector. A resumed goal otherwise sees the
     // same rejected ledger forever, even after the server adds a preflight.
     const work = actionableRecovery(view, authoritative || view.review);

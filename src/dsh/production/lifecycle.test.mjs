@@ -1763,3 +1763,27 @@ test('an archived S3 receipt refreshes capabilities once on resumed goal work', 
   h.event('user/message',messages[1]);
   assert.equal((await enter('goal')).messages.length,1);
 });
+
+test('let the runner check an append once without changing the original selection', async t => {
+  for (const mode of ['new', 'append']) {
+    const h = harness(), runtime = h.create();
+    t.after(() => runtime.dispose());
+    h.plan();
+    h.receipt('benchforge_stage_review', {review_id:1, stage:'S1', artifact:'/workspace/plan.json', state:'elapsed', deadline:400});
+    h.setReview({review_id:1, stage:'S1', artifact:'/workspace/plan.json', state:'elapsed', deadline:400});
+    const text = createWorkbenchState({}).productionRequest({mode, objective:'Produce the dataset', count:4, capability:''});
+    h.event('user/message', {source:{kind:'user'}, content:[{type:'text', text}]});
+    h.receipt('benchforge_pipeline_run', {state:'plan_superseded', stage:'S5', run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2', state_rev:7, next_action:'plan_superseded', due_at:null,
+        certified:4, authored:4, delivered:0, target:4, issues:{}, quantity_status:'unsatisfied'}});
+    const enter = () => runtime.preStep({agent:h.agent}, async () => ({kind:'enter', messages:[]}));
+    const {messages} = await enter();
+    assert.equal(messages.length, mode === 'append' ? 1 : 0);
+    if (mode === 'append') {
+      assert.match(messages[0].content[0].text, /benchforge_pipeline_run once/);
+      assert.ok(messages[0].content[0].text.includes(JSON.stringify({plan:'/workspace/plan.json',run:'/workspace/run'})));
+      h.event('user/message', messages[0]);
+      assert.equal((await enter()).messages.length, 0);
+    }
+  }
+});
