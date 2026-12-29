@@ -427,6 +427,13 @@ test('reuse only intact read receipts with the same session, authorization and r
   const hit = await request();
   assert.equal(hit.items[0].id,1);
   assert.equal(hit.reused_operation_id,'test');
+  let runs = 0;
+  const lookup = args => read('pipeline_catalog',args,exec,access,async () =>
+    ({operation_id:'test',artifact_dir:directory,runs:++runs}));
+  const prefix = 'x'.repeat(170);
+  await lookup({section:'tasks',query:prefix+'a'});
+  assert.equal((await lookup({query:prefix+'a',section:'tasks'})).reused_operation_id,'test');
+  assert.equal((await lookup({query:prefix+'b',section:'tasks'})).runs,2);
   assert.equal(calls,1);
   access.policy_epoch++;
   assert.equal((await request()).calls,2);
@@ -459,4 +466,21 @@ test('rolling adoption preserves legacy agents and pins new S1 catalogs only to 
   focus(fresh,2);
   assert.notEqual(receiptKey(fresh),key);
   assert.ok(ctx.tools.executable('benchforge_capture'));
+});
+
+test('timeline translates only the admitted running alias without echoing task payloads', async t => {
+  const {ctx, call} = await runtime(t);
+  let received;
+  ctx.tools.register(defineTool({name:'timeline_tasks', description:'Update tasks',
+    parameters:{tasks:{type:'array',items:{type:'object',additionalProperties:false,properties:{
+      status:{type:'string',enum:['pending','active','done']}, note:{type:'string'}}}}},
+    output:{schema:{type:'string'},render:()=>[]},
+    execute:args=>{received=args.tasks; return 'ok';}}));
+  const reply = await call('timeline_tasks',{tasks:[{status:'in_progress',note:'private note'},{status:'done'}]});
+  assert.equal(reply.results[0].result.isError,false);
+  assert.deepEqual(received.map(task=>task.status), ['active','done']);
+  assert.match(reply.additionalContexts[0].content[0].text,/active/);
+  assert.doesNotMatch(JSON.stringify(reply.additionalContexts),/private note/);
+  const rejected = await call('timeline_tasks',{tasks:[{status:'invented'}]});
+  assert.equal(rejected.results[0].result.isError,true);
 });

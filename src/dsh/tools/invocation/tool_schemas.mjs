@@ -47,7 +47,7 @@ export function compactToolSchema(schema) {
     for (const [key, maxLength] of Object.entries(timelineBounds)) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
-    result.description = 'New IDs require title. Parent is a task ID, never the tree ID. Omit parent for a new root. Use note (singular) when changing progress, status, parent or estimates. Verify IDs with timeline_read. ' +
+    result.description = 'Only set status, done and remaining on leaves. A task used as parent derives them from its children. Use active for work in progress. New IDs require title. Parent is a task ID, never the tree ID. Omit parent for a new root. Use note (singular) when changing progress, status, parent or estimates. Verify IDs with timeline_read. ' +
       'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
@@ -66,9 +66,15 @@ export function compactToolSchema(schema) {
       ' Submit an object. For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
     return result;
   }
+  if (schema.name === 'benchforge_wait') {
+    return {...schema, description: 'Use the scene run_id issued here. For a saved plan use stage_review. For a production run use pipeline_status with the returned run directory. ' + schema.description};
+  }
+  if (schema.name === 'benchforge_pipeline_status') {
+    return {...schema, description: 'Available after pipeline_run returns a run directory. Use that directory as run. ' + schema.description};
+  }
   if (schema.name === 'benchforge_pipeline_plan') {
     schema = {...schema,description:'For a new production request, first read benchforge_pipeline_catalog section=plan_template. ' +
-      'Submit the complete assessment_path with selected scenes, seed, and coverage matching the selection counts. ' + schema.description};
+      'Submit assessment_path with selections[].count, seed and scene revisions. For a saved selection use inputs.scene_selection.selection_path. ' + schema.description};
   }
   if (schema.name === 'benchforge_pipeline_catalog') {
     const sections = schema.parameters.properties?.section?.enum;

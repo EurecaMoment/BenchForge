@@ -56,6 +56,8 @@ function correctionFor(exec, result, tools) {
   if (name === 'timeline_tasks') {
     if (/needs a note|needs a reason|\\.notes.*not a declared property/i.test(message))
       return 'Include note (singular) explaining each changed task. Use timeline_read for the current task state.';
+    if (/derives progress and status/i.test(message))
+      return 'The batch was rejected. Resend the whole tree. Omit status, done and remaining on every parent row. Include those fields only on leaves.';
     if (/Unknown parent/i.test(message))
       return 'Use an existing task ID as parent. Omit parent for a new root. The tree ID is a separate field.';
     if (/too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);
@@ -133,7 +135,27 @@ export class BenchForgeExecutor {
             // reference inspection must not fail an otherwise settleable batch.
           }
         }
+        // The workbench and timeline use different names for the running state.
+        // Only translate the exact alias when the admitted schema requires it.
+        let timelineAlias = false;
+        if (resolved.name === 'timeline_tasks' && Array.isArray(resolved.arguments?.tasks)) {
+          const tool = tools.executable(resolved.name, input.agent, input.toolSet);
+          const statuses = tool?.parameters?.properties?.tasks?.items?.properties?.status?.enum;
+          if (statuses?.includes('active') && !statuses.includes('in_progress') &&
+              resolved.arguments.tasks.some(task => task?.status === 'in_progress')) {
+            timelineAlias = true;
+            resolved.arguments = {...resolved.arguments, tasks: resolved.arguments.tasks.map(task =>
+              task?.status === 'in_progress' ? {...task, status:'active'} : task)};
+          }
+        }
         const prepared = await native.prepare(resolved);
+        if (timelineAlias) {
+          corrections.set(prepared.exec, {
+            requested: {name:input.name, arguments:{'tasks[].status':'in_progress'}},
+            resolved: {name:resolved.name, arguments:{'tasks[].status':'active'}},
+          });
+          return prepared;
+        }
         if (resolved.name !== input.name || resolved.arguments !== input.arguments) {
           const changed = Object.keys(resolved.arguments || {}).filter(key =>
             resolved.arguments[key] !== input.arguments?.[key]);
@@ -166,7 +188,9 @@ export class BenchForgeExecutor {
         const correction = corrections.get(exec);
         if (!correction) return result;
         corrections.delete(exec);
-        const text = 'BenchForge resolved this invocation before native validation: ' +
+        const text = correction.resolved.name === 'timeline_tasks'
+          ? 'Timeline uses active for in_progress. Use active on the next leaf update.'
+          : 'BenchForge resolved this invocation before native validation: ' +
           JSON.stringify(correction) +
           '. Use the registered tool spelling, omit workspace and copy any granted snapshot path exactly.';
         // An omitted context-owned workspace is routine and needs no extra model

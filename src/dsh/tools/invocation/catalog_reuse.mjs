@@ -34,7 +34,12 @@ export function catalogReader() {
       cache = {scope, entries: new Map()};
       sessions.set(exec.agent, cache);
     }
-    const key = JSON.stringify([tool, request]);
+    // Object property order varies between model turns. Preserve array order,
+    // value types and the entire payload, including long query suffixes.
+    const key = JSON.stringify([tool, request], (_, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
+    });
     const prior = cache.entries.get(key);
     if (prior && await receiptVersion(prior.directory) === prior.version &&
         receiptKey(exec.agent) === receipt) {
