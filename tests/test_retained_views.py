@@ -267,6 +267,11 @@ class RetainedViewTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.service.publish_views({**request, 's3_collection': invalid}, 'bad', output)
             self.assertFalse(self.backend.payloads)
+            for template_id in ('C15-T03', 'C16-T01'):
+                with self.assertRaisesRegex(ValueError, 'prepare_trajectory_batch'):
+                    self.service.publish_views({**request, 's3_collection': {**spec, 'template_id': template_id}},
+                                               'requires-episode', output)
+            self.assertFalse(self.backend.payloads)
             result = self.service.publish_views({**request, 's3_collection': spec}, 'capture-pair', output)
             ledger = Path(result['s3_collection']['evidence'])
             row = json.loads(ledger.read_text())

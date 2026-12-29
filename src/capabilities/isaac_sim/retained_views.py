@@ -125,6 +125,23 @@ def _collection_request(value, count):
     return request
 
 
+def _check_static_candidate(request):
+    from capabilities.task_catalog.catalog_source import builtin_templates
+    from capabilities.task_catalog.execution_support import episode_requirements
+
+    template_id = request['template_id']
+    template = next((t for t in builtin_templates() if t['id'] == template_id), None)
+    if template is None:
+        return
+    contract = episode_requirements(template, {})
+    if contract['registered_trajectory']:
+        raise ValueError(
+            f'{template_id} requires a registered native {contract["motion_source"]} trajectory. '
+            'Reuse an authorized native episode or submit ordered plans with '
+            'benchforge.prepare_trajectory_batch, then bind the episode ID and its original frames. '
+            'For framing previews only, omit s3_collection.')
+
+
 def _publish_collection(directory, request, views):
     """Index native identities only. S3 obtains the actual RGB from each authorized receipt."""
     width = request.get('views_per_item', 1)
@@ -216,6 +233,9 @@ class RetainedViewService:
             raise ValueError('Camera IDs must be distinct')
         batch_id = _identifier(batch_id, 'batch id')
         group, identity = self._group(value, batch_id, len(members), True)
+        # An older in-flight batch must still be able to retrieve its original frames.
+        if collection and not (group / 'members.json').is_file():
+            _check_static_candidate(collection)
         self._join(group, identity, members)
         from capabilities.isaac_sim.retained_requests import RetainedRequests
         requests = RetainedRequests(self, value, group, identity)
