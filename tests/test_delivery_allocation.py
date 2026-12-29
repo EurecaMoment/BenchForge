@@ -139,6 +139,29 @@ class DeliveryAllocationTests(unittest.TestCase):
         receipt['artifacts'] = [str(artifact)]
         self.assertEqual(certified_instance(receipt, record, None, **options)['conditions'], ['multi_view'])
 
+    def test_balanced_independent_packages_keep_every_slot(self):
+        from pipelines.benchmark.design.production_allocation import step_allocations
+        from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
+
+        recipe = [
+            {'id': 'questions', 'uses': 'templates.produce', 'arguments': {'selections': '$inputs.selections'}},
+            {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}},
+        ]
+        for count in (40, 41, 81, 200):
+            selections = [{'template_ids': ['C01-T01'], 'count': count}]
+            steps = complete_production_steps(recipe, selections)
+            sizes = [part['C01-T01'] for part in step_allocations(steps, selections).values()]
+            self.assertEqual(sum(sizes), count)
+            self.assertLessEqual(max(sizes), 40)
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+            if count > 40:
+                self.assertEqual(streaming_template_ids({'steps': steps}), {'C01-T01'})
+                shards = [s for s in steps if s['uses'] == 'templates.produce']
+                self.assertEqual([s['question_group_slot_start'] for s in shards],
+                                 [sum(sizes[:i]) for i in range(len(shards))])
+            coupled = complete_production_steps(recipe, selections, coupled_templates={'C01-T01'})
+            self.assertEqual(len(step_allocations(coupled, selections)), 1)
+
     def test_ready_shard_advances_while_another_waits_and_reuses_frozen_receipt(self):
         selections = [{'template_ids': [tid], 'count': 1, 'instance_quota': {
             'layouts': 1, 'instances': 1, 'max_items_per_instance': 1}}

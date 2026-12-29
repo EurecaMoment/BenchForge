@@ -42,6 +42,12 @@ class BatchDeliveryTests(TestCase):
             work, _ = batch_quality(products, review_fraction=.4)
             self.assertTrue(all(work[job['item_id']]['review'] and job['required'] == ['full']
                                 for jobs in early.values() for job in jobs))
+            streaming = {'C01-T02'}
+            partial = early_blind_review_items(products[:2], streaming, review_fraction=.4, streaming=streaming)
+            final, _ = batch_quality(products, review_fraction=.4, streaming=streaming)
+            self.assertTrue(partial[products[1]['dataset']])
+            self.assertTrue(all(final[job['item_id']]['review'] for jobs in partial.values() for job in jobs))
+            self.assertTrue(all(final[item]['review'] for item in work if work[item]['review']))
             full = early_blind_review_items(products[:2], {'C01-T02'}, review_fraction=1)
             self.assertEqual(sum(map(len, full.values())), 6)
 

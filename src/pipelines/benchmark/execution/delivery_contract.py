@@ -146,18 +146,23 @@ def quality_inputs(products):
     return questions, answers, templates, datasets
 
 
-def early_blind_review_items(products, pending_templates, *, review_fraction):
+def early_blind_review_items(products, pending_templates, *, review_fraction, streaming=()):
     """Offer only full reviews guaranteed to belong to the final batch design."""
     from capabilities.evaluation.benchmark.delivery_quality import quality_work
 
     questions, answers, templates, datasets = quality_inputs(products)
     if review_fraction < 1:
-        questions = [row for row in questions if row['template_id'] not in pending_templates]
-    work = quality_work(questions, answers, templates, review_fraction=int(review_fraction == 1))
+        questions = [row for row in questions if row['template_id'] not in pending_templates
+                     or row['template_id'] in streaming]
+    work = quality_work([row for row in questions if row['template_id'] not in pending_templates],
+                        answers, templates, review_fraction=int(review_fraction == 1))
+    # A frozen shard can always send its first independent sample. The final
+    # batch also retains all original wording, challenge and coverage checks.
+    anchors = _review_anchors(questions, datasets, streaming)
     by_dataset = {}
     for row in questions:
         item = row['item_id']
-        if work[item]['review']:
+        if review_fraction == 1 or item in anchors or work.get(item, {}).get('review'):
             by_dataset.setdefault(datasets[item], []).append({
                 'item_id': item, 'template_id': row['template_id'], 'check': 'independent_review',
                 'required': ['full'], 'issue': "independent_review: ['full']",
@@ -165,7 +170,16 @@ def early_blind_review_items(products, pending_templates, *, review_fraction):
     return by_dataset
 
 
-def batch_quality(products, *, review_fraction=0, control_pool=None):
+def _review_anchors(questions, datasets, streaming):
+    anchors = {}
+    for row in questions:
+        if row['template_id'] in streaming:
+            key = (datasets[row['item_id']], row['template_id'], row.get('split'))
+            anchors.setdefault(key, row['item_id'])
+    return set(anchors.values())
+
+
+def batch_quality(products, *, review_fraction=0, control_pool=None, streaming=()):
     """Freeze review and position checks on the union of the S4 datasets."""
     from capabilities.evaluation.benchmark.delivery_quality import quality_work
 
@@ -173,14 +187,16 @@ def batch_quality(products, *, review_fraction=0, control_pool=None):
     shared = {tid for tid, n in occurrences.items() if n > 1}
     if not shared and (not review_fraction or len(products) < 2):
         return {}, None
-    questions, answers, templates, _ = quality_inputs(products)
+    questions, answers, templates, datasets = quality_inputs(products)
     if control_pool is not None and shared:
         # A package can replay a certified control from a sibling shard in the same partition.
         control_questions = [row for row in questions if row['template_id'] in shared]
         control_pool.update(questions=control_questions,
                             answers={row['item_id']: answers[row['item_id']] for row in control_questions})
-    return (quality_work(questions, answers, templates, review_fraction=review_fraction),
-            constant_choice_shortcuts(questions, answers))
+    work = quality_work(questions, answers, templates, review_fraction=review_fraction)
+    for item in _review_anchors(questions, datasets, streaming):
+        work[item]['review'] = True
+    return work, constant_choice_shortcuts(questions, answers)
 
 
 def delivery_quantity(plan, counts):

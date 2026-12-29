@@ -1079,6 +1079,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     template_shards = Counter(tid for counts in environment.get('_allocations', {}).values() for tid in counts)
     freeze_batch_quality = bool(requirement and (review_fraction or any(n > 1 for n in template_shards.values())))
     authoring_steps = [step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce']
+    streaming = streaming_template_ids(plan)
+    package_by_source = {source: member for member in plan['steps'] if member['uses'] == 'data.package'
+                         for source in binding_roots(member.get('arguments', {}).get('dataset'))}
     early_review_key, early_review_work = None, {}
 
     def prepare_early_blind_reviews(step, prior, unfinished):
@@ -1103,7 +1106,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         pending = {tid for name in unfinished for tid in allocation.get(name, {})}
         key = (tuple(product['dataset'] for product in products), frozenset(pending))
         if key != early_review_key:
-            early_review_work = early_blind_review_items(products, pending, review_fraction=review_fraction)
+            early_review_work = early_blind_review_items(
+                products, pending, review_fraction=review_fraction, streaming=streaming)
             early_review_key = key
         dataset = source['dataset']
         issues = early_review_work.get(dataset)
@@ -1406,7 +1410,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
 
                     control_pool = {}
                     environment['_batch_work'], environment['_batch_positions'] = batch_quality(
-                        datasets, review_fraction=review_fraction, control_pool=control_pool)
+                        datasets, review_fraction=review_fraction, control_pool=control_pool, streaming=streaming)
                     environment['_batch_control_pool'] = control_pool
                 environment['_s5_item_repairs'] = {
                     key: {item: change for item, change in items.items()
@@ -1581,6 +1585,19 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 state['bindings']['question_evidence_by_step'][step['id']] = question_revision['path']
                 previous_repairs = item_repairs.pop(step['id'])
                 state['pending_question_revisions'].pop(step['id'])
+            # Publish the frozen S4 shard before offering it to a blind worker.
+            # The package itself still needs the full allocation and batch checks.
+            if (operation == 'templates.produce' and session and requirement
+                    and parallel_stages and step['id'] in package_by_source):
+                unfinished = [name for name in authoring_steps if name not in environment]
+                if unfinished:
+                    package_step = package_by_source[step['id']]
+                    prior_package = state['steps'].get(package_step['id'])
+                    prepare_early_blind_reviews(package_step, prior_package, unfinished)
+                    offered = state['steps'].get(package_step['id'], {}).get('result', {})
+                    if offered.get('review_preflight'):
+                        report = physical_path(Path(offered['item_quality']))
+                        publish_current([report], trees=[step_root])
             documents.save('state.json', state)
             question_revision = None
             pending = checkpoint()

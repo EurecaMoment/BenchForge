@@ -3,6 +3,16 @@ from copy import deepcopy
 from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OPERATIONS
 
 
+# Keep an independent delivery unit small enough for a targeted replay.
+MAX_INDEPENDENT_ITEMS = 40
+
+
+def _independent_batches(quantity):
+    batches = (quantity + MAX_INDEPENDENT_ITEMS - 1) // MAX_INDEPENDENT_ITEMS
+    per_batch, extra = divmod(quantity, batches)
+    return [(per_batch + (index < extra), []) for index in range(batches)]
+
+
 def _scene_acceptance():
     return {'id': 'accepted_scenes', 'uses': 'scene.acceptance', 'artifact_type': 'scene.acceptance',
             'arguments': {'scene_sources': '$inputs.scene_sources'}}
@@ -44,7 +54,9 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
                 shards = [(len(group['members']), [group['id']]) for group in recipes]
                 remainder = quantity - sum(count for count, _ in shards)
                 if remainder:
-                    shards.append((remainder, []))
+                    shards.extend(_independent_batches(remainder))
+            elif not recipes and tid not in coupled and quantity > MAX_INDEPENDENT_ITEMS:
+                shards = _independent_batches(quantity)
             else:
                 shards = [(quantity, None)]
             slot_start = 0
