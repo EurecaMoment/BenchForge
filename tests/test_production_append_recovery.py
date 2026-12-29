@@ -8,7 +8,9 @@ from storage.artifacts import write
 
 def test_resume_legacy_selector_append_keeps_existing_allocation(tmp_path):
     previous = str(tmp_path / 'first.json')
-    path = str(tmp_path / 'append.json')
+    operation = tmp_path / 'operations' / 'validated'
+    operation.mkdir(parents=True)
+    path = str(operation / 'plan.json')
     settings = {'execution_mode': 'production', 'quantity_contract': 'minimum'}
     context = {'session_id': 'session', 'production_request_seq': 8,
                'production_request_action': 'append', 'production_request_settings': settings}
@@ -62,3 +64,17 @@ def test_resume_legacy_selector_append_keeps_existing_allocation(tmp_path):
     activate.assert_called_once_with(tmp_path, 'session', previous, expected=path)
     assert state['state'] == 'needs_input'
     assert state['recovered_append']['request_seq'] == 8
+
+    legacy = {'session_id': 'session'}
+    review['review_id'] = 3
+    attempt(_dsh_context=legacy)[0].assert_not_called()
+    write(operation / 'request.json', {'tool': 'pipeline_plan', 'context': context})
+    write(operation / 'result.json', {'state': 'planned', 'plan': path, 'stage_review': review})
+    attempt(_dsh_context=legacy)[0].assert_called_once()
+    attempt(_dsh_context={'session_id': 'other'})[0].assert_not_called()
+    attempt(_dsh_context={**context, 'production_request_seq': 9})[0].assert_not_called()
+    with patch.dict(review, review_id=4):
+        attempt(_dsh_context=legacy)[0].assert_not_called()
+    with patch.dict(active, pending=True):
+        attempt(_dsh_context=legacy)[0].assert_not_called()
+    attempt(lambda p: p['inputs'].update(split='test'), _dsh_context=legacy)[0].assert_not_called()

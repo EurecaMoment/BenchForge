@@ -228,6 +228,36 @@ def compatible_incomplete_append(base, candidate, context):
                 and all(scene in available for scene in selected))
 
 
+def _approved_append_context(workspace, active, review, context):
+    """Use the reviewed operation only for clients that omitted all request fields."""
+    if any(key.startswith('production_request_') for key in context):
+        return context
+    plan = Path(active['plan'])
+    root = Path(workspace).resolve() / 'operations'
+    if (plan.name != 'plan.json' or plan.parent.parent != root or plan.resolve() != plan
+            or not review.get('review_id')):
+        return {}
+    request_path = plan.with_name('request.json')
+    result_path = plan.with_name('result.json')
+    if request_path.is_symlink() or result_path.is_symlink():
+        return {}
+    try:
+        request, result = read(request_path), read(result_path)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(request, dict) or not isinstance(result, dict):
+        return {}
+    saved = request.get('context')
+    stage = result.get('stage_review')
+    if (request.get('tool') != 'pipeline_plan' or not isinstance(saved, dict)
+            or saved.get('session_id') != context['session_id']
+            or result.get('state') != 'planned' or result.get('plan') != str(plan)
+            or not isinstance(stage, dict) or stage.get('review_id') != review['review_id']
+            or stage.get('artifact') != str(plan) or stage.get('stage') != 'S1'):
+        return {}
+    return saved
+
+
 def resume_superseded_contract(args, plan, state):
     """An explicit resume of the exact committed plan can repair a legacy invalid append."""
     from pipelines.benchmark.design.plan_versions import activate, current, plan_lock_path
@@ -238,8 +268,7 @@ def resume_superseded_contract(args, plan, state):
     session = context.get('session_id')
     path = state.get('source_plan')
     if (not session or args.get('_review_nested') or args.get('bindings') or not path
-            or state.get('state') != 'plan_superseded' or state.get('release')
-            or context.get('production_request_action') != 'append'):
+            or state.get('state') != 'plan_superseded' or state.get('release')):
         return
     workspace = args['_workspace']
     with exclusive_run(plan_lock_path(workspace, session)):
@@ -247,17 +276,19 @@ def resume_superseded_contract(args, plan, state):
         if (not active or active['pending'] or active.get('changes') or active.get('previous') != path
                 or active['plan'] != state.get('active_plan')):
             return
-        candidate = read(active['plan'])
-        if (candidate.get('review_revision', {}).get('base_plan') != path
-                or not compatible_incomplete_append(plan, candidate, context)):
-            return
         review = read_current(workspace, session)
         if (review.get('stage') != 'S1' or review.get('artifact') != active['plan']
                 or not review.get('can_continue')):
             return
+        candidate = read(active['plan'])
+        request = _approved_append_context(workspace, active, review, context)
+        if (candidate.get('review_revision', {}).get('base_plan') != path
+                or not compatible_incomplete_append(plan, candidate, request)):
+            return
         activate(workspace, session, path, expected=active['plan'])
         state['recovered_append'] = {'plan': active['plan'], 'version': active['version'],
-                                     'request_seq': context['production_request_seq']}
+                                     'request_seq': request['production_request_seq'],
+                                     'review_id': review.get('review_id')}
         state['state'] = 'needs_input'
         state.pop('active_plan', None)
         state.pop('changed_sections', None)

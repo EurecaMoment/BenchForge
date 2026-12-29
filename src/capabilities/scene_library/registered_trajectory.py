@@ -520,9 +520,10 @@ def _register(config, scene, attempt, identity, manifest, identifier, client, va
             body_path = sample['bodies'][0]['prim_path']
         previous = {'created': sample['created'], 'tick': sample['step'], 'dt': sample['dt'], 'camera': sample['camera'],
                     'camera_pose': sample['camera_pose'], 'object_inventory': sample.get('object_inventory')}
+    # sample_evidence has verified the frame, edit and measured camera pose,
+    # including single-camera submissions that omit the redundant selector.
     measured_paths = tuple(path for path in (samples[0]['camera'], body_path, event_subject,
-                                             *value.get('reference_body_paths', ())) if path) if (
-        body_path is not None or value.get('camera_path')) else ()
+                                             *value.get('reference_body_paths', ())) if path)
     observation_only = value.get('camera_observation_sequence', False)
     if observation_only:
         from capabilities.scene_library.camera_observation_sequence import certified_observation_envelope

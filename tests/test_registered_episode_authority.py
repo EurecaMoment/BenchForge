@@ -613,6 +613,32 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
         service._check_edits(history, client, set(), 'native-session', 11)
 
 
+    def test_measured_camera_allows_only_prior_transforms_on_the_recorded_camera(self):
+        sample = sample_evidence(native_sample(0), 'native-session', '/World/Scene',
+                                 {'created': 1, 'tick': 0, 'dt': None})
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        write_json(folder / 'receipt.json', {'job_id': 'old'})
+        change = {'op': 'transform', 'path': sample['camera']}
+        arguments = {'session_id': 'native-session', 'changes': [change]}
+        request = {'endpoint': 'endpoint', 'payload': {'extension': {
+            'operation': 'scene.edit', 'arguments': arguments}}}
+        job = native('old', 'scene.edit', {}, 4)
+        client = SimpleNamespace(endpoint='endpoint', get=lambda _: job)
+        history = {'request-old': (folder, request)}
+
+        def verify():
+            service._check_edits(history, client, set(), 'native-session', 14,
+                                 window_start=5, measured_paths=(sample['camera'],))
+
+        verify()
+        job.created_at_unix = 5
+        with self.assertRaisesRegex(ValueError, 'Unaccounted'):
+            verify()
+        job.created_at_unix = 4
+        change['path'] = '/World/Scene/another_camera'
+        with self.assertRaisesRegex(ValueError, 'Unaccounted'):
+            verify()
+
     def test_resume_after_prior_motion_rejects_unrecorded_edits_during_sampling(self):
         tmp_path = Path(self.enterContext(TemporaryDirectory()))
         write_json(tmp_path / 'receipt.json', {'job_id': 'old'})
