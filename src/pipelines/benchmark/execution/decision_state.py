@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
-from pipelines.benchmark.execution.recovery_handles import work_reference
+from pipelines.benchmark.execution.recovery_reference import work_reference
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
 
 
