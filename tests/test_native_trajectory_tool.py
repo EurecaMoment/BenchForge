@@ -804,7 +804,7 @@ class RegistrationEntryTests(unittest.TestCase):
         plan = {'tracks': [{'body_path': '/World/Scene/Objects/carrier',
                            'camera_path': '/World/Scene/Objects/carrier/Camera'}],
                 'sensor_mount_contract': MOUNT_CONTRACT, 'samples': [[], [], []]}
-        with patch.object(collection, 'audit_trajectory_clearance') as route_audit:
+        with patch('capabilities.scene_library.trajectory_preflight.audit_trajectory_clearance') as route_audit:
             clearance = collection._frozen_native_clearance({'source_directory': str(source)}, plan, '/World/Scene/')
             self.assertEqual(clearance['authority'], 'accepted-native-unedited-sensor-observations')
             self.assertFalse(clearance['physical_route_certified'])
