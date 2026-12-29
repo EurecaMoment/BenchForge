@@ -186,10 +186,16 @@ def publish_navigation(store, directory, result):
                     'category': source['navigation']['category'], 'native_episode_id': track['id'],
                     'action_sample_ends': track['action_sample_ends']}}}
             else:
-                roles = ['rgb', 'target_reference'] if row['template_id'] == 'C77-T02' else ['rgb'] * 3
-                labels = (['Start', 'Target reference'] if len(roles) == 2 else
-                          ['Current start', 'Earlier recorded visit', 'Last recorded visit'])
-                result['s3_collection']['observation_inputs'] = [
-                    {'source': 'media', 'index': i, 'representation': 'image', 'role': role, 'label': labels[i]}
-                    for i, role in enumerate(roles)]
+                result['s3_collection'].update(observation_inputs(row['template_id']))
     return result
+
+
+def observation_inputs(template):
+    if template == 'C77-T01':
+        return {}
+    roles = ['rgb', 'target_reference'] if template == 'C77-T02' else ['rgb'] * 3
+    labels = (['Start', 'Target reference'] if len(roles) == 2 else
+              ['Current start', 'Earlier recorded visit', 'Last recorded visit'])
+    return {'observation_inputs': [
+        {'source': 'media', 'index': i, 'representation': 'image', 'role': role, 'label': labels[i]}
+        for i, role in enumerate(roles)]}

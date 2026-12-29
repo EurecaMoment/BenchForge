@@ -47,7 +47,18 @@ def isaac_sim(args, directory, config):
             (args.get('action') == 'invoke' and args.get('feature_id') == 'benchforge.collect_trajectories')):
         from capabilities.scene_library.trajectory_collection import collect_trajectories
         store = capture_store()
-        result = collect_trajectories(store, config, args.get('request'), args.get('request_id'))
+        request = args.get('request')
+        if isinstance(request, dict) and set(request) == {'navigation_batch'}:
+            from capabilities.scene_library.navigation_batch import collect_batch
+
+            return collect_batch(store, config, directory, request['navigation_batch'])
+        if (isinstance(request, dict) and set(request) == {'validate_only', 'navigation_preview'}
+                and request['validate_only'] is True and isinstance(request['navigation_preview'], dict)
+                and 'batch_size' in request['navigation_preview']):
+            from capabilities.scene_library.navigation_batch import preview_batch
+
+            return preview_batch(store, config, directory, request['navigation_preview'])
+        result = collect_trajectories(store, config, request, args.get('request_id'))
         if 'navigation_plan' in result or 'navigation_source' in result:
             from capabilities.scene_library.navigation_evidence import publish_navigation
 

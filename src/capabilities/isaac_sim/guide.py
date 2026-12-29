@@ -67,6 +67,16 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                'and goal pixels. Verify scene correspondence and bind parameters and provenance.derivation '
                                'from the preview with the accepted observation. Physical evidence requires native execution.',
             },
+            'navigation_batch': {
+                'description': 'Use the S3 preflight request. Set navigation_preview={template_id,discover:true,'
+                               'candidates:[{task_id,revision}],batch_size:4} under validate_only=true. Submit launch '
+                               'then collect until complete, retaining each request_id. For C77-T03 HISTORY_REGISTERED '
+                               'submit the returned second launch and collect for real independent return visits. '
+                               'To replay existing authorized recordings use request={navigation_batch:{template_id,'
+                               'routes:[{replay_navigation:{task_id,revision,native_episode_id,category}}]}}. '
+                               'Supply action_sample_ends for corrections and prior for T03. Submit only '
+                               's3_collection.evidence; a camera view cannot replace the measured decision sequence.',
+            },
             'category_navigation': {
                 'description': 'For native C77-T01 call collect_trajectories with request={validate_only:true, '
                                'navigation_preview:{task_id, revision, discover:true}} to find a draft. '

@@ -198,6 +198,18 @@ class RegistrationEntryTests(unittest.TestCase):
             with (patch('pipelines.scene_production.service.create_store', return_value=self.store),
                   operation_outputs(self.root, 'route-preview', scoped=True) as stage):
                 prepared = isaac_sim(args, stage, self.config)
+            batch = {'template_id': 'C77-T02', 'discover': True, 'batch_size': 2,
+                     'candidates': [task, task, second]}
+            with (patch('pipelines.scene_production.service.create_store', return_value=self.store),
+                  operation_outputs(self.root, 'batch-preview', scoped=True) as stage):
+                actions = isaac_sim({'action': 'collect_trajectories', 'request': {
+                    'validate_only': True, 'navigation_preview': batch}}, stage, self.config)
+            routes = actions['launch']['request']['routes']
+            self.assertEqual(len(routes), 2)
+            self.assertEqual(actions['collect']['request']['navigation_batch']['routes'], routes)
+            self.assertEqual(len({row['request_id'] for row in routes}), 2)
+            for row in routes:
+                self.assertTrue(safe_path(self.root, row['plan_path'], must_exist=True).is_file())
             route, = prepared['launch']['request']['routes']
             self.assertEqual(route['request_id'], prepared['collect']['request_id'])
             plan_file = safe_path(self.root, route['plan_path'], must_exist=True)
@@ -262,6 +274,56 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 collection.collect_trajectories(self.store, self.config, request, None)
             client.assert_not_called()
+
+    def test_navigation_batch_waits_for_history_and_reuses_exact_prior(self):
+        from capabilities.scene_library import navigation_batch
+
+        track = {'id': 'trajectory-' + 'a' * 32, 'action_sample_ends': [1, 2]}
+        source = {'navigation': {'category': 'post'}}
+        registered = {'state': 'SUCCEEDED', 'episodes': [track], 'navigation_source': source}
+        query = {'template_id': 'C77-T03', 'routes': [{'request_id': 'first', 'plan_path': 'first.json'}]}
+        with (access_context(self.owner),
+              patch.object(navigation_batch, 'collect_trajectories', return_value={'state': 'RUNNING'}) as collect,
+              patch.object(navigation_batch, 'navigation_candidate') as replay):
+            pending = navigation_batch.collect_batch(self.store, self.config, self.root, query)
+            self.assertEqual(pending['collect']['request']['navigation_batch'], query)
+            self.assertNotIn('launch', pending)
+            replay.assert_not_called()
+            collect.return_value = registered
+            history = navigation_batch.collect_batch(self.store, self.config, self.root, query)
+            self.assertEqual(history['state'], 'HISTORY_REGISTERED')
+            self.assertNotIn('s3_collection', history)
+            follow = history['collect']['request']['navigation_batch']
+            route, = follow['routes']
+            self.assertNotEqual(route['request_id'], 'first')
+            self.assertEqual(route['prior']['native_episode_id'], track['id'])
+            self.assertEqual(route['prior']['action_sample_ends'], [1, 2])
+            self.assertEqual(route['request_id'], history['launch']['request']['routes'][0]['request_id'])
+            replay.side_effect = PermissionError('denied')
+            denied = navigation_batch.collect_batch(self.store, self.config, self.root, follow)
+            self.assertEqual(denied['state'], 'BLOCKED')
+            self.assertNotIn('s3_collection', denied)
+
+    def test_navigation_batch_keeps_independent_candidates_and_reports_repeats(self):
+        from capabilities.scene_library import navigation_batch
+
+        query = {'template_id': 'C77-T01', 'routes': [
+            {'request_id': name, 'plan_path': name+'.json'} for name in ('a', 'b', 'c')]}
+
+        def resume(store, config, template, route, directory):
+            key = route['request_id']
+            grid = {'actor_path': 'cart', 'category': 'sign' if key == 'c' else 'marker'}
+            row = {'row_id': key, 'provenance': {'task_id': 'fixture', 'revision': 0,
+                                                'derivation': {'native_navigation': grid}}}
+            return {'state': 'candidate'}, row
+
+        with access_context(self.owner), patch.object(navigation_batch, '_route', side_effect=resume):
+            result = navigation_batch.collect_batch(self.store, self.config, self.root, query)
+            self.assertEqual(result['state'], 'PARTIAL')
+            self.assertEqual(result['s3_collection']['candidates'], 2)
+            self.assertEqual(result['routes'][1]['state'], 'duplicate_navigation')
+            rows = Path(result['s3_collection']['evidence']).read_text().splitlines()
+            self.assertEqual([json.loads(row)['row_id'] for row in rows], ['a', 'c'])
 
     def test_navigation_publication_requires_complete_registration_and_verified_owner(self):
         from capabilities.scene_library.navigation_evidence import publish_navigation

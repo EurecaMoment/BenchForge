@@ -1,0 +1,165 @@
+"""Bounded navigation previews and resumption of original scoped native runs."""
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from pathlib import Path
+import re
+
+import grpc
+
+from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
+from capabilities.scene_library.navigation_evidence import (
+    navigation_candidate, observation_inputs, publish_navigation, recover_navigation,
+)
+from capabilities.scene_library.trajectory_collection import collect_trajectories
+from service_access.access_scope import current_access
+from storage.json_io import write_jsonl
+from storage.operation_outputs import logical_path
+
+
+TEMPLATES = ('C77-T01', 'C77-T02', 'C77-T03')
+LIMIT = 4
+
+
+def _actions(template, routes):
+    launch = [{key: row[key] for key in ('request_id', 'plan_path')} for row in routes]
+    return {'launch': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                       'request': {'routes': launch}},
+            'collect': {'action': 'collect_trajectories',
+                        'request': {'navigation_batch': {'template_id': template, 'routes': routes}}}}
+
+
+def preview_batch(store, config, directory, query):
+    """One independent target per approved revision per pass."""
+    limit = query['batch_size']
+    candidates = query.get('candidates')
+    if (type(limit) is not int or not 1 <= limit <= LIMIT or query.get('template_id') not in TEMPLATES
+            or not isinstance(candidates, list) or not 1 <= len(candidates) <= 8):
+        raise ValueError('Use a C77 template with 1..8 candidates and batch_size=1..4')
+    routes, checked, seen = [], [], set()
+    for candidate in candidates:
+        single = {key: value for key, value in query.items() if key != 'batch_size'}
+        single['candidates'] = [candidate]
+        preview = collect_trajectories(store, config, {'validate_only': True, 'navigation_preview': single}, None)
+        if 'navigation_plan' not in preview:
+            checked.extend(preview['checked'])
+            continue
+        identity = preview['task_id'], preview['revision']
+        if identity in seen:
+            continue
+        seen.add(identity)
+        folder = Path(directory) / f'route-{len(routes)}'
+        folder.mkdir(exist_ok=True)
+        result = publish_navigation(store, folder, preview)
+        route, = result['launch']['request']['routes']
+        routes.append(route)
+        checked.append({'task_id': identity[0], 'revision': identity[1], 'request_id': route['request_id'],
+                        'body_path': result['body_path'], 'navigation': result['navigation']})
+        if len(routes) == limit:
+            break
+    return {'action': 'collect_trajectories', 'template_id': query['template_id'], 'checked': checked,
+            'preflight_only': True, 'physical_route_certified': False,
+            'state': 'NATIVE_CLEARANCE_PENDING' if routes else 'BLOCKED',
+            **(_actions(query['template_id'], routes) if routes else {'code': 'no_route_in_candidates'}),
+            'next': ('Submit launch, repeat it for PREPARING, then submit collect and reuse collect while RUNNING. '
+                     'For T03 repeat with the returned second launch and collect after history registration.'
+                     if routes else 'Use the next set of accepted revisions.')}
+
+
+def _route(store, config, template, route, directory):
+    if 'replay_navigation' in route:
+        result = recover_navigation(store, {**route['replay_navigation'], 'template_id': template})
+    else:
+        result = collect_trajectories(store, config, None, route['request_id'])
+        if result['state'] != 'SUCCEEDED':
+            return {key: result[key] for key in ('state', 'request_id', 'samples_completed', 'samples_total',
+                                                 'failure', 'issue') if key in result}, None
+        source = result.get('navigation_source')
+        if not source:
+            raise ValueError('This checkpoint does not contain an actuated navigation route')
+        if template == 'C77-T03' and 'prior' not in route:
+            # A prior visit must be real and fully replayable before reopening the world.
+            navigation_candidate(store, result, directory)
+            track, = result['episodes']
+            prior = {'native_episode_id': track['id'], 'category': source['navigation']['category'],
+                     'action_sample_ends': track['action_sample_ends']}
+            return {'state': 'HISTORY_REGISTERED', 'request_id': route['request_id'],
+                    'second': {'request_id': route['request_id'] + '-return', 'plan_path': route['plan_path'],
+                               'prior': prior}}, None
+        source['template_id'] = template
+        if 'prior' in route:
+            source['prior'] = route['prior']
+    row = navigation_candidate(store, result, directory)
+    return {'state': 'candidate', 'row_id': row['row_id']}, row
+
+
+def _identity(row):
+    origin = row['provenance']
+    recipe = origin['derivation']
+    grid = recipe.get('reference', {}).get('derivation', recipe)['native_navigation']
+    goal = tuple(recipe['native_goal']['grid']['goals']) if 'native_goal' in recipe else grid['category']
+    return origin['task_id'], origin['revision'], grid['actor_path'], goal
+
+
+def collect_batch(store, config, directory, query):
+    """Resume each checkpoint in its original scope and replay every candidate before publication."""
+    if current_access() is None:
+        raise PermissionError('Trajectory collection requires a verified original conversation')
+    if (not isinstance(query, dict) or set(query) != {'template_id', 'routes'}
+            or query['template_id'] not in TEMPLATES or not isinstance(query['routes'], list)
+            or not 1 <= len(query['routes']) <= LIMIT):
+        raise ValueError('Supply a C77 template and one to four original navigation routes')
+    template, routes = query['template_id'], query['routes']
+    seen, shapes = set(), set()
+    for item in routes:
+        if not isinstance(item, dict):
+            raise ValueError('A route must be an object')
+        shapes.add(frozenset(item))
+        if set(item) == {'replay_navigation'} and isinstance(item['replay_navigation'], dict):
+            continue
+        if (set(item) - {'prior'} != {'request_id', 'plan_path'}
+                or not isinstance(item['request_id'], str)
+                or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,112}', item['request_id'])
+                or item['request_id'] in seen or not isinstance(item['plan_path'], str)
+                or ('prior' in item and (template != 'C77-T03' or not isinstance(item['prior'], dict)
+                    or not {'native_episode_id', 'category'} <= item['prior'].keys()))):
+            raise ValueError('Use the distinct route references returned by launch and collect')
+        seen.add(item['request_id'])
+    if len(shapes) != 1:
+        raise ValueError('Keep each navigation batch in one recording or recovery phase')
+
+    def resume(route):
+        try:
+            return _route(store, config, template, route, directory)
+        except (ValueError, OSError, PermissionError, RemoteJobFailed, grpc.RpcError) as error:
+            return {'state': 'BLOCKED', 'request_id': route.get('request_id'), 'issue': str(error)[:400]}, None
+
+    with ThreadPoolExecutor(max_workers=len(routes), thread_name_prefix='navigation-replay') as workers:
+        pending = [workers.submit(copy_context().run, resume, route) for route in routes]
+        outcomes = [future.result() for future in pending]
+    rows, identities, second, statuses = [], set(), [], []
+    for status, row in outcomes:
+        if 'second' in status:
+            second.append(status.pop('second'))
+        if row:
+            key = _identity(row)
+            if key in identities:
+                status['state'] = 'duplicate_navigation'
+            else:
+                identities.add(key)
+                rows.append(row)
+        statuses.append(status)
+    result = {'action': 'collect_trajectories', 'template_id': template, 'routes': statuses, 'state': 'BLOCKED'}
+    if any(item['state'] == 'RUNNING' for item in statuses):
+        result.update(state='RUNNING', collect={'action': 'collect_trajectories', 'request': {'navigation_batch': query}},
+                      next='Resume this same collect request. Completed registrations are reused.')
+    elif second:
+        result.update(state='HISTORY_REGISTERED', **_actions(template, second),
+                      next='Use the new launch and collect to execute the return visits in separate worlds.')
+    elif rows:
+        path = Path(directory) / 'navigation-candidates.jsonl'
+        write_jsonl(path, rows)
+        result.update(state='SUCCEEDED' if len(rows) == len(routes) else 'PARTIAL',
+                      s3_collection={'state': 'candidate', 'template_id': template, 'candidates': len(rows),
+                                     'evidence': str(logical_path(path)), **observation_inputs(template)},
+                      next='Bind s3_collection.evidence to this template in the original S3 shard.')
+    return result

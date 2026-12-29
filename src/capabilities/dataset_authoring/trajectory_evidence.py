@@ -88,6 +88,12 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
         try:
             trace = replay_interaction(adapter, record['parameters'], derivation, derivation.get('actions'))
         except (KeyError, TypeError) as error:
+            if adapter in ('C77-T01', 'C77-T02', 'C77-T03'):
+                raise ValueError(f'{adapter} needs frozen public parameters and executed movement through STOP. '
+                                 'Use the navigation preflight, launch and collect requests. For C77-T03 run '
+                                 'the returned second launch and collect after HISTORY_REGISTERED. Bind the '
+                                 'resulting s3_collection.evidence with its parameters and provenance.derivation. '
+                                 'A static view alone lacks the required action sequence.') from error
             raise ValueError('Provide the frozen public parameters and episode replay inputs') from error
         if not trace['success']:
             raise ValueError('The executed episode must satisfy its task goal within the budget')

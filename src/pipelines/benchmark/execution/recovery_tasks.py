@@ -370,7 +370,7 @@ def _collection_preview(task, plan, state):
         def preflight(batch):
             return {'action': 'collect_trajectories', 'request': {'validate_only': True,
                     'navigation_preview': {'template_id': program.split('/')[0].upper(),
-                                           'discover': True, 'candidates': batch}}}
+                                           'discover': True, 'batch_size': min(4, missing[template]), 'candidates': batch}}}
 
         task['completion']['preflight'] = preflight(candidates[:8])
         if len(candidates) > 8:
