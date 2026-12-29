@@ -14,6 +14,11 @@ export function releaseOptions(changed) {
   return {
     changesToolRoster: changed.some(id => id !== 'benchforge-workbench-ui'),
     replacesAccess: changed.includes('benchforge-access'),
+    // These plugins are generation-pinned. They own neither native approvals
+    // nor the resident executor. Keep access-host changes on the full drain.
+    preservesNativeApproval: changed.every(id => [
+      'benchforge-session-operations', 'benchforge-tools', 'spatial-learning-tools', 'benchforge-invocation',
+    ].includes(id)),
     sessionOnly: changed.length === 1 && changed[0] === 'benchforge-session-operations',
   };
 }
@@ -37,13 +42,14 @@ function nativeApproval(session, index, request) {
 
 // A single already-dispatched harness job is independent of session operations.
 // Match the actual call before allowing its lease to span an update.
-function nativeWait(session, start) {
+function nativeWait(session, start, approvalOnly = false) {
   if (!session.eventAt || session.seq < start + 3) return false;
   let index = session.seq - 1;
   while (index > start && session.eventAt(index)?.type === 'agent/inbox/spliced') index--;
   const tail = session.eventAt(index);
   if (tail?.type === 'approval/asked' && index >= start + 3)
     return nativeApproval(session, index, tail.data);
+  if (approvalOnly) return false;
   const job = tail?.type === 'job/registered' ? tail.data : null;
   const call = job ? session.eventAt(--index) : tail;
   if (call?.type !== 'tool/call') return false;
@@ -86,7 +92,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
 
-  function openSteps(sessionOnly) {
+  function openSteps(sessionOnly, preservesNativeApproval) {
     // A newly mounted observer missed step/start for models already generating.
     const agents = ctx.get('agents');
     return agents.list().some(agent => {
@@ -98,7 +104,8 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       const started = openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
         lastStepBoundary.seq > openTurnStartSeq;
-      if (started && sessionOnly && nativeWait(agent.session, lastStepBoundary.seq)) return false;
+      if (started && (sessionOnly || preservesNativeApproval) &&
+          nativeWait(agent.session, lastStepBoundary.seq, !sessionOnly)) return false;
       // A driver can be resolving tools before pre-step or between two steps.
       return started || agent.status === 'running';
     });
@@ -165,7 +172,8 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
     try { return await inherited.run(true, next); }
     finally { active--; }
   }, {prepend: true});
-  return async (operation, {changesToolRoster = true, sessionOnly = false, replacesAccess = false} = {}) => {
+  return async (operation, {changesToolRoster = true, sessionOnly = false, replacesAccess = false,
+                            preservesNativeApproval = false} = {}) => {
     if (pending) throw new Error('Another BenchForge release is being applied');
     pending = true;
     const deadline = Date.now() + timeoutMs;
@@ -179,7 +187,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       if (changesToolRoster) {
         if (replacesAccess) heldBatches = new Map();
         nextSteps = new Promise(resolve => { releaseSteps = resolve; });
-        while (openSteps(sessionOnly)) await wait('model steps are still open');
+        while (openSteps(sessionOnly, preservesNativeApproval && !replacesAccess)) await wait('model steps are still open');
       }
       gate = new Promise(resolve => { resume = resolve; });
       if (changesToolRoster) {
@@ -200,7 +208,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       const draining = backendActive || await backendDrain(backendSnapshot);
       while (preparing || active || await draining()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
-      if (changesToolRoster && openSteps(sessionOnly)) throw new Error('BenchForge release deferred: a model step started during drain');
+      if (changesToolRoster && openSteps(sessionOnly, preservesNativeApproval && !replacesAccess)) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();
     } finally {
       if (heldBatches) {

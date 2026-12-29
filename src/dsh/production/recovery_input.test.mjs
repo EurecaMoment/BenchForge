@@ -25,7 +25,10 @@ test('recovery input matches runner envelopes and leaves decisions with the runn
   const recovery = {...handle('c'),value:{'item-a':pair}};
   assert.equal(check({recovery}),undefined);
   assert.match(check({recovery,question_quality_controls:{}}),/alone/);
-  for (const value of [undefined,'pair.json',pair,{draft:pair},{}]) {
+  assert.equal(check({recovery:{...handle('c'),value:pair}}),undefined);
+  assert.equal(check({recovery:{...handle('a'),value:['chosen.jsonl']}}),undefined);
+  assert.match(check({recovery:{...handle('a'),value:['a.jsonl','b.jsonl']}}),/JSONL/);
+  for (const value of [undefined,'pair.json',{draft:pair},{}]) {
     assert.match(check({recovery:{...handle('c'),value}}),/changed,invariant.*item-a/);
   }
   assert.match(check({question_quality_controls:{draft:{'item-a':pair}}}),/directly by item ID/);

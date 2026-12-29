@@ -126,10 +126,17 @@ export function recoveryCorrection(args, view) {
     targets.add(task.target_step);
     batchBinding = effective;
     if (omitted && automatic) continue;
-    const value = ref.value;
+    let value = ref.value;
+    if (binding === 'question_evidence_by_step' && Array.isArray(value) && value.length === 1) {
+      value = value[0];
+    }
+    const items = task.scope?.items;
+    if (binding === 'question_quality_controls' && items?.length === 1 &&
+        object(value) && object(value.changed) && object(value.invariant) && Object.keys(value).length === 2) {
+      value = {[items[0]]:value};
+    }
     const hint = task.task_id + ' (' + task.operation + ') expects ' + value_shape + '. ';
     if (binding === 'question_quality_controls' || binding === 'item_repairs') {
-      const items = task.scope?.items;
       const keys = object(value) ? Object.keys(value) : [];
       if (!keys.length || (Array.isArray(items) && items.length && keys.every(id => !items.includes(id)) &&
           keys.some(id => ['changed', 'invariant', task.target_step, task.step].includes(id)))) {

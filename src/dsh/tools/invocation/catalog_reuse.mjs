@@ -2,9 +2,20 @@ import {stat, realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {receiptKey} from './stage_tools.mjs';
 
-// Only release-owned catalogs. Inventory, custom templates, live status,
-// evidence, files, simulations and writes must consult their actual owners.
-const sections = new Set(['protocol', 'plan_template', 'capabilities', 'tasks', 'pipelines']);
+// A production session pins its Python release. Plan schemas and recipes
+// do not depend on a run revision. Workspace-aware queries additionally
+// require the same receipt and an empty custom-template registry.
+const releaseSections = new Set(['plan_template', 'pipelines']);
+const workspaceSections = new Set(['capabilities', 'tasks', 'templates']);
+
+async function emptyRegistry(root) {
+  try {
+    await stat(path.join(root, '.benchforge', 'approved-templates'));
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT';
+  }
+}
 
 async function receiptVersion(directory) {
   try {
@@ -22,27 +33,32 @@ async function receiptVersion(directory) {
 export function catalogReader() {
   const sessions = new WeakMap();
   return async function read(tool, request, exec, access, invoke) {
-    const eligible = tool === 'pipeline_catalog' ? sections.has(request.section ?? 'pipelines') :
-      tool === 'spatial_catalog' && request.section === 'graph';
-    if (!eligible || !access?.root_path || access.session_id !== exec.agent?.session?.id) return invoke();
+    if (!access?.root_path || !access.session_id || access.session_id !== exec.agent?.session?.id) return invoke();
+    const section = tool === 'pipeline_catalog' ? request.section ?? 'pipelines' : null;
+    const stable = releaseSections.has(section);
+    const registry = workspaceSections.has(section) ||
+      (section === 'template_inventory' && typeof request.item_id === 'string' && request.item_id.length > 0);
+    if (!stable && !registry && section !== 'protocol' &&
+        !(tool === 'spatial_catalog' && request.section === 'graph')) return invoke();
     exec.signal?.throwIfAborted();
     const receipt = receiptKey(exec.agent);
-    if (!receipt) return invoke();
-    const scope = JSON.stringify([receipt, access]);
+    if (!receipt || (registry && !await emptyRegistry(access.root_path))) return invoke();
+    const scope = JSON.stringify(access);
     let cache = sessions.get(exec.agent);
     if (cache?.scope !== scope) {
-      cache = {scope, entries: new Map()};
+      cache = {scope, entries: new Map(), release: new Map()};
       sessions.set(exec.agent, cache);
     }
     // Object property order varies between model turns. Preserve array order,
     // value types and the entire payload, including long query suffixes.
-    const key = JSON.stringify([tool, request], (_, value) => {
+    const key = JSON.stringify([stable ? null : receipt, tool, request], (_, value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
       return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
     });
-    const prior = cache.entries.get(key);
+    const entries = stable ? cache.release : cache.entries;
+    const prior = entries.get(key);
     if (prior && await receiptVersion(prior.directory) === prior.version &&
-        receiptKey(exec.agent) === receipt) {
+        receiptKey(exec.agent) === receipt && (!registry || await emptyRegistry(access.root_path))) {
       exec.signal?.throwIfAborted();
       return {...JSON.parse(prior.json), reused_operation_id: prior.operation};
     }
@@ -54,9 +70,10 @@ export function catalogReader() {
     const json = JSON.stringify(value);
     if (json.length > 262144) return value;
     const version = await receiptVersion(value.artifact_dir);
-    if (version && receiptKey(exec.agent) === receipt && !exec.signal?.aborted) {
-      if (cache.entries.size >= 8) cache.entries.delete(cache.entries.keys().next().value);
-      cache.entries.set(key, {directory:value.artifact_dir, operation:value.operation_id, version, json});
+    if (version && receiptKey(exec.agent) === receipt && !exec.signal?.aborted &&
+        (!registry || await emptyRegistry(access.root_path))) {
+      if (entries.size >= (stable ? 3 : 8)) entries.delete(entries.keys().next().value);
+      entries.set(key, {directory:value.artifact_dir, operation:value.operation_id, version, json});
     }
     return value;
   };

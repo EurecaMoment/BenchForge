@@ -449,6 +449,18 @@ test('reuse only intact read receipts with the same session, authorization and r
     assert.equal((await request(tool)).calls,first.calls+1);
   }
   assert.equal((await request('pipeline_catalog','template_inventory')).reused_operation_id,undefined);
+  const plan = await request('pipeline_catalog','plan_template');
+  focus(3);
+  assert.equal((await request('pipeline_catalog','plan_template')).calls, plan.calls);
+  for (const section of ['templates','template_inventory']) {
+    const args = {section,item_id:'example'};
+    const fresh = await lookup(args);
+    assert.equal((await lookup(args)).runs, fresh.runs);
+    const registry = path.join(root,'.benchforge','approved-templates');
+    await fs.mkdir(registry,{recursive:true});
+    assert.equal((await lookup(args)).reused_operation_id,undefined);
+    await fs.rmdir(registry);
+  }
   await fs.unlink(artifact);
   assert.equal((await request()).reused_operation_id,undefined);
 });
@@ -502,4 +514,21 @@ test('compact menus preserve the required keys and types of nested list rows', (
   assert.equal(shown.properties.optional.type,'string');
   assert.equal(shown.additionalProperties,false);
   assert.ok(row.properties.ids.description);
+});
+
+test('a timeline batch derives parent status and keeps native leaf status', async t => {
+  const {ctx,call} = await runtime(t);
+  let received;
+  ctx.tools.register(defineTool({name:'timeline_tasks', description:'Update tasks',
+    parameters:{tasks:{type:'array',items:{type:'object',additionalProperties:false,properties:{
+      id:{type:'string'},parent:{type:'string'},status:{type:'string',enum:['pending','active','done','retired']}}}}},
+    output:{schema:{type:'string'},render:()=>[]},
+    execute:args=>{received=args.tasks; return 'ok';}}));
+  const result = await call('timeline_tasks',{tasks:[
+    {id:'group',status:'active'},{id:'leaf',parent:'group',status:'in_progress'}]});
+  assert.equal(result.results[0].result.isError,false);
+  assert.equal(received[0].status,undefined);
+  assert.equal(received[1].status,'active');
+  await call('timeline_tasks',{tasks:[{id:'group',status:'retired'},{id:'leaf',parent:'group',status:'done'}]});
+  assert.equal(received[0].status,'retired');
 });

@@ -437,6 +437,10 @@ test('session-only update leaves a native approval pending and preserves its rea
   const release = () => boundary(() => 'ok', {sessionOnly: true});
   assert.equal(await release(), 'ok');
   await assert.rejects(boundary(assert.fail), /deferred/);
+  const updates = ['benchforge-session-operations','benchforge-tools','spatial-learning-tools','benchforge-invocation'];
+  assert.equal(await boundary(() => 'ok',releaseOptions(updates)), 'ok');
+  await assert.rejects(boundary(assert.fail, releaseOptions([...updates,'benchforge-access'])), /deferred/);
+  await assert.rejects(boundary(assert.fail, releaseOptions([...updates,'unknown'])), /deferred/);
   asked.callId = 'other';
   await assert.rejects(release(), /deferred/);
   asked.callId = 'b';

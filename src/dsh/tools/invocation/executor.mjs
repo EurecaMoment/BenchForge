@@ -135,24 +135,43 @@ export class BenchForgeExecutor {
             // reference inspection must not fail an otherwise settleable batch.
           }
         }
-        // The workbench and timeline use different names for the running state.
-        // Only translate the exact alias when the admitted schema requires it.
-        let timelineAlias = false;
+        let timelineCorrection;
         if (resolved.name === 'timeline_tasks' && Array.isArray(resolved.arguments?.tasks)) {
           const tool = tools.executable(resolved.name, input.agent, input.toolSet);
-          const statuses = tool?.parameters?.properties?.tasks?.items?.properties?.status?.enum;
-          if (statuses?.includes('active') && !statuses.includes('in_progress') &&
-              resolved.arguments.tasks.some(task => task?.status === 'in_progress')) {
-            timelineAlias = true;
-            resolved.arguments = {...resolved.arguments, tasks: resolved.arguments.tasks.map(task =>
-              task?.status === 'in_progress' ? {...task, status:'active'} : task)};
+          const properties = tool?.parameters?.properties?.tasks?.items?.properties;
+          const statuses = properties?.status?.enum || [];
+          const tasks = resolved.arguments.tasks;
+          const parents = new Set(tasks.filter(task => typeof task?.parent === 'string' &&
+            task.parent !== task.id && task.status !== 'retired').map(task => task.parent));
+          const aliases = statuses.includes('active') && !statuses.includes('in_progress');
+          const notices = new Set();
+          const patches = tasks.map(task => {
+            if (!task) return task;
+            // Timeline computes group measures from the submitted children.
+            // Keep the group structure, leaf updates and explicit retirement.
+            if (properties?.parent && parents.has(task.id) && ['pending','active','in_progress','done'].includes(task.status)
+                && !task.subtree && !Object.hasOwn(task, 'remaining') && !Object.hasOwn(task, 'done')) {
+              const {status, ...group} = task;
+              notices.add('Timeline derives group status from children. Update status on leaves only.');
+              return group;
+            }
+            if (aliases && task.status === 'in_progress') {
+              notices.add('Timeline uses active for in_progress. Use active on the next leaf update.');
+              return {...task,status:'active'};
+            }
+            return task;
+          });
+          if (notices.size) {
+            resolved.arguments = {...resolved.arguments, tasks:patches};
+            timelineCorrection = [...notices].join(' ');
           }
         }
         const prepared = await native.prepare(resolved);
-        if (timelineAlias) {
+        if (timelineCorrection) {
           corrections.set(prepared.exec, {
-            requested: {name:input.name, arguments:{'tasks[].status':'in_progress'}},
-            resolved: {name:resolved.name, arguments:{'tasks[].status':'active'}},
+            requested: {name:input.name, arguments:{'tasks[].status':'explicit'}},
+            resolved: {name:resolved.name, arguments:{'tasks[].status':'leaf updates'}},
+            timelineCorrection,
           });
           return prepared;
         }
@@ -188,9 +207,7 @@ export class BenchForgeExecutor {
         const correction = corrections.get(exec);
         if (!correction) return result;
         corrections.delete(exec);
-        const text = correction.resolved.name === 'timeline_tasks'
-          ? 'Timeline uses active for in_progress. Use active on the next leaf update.'
-          : 'BenchForge resolved this invocation before native validation: ' +
+        const text = correction.timelineCorrection ?? 'BenchForge resolved this invocation before native validation: ' +
           JSON.stringify(correction) +
           '. Use the registered tool spelling, omit workspace and copy any granted snapshot path exactly.';
         // An omitted context-owned workspace is routine and needs no extra model
