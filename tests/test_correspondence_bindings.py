@@ -35,6 +35,38 @@ class CorrespondenceBindings(TestCase):
         bind_frozen_public_query({**template, 'operator_program': {}}, parameters, spec)
         bind_frozen_public_query({'id': 'C27-T02'}, parameters, spec)
 
+    def test_matching_rejects_answer_hints_and_updates_view_rosters(self):
+        from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query
+
+        template = {'id': 'variant', 'base_template_id': 'C27-T03'}
+        parameters = {'viewA': {'markers': {'A': [10, 15], 'B': [40, 30]}},
+                      'viewB': {'markers': {'C': [40, 15], 'D': [10, 30]}}}
+        spec = {'context': ['Destination markers in View B: Q, T.']}
+        bind_frozen_public_query(template, parameters, spec)
+        self.assertEqual(spec['context'], ['Destination markers: C, D.'])
+        for text in ('B should map to null.', 'A -> D', 'A matches C.',
+                     'The object marked as A continues into Figure 2 where it is marked as C.'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'explicit marker'):
+                bind_frozen_public_query(template, parameters, {'conditions': [text]})
+
+    def test_matching_requires_recognizable_overlap_and_keeps_supported_surfaces(self):
+        from types import SimpleNamespace
+        from capabilities.dataset_authoring.stock_object_views import matching_candidates
+
+        entities = {'wall': {'id': 'wall', 'size': [3, .1, 5]}, 'lamp': {}, 'box': {}}
+        capture = SimpleNamespace(entities=lambda: entities)
+
+        def view(**areas):
+            return {'objects': [{'object_id': key, 'mask': {'area_px': area}} for key, area in areas.items()]}
+
+        left = view(wall=50000, lamp=6000, box=3500)
+        for right in (view(wall=30000), view(wall=30000, lamp=140), view(box=75)):
+            with self.assertRaisesRegex(ValueError, 'overlapping view'):
+                matching_candidates(capture, left, right)
+        source, target, landmarks = matching_candidates(capture, left, view(wall=40000, box=3200, lamp=150))
+        self.assertEqual(source.keys() & target.keys(), {'wall', 'box'})
+        self.assertEqual(landmarks, {'lamp', 'box'})
+
     def test_marker_layout_uses_free_sides_without_moving_measurement_points(self):
         markers = {'A': [60, 30], 'B': [60, 47], 'C': [60, 64]}
         _, placements = marker_layout((120, 96), markers)
@@ -92,8 +124,15 @@ class CorrespondenceBindings(TestCase):
                              ['marker_image', 'marker_image'])
             # A full resubmission can reference same-named images from an older ordering.
             expected = [Path(asset).read_bytes() for asset in record['assets']]
+            for asset in record['assets']:
+                with Image.open(asset) as overlay:
+                    self.assertEqual(overlay.getpixel((63, 10)), (0, 255, 255))
+                    self.assertEqual(overlay.getpixel((64, 10)), (0, 255, 255))
+                    self.assertEqual(overlay.getpixel((10, 10)), (128, 128, 128))
             record['assets'].reverse()
-            publish_certified_rgbd(record, {'id': 'C27-T03'}, root, receipt, root / 'revision', {})
+            publish_certified_rgbd(record, {'id': 'variant', 'base_template_id': 'C27-T03'},
+                                   root, receipt, root / 'revision', {})
+            self.assertEqual(sum('Cyan outlines' in text for text in record['question_spec']['conditions']), 1)
             self.assertEqual([Path(asset).read_bytes() for asset in record['assets']], expected)
             self.assertEqual([ref['index'] for ref in record['question_spec']['observation_inputs']
                               if ref.get('role') == 'marker_image'], [0, 1])

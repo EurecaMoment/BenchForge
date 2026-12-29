@@ -165,9 +165,13 @@ def _center_overlay(capture, index, labels):
     return _marker_overlay(capture, index, markers)
 
 
-def _marker_overlay(capture, index, markers):
+def _marker_overlay(capture, index, markers, edges=None):
     with Image.open(capture.media[index]) as source:
         image = source.convert('RGB')
+    if edges is not None:
+        if edges.shape != (image.height, image.width):
+            raise InvalidQuestionPresentation('Instance masks must align with the certified RGB frame')
+        image.paste((0, 255, 255), mask=Image.fromarray(edges))
     layout = marker_layout(image.size, markers)
     if layout is None:
         return None
@@ -334,11 +338,18 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
             raise ValueError('Point markers require the certified RGB frame')
         overlays[0] = record['parameters']['points']
     marker_slots = {}
+    outlines = {}
     if correspondence:
-        from capabilities.dataset_authoring.stock_object_views import match_objects
+        from capabilities.dataset_authoring.stock_object_views import bind_match_markers, correspondence_edges, match_objects
 
         parameters = record['parameters']
         match_objects(capture, parameters)
+        bind_match_markers(parameters, spec)
+        outlines = correspondence_edges(capture, parameters)
+        guide = ('In the marker images each ring identifies the whole object at its center. '
+                 'Cyan outlines show visible portions only. Match by appearance and scene context.')
+        if guide not in spec.get('conditions', []):
+            spec = {**spec, 'conditions': [*spec.get('conditions', []), guide]}
         # Overlay filenames are local to a build. Rebuild supplied markers
         # from the current certified views, including on full-ledger revisions.
         previous = [i for i, role in roles.items() if role == 'marker_image']
@@ -367,8 +378,8 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         image_path = capture.media[index]
         if labels or index in overlays:
             if index in overlays:
-                overlay = _marker_overlay(capture, index, overlays[index])
-                key = (image_path, 'instance_markers', tuple(
+                overlay = _marker_overlay(capture, index, overlays[index], outlines.get(index))
+                key = (image_path, 'instance_markers', correspondence, tuple(
                     (label, tuple(point)) for label, point in overlays[index].items()))
                 prefix = 'Instance markers for '
                 if overlay is None:

@@ -177,7 +177,7 @@ def corresponding_part(capture, p):
 
 
 _MARKER_ROSTER = re.compile(
-    r'(?P<role>source|destination|target|view [ab])\s+marker(?:s| IDs?)?\s*:\s*'
+    r'(?P<role>source|destination|target|view [ab])\s+marker(?:s| IDs?)?(?: in view [ab])?\s*:\s*'
     r'(?P<labels>[\w-]+(?:\s*,\s*[\w-]+)*)\.?', re.I)
 
 
@@ -210,6 +210,21 @@ def bind_match_markers(parameters, spec):
                 updated[index] = match['role'] + ' markers: ' + ', '.join(views[key]) + '.'
         if updated != entries:
             spec[field] = updated
+
+    # Reject explicit solutions even when a public explanation accompanies them.
+    source = '|'.join(map(re.escape, views['viewA']))
+    destination = '|'.join(map(re.escape, views['viewB']))
+    direct = re.compile(
+        rf'(?<![\w.-])(?:{source})\s*(?i:(?:should )?maps? to|->|→|matches|corresponds to)\s*'
+        rf'(?:marker\s+)?(?:{destination}|null)(?![\w-])')
+    revealed = re.compile(
+        rf'(?i:marked|labeled) (?:as )?(?:{source})\b[^.!?]*\b'
+        rf'(?i:continues into|appears in|is also|is the same as)\b[^.!?]*\b'
+        rf'(?i:marked|labeled) (?:as )?(?:{destination})\b')
+    for line in (spec.get('stem'), spec.get('response'), spec.get('reference_frame'),
+                 *(spec.get('context') or []), *(spec.get('conditions') or [])):
+        if isinstance(line, str) and (direct.search(line) or revealed.search(line)):
+            raise ValueError('Remove explicit marker matches from the public question. State only the matching rule.')
 
     # A bare marker menu is a roster. Descriptive choices may carry other semantics.
     options = spec.get('options')
@@ -276,6 +291,56 @@ def _marked_objects(capture, description):
     if len(matched) != len(markers) or set(matched.values()) != set(markers):
         raise ValueError('Each public marker must identify exactly one visible entity')
     return view, matched
+
+
+def _room_surface(entity):
+    size = sorted(entity.get('size') or [])
+    return (len(size) == 3 and size[1] > 0 and size[0] < size[1] / 10
+            and re.search(r'(?:^|[_ -])(?:floor|ceiling|wall|partition)(?:$|[_ -])|地板|墙体|天花板',
+                          str(entity.get('id', '')) + ' ' + str(entity.get('label', '')), re.I))
+
+
+def matching_candidates(capture, left, right):
+    """Screen visibility summaries without using a dropped row as proof of absence."""
+    entities = capture.entities()
+    source, target = [
+        {row['object_id']: row['mask']['area_px'] for row in view['objects']
+         if row['object_id'] in entities and row.get('valid_for_question_generation', True)
+         and row['mask']['area_px'] >= 11 * 11}  # Footprint of the public anchor.
+        for view in (left, right)]
+    common = source.keys() & target.keys()
+    # A tiny remnant of an otherwise large object can be just a single part.
+    fragments = {key for key in common if min(source[key], target[key]) * 32 < max(source[key], target[key])}
+    for key in fragments:
+        del source[key], target[key]
+    landmarks = {key for key in entities if not _room_surface(entities[key])}
+    if not (common - fragments) & landmarks:
+        raise ValueError('Choose another accepted view pair or collect an authorized overlapping view. '
+                         'Matching requires a shared visible landmark beyond room surfaces and fragments.')
+    return source, target, landmarks
+
+
+def correspondence_edges(capture, parameters):
+    """Mark only visible pixels. Never encode correspondence by color or by ordering."""
+    left, source = _marked_objects(capture, parameters['viewA'])
+    right, target = _marked_objects(capture, parameters['viewB'])
+    first, second, _ = matching_candidates(capture, left, right)
+    edges = {}
+    for name, view, marked, eligible in (('viewA', left, source, first), ('viewB', right, target, second)):
+        if not marked.keys() <= eligible.keys():
+            raise ValueError(f'{name} contains a fragment or ineligible marker. Select clearer objects '
+                             'visible at comparable scales, or choose another accepted view pair.')
+        pixels = _instance_pixels(capture, view)
+        edge = np.zeros_like(pixels, dtype=bool)
+        for key in marked:
+            ids = _instance_ids(view, capture.entities()[key]['prim_path'])
+            mask = np.isin(pixels, ids)
+            edge[1:] |= mask[1:] & ~mask[:-1]
+            edge[:-1] |= mask[:-1] & ~mask[1:]
+            edge[:, 1:] |= mask[:, 1:] & ~mask[:, :-1]
+            edge[:, :-1] |= mask[:, :-1] & ~mask[:, 1:]
+        edges[parameters[name]['index']] = edge
+    return edges
 
 
 def match_objects(capture, p):

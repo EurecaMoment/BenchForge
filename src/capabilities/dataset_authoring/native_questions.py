@@ -7,33 +7,35 @@ from random import Random
 import numpy as np
 
 from capabilities.dataset_authoring.fixed_native import Capture, cameras, center_projections
-from capabilities.dataset_authoring.stock_object_views import _mask, bind_instance_markers
-from capabilities.task_catalog.execution_support import NATIVE_QUESTION_TEMPLATES, template_program_binding
+from capabilities.dataset_authoring.stock_object_views import _mask, bind_instance_markers, matching_candidates
+from capabilities.task_catalog.execution_support import (
+    NATIVE_QUESTION_TEMPLATES, execution_template_id, template_program_binding,
+)
 
 
 def _correspondence(capture, rng):
     # Visibility summaries rank candidates only. Both masks and every absence
     # are checked again by the correspondence program before publication.
     entities = capture.entities()
-    visible = []
-    for index in (0, 1):
-        rows = capture.view(index)['objects']
-        visible.append({row['object_id']: row['mask']['area_px'] for row in rows
-                        if row['mask']['area_px'] > 0 and row['object_id'] in entities})
-    source, target = visible
-    # Prefer discrete assets over room-scale primitives when both views have
-    # enough such candidates. Keep primitive-only scenes usable.
-    assets = {key for key, entity in entities.items() if entity.get('kind') == 'mesh'}
-    if (len(source.keys() & assets) >= 2 and len(target.keys() & assets) >= 2
-            and source.keys() & target.keys() & assets):
-        source = {key: area for key, area in source.items() if key in assets}
-        target = {key: area for key, area in target.items() if key in assets}
-    common = sorted(source.keys() & target.keys(), key=lambda key: (-min(source[key], target[key]), key))
+    source, target, landmarks = matching_candidates(capture, capture.view(0), capture.view(1))
+    common = sorted(source.keys() & target.keys(),
+                    key=lambda key: (key not in landmarks, -min(source[key], target[key]), key))
     if not common or len(source) < 2 or len(target) < 2:
         raise ValueError('Choose two accepted views with two visible entities each and one shared entity')
     first = common[0]
-    ranked = sorted(source.keys() - {first},
-                    key=lambda key: (-min(source[key], target.get(key, source[key])), key))
+    # Prefer a different silhouette over a second copy of the same model.
+    # Scale and pose can change; shape is a ranking signal, not proof of identity.
+    def shape(key):
+        return tuple(sorted(round(length, 3) for length in (entities[key].get('size') or ())))
+
+    first_shape = shape(first)
+
+    def priority(key):
+        repeated = bool(first_shape) and shape(key) == first_shape
+        return key not in landmarks, repeated, key not in target
+
+    ranked = sorted(source.keys() - {first}, key=lambda key: (
+        *priority(key), -min(source[key], target.get(key, source[key])), key))
     for second in ranked:
         # Subthreshold fragments can be omitted from visibility summaries.
         # They prove neither absence nor eligibility for a destination marker.
@@ -41,7 +43,8 @@ def _correspondence(capture, rng):
             break
     else:
         raise ValueError('Choose a second source object with verified destination visibility or absence')
-    other = second if second in target else max(sorted(target.keys() - {first}), key=target.get)
+    other = second if second in target else min(
+        target.keys() - {first}, key=lambda key: (*priority(key), -target[key], key))
     left, right = [first, second], [first, other]
     rng.shuffle(left)
     rng.shuffle(right)
@@ -240,6 +243,8 @@ def _camera(capture, tid, rng):
 def draft_native_question(record, template, base, receipt):
     """Consume a minimal S4 request. Leave all source identities and allocation slots intact."""
     tid = template['id']
+    if execution_template_id(template) == 'C27-T03':
+        tid = 'C27-T03'
     if (record['native_question'] is not True or not record.get('evidence_row_id')
             or tid not in NATIVE_QUESTION_TEMPLATES or 'operator_program' in template):
         raise ValueError('native_question requires true and a supported stock S3 evidence_row_id')
