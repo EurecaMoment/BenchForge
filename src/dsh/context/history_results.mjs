@@ -33,7 +33,7 @@ function origin(session, event) {
   if (seq !== undefined && seq < event.seq) return session.eventAt(seq)?.data;
 }
 
-// Compare the entire recorded arguments and successful response. Mutable reads,
+// Compare full arguments, success/error status and exact text. Mutable reads,
 // waits and commands still execute anew. Only the older copy is shortened.
 export function repeatedResult(session, event, seen) {
   const message = event.data.message;
@@ -43,8 +43,9 @@ export function repeatedResult(session, event, seen) {
   if (!repeatedSources.has(call?.name) || typeof call.arguments !== 'string') return false;
   let requests = seen.get(text);
   if (!requests) seen.set(text, requests = new Map());
-  let args = requests.get(call.name);
-  if (!args) requests.set(call.name, args = new Set());
+  const outcome = (message.isError ? 'error:' : 'ok:') + call.name;
+  let args = requests.get(outcome);
+  if (!args) requests.set(outcome, args = new Set());
   if (args.has(call.arguments)) return true;
   args.add(call.arguments);
   return false;
@@ -53,7 +54,7 @@ export function repeatedResult(session, event, seen) {
 export function resultReference(session, event, seq, repeated = false) {
   const {message} = event.data;
   const name = origin(session, event)?.name;
-  if (!message.toolCallId || message.isError || historicalReplacement(event)) return;
+  if (!message.toolCallId || (message.isError && !repeated) || historicalReplacement(event)) return;
   const text = message.content[0].text;
   if (repeated ? !repeatedSources.has(name) || text.length <= repeatThreshold :
       !sources.has(name) || text.length <= 16384) return;

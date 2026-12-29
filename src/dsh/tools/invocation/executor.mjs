@@ -46,11 +46,17 @@ function correctionFor(exec, result, tools) {
   const name = exec.name;
   if (result.error?.info?.code === 'UNKNOWN_TOOL') {
     const child = exec.agent?.session?.header?.origin === 'subagent';
+    if (!child && exec.agent?.session?.header?.agentPreset === 'benchforge' && name === 'ask_user_question')
+      return 'Use the current production receipt to choose an authorized action. Keep the user contract and permissions. Report an unmet prerequisite if all eligible actions are blocked.';
     return 'This tool is unavailable for the current step. Check the current tool list before retrying. ' +
       (child ? 'Use your granted snapshots and local tools. Return parent-owned actions to the parent.' :
         'Use an admitted tool or refresh the current run status. Never guess an alternative tool name.');
   }
-  if (name === 'timeline_tasks' && /too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);
+  if (name === 'timeline_tasks') {
+    if (/too big|too long/i.test(message)) return timelineHint(exec.arguments?.tasks);
+    if (/"path"\s*:\s*\[\s*"title"\s*\]/.test(message) && /invalid_type/.test(message))
+      return 'The batch was rejected. Check existing task IDs with timeline_read. Include a title of 1 to 120 characters for each new task. For updates reuse the exact existing ID.';
+  }
   const field = message.match(/invalid arguments: "(bindings|request)" must be an object/i)?.[1];
   if (field && name.startsWith('benchforge_')) return objectHint(field, exec.arguments?.[field]);
   if (name === 'benchforge_isaac_sim' && /Provide routes with stable|Provide discover=true|Unexpected retained camera list fields|candidates and batch_size/i.test(message))

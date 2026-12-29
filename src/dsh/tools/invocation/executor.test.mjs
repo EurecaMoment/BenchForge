@@ -334,6 +334,19 @@ test('timeline reports all oversized fields without echoing evidence', async t =
   assert.match(reply.additionalContexts[0].content[0].text,/322\/320.*421\/400.*details/);
 });
 
+test('timeline identifies a missing creation title without echoing rejected row contents', async t => {
+  const {ctx, call} = await runtime(t);
+  ctx.tools.register(defineTool({name:'timeline_tasks',description:'Patch tasks',
+    parameters:{tasks:{type:'array',items:{type:'object',additionalProperties:true}}},
+    output:{schema:{type:'string'},render:()=>[]},
+    execute:()=>{throw new Error(JSON.stringify([{code:'invalid_type', path:['title']}]))}}));
+  const reply = await call('timeline_tasks',{tasks:[{id:'unseen',note:'private-note'}]});
+  assert.equal(reply.results[0].result.isError,true);
+  const text = reply.additionalContexts[0].content[0].text;
+  assert.match(text,/timeline_read.*title/);
+  assert.doesNotMatch(text,/private-note/);
+});
+
 test('a disposed host cannot turn an admitted tool result into a lost batch', async t => {
   const {ctx, register, agent, events, invocations} = await runtime(t);
   const name = 'benchforge_pipeline_catalog';

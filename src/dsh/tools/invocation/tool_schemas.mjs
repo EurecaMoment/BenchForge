@@ -47,7 +47,8 @@ export function compactToolSchema(schema) {
     for (const [key, maxLength] of Object.entries(timelineBounds)) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
-    result.description = 'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
+    result.description = 'New IDs require title. Verify existing IDs with timeline_read before a title-less update. ' +
+      'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
     return result;
   }
   if (schema.name === 'benchforge_isaac_sim' && schema.parameters.properties?.job_id) {

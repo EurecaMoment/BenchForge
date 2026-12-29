@@ -173,11 +173,11 @@ export function pruneReceipts(session, view, meter, canRetrieve = false, metrics
     if (historicalReplacement(event)) continue;
     const {message, meta} = event.data;
     const receipt = meta?.benchforgeReceipt;
-    if (!message || message.isError || message.content.length !== 1 ||
+    if (!message || message.content.length !== 1 ||
         message.content[0].type !== 'text') continue;
     const repeated = canRetrieve && repeatedResult(session, event, seen);
-    if (!repeated && message.content[0].text.length <= 8192) continue;
-    const file = receipt && archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
+    if (!repeated && (message.isError || message.content[0].text.length <= 8192)) continue;
+    const file = !message.isError && receipt && archiveReference(session.header.cwd, receipt, meta.benchforgeInvocation?.resolved?.name,
       view, results <= 4);
     const reference = file || (canRetrieve && (repeated || results > 6) &&
       resultReference(session, event, seq, repeated));

@@ -1,4 +1,5 @@
 import Schema from '@deepseek-ai/schemastery';
+import {isQuestionTool} from '../host/production_autonomy.mjs';
 import {installMessageCapacityRecovery} from './message_capacity.mjs';
 
 // The backend binds this scratch workspace to the authenticated child and
@@ -59,8 +60,12 @@ export function projectRoleTools(agent, access, parentTools) {
   const review = isSubagent(agent) && access?.get(header.id)?.grants?.some(grant =>
     grant.kind === 'input' && grant.parentSessionId === header.parentSession &&
     /[/\\]synthesis[/\\]item-quality-[a-f0-9]{32}(?:-retry-[12])?(?:-format)?[/\\]item\.json$/.test(grant.source));
+  // The host resolves all parent production decisions from formal receipts.
+  // Advertising a human prompt which the host will always defer creates a retry loop.
+  const productionParent = !isSubagent(agent) && header.agentPreset === 'benchforge';
   const deny = tools.definitions(agent).map(tool => tool.name)
-    .filter(name => parentDenial({name, agent}, parentOnly, access) || (!review && reviewTools.has(name)));
+    .filter(name => (productionParent && isQuestionTool(name)) ||
+      parentDenial({name, agent}, parentOnly, access) || (!review && reviewTools.has(name)));
   if (deny.length) return tools.restrict({deny});
 }
 

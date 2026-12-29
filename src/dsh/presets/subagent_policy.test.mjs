@@ -124,10 +124,19 @@ test('the native child roster excludes only parent operations and the parent sti
   t.after(()=>ctx.fiber.dispose());
   await ctx.plugin(SystemPrompt,{});
   await ctx.plugin(Tools);
-  for (const name of ['benchforge_task_code','benchforge_pipeline_run','benchforge_review_play'])
+  for (const name of ['benchforge_task_code','benchforge_pipeline_run','benchforge_review_play','ask_user_question'])
     ctx.tools.register(defineTool({name, description:name, parameters:{}, output:{schema:{type:'object',additionalProperties:true},render:()=>[]}, execute:async()=>({})}));
   const policy={persona:'worker',parentTools:['benchforge_task_code','benchforge_pipeline_run']};
   apply(ctx,policy);
+  const parent = {id:'p',session:{header:{id:'p',agentPreset:'benchforge'}}};
+  parent.ctx = createScope(ctx,parent).ctx;
+  const lift = projectRoleTools(parent,undefined,policy.parentTools);
+  const admitted = await ctx.tools.resolve({agent:parent,signal:new AbortController().signal});
+  assert.ok(ctx.tools.executable('benchforge_pipeline_run',parent,admitted));
+  assert.equal(ctx.tools.executable('ask_user_question',parent,admitted),undefined);
+  assert.ok(ctx.tools.executable('ask_user_question'));
+  lift();
+  assert.ok(ctx.tools.executable('ask_user_question',parent));
   const child={id:'c',session:{header:{origin:'subagent',id:'c',parentSession:'p',cwd:'/c'}}};
   const childScope=createScope(ctx,child);
   child.ctx=childScope.ctx;

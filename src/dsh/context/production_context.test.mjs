@@ -268,6 +268,26 @@ test('repeated successes share one visible body while distinct long arguments, e
   assert.equal(metrics.repeated_results,1);
 });
 
+test('only identical earlier errors become recoverable, with status and call pairing intact', () => {
+  const s = history();
+  const meter = {estimateMessage: m => m.content[0].text.length};
+  const body = 'rejected row '.repeat(95);
+  const samples = [[true,body],[false,body],[true,body+' changed'],[true,body]];
+  for (const [step,[isError,text]] of samples.entries()) {
+    const callId = 'read-' + step;
+    s.append('tool/call',{name:'read',turn:2,step,callId,arguments:'{"file_path":"notes"}'});
+    s.append('tool/result',{turn:2,step,message:{role:'tool',id:'m'+step,toolCallId:callId,isError,
+      content:[{type:'text',text}],source:{kind:'tool',callId}}});
+  }
+  assert.ok(pruneReceipts(s,null,meter,true)>0);
+  const [first,...rest] = s.surface.nodes.map(seq => s.eventAt(seq).data.message);
+  assert.equal(first.toolCallId,'read-0');
+  assert.equal(first.isError,true);
+  assert.equal(readResult(s,JSON.parse(first.content[0].text).retrieve).text,body);
+  assert.deepEqual(rest.map(m=>[m.isError,m.content[0].text]),samples.slice(1));
+  assert.equal(pruneReceipts(s,null,meter,true),0);
+});
+
 test('native recovery distinguishes an interrupted call from an undispatched call and a settled result', async () => {
   const {ToolCallRecovery, TOOL_OUTCOME_UNKNOWN, TOOL_NOT_STARTED} = await import('@deepseek-ai/dsh-session');
   const recovery = new ToolCallRecovery();
