@@ -31,6 +31,39 @@ export function assignedSceneTool(call, access) {
   return sceneProductionTools.has(name) && assignedScene(call.agent, access);
 }
 
+const isSubagent = agent => agent?.session?.header?.origin === 'subagent';
+const reviewTools = new Set(['benchforge_review_item','benchforge_review_play','benchforge_review_submit']);
+
+function parentNames(parentTools) {
+  const names = new Set(parentTools);
+  for (const tool of parentTools) names.add(tool.replace(/^benchforge_/, ''));
+  return names;
+}
+
+function parentDenial(call, parentOnly, access) {
+  if (!isSubagent(call.agent) || !parentOnly.has(call.name) || childPreview(call)) return;
+  // Task code is scoped and sandboxed by the backend for every authenticated
+  // conversation. Annotation and question workers need the same local tools.
+  if (['benchforge_task_code', 'task_code'].includes(call.name)) return;
+  if (assignedSceneTool(call, access)) return;
+  return 'The parent agent owns this production operation. Return the prepared artifact or blocker to the parent; do not resubmit the parent operation here.';
+}
+
+// The registry leases presets to existing conversations. Use the same mask
+// on the live agent scope when its workspace is restored after a Host update.
+export function projectRoleTools(agent, access, parentTools) {
+  const tools = agent.ctx?.get?.('tools');
+  if (!tools?.restrict) return;
+  const parentOnly = parentNames(parentTools);
+  const header = agent.session.header;
+  const review = isSubagent(agent) && access?.get(header.id)?.grants?.some(grant =>
+    grant.kind === 'input' && grant.parentSessionId === header.parentSession &&
+    /[/\\]synthesis[/\\]item-quality-[a-f0-9]{32}(?:-retry-[12])?(?:-format)?[/\\]item\.json$/.test(grant.source));
+  const deny = tools.definitions(agent).map(tool => tool.name)
+    .filter(name => parentDenial({name, agent}, parentOnly, access) || (!review && reviewTools.has(name)));
+  if (deny.length) return tools.restrict({deny});
+}
+
 export const name = 'benchforge-subagent-policy';
 export const inject = ['systemPrompt', 'tools', 'subagents'];
 export const Config = Schema.object({
@@ -41,10 +74,7 @@ export const Config = Schema.object({
 /** Inject role prompts for sub-Agents and intercept production operations that only the parent Agent can execute. */
 export function apply(ctx, {persona, parentTools}) {
   installMessageCapacityRecovery(ctx);
-  /** Identify sub-agents based on the native session source. */
-  const isSubagent = agent => agent?.session?.header?.origin === 'subagent';
-  const parentOnly = new Set(parentTools);
-  for (const tool of parentTools) parentOnly.add(tool.replace(/^benchforge_/, ''));
+  const parentOnly = parentNames(parentTools);
   ctx.systemPrompt.section({
     name,
     order: 500,
@@ -60,27 +90,9 @@ export function apply(ctx, {persona, parentTools}) {
           'Use your own job IDs and endpoint. Return artifacts to the parent for formal pipeline submission.' : '';
     },
   });
-  // Apply the same ownership decision to the model's roster and actual calls.
-  // Each mask lives on its own agent scope. Never narrow a shared preset.
-  const denial = call => {
-    if (!isSubagent(call.agent) || !parentOnly.has(call.name) || childPreview(call)) return;
-    // Task code is scoped and sandboxed by the backend for every authenticated
-    // conversation. Annotation and question workers need the same local tools.
-    if (['benchforge_task_code', 'task_code'].includes(call.name)) return;
-    if (assignedSceneTool(call, ctx.get('benchforgeAccess'))) return;
-    return 'The parent agent owns this production operation. Return the prepared artifact or blocker to the parent; do not resubmit the parent operation here.';
-  };
-  ctx.tools.guard(denial);
+  ctx.tools.guard(call => parentDenial(call, parentOnly, ctx.get('benchforgeAccess')));
   ctx.on('agent/created', ({agent}) => {
-    const header = agent.session.header;
-    const reviewTools = new Set(['benchforge_review_item','benchforge_review_play','benchforge_review_submit']);
-    const tools = ctx.tools.definitions(agent);
-    const review = isSubagent(agent) && tools.some(tool => reviewTools.has(tool.name)) &&
-      ctx.get('benchforgeAccess')?.get(header.id)?.grants?.some(grant => grant.kind === 'input' &&
-        grant.parentSessionId === header.parentSession &&
-        /[/\\]synthesis[/\\]item-quality-[a-f0-9]{32}(?:-retry-[12])?(?:-format)?[/\\]item\.json$/.test(grant.source));
-    const deny = tools.map(tool => tool.name)
-      .filter(name => denial({name, agent}) || (!review && reviewTools.has(name)));
-    if (deny.length) agent.ctx.get('tools').restrict({deny});
+    const access = ctx.get('benchforgeAccess');
+    if (!access?.projectsRoleTools) projectRoleTools(agent, access, parentTools);
   });
 }

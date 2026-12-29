@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {apply} from './subagent_policy.mjs';
+import {apply, projectRoleTools} from './subagent_policy.mjs';
 
 test('annotation workers use scoped task code while parent controls the production run', () => {
   let guard;
@@ -124,7 +124,7 @@ test('the native child roster excludes only parent operations and the parent sti
   t.after(()=>ctx.fiber.dispose());
   await ctx.plugin(SystemPrompt,{});
   await ctx.plugin(Tools);
-  for (const name of ['benchforge_task_code','benchforge_pipeline_run'])
+  for (const name of ['benchforge_task_code','benchforge_pipeline_run','benchforge_review_play'])
     ctx.tools.register(defineTool({name, description:name, parameters:{}, output:{schema:{type:'object',additionalProperties:true},render:()=>[]}, execute:async()=>({})}));
   const policy={persona:'worker',parentTools:['benchforge_task_code','benchforge_pipeline_run']};
   apply(ctx,policy);
@@ -135,4 +135,22 @@ test('the native child roster excludes only parent operations and the parent sti
   assert.ok(ctx.tools.executable('benchforge_task_code',child));
   assert.equal(Boolean(ctx.tools.executable('benchforge_pipeline_run',child)),false);
   assert.ok(ctx.tools.executable('benchforge_pipeline_run'));
+  assert.equal(ctx.tools.executable('benchforge_review_play',child),undefined);
+
+  const resident={id:'resident',session:{header:{origin:'subagent',id:'resident',parentSession:'p',cwd:'/r'}}};
+  resident.ctx=createScope(ctx,resident).ctx;
+  const grants = [];
+  const access = {get:()=>({grants})};
+  const release = projectRoleTools(resident,access,policy.parentTools);
+  assert.equal(ctx.tools.executable('benchforge_review_play',resident),undefined);
+  assert.equal(ctx.tools.executable('benchforge_pipeline_run',resident),undefined);
+  assert.ok(ctx.tools.executable('benchforge_task_code',resident));
+  release();
+  grants.push({kind:'input',parentSessionId:'p',source:'/p/synthesis/item-quality-'+'1'.repeat(32)+'/item.json'});
+  const clear = projectRoleTools(resident,access,policy.parentTools);
+  assert.ok(ctx.tools.executable('benchforge_review_play',resident));
+  assert.equal(ctx.tools.executable('benchforge_pipeline_run',resident),undefined);
+  assert.equal(ctx.tools.executable('benchforge_review_play',child),undefined);
+  clear();
+  assert.ok(ctx.tools.executable('benchforge_pipeline_run',resident));
 });

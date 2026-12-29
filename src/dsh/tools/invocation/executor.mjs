@@ -3,7 +3,6 @@ import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
-import {registerHistoryTool} from '../../context/history_results.mjs';
 import {resolveReadArguments} from './workspace.mjs';
 import {compactToolSchema, fullToolSchema, registerToolSchema} from './tool_schemas.mjs';
 
@@ -136,7 +135,6 @@ function inputCorrection({requested, resolved}) {
 /** Install the BenchForge executor into the tool service of the current scope. */
 export function apply(ctx, {workflowGuide} = {}) {
   registerToolSchema(ctx);
-  registerHistoryTool(ctx);
   if (workflowGuide?.full) {
     ctx.tools.register(defineTool({
       name: 'benchforge_workflow_guide',

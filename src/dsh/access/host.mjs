@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import {registerHistoryTool} from '../context/history_results.mjs';
+import {projectRoleTools} from '../presets/subagent_policy.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -12,7 +14,7 @@ import {publishResources} from './resources.mjs';
 import {lookupWorkspaceRoots, retireSessionRegistrations} from './workspace_registry.mjs';
 
 export const name = 'benchforge-access';
-export const inject = ['storageDomain', 'workspaceRegistry', 'sandboxPolicy'];
+export const inject = ['storageDomain', 'workspaceRegistry', 'sandboxPolicy', 'tools'];
 export const Config = Schema.object({
   revision: Schema.string().default('live-production-v1'),
   workspaceRoot: Schema.string().required(), resourceRoot: Schema.string().required(),
@@ -99,7 +101,28 @@ export async function apply(ctx, config) {
     const project = blankMemberProject(agent.session, 'benchforge');
     if (project) await store.reserve(agent.id, undefined, project);
   }
+  const tools = ctx.get('tools');
+  const historyAvailable = tools && registerHistoryTool(tools, agent =>
+    agent?.session?.header?.agentPreset === 'benchforge' && active.has(agent.session));
+  const roleMasks = new WeakMap();
+  function refreshRole(agent) {
+    if (!active.has(agent.session) || agent.session.header.agentPreset !== 'benchforge') return;
+    const preset = ctx.get('agentPresets')?.definitions?.get('benchforge');
+    const policy = preset?.config?.plugins?.find(row => row.id === 'benchforge-subagent-policy');
+    roleMasks.get(agent)?.();
+    const release = projectRoleTools(agent, store, policy?.config?.parentTools || []);
+    if (release) roleMasks.set(agent, release);
+    else roleMasks.delete(agent);
+  }
+  ctx.on('ready', () => {
+    for (const agent of ctx.get('agents')?.list() || []) refreshRole(agent);
+  });
+  ctx.effect(() => () => {
+    for (const agent of ctx.get('agents')?.list() || []) roleMasks.get(agent)?.();
+  }, 'benchforge-role-tools');
   const service = {
+    projectsRoleTools: true,
+    historyAvailable,
     revision: config.revision || 'live-production-v1',
     /** Bind workbench and collection file root directories to the trusted session for querying. */
     rootsFor: (sessionIds, configuredPaths) => lookupWorkspaceRoots(store, ctx.workspaceRegistry, sessionIds, configuredPaths),
@@ -207,6 +230,7 @@ export async function apply(ctx, config) {
       epoch: executionGeneration,
     });
     active.set(agent.session, row.grantEpoch || 0);
+    refreshRole(agent);
     agent.ctx.effect(() => () => { active.delete(agent.session); dispose(); }, name);
   }
   ctx.on('agent/created', /** Activate the workspace and read-only access policy after the Agent completes creation. */ async ({agent}) => activate(agent));

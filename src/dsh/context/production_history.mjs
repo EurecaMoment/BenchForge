@@ -52,7 +52,9 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const view = child ? null : current();
       const anchored = child ? Boolean(assignment) : (view.active && view.plan && view.run &&
         view.state !== 'completed' && Number.isSafeInteger(view.decision?.state_rev));
-      const canRetrieve = Boolean(agent.ctx?.get?.('tools')?.executable?.(historyTool, agent));
+      // Older presets can still own an unconditional reader until release.
+      const canRetrieve = Boolean(ctx.get('benchforgeAccess')?.historyAvailable?.(agent, signal) ||
+        agent.ctx?.get?.('tools')?.executable?.(historyTool, agent));
       // A recoverable local result needs no parent decision. Summaries still
       // require an authoritative current plan or an explicit worker assignment.
       if (!anchored && !(canRetrieve && session.header.agentPreset === 'benchforge' &&

@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {projectNotices, receiptVersion} from './production_notices.mjs';
 import {pruneReceipts} from './production_focus.mjs';
-import {readResult} from './history_results.mjs';
+import {readResult, registerHistoryTool, historyTool} from './history_results.mjs';
 import {productionCompactor} from './production_checkpoint.mjs';
 import {grantedReference} from '../tools/invocation/workspace.mjs';
 import {compactToolSchema} from '../tools/invocation/tool_schemas.mjs';
@@ -103,6 +103,35 @@ test('large read and bash pages round-trip exactly, without rerunning tools or l
   }
   s.surface.nodes.shift();
   assert.throws(()=>readResult(s,{seq:1,call_id:'call0'}));
+});
+
+test('retained agents get the Host reader only after actual scoped tool admission', async t => {
+  const {Context} = await import('@deepseek-ai/cordis');
+  const {default: Tools} = await import('@deepseek-ai/dsh-tools');
+  const {default: SystemPrompt} = await import('@deepseek-ai/dsh-system-prompt');
+  const {createScope} = await import('@deepseek-ai/dsh-scope');
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(SystemPrompt,{});
+  await ctx.plugin(Tools);
+  const agent = {id:'resident'}, other = {id:'unrelated'};
+  agent.ctx = createScope(ctx,agent).ctx;
+  other.ctx = createScope(ctx,other).ctx;
+  const signal = new AbortController().signal;
+  const canRead = registerHistoryTool(ctx.tools, owner => owner === agent);
+  assert.equal(canRead(agent,signal),false);
+  const step = await ctx.tools.resolve({agent,signal});
+  assert.ok(ctx.tools.executable(historyTool,agent,step));
+  assert.equal(canRead(agent,signal),true);
+  const foreign = await ctx.tools.resolve({agent:other,signal});
+  assert.equal(ctx.tools.executable(historyTool,other,foreign),undefined);
+  assert.equal(canRead(other,signal),false);
+  assert.equal(canRead(agent,new AbortController().signal),false);
+  const lift = agent.ctx.get('tools').restrict({deny:[historyTool]});
+  assert.equal(canRead(agent,signal),false);
+  lift();
+  step.dispose();
+  foreign.dispose();
 });
 
 test('checkpoint wrappers and numbered headings preserve intent, ongoing work and next actions', async () => {

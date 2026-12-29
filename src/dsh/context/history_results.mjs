@@ -63,13 +63,27 @@ export function readResult(session, {seq, call_id, offset = 0}) {
   return {seq, call_id, text: text.slice(offset, end), next_offset: end < text.length ? end : null};
 }
 
-export function registerHistoryTool(ctx) {
-  ctx.tools.register(defineTool({
+// Resident agents retain the preset revision they joined. Register the
+// reader on the Host so that an older preset can also resolve new archives.
+// Only shorten results after this turn actually admitted the reader.
+export function registerHistoryTool(tools, ownsSession) {
+  const admitted = new WeakMap();
+  const definition = defineTool({
     name: historyTool,
     description: 'Read a page of an archived tool result in this session. Copy seq and call_id from retrieve. Continue at next_offset if needed.',
     parameters: {seq:{type:'integer',required:true}, call_id:{type:'string',required:true}, offset:{type:'integer'}},
     output: {schema:{type:'object',additionalProperties:true},
       render:(_args, value) => [{type:'text',text:JSON.stringify(value)}]},
-    execute: (args, {agent}) => readResult(agent.session, args),
-  }));
+    execute: (args, {agent}) => {
+      if (!ownsSession(agent)) throw new Error('An active BenchForge workspace is required.');
+      return readResult(agent.session, args);
+    },
+  });
+  tools.register(definition, {when: ({agent, signal}) => {
+    if (!ownsSession(agent)) return false;
+    admitted.set(agent, signal);
+    return true;
+  }});
+  return (agent, signal) => admitted.has(agent) && admitted.get(agent) === signal &&
+    tools.get(historyTool, agent) === definition && ownsSession(agent);
 }
