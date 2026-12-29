@@ -1,6 +1,7 @@
 """Measurements over accepted scene geometry, camera calibration and annotations."""
 from collections import Counter
 import math
+import re
 
 import numpy as np
 
@@ -143,6 +144,16 @@ def conjunctive_box(capture, p):
         raise ValueError('The conjunction must resolve one accepted entity')
     truth = limits(entities[candidates.pop()])
     return unique_choice(p['boxes'], lambda box: box_iou(truth, box) >= .5)
+
+
+def marker_description(label):
+    """Render a category among marked objects without an internal instance suffix."""
+    words = ' '.join(label.replace('_', ' ').split())
+    return re.sub(r'\s+(?:[0-9]+|[A-Za-z])$', '', words)
+
+
+def marker_stem(label):
+    return f'Which marked point in Figure 1 lies on the object described as “{marker_description(label)}”?'
 
 
 def referring_entity(entities, referring):

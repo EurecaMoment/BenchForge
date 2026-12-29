@@ -109,7 +109,7 @@ def _correspondence(capture, rng):
 
 
 def _referring_point(capture, rng):
-    from capabilities.dataset_authoring.fixed_geometry import unique_entity_targets
+    from capabilities.dataset_authoring.fixed_geometry import marker_description, marker_stem, unique_entity_targets
 
     entities = capture.entities()
     unique = unique_entity_targets(entities, 'label')
@@ -124,18 +124,31 @@ def _referring_point(capture, rng):
         label = entities[key]['label']
         if not isinstance(label, str) or not label.strip() or label not in unique:
             continue
-        description = re.sub(r'\s+(?:[0-9]+|[A-Za-z])$', '', label.strip()).casefold()
-        selected.setdefault(description, key)
-    candidates = sorted(selected.values(), key=lambda key: entities[key].get('kind') != 'mesh')[:4]
+        description = marker_description(label).casefold()
+        if description:
+            selected.setdefault(description, key)
+
+    # A world direction or an inventory index cannot identify a public RGB
+    # target. Such objects can still supply measured distractor points.
+    def descriptive(name):
+        return any(c.isalpha() for c in name) and not re.search(
+            r'\b(?:north|south|east|west|shell)\b|^[东西南北]墙|建筑外壳|房间结构', name)
+
+    ranked = sorted(selected, key=lambda name: (not descriptive(name), entities[selected[name]].get('kind') != 'mesh'))
+    candidates = [selected[name] for name in ranked[:4]]
+    targets = {selected[name] for name in ranked[:4] if descriptive(name)}
+    if not targets:
+        raise EvidenceDependencyError('Choose a view with a visually identifiable target or author a grounded description',
+                                      'public_marker_description')
     if len(candidates) < 3:
         raise ValueError('Choose a view with at least three distinct visible, uniquely labeled objects')
     rng.shuffle(candidates)
     mapping = dict(zip('WXYZ', candidates))
     bound = bind_instance_markers(capture, {'viewA': {'index': 0, 'marker_entities': mapping}})
     points = bound['viewA']['markers']
-    label = entities[rng.choice(candidates)]['label']
+    label = entities[rng.choice([key for key in candidates if key in targets])]['label']
     return {'image': 'Figure 1', 'referring': label, 'points': points}, {
-        'stem': f'Which marked point in Figure 1 lies on the object named “{label}”?',
+        'stem': marker_stem(label),
         'context': ['The marked image uses the same pixels as the original view.'],
         'conditions': ['Use the center of each ring. Coordinates are zero-based [column, row] from the top left.'],
         'options': [f'{key}: {point}' for key, point in points.items()],

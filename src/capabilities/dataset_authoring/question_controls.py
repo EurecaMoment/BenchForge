@@ -258,13 +258,19 @@ def selector_trials(record, template, receipt):
     original = record['parameters'].get(parameter)
     spec = record['question_spec']
     stem = spec.get('stem', '')
-    if not isinstance(original, str) or not original.strip() or stem.count(original) != 1:
+    if not isinstance(original, str) or not original.strip():
+        return
+    from capabilities.dataset_authoring.fixed_geometry import marker_description, marker_stem
+
+    generated = parameter == 'referring' and 'points' in record['parameters'] and stem == marker_stem(original)
+    mention = marker_description(original) if generated else original
+    if not mention or stem.count(mention) != 1:
         return
     # Change exactly one standalone mention in the query. Keep every choice fixed.
-    if not re.search(r'(?<!\w)' + re.escape(original) + r'(?!\w)', stem):
+    if not re.search(r'(?<!\w)' + re.escape(mention) + r'(?!\w)', stem):
         return
     constraints = [str(spec.get(key, '')) for key in ('conditions', 'context', 'response')]
-    if any(original in text for text in constraints):
+    if any(mention in text or original in text for text in constraints):
         return
     try:
         capture = Capture(record, Path(receipt['source_directory']), receipt)
@@ -289,13 +295,16 @@ def selector_trials(record, template, receipt):
     for target in targets:
         if not isinstance(target, str) or not target.strip() or target == original:
             continue
-        if any(target in text for text in constraints) or target in stem:
+        public = marker_description(target) if generated else target
+        if generated and (not public or public.casefold() == mention.casefold()):
+            continue
+        if any(target in text or public in text for text in constraints) or target in stem or public in stem:
             continue
         if menu is not None:
             if target in menu:
                 yield 'target_selector', target
             continue
-        if any(target in str(option) for option in options):
+        if any(target in str(option) or public in str(option) for option in options):
             continue
         try:
             alternate = solve(target)
@@ -454,12 +463,16 @@ def apply_public_control(record, template, projection, *, receipt=None):
         if (field, value) not in native_control_trials(record, template, receipt):
             raise ValueError('Native controls must use a registered intervention over the frozen observations')
         if field == 'target_selector':
-            from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
+            from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS, marker_stem
 
             parameter, _ = UNIQUE_TARGET_PARAMETERS[execution_template_id(template)]
             updated = deepcopy(record)
             spec = updated['question_spec']
-            spec['stem'] = spec['stem'].replace(updated['parameters'][parameter], value, 1)
+            original = updated['parameters'][parameter]
+            if parameter == 'referring' and 'points' in updated['parameters'] and spec['stem'] == marker_stem(original):
+                spec['stem'] = marker_stem(value)
+            else:
+                spec['stem'] = spec['stem'].replace(original, value, 1)
             updated['parameters'][parameter] = value
             spec['parameter_bindings'] = updated['parameters']
             return updated
