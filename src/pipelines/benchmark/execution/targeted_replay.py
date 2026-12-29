@@ -294,6 +294,21 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 delta = None
             if delta:
                 return {'item_repairs': {question: delta}}
+        if operation == 'templates.produce':
+            from capabilities.dataset_authoring.ledger_input import ledger_text
+
+            # A full replacement must cover the allocation before invalidating
+            # a completed shard. Deltas above have a separate identity check.
+            result = current.get('result', {})
+            required = result.get('requested')
+            if type(required) is int and type(result.get('accepted')) is int:
+                required = min(required, result['accepted'])
+            if type(required) is int and required > 0:
+                with ledger_text(replacement) as (stream, _):
+                    submitted = sum(1 for line in stream if line.strip())
+                if submitted < required:
+                    raise ValueError(f'Replay needs the full {required}-row question ledger, got {submitted}. '
+                                     'Retain accepted rows in place and revise only the failed observations.')
         changes['question_evidence_by_step'] = {question: replacement}
     elif operation == 'templates.produce' and (old := documents.load(
             f'steps/{question}/request.json', {}).get('question_evidence')):

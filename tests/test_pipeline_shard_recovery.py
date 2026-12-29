@@ -167,6 +167,13 @@ class PipelineShardRecoveryTests(TestCase):
             self.assertEqual(state['steps']['collection'], base['steps']['collection'])
             self.assertEqual(state['targeted_replays'][0]['findings'], [old])
 
+            protected = deepcopy(base)
+            protected['steps']['questions']['result'] = {'requested': 2, 'accepted': 2}
+            before = deepcopy(protected)
+            with self.assertRaisesRegex(ValueError, 'full 2-row'):
+                prepare_replay(plan, protected, {'step': 'questions', 'question_evidence': str(questions)}, root, documents)
+            self.assertEqual(protected, before)
+
             new = {'item_id': 'item_0', 'check': 'review_finding', 'findings': [
                 {'contract': 'missing_public_fact', 'target': 'question', 'evidence': 'occluded object', 'impact': 'cannot measure'}]}
             audit.write_text(json.dumps({'issues': [new]}))

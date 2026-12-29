@@ -1,7 +1,6 @@
 """Agent-owned semantic decomposition, deterministic IDs and executable recipes."""
 import re
 import json
-from hashlib import sha256
 from copy import deepcopy
 from pathlib import Path
 from storage.artifacts import read
@@ -16,7 +15,7 @@ from capabilities.task_catalog.benchmark import relevance
 from capabilities.task_catalog.execution_support import supports, episode_requirements, event_requirement
 from capabilities.task_catalog.observation_contracts import default_observation_requirements
 from capabilities.benchmark_design.assessment import validate_assessment
-from pipelines.benchmark.design.plan_versions import current
+from pipelines.benchmark.design.plan_versions import current, plan_lock_path
 from pipelines.benchmark.design.plan_versions import activate
 from pipelines.benchmark.design.plan_versions import verify_application
 from pipelines.benchmark.design.plan_input import resolve_request
@@ -138,7 +137,7 @@ def plan(args, directory, config=None):
         return _plan(args, directory, config, authoring_sources)
     # Serialize only saves in this conversation, including activation and gate
     # publication. Parallel conversations and read-only validation remain free.
-    lock = operation_workspace(directory) / 'plan-locks' / sha256(session.encode()).hexdigest()
+    lock = plan_lock_path(operation_workspace(directory), session)
     try:
         with exclusive_run(lock):
             return _plan(args, directory, config, authoring_sources)
@@ -555,6 +554,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             value['measurement_feedback'] = feedback_summary(measurement)
     elif args.get('measurement_feedback_id') is not None:
         raise ValueError('Measurement feedback requires a structured evaluation production plan')
+    if (not value.get('production_contract') and (
+            append_request or (previous or {}).get('production_contract') and not new_user_round)):
+        raise ValueError('A production revision must retain the structured S1 assessment. '
+                         'Resume the existing plan to repair execution, or supply assessment_path for revised requirements.')
     value['stage_review_key'], value['review_revision'] = revision_review(
         value, logical_path(target), previous, base_plan, new_task=args.get('new_task', False), applied_edit=applied_edit,
         draft_edit=bool(edit))

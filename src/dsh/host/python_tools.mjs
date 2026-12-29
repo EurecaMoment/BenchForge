@@ -183,7 +183,7 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
           }
         }
         const sessionEnvironment = {...scoped, BENCHFORGE_DSH_SESSION_ID: exec.agent?.session?.id || '', BENCHFORGE_DSH_CALL_ID: exec.callId || ''};
-        if (tool === 'pipeline_plan') {
+        if (tool === 'pipeline_plan' || tool === 'pipeline_run') {
           sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_SEQ = String(ctx.benchforgeSessions.productionRequestSeq(exec.agent?.session));
           sessionEnvironment.BENCHFORGE_DSH_PRODUCTION_REQUEST_ACTION = ctx.benchforgeSessions.productionRequestAction(exec.agent?.session);
           const settings = ctx.benchforgeSessions.productionRequestSettings?.(exec.agent?.session);

@@ -1,10 +1,15 @@
 """User-edited plans become the active production contract for one session."""
 import json
+from hashlib import sha256
 import difflib
 import re
 from pathlib import Path
 from storage.plan_versions import activate, current
 from capabilities.benchmark_design.assessment import validate_assessment
+
+
+def plan_lock_path(workspace, session):
+    return Path(workspace) / 'plan-locks' / sha256(session.encode()).hexdigest()
 
 
 # Compare structural values via normalized JSON, ignoring differences in dictionary key order.

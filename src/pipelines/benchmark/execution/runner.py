@@ -556,6 +556,12 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     graph = ArtifactGraph(run_root, committed=state)
     state['run_path'] = str(logical_path(run_root))
     rebind = validate_rebinding(previous_plan, plan, state)
+    if (state.get('state') == 'plan_superseded' and previous_plan
+            and logical_value(previous_plan) == logical_value(plan)
+            and state.get('source_plan') == str(logical_path(plan_path))):
+        from pipelines.benchmark.execution.run_identity import resume_superseded_contract
+
+        resume_superseded_contract(args, plan, state)
     completed_run = state['state'] == 'completed'
     if completed_run:
         if logical_value(previous_plan) != logical_value(plan):

@@ -295,6 +295,17 @@ class PlanReviewRevisionTests(unittest.TestCase):
             self.assertEqual(docs.load('state.json'), old_state)
         self.assertTrue(Path(first['plan']).is_file())
 
+    def test_selector_append_cannot_replace_production_assessment(self):
+        first = self.save()
+        review(self.root, self.session, 'continue')
+        with self.assertRaisesRegex(ValueError, 'structured S1 assessment'):
+            plan({'objective': 'Continue the reviewed benchmark', 'template_ids': ['C43-T01'],
+                  'target_items': 10, 'split': 'dev', 'seed': 5,
+                  '_dsh_context': {'session_id': self.session, 'production_request_seq': 120,
+                                   'production_request_action': 'append'}},
+                 self.root / 'operations' / 'incomplete')
+        self.assertEqual(current(self.root, self.session)['plan'], first['plan'])
+
     def test_user_event_retry_recovers_activation_before_s1_gate(self):
         from pipelines.reviews.service import gate
         first = self.save()

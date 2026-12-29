@@ -1,5 +1,6 @@
 """Stable run placement and conservative rebinding of equivalent plan revisions."""
 import json
+import re
 from pathlib import Path
 
 from pipelines.benchmark.design.plan_review import revision_review
@@ -169,3 +170,94 @@ def validate_rebinding(previous, plan, state):
     # Equivalent planning metadata may change while those exact inputs remain valid.
     if state.get('state') == 'completed' and before.get('steps') != after.get('steps'):
         raise ValueError('Completed run execution steps are immutable')
+
+
+def compatible_incomplete_append(base, candidate, context):
+    """Recognize the legacy selector-only append that lost its S1 contract."""
+    revision = candidate.get('review_revision', {})
+    seq = context.get('production_request_seq')
+    if (base.get('production_contract') != 'benchforge.production-stages/v1' or not base.get('assessment')
+            or not base.get('requirement_contract') or candidate.get('assessment') or candidate.get('production_contract')
+            or candidate.get('pipeline_id') != base.get('pipeline_id')
+            or context.get('production_request_action') != 'append' or type(seq) is not int
+            or revision.get('user_request_action') != 'append' or revision.get('user_request_seq') != seq
+            or candidate.get('user_production_request_seq') != seq or seq <= base.get('user_production_request_seq', -1)
+            or revision.get('kind') != 'user_edit' or set(candidate) - {
+                'schema', 'version', 'pipeline_id', 'objective', 'inputs', 'steps', 'selections', 'template_contracts',
+                'stage_review_key', 'review_revision', 'user_production_request_seq'}):
+        return False
+    # Recompute the contract diff rather than trusting a saved list of changes.
+    _, changes = revision_review(candidate, 'plan.json', base, draft_edit=True)
+    for field in changes['changed_fields']:
+        if field in {'assessment', 'production_contract', 'steps', 'objective',
+                     'inputs.scene_selection.selected_scenes', 'inputs.scene_selection_path'}:
+            continue
+        if not re.fullmatch(r'(?:inputs\.)?selections\.\d+\.reason|'
+                            r'template_contracts\.\d+\.execution\.native_question\.instructions', field):
+            return False
+    if [step['uses'] for step in candidate['steps']] != ['templates.produce', 'data.package']:
+        return False
+    if any(not isinstance(value, str) or not value.startswith('$')
+           for step in candidate['steps'] for value in step['arguments'].values()):
+        return False
+    old, new = base['inputs'], candidate['inputs']
+    settings = context.get('production_request_settings', {})
+    if (settings.get('execution_mode') != 'production' or old.get('execution_mode') != 'production'
+            or any(value != old.get(key) for key, value in settings.items())):
+        return False
+    # Only the reason text is editorial. Counts, template IDs, split,
+    # service policy, seed and all other execution settings must agree.
+    def allocation(rows):
+        return [{key: value for key, value in row.items() if key != 'reason'} for row in rows]
+
+    if (not old.get('selections') or any(allocation(rows) != allocation(old['selections'])
+            for rows in (candidate.get('selections', []), new.get('selections', [])))):
+        return False
+    if any(value != old.get(key) for key, value in new.items()
+           if key not in ('selections', 'scene_selection_path', 'scene_selection')):
+        return False
+    if any(new.get(key) != old.get(key) for key in ('target_items', 'split', 'quantity_contract', 'seed', 'execution_mode')):
+        return False
+    # Current scene permissions must still cover every frozen scene revision.
+    frozen = dict(old.get('scene_selection', {}))
+    allowed = dict(new.get('scene_selection', {}))
+    selected = frozen.pop('selected_scenes', [])
+    available = allowed.pop('selected_scenes', [])
+    return bool(selected and frozen == allowed and frozen.get('allow_new_scenes') is False
+                and new.get('scene_selection_path') == frozen.get('selection_path')
+                and all(scene in available for scene in selected))
+
+
+def resume_superseded_contract(args, plan, state):
+    """An explicit resume of the exact committed plan can repair a legacy invalid append."""
+    from pipelines.benchmark.design.plan_versions import activate, current, plan_lock_path
+    from storage.execution_lock import exclusive_run
+    from storage.stage_reviews import read_current
+
+    context = args.get('_dsh_context', {})
+    session = context.get('session_id')
+    path = state.get('source_plan')
+    if (not session or args.get('_review_nested') or args.get('bindings') or not path
+            or state.get('state') != 'plan_superseded' or state.get('release')
+            or context.get('production_request_action') != 'append'):
+        return
+    workspace = args['_workspace']
+    with exclusive_run(plan_lock_path(workspace, session)):
+        active = current(workspace, session)
+        if (not active or active['pending'] or active.get('changes') or active.get('previous') != path
+                or active['plan'] != state.get('active_plan')):
+            return
+        candidate = read(active['plan'])
+        if (candidate.get('review_revision', {}).get('base_plan') != path
+                or not compatible_incomplete_append(plan, candidate, context)):
+            return
+        review = read_current(workspace, session)
+        if (review.get('stage') != 'S1' or review.get('artifact') != active['plan']
+                or not review.get('can_continue')):
+            return
+        activate(workspace, session, path, expected=active['plan'])
+        state['recovered_append'] = {'plan': active['plan'], 'version': active['version'],
+                                     'request_seq': context['production_request_seq']}
+        state['state'] = 'needs_input'
+        state.pop('active_plan', None)
+        state.pop('changed_sections', None)
