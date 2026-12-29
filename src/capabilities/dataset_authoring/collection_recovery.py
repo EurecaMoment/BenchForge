@@ -299,6 +299,32 @@ def prepare_parameters(template, row, *, authored_options=False):
     return changed
 
 
+def navigation_instance(record):
+    """Separate the certified decision problem from the execution that recorded it."""
+    origin = record.get('provenance') or {}
+    derivation = origin.get('derivation') or {}
+    if not isinstance(derivation, dict):
+        return None
+    # Image and memory goals wrap a category reference. The earlier visit
+    # stays in its proof, and is never counted as a second current problem.
+    goal = derivation.get('native_goal')
+    reference = derivation.get('reference') if goal else None
+    route = reference.get('derivation', {}) if isinstance(reference, dict) else derivation
+    grid = route.get('native_navigation') if isinstance(route, dict) else None
+    if (not isinstance(grid, dict) or grid.get('schema') != 'benchforge.certified-scene-navigation/v1'
+            or not {'actor_path', 'category', 'origin_world_xy_m'} <= grid.keys()
+            or 'actions' not in route or not {'task_id', 'revision'} <= origin.keys()):
+        return None
+    params = record.get('parameters') or {}
+    target = goal['grid']['goals'] if goal else grid['category']
+    return {
+        'template_id': record['template_id'], 'task_id': origin['task_id'], 'revision': origin['revision'],
+        'body_path': grid['actor_path'], 'origin': grid['origin_world_xy_m'], 'target': target,
+        'history': params.get('history_cue'), 'turn': derivation.get('turn', 0),
+        'actions': route['actions'],
+    }
+
+
 def record_identity(template, row, base, presentation=None):
     """A scene/parameter/observation binding identifies a distinct task instance."""
     from service_access.production_receipts import retained_references
@@ -310,7 +336,10 @@ def record_identity(template, row, base, presentation=None):
         ref = refs[index] if refs else None
         observations.append(ref or str((Path(base) / value).resolve()))
     observation_identity = [provenance.get('task_id'), provenance.get('revision'), observations]
-    if template['protocol']['interaction_required']:
+    navigation = navigation_instance(row) if template['protocol']['interaction_required'] else None
+    if navigation:
+        observation_identity = navigation
+    elif template['protocol']['interaction_required']:
         derivation = provenance.get('derivation') or {}
         observation_identity.extend([provenance.get('native_episode_id'),
                                      derivation.get('seed'), derivation.get('turn')])
@@ -324,7 +353,8 @@ def record_identity(template, row, base, presentation=None):
     elif (execution_template_id(template) in PUBLIC_PROGRAM_IDS
           or not observations and not row.get('assets')):
         observation_identity = []
-    identity = json.dumps([template['id'], row['parameters'], observation_identity],
+    parameters = None if navigation else row['parameters']
+    identity = json.dumps([template['id'], parameters, observation_identity],
                           sort_keys=True, ensure_ascii=False, allow_nan=False)
     # Identical question text and physical evidence are also duplicates even
     # when an answer source introduces irrelevant private parameters.

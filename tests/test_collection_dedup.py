@@ -16,6 +16,53 @@ from storage.artifacts import jsonl
 from tests import test_retained_collection as retained
 
 
+class NavigationCoverageTests(TestCase):
+    def test_registered_rerun_preserves_problem_but_distinct_goals_and_history_do_not(self):
+        grid = {'schema': 'benchforge.certified-scene-navigation/v1', 'origin_world_xy_m': [1, 2],
+                'actor_path': '/World/cart', 'category': 'chair'}
+        route = {'native_navigation': grid, 'actions': [{'action': 'east'}, {'action': 'STOP'}]}
+        origin = {'task_id': 'room', 'revision': 1, 'native_episode_id': 'run-a', 'derivation': route}
+        row = {'template_id': 'C77-T01', 'provenance': origin, 'parameters': {'category': 'chair'}}
+        template = {'id': row['template_id'], 'protocol': {'interaction_required': True}}
+
+        def identity():
+            return record_identity(template, row, '.')[0]
+
+        first = identity()
+        origin['native_episode_id'] = 'run-b'
+        self.assertEqual(first, identity())
+        grid['category'] = 'table'
+        self.assertNotEqual(first, identity())
+        origin['derivation'] = {'reference': {'derivation': route, 'episode_id': 'run-b'},
+                                'native_goal': {'grid': {'goals': {'0,1': ['location']}}}}
+        row['template_id'] = template['id'] = 'C77-T03'
+        row['parameters'] = {'history_cue': ['hall', 'exit']}
+        recalled = identity()
+        origin['derivation']['reference']['episode_id'] = 'run-c'
+        self.assertEqual(recalled, identity())
+        row['parameters']['history_cue'][0] = 'garden'
+        self.assertNotEqual(recalled, identity())
+
+    def test_compact_receipts_retain_occupied_targets_and_offer_remaining_scenes(self):
+        from pipelines.benchmark.execution.recovery_tasks import _collection_preview
+        from storage.access_documents import summarize_step_result
+
+        task = {'scope': {'missing': {'C77-T01': 12}}, 'completion': {}}
+        plan = {'steps': [{'id': 'scenes', 'uses': 'scene.acceptance'}],
+                'evidence_supply': {'C77-T01': {'answer_program': 'c77-t01/v1'}}}
+        scenes = [{'task_id': f's{i}', 'revision': 0, 'state': 'accepted'} for i in range(18)]
+        result = summarize_step_result({'schema': 'benchforge.collection-stage/v1',
+            'navigation_targets': [['C77-T01', 's0', 0, '/World/cart', 'chair']]})
+        state = {'steps': {'scenes': {'result': {'scenes': scenes}}, 'shard': {'result': result}}}
+        _collection_preview(task, plan, state)
+        work = task['completion']
+        pages = [work['preflight'], *work['additional_preflights']]
+        sources = [page['request']['navigation_preview']['candidates'] for page in pages]
+        self.assertEqual(list(map(len, sources)), [8, 8, 2])
+        self.assertEqual(len({s['task_id'] for page in sources for s in page}), 18)
+        self.assertEqual(sources[-1][-1]['exclude_targets'], [['/World/cart', 'chair']])
+
+
 class CollectionDedupTests(TestCase):
     def setUp(self):
         self.fixture = retained.RetainedCollectionTests()

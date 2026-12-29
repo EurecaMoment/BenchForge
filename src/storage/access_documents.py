@@ -84,7 +84,7 @@ def summarize_step_result(result):
     if result.get('schema') == 'benchforge.collection-stage/v1':
         value.update({key: result[key] for key in ('shortfall', 'per_template', 'submitted_evidence',
                      'issue', 'instance_coverage', 'question_authoring_required', 'validation_contract',
-                     'quantity_status')
+                     'quantity_status', 'navigation_targets')
                       if key in result})
         if witness := result.get('selection_witness'):
             value['selection_witness'] = {key: witness[key] for key in ('deficits', 'next', 'solver_status',

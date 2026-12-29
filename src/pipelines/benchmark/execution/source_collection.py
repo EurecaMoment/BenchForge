@@ -6,7 +6,7 @@ import json
 import re
 from urllib.error import HTTPError
 
-from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection
+from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection, navigation_instance
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
@@ -582,6 +582,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     admitted, issues, versions, instances = [], list(syntax), {}, defaultdict(list)
     rejected_candidates = list(syntax) if candidate_pool else []
     redundant_observations = []
+    navigation_instances = set()
     if candidate_pool:
         issues.clear()
     totals, groups, episodes, identities, tags = Counter(), {}, {}, set(), set()
@@ -690,6 +691,18 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             dependencies = set(dependencies) | _preflight_declared_query(record, template, source.parent, receipt)
             check = 'collected_observation'
             tag = validate_question_group_member(planned, record, receipt)
+            navigation = navigation_instance(record) if interactive else None
+            navigation_key = _observation_key(navigation) if navigation else None
+            if navigation_key in navigation_instances:
+                check = 'duplicate_navigation'
+                message = ('This navigation problem is already covered. Keep one recording and use '
+                           'another actor, target, route or approved scene. Repeating the same route '
+                           'with a new episode ID does not fill a new slot.')
+                if tag or candidate_pool:
+                    raise ValueError(message)
+                redundant_observations.append({'record': index, 'template_id': template['id'],
+                                               'check': check, 'issue': message})
+                continue
             if identity in identities:
                 message = ('Duplicate observation cannot fill another collection slot. '
                            'Keep the first admitted row. Replace this duplicate with an independent accepted '
@@ -729,6 +742,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 totals[template['id']] += 1
             if episode:
                 episodes[(origin['task_id'], origin['revision'], episode['id'])] = episode.get('samples', 0)
+            if navigation_key:
+                navigation_instances.add(navigation_key)
             identities.add(identity)
             accepted_counts[template['id']] += 1
             if extra_receipt is not None:
@@ -849,6 +864,16 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
 
         evidence_index = register_collection_evidence(
             [(record, receipts.for_record(record)) for record, _, _, _ in observations], source.parent, environment)
+    # Occupied discovery targets are a planning hint only. Preserve the
+    # exact capture IDs for authorization, S4 evidence binding and replay.
+    occupied = set()
+    if navigation_instances:
+        for record, _, _, _ in observations:
+            if navigation := navigation_instance(record):
+                recipe = record['provenance']['derivation']
+                route = recipe['reference']['derivation'] if 'native_goal' in recipe else recipe
+                occupied.add((record['template_id'], navigation['task_id'], navigation['revision'],
+                              navigation['body_path'], route['native_navigation']['category']))
     added = sum(identity in extra_ids for _, _, _, identity in observations)
     return {'schema': 'benchforge.collection-stage/v1', 'stage': 'S3',
         'state': 'completed' if complete else 'needs_evidence', 'validation_contract': OBSERVATION_COLLECTION,
@@ -862,6 +887,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         'used_scene_sources': [{'task_id': tid, 'revision': revision} for tid, revision in sorted({
             (record['provenance']['task_id'], record['provenance']['revision']) for record, _, _, _ in observations})],
         'collected_observations': [identity for _, _, _, identity in observations],
+        **({'navigation_targets': sorted(occupied)} if occupied else {}),
         **({'evidence_index': evidence_index} if evidence_index else {}),
         'collection': {'records': len(observations), 'scenes': len(groups), 'media_files': len(media_files),
                        'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},

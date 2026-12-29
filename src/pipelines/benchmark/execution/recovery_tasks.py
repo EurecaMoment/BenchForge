@@ -26,6 +26,9 @@ _CORRECTIONS = {
         'question_spec.parameter_bindings and options together. Recompute truth with the registered oracle.'),
     'option_position_shortcut': (
         'Change display order across the affected items, keeping every original option ID and full text.'),
+    'duplicate_navigation': ('Keep one recording of each problem. Use the next discovery target, another '
+                             'eligible actor or a different approved scene. For history, retain both visits '
+                             'as evidence for the same item.'),
     'duplicate_observation': ('Keep the accepted row. Select a different accepted view or sequence for '
                               'the duplicate slot, preserving the template and split.'),
     'collected_observation': ('Check provenance against the accepted scene receipt. Use its task_id and '
@@ -342,19 +345,37 @@ def _collection_preview(task, plan, state):
     program = supply.get('answer_program')
     if program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
         return
-    sources = []
+    covered = {}
+    for prior in state.get('steps', {}).values():
+        for tid, scene, revision, body, category in (prior.get('result') or {}).get('navigation_targets', ()):
+            if tid == template:
+                covered.setdefault((scene, revision), set()).add((body, category))
+    sources = {}
     for step in plan['steps']:
         if step.get('uses') != 'scene.acceptance':
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         for source in result.get('scenes') or ():
             if source.get('state') == 'accepted' and isinstance(source.get('task_id'), str) and type(source.get('revision')) is int:
-                sources.append({'task_id': source['task_id'], 'revision': source['revision']})
-    if sources:
-        task['completion']['preflight'] = {
-            'action': 'collect_trajectories',
-            'request': {'validate_only': True, 'navigation_preview': {
-                'template_id': program.split('/')[0].upper(), 'discover': True, 'candidates': sources[:8]}}}
+                key = source['task_id'], source['revision']
+                if source.get('split') and plan.get('inputs', {}).get('split') not in (None, source['split']):
+                    if not plan.get('inputs', {}).get('preserve_source_splits'):
+                        continue
+                entry = {'task_id': key[0], 'revision': key[1]}
+                if key in covered:
+                    entry['exclude_targets'] = [list(pair) for pair in sorted(covered[key])]
+                sources[key] = entry
+    candidates = sorted(sources.values(), key=lambda row: len(row.get('exclude_targets', ())))
+    if candidates:
+        def preflight(batch):
+            return {'action': 'collect_trajectories', 'request': {'validate_only': True,
+                    'navigation_preview': {'template_id': program.split('/')[0].upper(),
+                                           'discover': True, 'candidates': batch}}}
+
+        task['completion']['preflight'] = preflight(candidates[:8])
+        if len(candidates) > 8:
+            task['completion']['additional_preflights'] = [
+                preflight(candidates[i:i+8]) for i in range(8, len(candidates), 8)]
 
 
 def readiness_tasks(plan, state):

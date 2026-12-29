@@ -297,7 +297,7 @@ def _preview_candidates(store, request, preview):
     sources = request['candidates']
     if (set(request) != {'candidates', 'template_id', 'discover'} or request['discover'] is not True
             or not isinstance(sources, list) or not 1 <= len(sources) <= 8
-            or any(not isinstance(row, dict) or set(row) != {'task_id', 'revision'}
+            or any(not isinstance(row, dict) or set(row) - {'exclude_targets'} != {'task_id', 'revision'}
                    or not isinstance(row['task_id'], str) or not row['task_id'].strip()
                    or type(row['revision']) is not int or row['revision'] < 0 for row in sources)):
         raise ValueError('Provide discover=true, template_id and one to eight candidate task_id/revision pairs')

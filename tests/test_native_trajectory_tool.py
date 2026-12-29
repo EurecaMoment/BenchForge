@@ -161,6 +161,17 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(route['navigation'], preview['navigation'])
             self.assertEqual(route['navigation_plan']['tracks'][0]['body_path'], '/World/Scene/Scene/Objects/cart')
             self.assertFalse(route['physical_route_certified'])
+            covered = [route['body_path'], route['navigation']['category']]
+            query = {'template_id': 'C77-T01', 'discover': True,
+                     'candidates': [{**task, 'exclude_targets': [covered]}, task]}
+            selected = collection.collect_trajectories(self.store, self.config,
+                {'validate_only': True, 'navigation_preview': query}, None)
+            self.assertEqual(selected['checked_before_match'][0]['rejected']['already_covered'], 1)
+            self.assertEqual(selected['navigation'], route['navigation'])
+            query['candidates'][0]['exclude_targets'] = ['malformed']
+            with self.assertRaisesRegex(ValueError, 'exclude_targets'):
+                collection.collect_trajectories(self.store, self.config,
+                    {'validate_only': True, 'navigation_preview': query}, None)
             discover['navigation_preview'] = route['discovery']['next_preview']
             exhausted = collection.collect_trajectories(self.store, self.config, discover, None)
             self.assertEqual(exhausted['eligible'], 1)

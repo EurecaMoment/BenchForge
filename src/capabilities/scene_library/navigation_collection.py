@@ -168,10 +168,16 @@ def navigation_preview(store, request):
                          'visit crossing two regions and reaching the same goal before the new run.')}
     if isinstance(request, dict) and request.get('discover') is True:
         required = {'task_id', 'revision', 'discover'}
-        if (not required <= request.keys() or request.keys() - required - {'template_id', 'offset'}
+        if (not required <= request.keys() or request.keys() - required - {'template_id', 'offset', 'exclude_targets'}
                 or request.get('template_id', 'C77-T01') not in ('C77-T01', 'C77-T02', 'C77-T03')
                 or type(request.get('offset', 0)) is not int or request.get('offset', 0) < 0):
             raise ValueError('Route discovery requires a C77 template, task_id, revision and optional nonnegative offset')
+        excluded = request.get('exclude_targets', [])
+        if not isinstance(excluded, list) or any(
+                not isinstance(pair, list) or len(pair) != 2
+                or not all(isinstance(value, str) and value.strip() for value in pair)
+                for pair in excluded):
+            raise ValueError('exclude_targets must contain [body_path, category] pairs')
         scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
         return _discover(scene, request)
     required = {'task_id', 'revision', 'body_path', 'category'}
@@ -370,6 +376,7 @@ def _discover(scene, request):
     program = read(capture.file('program.json'))
     entities = capture.entities()
     offset = request.get('offset', 0)
+    excluded = {tuple(pair) for pair in request.get('exclude_targets', ())}
     rejected = Counter()
     eligible = 0
     requested = request.get('template_id', 'C77-T01')
@@ -412,6 +419,9 @@ def _discover(scene, request):
             rejected['no_camera_headroom'] += 1
             continue
         for category in labels:
+            if (body, category) in excluded:
+                rejected['already_covered'] += 1
+                continue
             targets = {key: item['current_center'][:2] for key, item in stationary.items()
                        if _category_matches(item['label'], category)}
             goals = navigation_goals(grid['origin_world_xy_m'], grid['walkable'], targets)
