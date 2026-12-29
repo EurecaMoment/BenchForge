@@ -1,3 +1,5 @@
+import {selectSegment, sealSegment} from './segments.mjs';
+import {stageFocus} from '../tools/invocation/stage_tools.mjs';
 import {historyTool} from './history_results.mjs';
 import {delegatedFocus, pruneReceipts, receiptMessage, withReceipt} from './production_focus.mjs';
 import {toolPairingBalancedAfter, toolPairingBalancedBefore} from '@deepseek-ai/dsh-compaction';
@@ -50,7 +52,7 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
   const retryAfter = new WeakMap();
   const failures = new WeakMap();
   const phases = new WeakMap();
-  const metrics = {started_at: Date.now(), attempts:0, committed:0, stage_checkpoints:0, not_committed:0,
+  const metrics = {started_at: Date.now(), attempts:0, committed:0, stage_checkpoints:0, segments:0, segmented_calls:0, not_committed:0,
     deferred:0, incomplete:0, recovered:0, repeated_results:0, estimated_tokens_removed:0};
   async function checkpoint({agent, signal}, decision) {
     const {session} = agent;
@@ -107,7 +109,26 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       if (!child && phases.get(session)?.owner !== owner) phases.set(session, {owner, phase});
       const crossing = !child && phase > phases.get(session).phase && budget === referencedHistory;
       const limit = crossing ? {threshold:2 * budget.tail, tail:budget.tail} : budget;
-      const range = productionRange(session, meter.measure(session), limit);
+      const measurement = meter.measure(session);
+      const reader = !child && ctx.get('benchforgeAccess')?.segmentAvailable?.(agent, signal);
+      const span = reader && selectSegment(session, measurement, view, crossing);
+      if (span) {
+        const revision = view.decision.state_rev;
+        const result = await sealSegment(engine, agent, signal, span, view, () =>
+          isCurrent() && current().decision.state_rev === revision);
+        if (result) {
+          failures.delete(session);
+          metrics.segments++;
+          metrics.segmented_calls += span.calls;
+          if (crossing) metrics.stage_checkpoints++;
+          phases.get(session).phase = Math.max(phase, phases.get(session).phase);
+          logger.info({event:'production_segment',sessionId:agent.id,stage:view.stage,
+            calls:span.calls,summarySeq:result.summarySeq,stateRev:revision}, 'Archived production segment');
+          const reference = receiptMessage(current(), createMessage, result.summarySeq);
+          return {...decision, messages: [...decision.messages, reference]};
+        }
+      }
+      const range = productionRange(session, measurement, limit);
       if (!range) return admission;
       metrics.attempts++;
       retryAfter.set(session, Date.now() + 120_000);
@@ -150,6 +171,13 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       return admission;
     }
   }
+  // Native tool resolution and prompt assembly precede agent/pre-step.
+  checkpoint.focusTools = agent => {
+    const {session} = agent;
+    const child = session.header.origin === 'subagent';
+    stageFocus(agent, child ? null : projection.stateOf(session).view,
+      child ? delegatedFocus(ctx, session) : null);
+  };
   checkpoint.metrics = () => ({...metrics});
   return checkpoint;
 }

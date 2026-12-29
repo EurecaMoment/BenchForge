@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {selectSegment, readSegment, sealSegment} from './segments.mjs';
 import {productionHistory} from './production_history.mjs';
 
 function fixture() {
@@ -242,4 +243,35 @@ test('checkpoint failure counters survive admission backoff without exposing any
   assert.ok(!JSON.stringify(report).includes('private'));
   report.deferred=0;
   assert.equal(f.checkpoint.metrics().deferred,1);
+});
+
+test('segments retain instructions, recent exchanges and unresolved work, with exact paginated reads', async () => {
+  const f = fixture();
+  const text = 'a'.repeat(8191)+'😀'+'b'.repeat(8000);
+  const events = [{type:'user/message',data:{source:{kind:'user'}}}];
+  for (let i=0;i<6;i++) {
+    events.push({type:'assistant/message',data:{message:{content:[{type:'tool-call',id:'call'+i}]}}});
+    events.push({type:'tool/result',data:{message:{toolCallId:'call'+i,content:[{type:'text',text}]}}});
+  }
+  const nodes = events.map((_,seq)=>seq);
+  const session = {header:{},surface:{nodes, replaceGeneration:0},eventAt:seq=>({...events[seq],seq})};
+  const meter = {nodes:nodes.map(seq=>({seq,tokens:8000}))};
+  const span = selectSegment(session,meter,f.view,false);
+  assert.equal(span.start,1);
+  assert.equal(span.end,6);
+  const signal = new AbortController().signal;
+  const engine = {compactRegion() {return this.summarize();}};
+  await assert.rejects(sealSegment(engine,{session},signal,span,f.view,()=>false),/receipt changed/);
+  const summary = await sealSegment(engine,{session},signal,span,f.view,()=>true);
+  f.view.decision.in_flight = ['capture'];
+  assert.equal(selectSegment(session,meter,f.view,false),undefined);
+  events.push({type:'compaction/summary',data:{...summary,shadowedRange:span,compactionId:'test',shadowedSeqs:nodes.slice(1,7)}});
+  events.push({type:'user/message',data:{source:{kind:'compact-checkpoint',compactionId:'test'}},sourceEventSeqs:[0,13]});
+  session.surface.nodes=[0,14,...nodes.slice(7)];
+  assert.equal(readSegment(session,{segment:1}).results.length,3);
+  const page = readSegment(session,{segment:1,seq:2});
+  assert.equal(page.next_offset,8191);
+  assert.equal(page.text+readSegment(session,{segment:1,seq:2,offset:page.next_offset}).text,text);
+  assert.throws(()=>readSegment(session,{segment:1,seq:8}));
+  assert.throws(()=>readSegment(session,{segment:2}));
 });

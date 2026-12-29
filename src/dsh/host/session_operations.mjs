@@ -685,6 +685,7 @@ export async function apply(ctx, config) {
   ctx.provide('benchforgeSessions', {
     revision: config.revision,
     contextMetrics: checkpoint.metrics,
+    focusTools: checkpoint.focusTools,
     dispatchPaused,
     productionClosure: control.receipt,
     productionClosed: control.isClosedId,

@@ -7,6 +7,8 @@ import path from 'node:path';
 import os from 'node:os';
 import {Context} from '@deepseek-ai/cordis';
 import Tools, {defineTool} from '@deepseek-ai/dsh-tools';
+import {stageFocus} from './stage_tools.mjs';
+import {catalogReader} from './catalog_reuse.mjs';
 import {BenchForgeExecutor} from './executor.mjs';
 import * as Invocation from './executor.mjs';
 import {compactToolSchema, fullToolSchema, jobCorrection, schemaToolName, toolProjection} from './tool_schemas.mjs';
@@ -368,4 +370,74 @@ test('a disposed host cannot turn an admitted tool result into a lost batch', as
   assert.equal(invocations.length, 1);
   assert.equal(batch.results[0].result.isError, false);
   assert.deepEqual(events.filter(e => e.type === 'tool/result').map(e => e.data.message.toolCallId), ['before-adoption']);
+});
+
+test('authorized cross-stage tools are discoverable, callable and pinned until stage changes', async t => {
+  const {ctx, agent, register, call, invocations} = await runtime(t);
+  agent.session.header.agentPreset = 'benchforge';
+  agent.ctx = createScope(ctx,agent).ctx;
+  register('benchforge_capture');
+  register('benchforge_pipeline_status');
+  register('benchforge_diffusion');
+  agent.ctx.get('tools').restrict({deny:['benchforge_diffusion']});
+  Invocation.refreshResidentInvocation(agent,ctx);
+  const menu = async () => {
+    const toolSet = await ctx.tools.resolve({agent,signal:new AbortController().signal});
+    try { return (await ctx.systemPrompt.assemble({scope:agent, toolSet})).tools; }
+    finally { toolSet.dispose(); }
+  };
+  const focus = (stage, state_rev) => stageFocus(agent,{active:true,stage,decision:{state_rev}});
+  focus('S4',1);
+  const tools = await menu();
+  assert.ok(tools.some(t=>t.name==='benchforge_pipeline_status'));
+  assert.ok(!tools.some(t=>t.name==='benchforge_capture'));
+  const discover = tools.find(t=>t.name===schemaToolName).description;
+  assert.match(discover,/benchforge_capture/);
+  assert.doesNotMatch(discover,/benchforge_diffusion/);
+  assert.equal((await call(schemaToolName,{name:'benchforge_capture'})).results[0].result.isError,false);
+  focus('S4',2);
+  assert.ok((await menu()).some(t=>t.name==='benchforge_capture'));
+  focus('S5',3);
+  assert.ok(!(await menu()).some(t=>t.name==='benchforge_capture'));
+  assert.equal((await call('benchforge_capture')).results[0].result.isError,false);
+  assert.equal(invocations.length,1);
+  assert.ok((await menu()).some(t=>t.name==='benchforge_capture'));
+  assert.equal((await call('benchforge_diffusion')).results[0].result.isError,true);
+  focus('S2',4);
+  assert.ok((await menu()).some(t=>t.name==='benchforge_capture'));
+});
+
+test('reuse only intact read receipts with the same session, authorization and revision', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'bf-read-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const directory = path.join(root,'operations','test');
+  await fs.mkdir(directory,{recursive:true});
+  const artifact = path.join(directory,'result.json');
+  await fs.writeFile(artifact,'{}');
+  const read = catalogReader();
+  const exec = {agent:{session:{id:'one'}}, signal:new AbortController().signal};
+  const access = {session_id:'one',root_path:root,policy_epoch:1};
+  const focus = rev => stageFocus(exec.agent,{active:true,stage:'S1',decision:{state_rev:rev}});
+  let calls = 0;
+  const request = (tool='pipeline_catalog',section='protocol') => read(tool,{section},exec,access,async () =>
+    ({operation_id:'test',artifact_dir:directory,calls:++calls,items:[{id:1}]}));
+  focus(1);
+  (await request()).items[0].id = 12;
+  const hit = await request();
+  assert.equal(hit.items[0].id,1);
+  assert.equal(hit.reused_operation_id,'test');
+  assert.equal(calls,1);
+  access.policy_epoch++;
+  assert.equal((await request()).calls,2);
+  focus(2);
+  assert.equal((await request()).calls,3);
+  await fs.writeFile(artifact,'{"changed":true}');
+  assert.equal((await request()).calls,4);
+  for (const tool of ['pipeline_run','pipeline_status','wait','task_code','isaac_sim','scene_evidence']) {
+    const first = await request(tool);
+    assert.equal((await request(tool)).calls,first.calls+1);
+  }
+  assert.equal((await request('pipeline_catalog','template_inventory')).reused_operation_id,undefined);
+  await fs.unlink(artifact);
+  assert.equal((await request()).reused_operation_id,undefined);
 });

@@ -124,7 +124,7 @@ test('the native child roster excludes only parent operations and the parent sti
   t.after(()=>ctx.fiber.dispose());
   await ctx.plugin(SystemPrompt,{});
   await ctx.plugin(Tools);
-  for (const name of ['benchforge_task_code','benchforge_pipeline_run','benchforge_review_play','ask_user_question'])
+  for (const name of ['benchforge_task_code','benchforge_pipeline_run','benchforge_review_play','benchforge_template_play','ask_user_question'])
     ctx.tools.register(defineTool({name, description:name, parameters:{}, output:{schema:{type:'object',additionalProperties:true},render:()=>[]}, execute:async()=>({})}));
   const policy={persona:'worker',parentTools:['benchforge_task_code','benchforge_pipeline_run']};
   apply(ctx,policy);
@@ -134,6 +134,7 @@ test('the native child roster excludes only parent operations and the parent sti
   const admitted = await ctx.tools.resolve({agent:parent,signal:new AbortController().signal});
   assert.ok(ctx.tools.executable('benchforge_pipeline_run',parent,admitted));
   assert.equal(ctx.tools.executable('ask_user_question',parent,admitted),undefined);
+  assert.equal(ctx.tools.executable('benchforge_template_play',parent,admitted),undefined);
   assert.ok(ctx.tools.executable('ask_user_question'));
   lift();
   assert.ok(ctx.tools.executable('ask_user_question',parent));
@@ -145,6 +146,7 @@ test('the native child roster excludes only parent operations and the parent sti
   assert.equal(Boolean(ctx.tools.executable('benchforge_pipeline_run',child)),false);
   assert.ok(ctx.tools.executable('benchforge_pipeline_run'));
   assert.equal(ctx.tools.executable('benchforge_review_play',child),undefined);
+  assert.ok(ctx.tools.executable('benchforge_template_play',child));
 
   const resident={id:'resident',session:{header:{origin:'subagent',id:'resident',parentSession:'p',cwd:'/r'}}};
   resident.ctx=createScope(ctx,resident).ctx;

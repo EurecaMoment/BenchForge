@@ -9,6 +9,7 @@ import {presentOperationCatalog} from '../tools/benchmark/catalog.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {releaseProcess, releaseProcesses} from './process_cleanup.mjs';
 import {databaseEnvironment} from './database_environment.mjs';
+import {catalogReader} from '../tools/invocation/catalog_reuse.mjs';
 import {currentAccessScope} from '../access/context.mjs';
 import {loadServiceConfig, signAccessScope} from '../tools/scene/service_client.mjs';
 import {sceneReviewContext} from '../tools/scene/request_identity.mjs';
@@ -107,6 +108,7 @@ function compactReceipt(value) {
 }
 
 export async function registerPythonTools(ctx, config, {definitions, schemas, module}) {
+  const readCatalog = catalogReader();
   const active = new Set();
   const lifetime = new AbortController();
   ctx.effect(() => async () => {
@@ -195,10 +197,11 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
           sessionEnvironment.BENCHFORGE_ACCESS_TICKET = signAccessScope(access, accessService.operatorToken);
           sessionEnvironment.BENCHFORGE_ACCESS_KEY = accessService.operatorToken;
         }
-        const result = await invoke(ctx.subprocess,config.python || 'python3',workspace,config.configPath,tool,request,signal,{...config,environment:sessionEnvironment,active,module,
+        const result = await readCatalog(tool, request, exec, access, () =>
+          invoke(ctx.subprocess,config.python || 'python3',workspace,config.configPath,tool,request,signal,{...config,environment:sessionEnvironment,active,module,
           modelReceipt:module === 'server.cli' && ['pipeline_run', 'pipeline_status'].includes(tool),
           /** Write subprocess reclamation exceptions to a dedicated host log. */
-          onCleanupError: error => ctx.logger('benchforge-process-cleanup').error(error)});
+          onCleanupError: error => ctx.logger('benchforge-process-cleanup').error(error)}));
         return tool === 'catalog' && result.workflow
           ? presentOperationCatalog(result, name => Boolean(ctx.tools.executable(name, exec.agent, exec.toolSet)))
           : result;}}));

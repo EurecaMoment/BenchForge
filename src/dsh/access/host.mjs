@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import {retainMenu, retainedMenu} from '../tools/invocation/stage_tools.mjs';
+import {registerSegmentTool} from '../context/segments.mjs';
 import {registerHistoryTool} from '../context/history_results.mjs';
 import {projectRoleTools} from '../presets/subagent_policy.mjs';
 import {refreshResidentInvocation} from '../tools/invocation/executor.mjs';
@@ -81,6 +83,12 @@ export async function apply(ctx, config) {
     return actual;
   }))];
   const active = new WeakMap();
+  const resident = new Set();
+  for (const agent of ctx.get('agents')?.list() || []) {
+    if (agent.session?.header?.agentPreset !== 'benchforge') continue;
+    retainMenu(agent);
+    resident.add(agent.id);
+  }
   /** Determine if the session is managed by the BenchForge workspace based on preset identity or existing bindings. */
   const managed = session => session?.header.agentPreset === 'benchforge' ||
     Boolean(session?.header.id && domain.table('workspaces').get(session.header.id));
@@ -105,11 +113,13 @@ export async function apply(ctx, config) {
     if (project) await store.reserve(agent.id, undefined, project);
   }
   const tools = ctx.get('tools');
-  const historyAvailable = tools && registerHistoryTool(tools, agent =>
-    agent?.session?.header?.agentPreset === 'benchforge' && active.has(agent.session));
+  const ownsSession = agent => agent?.session?.header?.agentPreset === 'benchforge' && active.has(agent.session);
+  const historyAvailable = tools && registerHistoryTool(tools, ownsSession);
+  const segmentAvailable = tools && registerSegmentTool(tools, agent => ownsSession(agent) && !retainedMenu(agent));
   const roleMasks = new WeakMap();
   function refreshRole(agent) {
     if (!active.has(agent.session) || agent.session.header.agentPreset !== 'benchforge') return;
+    if (resident.has(agent.session.header.parentSession)) retainMenu(agent);
     refreshResidentInvocation(agent, ctx);
     const preset = ctx.get('agentPresets')?.definitions?.get('benchforge');
     const policy = preset?.config?.plugins?.find(row => row.id === 'benchforge-subagent-policy');
@@ -128,7 +138,7 @@ export async function apply(ctx, config) {
   const service = {
     projectsRoleTools: true,
     refreshActiveRoles,
-    historyAvailable,
+    historyAvailable, segmentAvailable,
     revision: config.revision || 'live-production-v1',
     /** Bind workbench and collection file root directories to the trusted session for querying. */
     rootsFor: (sessionIds, configuredPaths) => lookupWorkspaceRoots(store, ctx.workspaceRegistry, sessionIds, configuredPaths),

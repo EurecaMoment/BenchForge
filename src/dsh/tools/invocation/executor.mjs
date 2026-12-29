@@ -3,9 +3,10 @@ import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {defineTool} from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 import {resolveToolName} from './identifiers.mjs';
+import {rememberTool, stageSchemas} from './stage_tools.mjs';
 import {residentInvocations} from './resident.mjs';
 import {resolveReadArguments} from './workspace.mjs';
-import {compactToolSchema, fullToolSchema, toolProjection, invocationContract, registerToolSchema, schemaToolName, timelineBounds} from './tool_schemas.mjs';
+import {compactToolSchema, fullToolSchema, toolProjection, registerToolSchema, schemaToolName, timelineBounds} from './tool_schemas.mjs';
 
 // Never quote the rejected payload. Large values can contain private evidence.
 function objectHint(field, value) {
@@ -82,7 +83,8 @@ export const Config = Schema.object({workflowGuide: Schema.dict(Schema.string())
 /** Normalize references before native validation, policy, scheduling and dispatch. */
 export class BenchForgeExecutor {
   sections = [{name: 'benchforge-invocation', order: 510, text:
-    'Use tool names exactly as declared in the current tool schemas. Internal operation IDs are not tool names. ' +
+    'Use declared tool names. For off-stage tools, consult benchforge_tool_schema by name to include them this stage. ' +
+    'Internal operation IDs are not tool names. ' +
     'BenchForge workspace parameters are bound by the host to this conversation; omit them. ' +
     'For read_image/read, prefer paths relative to the current working directory (tasks/... or operations/...). ' +
     'Copy filenames from actual tool receipts or listings. A native child starts in its own directory. ' +
@@ -90,7 +92,9 @@ export class BenchForgeExecutor {
     'For pending jobs use returned wait/resume arguments, not shell sleep loops. On rejection check the indicated contract before retrying.'}];
 
   /** Wrap the native tool execution pipeline to populate the session workspace and resolve compatible names and file references before native validation. */
-  constructor(ctx) {
+  constructor(ctx, owner) {
+    this.owner = owner;
+    this.focus = () => owner && ctx.get('benchforgeSessions')?.focusTools?.(owner);
     // The last result may resume after the registering host was retired.
     // Retain the same registry as the native pipeline for the admitted batch.
     const tools = ctx.tools;
@@ -138,6 +142,13 @@ export class BenchForgeExecutor {
       /** Complete native tool settlement first, then attach feedback to explicit inputs requiring correction. */
       complete: async (exec, outcome) => {
         let result = await native.complete(exec, outcome);
+        if (!result.isError) {
+          const name = exec.name === schemaToolName ? exec.arguments?.name : exec.name;
+          if (typeof name === 'string') {
+            const resolved = resolveToolName(tools, {...exec, name});
+            if (tools.executable(resolved, exec.agent, exec.toolSet)) rememberTool(exec.agent, resolved);
+          }
+        }
         const hint = correctionFor(exec, result, tools);
         if (hint) {
           const message = createUserMessage({source:{kind:'benchforge/invocation', form:'notice'},
@@ -161,9 +172,10 @@ export class BenchForgeExecutor {
     };
   }
 
-  /** Keep all callable names advertised and defer only large parameter details. */
+  /** Project a stage-specific menu from the currently authorized roster. */
   describe(tools) {
-    return {schemas: tools.map(tool => tool.name.startsWith('benchforge_')
+    this.focus();
+    return {schemas: stageSchemas(this.owner, tools, tool => tool.name.startsWith('benchforge_')
       ? structuredClone(toolProjection(tool).compact) : compactToolSchema(fullToolSchema(tool)))};
   }
 
@@ -190,13 +202,12 @@ export function refreshResidentInvocation(agent, ctx) {
   const binding = residentInvocations.get(agent);
   if (binding) {
     if (binding.host !== ctx) {
-      binding.executor = new BenchForgeExecutor(ctx);
+      binding.executor = new BenchForgeExecutor(ctx, agent);
       binding.host = ctx;
     }
     return;
   }
-  if (schemaTool[invocationContract]) return;
-  const lease = {host: ctx, executor: new BenchForgeExecutor(ctx)};
+  const lease = {host: ctx, executor: new BenchForgeExecutor(ctx, agent)};
   tools.setExecutor({
     sections: lease.executor.sections,
     describe: definitions => lease.executor.describe(definitions),

@@ -113,8 +113,6 @@ export function toolProjection(definition) {
   return projection;
 }
 
-export const invocationContract = Symbol.for('benchforge.invocation.contract.v2');
-
 /** Return the exact full schema from the calling agent's native execution set. */
 export function registerToolSchema(ctx) {
   const definition = defineTool({
@@ -129,9 +127,9 @@ export function registerToolSchema(ctx) {
       const resolved = resolveToolName(ctx.tools, {...exec, name});
       const tool = ctx.tools.executable(resolved, exec.agent, exec.toolSet);
       if (!tool?.name.startsWith('benchforge_')) return {error: 'Unknown BenchForge tool in this session.', name};
+      // Projection is bound to the admitted definition, including schema changes.
       return structuredClone(toolProjection(tool).full);
     },
   });
-  Object.defineProperty(definition, invocationContract, {value: true});
   ctx.tools.register(definition);
 }

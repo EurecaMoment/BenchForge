@@ -1,3 +1,4 @@
+import {retainedMenu} from '../tools/invocation/stage_tools.mjs';
 import Schema from '@deepseek-ai/schemastery';
 import {isQuestionTool} from '../host/production_autonomy.mjs';
 import {installMessageCapacityRecovery} from './message_capacity.mjs';
@@ -64,7 +65,8 @@ export function projectRoleTools(agent, access, parentTools) {
   // Advertising a human prompt which the host will always defer creates a retry loop.
   const productionParent = !isSubagent(agent) && header.agentPreset === 'benchforge';
   const deny = tools.definitions(agent).map(tool => tool.name)
-    .filter(name => (productionParent && isQuestionTool(name)) ||
+    .filter(name => (productionParent && (isQuestionTool(name) ||
+      (name === 'benchforge_template_play' && !retainedMenu(agent)))) ||
       parentDenial({name, agent}, parentOnly, access) || (!review && reviewTools.has(name)));
   if (deny.length) return tools.restrict({deny});
 }
