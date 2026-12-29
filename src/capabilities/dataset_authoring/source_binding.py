@@ -26,6 +26,32 @@ CERTIFIED_CENTER_PROGRAMS = frozenset({'C01-T01', 'C04-T01', 'C04-T02', 'C11-T01
 CERTIFIED_CENTER_BINDING_REVISION = 'certified-center-bindings/v1'
 
 
+def executable_replay(template, derivation):
+    """Check the same dispatch tables used by validate_source_binding at planning time."""
+    from capabilities.dataset_authoring.fixed_constraints import PROGRAMS
+    from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS
+    from capabilities.dataset_authoring.fixed_native import NATIVE_PROGRAMS
+    from capabilities.dataset_authoring.fixed_geometry import PROGRAMS as GEOMETRY_PROGRAMS
+    from capabilities.dataset_authoring.fixed_temporal import PROGRAMS as TEMPORAL_PROGRAMS
+    from capabilities.dataset_authoring.historical_views import PROGRAMS as HISTORY_PROGRAMS
+
+    if 'operator_program' in template:
+        return bool(template['operator_program']) and derivation.get('program') == template['operator_program']
+    tid = template.get('base_template_id') or template['id']
+    oracle_id = derivation['oracle']
+    if oracle_id == 'builtin-template/v1':
+        return tid in BUILTINS
+    if oracle_id != tid.lower() + '/v1':
+        # Named calibrated measurements have dedicated replay branches.
+        return oracle_id == fixed_program(tid)
+    if tid in INTERACTIVE_PROGRAM_IDS or tid == 'C47-T01':
+        return True
+    if tid in TRAJECTORY_PROGRAM_INPUTS and tid not in HISTORY_PROGRAMS:
+        return callable(TEMPORAL_PROGRAMS.get(tid))
+    return any(callable(table.get(tid)) for table in
+               (PUBLIC_PROGRAMS, PROGRAMS, NATIVE_PROGRAMS, GEOMETRY_PROGRAMS, HISTORY_PROGRAMS))
+
+
 def _center_bindings(tid, parameters, capture):
     if tid == 'C11-T01':
         candidates = parameters.get('counting_set')

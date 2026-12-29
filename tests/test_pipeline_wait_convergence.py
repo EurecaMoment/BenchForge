@@ -95,6 +95,26 @@ def test_repairable_proven_deficit_remains_dispatchable(execute):
     assert worker.call_count == 1
 
 
+def test_changed_files_do_not_reset_repeated_rejection(execute, tmp_path):
+    start, worker = execute
+    steps = [{'id': 'collect', 'uses': 'collection.validate', 'arguments': {'evidence': '$inputs.evidence'}}]
+    worker.side_effect = lambda *_: {'stage': 'S3', 'state': 'needs_evidence', 'items': 0,
+                                     'issue': 'Missing observations', 'shortfall': {'C12-T01': 1}}
+    for attempt in range(3):
+        path = tmp_path / f'submission{attempt}.jsonl'
+        path.write_text(json.dumps({'comment': attempt}))
+        result = start(steps, bindings={'evidence': str(path)})
+    assert result['state'] == 'failed'
+    assert result['failure_code'] == 'no_repair_progress'
+    assert result['decision']['recovery_tasks'] == []
+    assert start([])['state'] == 'failed'
+    assert worker.call_count == 3
+    worker.side_effect = None
+    worker.return_value = {'state': 'completed', 'items': 1}
+    path.write_text('{"valid":true}')
+    assert start([])['state'] == 'completed'
+
+
 def test_auth_failure_requires_explicit_resume(execute):
     start, worker = execute
     worker.side_effect = [HTTPError('https://example.invalid', 401, 'Unauthorized', {}, None),

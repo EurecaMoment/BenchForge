@@ -301,13 +301,19 @@ def _candidate_findings(result):
 
 def step_tasks(step, result, *, plan=None):
     """Return work whose outputs can be submitted through existing pipeline bindings."""
-    if result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed'):
+    if result.get('repair_stalled') or result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed'):
         return []
     operation = step['uses']
     missing = result.get('missing_binding')
     if isinstance(missing, str) and missing.startswith('$inputs.') and missing[8:]:
         return [_task(step, 'supply_binding', result, binding=missing[8:])]
     findings = list(_findings(result))
+    if not findings and isinstance(result.get('issue'), str) and result['issue'].strip():
+        if operation in COLLECTION_OPERATIONS:
+            findings = [{'check': 'observation_source', 'issue': result['issue']}]
+        elif operation == 'templates.produce' and not result.get('authoring_required') and not missing:
+            return [_task(step, 'repair_questions', result, [{'check': 'question_and_answer', 'issue': result['issue']}],
+                          binding='question_evidence_by_step')]
     if operation in COLLECTION_OPERATIONS:
         findings.extend(_candidate_findings(result))
         if not (findings or result.get('shortfall') or result.get('required_items')
@@ -315,6 +321,17 @@ def step_tasks(step, result, *, plan=None):
             return []
         return [_task(step, 'collect_evidence', result, findings, binding='evidence_by_step')]
     if operation == 'templates.produce':
+        collisions = [row for row in findings if row.get('check') == 'duplicate_observation']
+        if collisions and (source := _collection_source(plan, step['id'])):
+            task = _task(step, 'replace_collection_evidence', result, collisions,
+                         source_step=source, binding='replay_deficient_step')
+            task['completion'].update(requires=['evidence'], value=(
+                'Submit one replacement per conflicting S3 observation in frozen ledger order, or the '
+                'complete corrected S3 ledger. Rebind S4 to the newly certified rows.'))
+            return [task]
+        if result.get('question_collection') and findings and any(
+                str(row.get('check', '')).startswith('duplicate_') for row in findings):
+            return [_task(step, 'repair_questions', result, findings, binding='question_evidence_by_step')]
         if any(choice_requires_question_revision(row) for row in findings):
             return [_task(step, 'repair_questions', result, findings, binding='question_evidence_by_step')]
         if ((result.get('recovery') or {}).get('binding') == 'item_repairs'
@@ -474,6 +491,13 @@ def _collection_preview(task, plan, state):
 
 def scoped_step_tasks(step, result, plan, state, documents):
     """Use the same verified work scope on the step receipt and the decision."""
+    from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
+
+    if result.get('repair_stalled'):
+        return []
+    if conflicts := prior_allocation_conflicts(plan, state, step, result):
+        result = {**result, 'issues': conflicts, 'shortfall': dict(Counter(
+            {row.get('item_id') or row['record']: row['template_id'] for row in conflicts}.values()))}
     pending = step_tasks(step, result, plan=plan)
     if len(pending) != 1 or pending[0]['operation'] != 'repair_questions' or not result.get('shortfall'):
         return pending

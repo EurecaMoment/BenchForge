@@ -66,6 +66,54 @@ def settle_attempt(state, step_id, entry, *, consume=True):
     del ledger['reserved'][step_id]
 
 
+def track_repair_progress(state, step, result):
+    """Charge rejected revisions against a per-step high water mark, independent of file names."""
+    if step['uses'] not in ('collection.validate', 'templates.produce', 'data.package'):
+        return
+    name = step['id']
+    history = state.setdefault('repair_attempts', {})
+    if result.get('state') == 'completed':
+        history.pop(name, None)
+        return
+    if result.get('state') not in ('needs_input', 'needs_evidence') or result.get('stage_review'):
+        return
+    findings = [row for key in ('issues', 'rejections', 'quality_findings')
+                for row in result.get(key) or () if isinstance(row, dict)]
+    checks = sorted({(str(row.get('check') or row.get('reason') or 'input'),
+                      str(row.get('field') or '')) for row in findings})
+    if not checks and (result.get('issue') or result.get('shortfall')) and not result.get('authoring_required'):
+        checks = [('input', '')]
+    if (not checks or (result.get('issues_by_check') or {}).get('independent_review')
+            or any(check == 'independent_review' for check, _ in checks)):
+        return
+    previous = history.get(name, {})
+    revision = state.get('contract_rev')
+    if previous.get('contract_rev') != revision:
+        previous = {}
+    # Do not count changed text, submission paths, order or attempt IDs as improvements.
+    cause = [list(pair) for pair in checks]
+    admitted = max((n for n in (result.get('items'), (result.get('retained_questions') or {}).get('items'))
+                    if type(n) is int), default=0)
+    shortfall = result.get('shortfall')
+    missing = sum(n for n in shortfall.values() if type(n) is int) if isinstance(shortfall, dict) else 0
+    if type(shortfall) is int:
+        missing = shortfall
+    if type(result.get('accepted')) is int:
+        admitted = max(admitted, result['accepted'])
+    score = [admitted, -missing, -len(findings)]
+    improved = not previous or score > previous['best']
+    same = previous.get('cause') == cause
+    entry = {'contract_rev': revision, 'cause': cause, 'best': score if improved else previous['best'],
+             'without_gain': 0 if improved else previous['without_gain'] + 1,
+             'repeated': 1 if improved or not same else previous['repeated'] + 1}
+    history[name] = entry
+    if entry['repeated'] >= 3 or entry['without_gain'] >= 6:
+        result.update(repair_stalled=entry.copy(), wait_for='input_revision',
+                      next='Automatic retries stopped without verified progress. Change the reported solver '
+                           'fields or supply independent evidence before resuming this shard.')
+        result.pop('recovery_tasks', None)
+
+
 def ordered_collections(steps, state):
     """Resume outstanding intents first and prioritize certified, repairable deficits."""
     if 'dispatch_budget' not in state:

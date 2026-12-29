@@ -46,7 +46,8 @@ from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.production_allocation import step_allocations
 from storage.operation_outputs import operation_workspace, logical_path, physical_path, logical_value, publish_current, persistent_outputs
 from pipelines.benchmark.execution.delivery_contract import (InvalidPackageShards, package_drift, verify_delivery,
-    scene_allocation_issues, streaming_template_ids, verify_streaming_shard_uniqueness)
+    AllocationConflict, closed_package_scope, reserved_observations, scene_allocation_issues, streaming_template_ids,
+    verify_streaming_shard_uniqueness)
 from pipelines.benchmark.execution.run_identity import (
     resolve_assessment_request, run_root as resolve_run_root, validate_rebinding,
 )
@@ -347,6 +348,7 @@ def execute_step(step, arguments, directory, environment, client):
                                 'For question_spec.observation_inputs use separate zero-based lists: source=media '
                                 'indexes the accepted media and source=assets indexes assets followed by '
                                 'question_assets. Supply label, representation and the contracted role for each file. '
+                                'Edit the named parameters.* solver field. reference_frame alone cannot change it. '
                                 'Put parameters, provided_information, reference_frame and question_spec at the top '
                                 'level of each row. To compute truth from accepted oracle inputs, set derive_answer=true '
                                 'in place of answer_selector. For a registered interactive replay inherit the '
@@ -1203,6 +1205,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         step_environment['_collection_documents'] = RunDocuments(run_root)
         return step_environment
 
+    proposed_views = set()
+
     def seed_collection(step, arguments, supply):
         from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
         from service_access.production_receipts import SceneReceipts
@@ -1210,7 +1214,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         if not environment.get('_bind_production_items') or not inputs.get('service_config'):
             return
         receipts = SceneReceipts(inputs['service_config'], client)
-        refs = accepted_view_batch(step, arguments, supply, environment, receipts)
+        refs = accepted_view_batch(step, arguments, supply, environment, receipts,
+                                   reserved=reserved_observations(plan, state, step['id']),
+                                   proposed=proposed_views if supply['template_id'] in streaming else None)
         if not refs:
             return
         name = step['id']
@@ -1267,6 +1273,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             execution_root.mkdir(parents=True, exist_ok=True)
             documents.save('steps/' + step_id + '/request.json', arguments)
             step_environment = worker_environment()
+            step_environment['_reserved_observations'] = reserved_observations(plan, state, step_id)
             if candidate_policy:
                 step_environment['_candidate_pool'] = candidate_policy
             pending.append((candidate, arguments, execution_root, context_ref,
@@ -1298,6 +1305,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             if dispatch_reason(state, step_id):
                 continue
             if candidate.get('uses') != 'data.package' or step_id in precomputed_steps:
+                continue
+            if freeze_batch_quality and not closed_package_scope(
+                    candidate, environment.get('_allocations', {}),
+                    [name for name in authoring_steps if name not in environment], requirement):
                 continue
             prior = state['steps'].get(step_id)
             queue_entry = state['ready_queue']['items'][step_id]
@@ -1365,7 +1376,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         operation = step['uses']
         if freeze_batch_quality and operation == 'data.package' and (prior or {}).get('state') != 'completed':
             unfinished = [name for name in authoring_steps if name not in environment]
-            if unfinished:
+            if unfinished and not closed_package_scope(step, environment.get('_allocations', {}),
+                                                       unfinished, requirement):
                 prepare_early_blind_reviews(step, prior, unfinished)
                 continue
         dependencies = set(binding_roots(step.get('arguments', {}))) - {'inputs'}
@@ -1509,6 +1521,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 precomputed = resolve_precomputed(step['id'])
             parent_ids = [artifact_ids[root] for root in binding_roots(step.get('arguments', {})) if root in artifact_ids]
             candidate_policy = state.get('candidate_steps', {}).get(step['id']) if operation in COLLECTION_OPERATIONS else None
+            environment.pop('_reserved_observations', None)
+            if operation in COLLECTION_OPERATIONS:
+                environment['_reserved_observations'] = reserved_observations(plan, state, step['id'])
             candidate_progress = None
             result = None
             # The frozen reserve exists before a worker hands off its first ledger.
@@ -1531,6 +1546,13 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                         result = execute_tracked(step, arguments, execution_root, environment, client)
                     finally:
                         environment.pop('_candidate_pool', None)
+            # Concurrent proposals may have seen the same free slot. Re-select
+            # against committed siblings before accepting a late worker receipt.
+            if (operation in COLLECTION_OPERATIONS and (precomputed or reused_candidate)
+                    and environment['_reserved_observations'].keys() & set(result.get('collected_observations', ()))):
+                scoped = {**environment, '_candidate_pool': candidate_policy}
+                result = execute_tracked(step, arguments, execution_root, scoped, client)
+                reused_candidate = False
             automatic_reserve = bool(
                 not reused_candidate and candidate_policy and candidate_policy.get('auto_reserve')
                 and candidate_policy.get('lane') == 'primary'
@@ -1579,15 +1601,26 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                                   and other['id'] in environment]
                 try:
                     verify_streaming_shard_uniqueness(plan, [*prior_products, result])
+                except AllocationConflict as error:
+                    missing = Counter({row['item_id']: row['template_id'] for row in error.findings}.values())
+                    result = {**result, 'stage': 'S4', 'state': 'needs_input', 'issue': str(error),
+                              'issues': error.findings, 'shortfall': dict(missing), 'wait_for': 'input_revision',
+                              'next': 'Replace conflicting observations at S3 and revise other bindings at S4. '
+                                      'Keep the independent rows and completed siblings.'}
                 except ValueError as error:
-                    result = {**result, 'state': 'needs_input', 'issue': str(error),
-                              'next': 'Replace the duplicate question using an independent accepted observation; retain completed sibling shards.'}
+                    result = {**result, 'stage': 'S4', 'state': 'needs_input', 'issue': str(error),
+                              'issues': [{'check': 'question_and_answer', 'issue': str(error)}],
+                              'wait_for': 'input_revision', 'next': 'Restore frozen source bindings for this shard.'}
             if question_revision:
                 verify_revision(question_revision, result, documents)
             if operation == 'templates.produce' and prior:
                 from pipelines.benchmark.execution.native_draft import retain_partial
 
                 retain_partial(result, prior.get('result'), documents, step['id'])
+            if requirement and not (reused_candidate or empty_collection):
+                from pipelines.benchmark.execution.decision_policy import track_repair_progress
+
+                track_repair_progress(state, step, result)
             if environment.get('_bind_production_items') and (recovery := scoped_step_tasks(
                     step, result, plan, state, documents)):
                 result = {**result, 'recovery_tasks': recovery,
@@ -1635,6 +1668,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 finish_queue_step(step['id'], 'waiting', result_state=result.get('state'),
                                   retryable=result.get('state') == 'waiting',
                                   consume_budget=not (requirement and (reused_candidate or empty_collection)))
+                if result.get('repair_stalled') and not grouped:
+                    state.update(state='failed', failure_code='no_repair_progress',
+                                 step=step['id'], stage=stage_of(step),
+                                 error=result.get('issue') or 'Repeated revisions made no verified progress.')
                 documents.save('state.json', state)
                 reply = {'run': str(run_root.resolve()), **state,
                          'active_shard_context': active_context}
@@ -1814,6 +1851,17 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         return {'run': str(run_root.resolve()), **state}
     if deferred:
         queue = state['ready_queue']['items']
+        stalled = [name for name, row in deferred.items() if row.get('repair_stalled')]
+        if (stalled and not state.get('dispatch_budget', {}).get('reserved')
+                and not any(row.get('state') in ('ready', 'running') or row.get('retry_at')
+                            or row.get('blocked_by') == 'independent_review' for row in queue.values())
+                and not readiness_tasks(plan, state, documents=documents)):
+            name = stalled[0]
+            state.update(state='failed', failure_code='no_repair_progress', step=name, stage=queue[name]['stage'],
+                         error=deferred[name].get('issue') or 'Repeated revisions made no verified progress.',
+                         next=deferred[name]['next'])
+            documents.save('state.json', state)
+            return {'run': str(run_root.resolve()), **state}
         # Stop only repeated, unrepairable submissions. Keep original receipts
         # for an authorized replay or a changed ledger on the same run.
         if (not advanced and not precomputed_steps and not readiness_tasks(plan, state, documents=documents)
@@ -1835,13 +1883,14 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             documents.save('state.json', state)
             return {'run': str(run_root.resolve()), **state}
         state.pop('error', None)
-        first = next(iter(deferred.values()))
+        first = next((row for row in deferred.values() if not row.get('repair_stalled')),
+                     next(iter(deferred.values())))
         progress = json.dumps({key: row.get('repair_progress') for key, row in deferred.items()},
                               sort_keys=True, separators=(',', ':'))
         state.update(state=first.get('state', 'needs_evidence'), next=first.get('next'),
                      waiting_shards={step_id: {key: result[key] for key in (
                          'state', 'stage', 'shortfall', 'instance_coverage', 'issue', 'missing_binding',
-                          'repair_progress', 'recovery', 'recovery_tasks', 'question_group_ids'
+                          'repair_progress', 'repair_stalled', 'recovery', 'recovery_tasks', 'question_group_ids'
                      ) if key in result} for step_id, result in deferred.items()})
         refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
                             available_steps=environment.keys())
@@ -2030,6 +2079,8 @@ def pipeline_run(args, directory, config=None):
         # shared collection, even though it has no individual template lane.
         if not grouped and len(collections) == 1 and plan.get('requirement_contract') and 'evidence' not in bindings:
             arguments['evidence'] = scoped_evidence.get(collections[0], evidence)
+        preview_owners = reserved_observations(plan, state, None)
+        streamed = streaming_template_ids(plan)
         with planned_template_scope(plan['inputs'].get('template_candidates', []), builtin_templates()):
             report = ({'state': 'needs_evidence', 'stage': 'S3'} if scoped_only else
                       validate_collection(arguments, directory, env, service_call, preflight=True))
@@ -2050,7 +2101,11 @@ def pipeline_run(args, directory, config=None):
                          'validation_contract': step_arguments.get('validation_contract'),
                          'evidence_template': step_arguments['evidence_template'], **scope},
                         Path(directory) / 's3-preflight' / step['id'],
-                        {**env, '_candidate_pool': policy} if policy else env, service_call, preflight=True)
+                        {**env, '_candidate_pool': policy, '_reserved_observations': preview_owners},
+                        service_call, preflight=True)
+                    if scoped_report.get('state') == 'completed' and step_arguments['evidence_template'] in streamed:
+                        for key in scoped_report.get('collected_observations', ()):
+                            preview_owners[key] = step['id']
                     shards[step['id']] = _dispatch_preflight_report(scoped_report)
         dispatch = {
             'schema': 'benchforge.s3-preflight-dispatch/v1',

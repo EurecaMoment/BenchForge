@@ -60,10 +60,14 @@ def static_candidate(step, ref):
             **({'split': ref['split']} if 'split' in ref else {})}
 
 
-def accepted_view_batch(step, arguments, supply, environment, receipts):
+def accepted_view_batch(step, arguments, supply, environment, receipts, *, reserved=(), proposed=None):
     """Propose one initial batch from authorized static captures. S3 still admits each row."""
-    from itertools import islice, zip_longest
-    from capabilities.task_catalog.execution_support import episode_requirements, STATIC_RGB_SOURCES
+    from itertools import zip_longest
+    from pipelines.benchmark.execution.source_collection import observation_identity
+    from capabilities.task_catalog.execution_support import (
+        episode_requirements, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES,
+    )
+    from capabilities.dataset_authoring.native_questions import probe_static_instance
 
     tid = arguments.get('evidence_template')
     inputs = environment['inputs']
@@ -78,6 +82,10 @@ def accepted_view_batch(step, arguments, supply, environment, receipts):
     contract = environment.get('_template_replay_contracts', {}).get(tid) or {}
     if contract.get('id') != tid or 'interaction_required' not in contract.get('protocol', {}):
         return []
+    # Frozen replay contracts serialize absent optional programs as null.
+    if contract.get('operator_program') is not None:
+        return []
+    contract = {key: value for key, value in contract.items() if value is not None}
     requirements = environment.get('_template_observation_requirements', {}).get(tid, {})
     required = episode_requirements({**contract, 'observation_requirements': requirements},
                                     environment['_assessment'].get('annotations', {}))
@@ -94,11 +102,40 @@ def accepted_view_batch(step, arguments, supply, environment, receipts):
         views = sorted(int(match[1]) for name in artifacts
                        if (match := re.fullmatch(r'view_(0|[1-9][0-9]*)[.]png', Path(name).name))
                        and Path(name).parent == folder and str(Path(name).with_suffix('.json')) in artifacts)
-        groups.append([{'task_id': scene['task_id'], 'revision': scene['revision'], 'view_index': index}
-                       for index in views[:supply['primary_candidates']]])
-    candidates = (ref for level in zip_longest(*groups) for ref in level if ref)
-    batch = list(islice(candidates, supply['primary_candidates']))
-    return batch if len(batch) >= supply['required'] else []
+        groups.append((scene, folder, views))
+    batch = []
+    claimed = []
+    # Limit speculative work even when a scene library has thousands of unusable frames.
+    remaining = max(256, 8 * supply['primary_candidates'])
+    for level in zip_longest(*(views for _, _, views in groups)):
+        for (scene, folder, _), index in zip(groups, level):
+            if index is None:
+                continue
+            image = folder / f'view_{index}.png'
+            key = observation_identity({'template_id': tid, 'media': [str(image)],
+                                        'provenance': {'task_id': scene['task_id'], 'revision': scene['revision']}},
+                                       folder)
+            if key in reserved or proposed is not None and key in proposed:
+                continue
+            if tid in STATIC_INSTANCE_FAMILIES:
+                if not remaining:
+                    break
+                remaining -= 1
+                try:
+                    probe_static_instance(contract, image, scene)
+                except (OSError, KeyError, TypeError, IndexError, ValueError):
+                    continue
+            batch.append({'task_id': scene['task_id'], 'revision': scene['revision'], 'view_index': index})
+            claimed.append(key)
+            if len(batch) >= supply['primary_candidates']:
+                break
+        if not remaining or len(batch) >= supply['primary_candidates']:
+            break
+    if len(batch) < supply['required'] and tid not in STATIC_INSTANCE_FAMILIES:
+        return []
+    if proposed is not None:
+        proposed.update(claimed[:supply['required']])
+    return batch
 
 
 def _candidate_line(line, base):
