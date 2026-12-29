@@ -92,15 +92,25 @@ def preview_batch(store, config, directory, query):
                         'body_path': result['body_path'], 'navigation': result['navigation']})
         if len(routes) == limit:
             break
-    return {'action': 'collect_trajectories', 'template_id': query['template_id'], 'checked': checked,
-            'preflight_only': True, 'physical_route_certified': False,
-            'state': 'NATIVE_CLEARANCE_PENDING' if routes else 'BLOCKED',
-            **(_actions(query['template_id'], routes, directory) if routes else {'code': 'no_route_in_candidates'}),
-            'next': ('When several routes fit the remaining quota, prefer launch_all once, then collect_all. '
-                     'Each world advances independently. Use individual routes from launch for a subset. '
-                     'Repeat the same launch for PREPARING. '
-                     'For T03 repeat with the returned second launch and collect after history registration.'
-                     if routes else 'Use the next set of accepted revisions.')}
+    result = {'action': 'collect_trajectories', 'template_id': query['template_id'], 'checked': checked,
+              'preflight_only': True, 'physical_route_certified': False}
+    if not routes:
+        return {**result, 'state': 'BLOCKED', 'code': 'no_route_in_candidates',
+                'next': 'Use the next set of accepted revisions.'}
+    actions = _actions(query['template_id'], routes, directory)
+    launch, collect = ('launch_all', 'collect_all') if 'launch_all' in actions else ('launch', 'collect')
+    count = len(routes)
+    return {**result, 'state': 'NATIVE_CLEARANCE_PENDING',
+            'dispatch': {'worlds': count, 'launch': launch, 'resume': collect,
+                         'independent_checkpoints': True, 'partial_results': True},
+            'next': (f'If the quota and resources allow {count} worlds, submit {launch} once. '
+                     'The host advances accepted routes concurrently. The shortest route can finish '
+                     'and enter S3 while the others run. Use launch.request.routes '
+                     'to select a smaller set. Repeat the same launch for PREPARING. '
+                     f'Use {collect} for the full batch or collect only the selected request IDs. '
+                     'For T03 use the return visit actions after history registration.'),
+            **actions}
+
 
 
 def _route(store, config, template, route, directory):
@@ -169,10 +179,12 @@ def collect_batch(store, config, directory, query):
     """Resume each checkpoint in its original scope and replay every candidate before publication."""
     if current_access() is None:
         raise PermissionError('Trajectory collection requires a verified original conversation')
+    resume_request = query
     if isinstance(query, dict) and set(query) == {'navigation_batch_path'}:
         query = read_batch(query['navigation_batch_path'])
     else:
         _validate_query(query)
+        resume_request = {'navigation_batch': query}
     template, routes = query['template_id'], query['routes']
 
     def resume(route):
@@ -198,7 +210,7 @@ def collect_batch(store, config, directory, query):
         statuses.append(status)
     result = {'action': 'collect_trajectories', 'template_id': template, 'routes': statuses, 'state': 'BLOCKED'}
     if any(item['state'] == 'RUNNING' for item in statuses):
-        result.update(state='RUNNING', collect={'action': 'collect_trajectories', 'request': {'navigation_batch': query}},
+        result.update(state='RUNNING', collect={'action': 'collect_trajectories', 'request': resume_request},
                       next='Resume this same collect request. Completed registrations are reused.')
     elif second:
         result.update(state='HISTORY_REGISTERED', **_actions(template, second, directory),

@@ -10,8 +10,6 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 for feature in domain.get('features', [])]
     if operation:
         operations = [row for row in operations if row['name'] == operation]
-        if not operations:
-            raise ValueError('Operation is absent from the live Isaac Sim capabilities')
     if feature_id:
         features = [row for row in features if row['id'] == feature_id]
     guide = {
@@ -69,8 +67,8 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             },
             'navigation_batch': {
                 'description': 'Use the S3 preflight request. Set navigation_preview={template_id,discover:true,'
-                               'candidates:[{task_id,revision}],batch_size:4} under validate_only=true. Submit launch '
-                               'then collect until complete, retaining each request_id. For C77-T03 HISTORY_REGISTERED '
+                               'candidates:[{task_id,revision}],batch_size:4} under validate_only=true. For parallel routes submit launch_all '
+                               'then collect_all for incremental results. Keep each request_id. For C77-T03 HISTORY_REGISTERED '
                                'submit the returned second launch and collect for real independent return visits. '
                                'To replay existing authorized recordings use request={navigation_batch:{template_id,'
                                'routes:[{replay_navigation:{task_id,revision,native_episode_id,category}}]}}. '
@@ -284,8 +282,15 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
         },
     }
 
+    if operation and not operations:
+        raise ValueError('Operation is absent from the live Isaac Sim capabilities. '
+                         'Use action=guide without filters for the available operation names. '
+                         'For workspace actions use action=guide with feature_id from '
+                         + ', '.join(guide['workspace_operations']))
     if feature_id in guide['workspace_operations']:
         guide['workspace_operations'] = {feature_id: guide['workspace_operations'][feature_id]}
     elif feature_id and not features:
-        raise ValueError('Feature is absent from the live Isaac Sim catalog')
+        raise ValueError('Feature is absent from the live Isaac Sim catalog. '
+                         'Use action=catalog to discover feature IDs or action=guide without filters '
+                         'for workspace actions.')
     return guide

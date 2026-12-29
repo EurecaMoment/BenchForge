@@ -230,6 +230,14 @@ class RegistrationEntryTests(unittest.TestCase):
             from capabilities.scene_library.navigation_batch import read_batch
             from capabilities.scene_library.prepared_trajectory_batch import prepare_trajectory_batch
             compact = actions['launch_all']
+            self.assertEqual(actions['dispatch']['worlds'], 2)
+            self.assertEqual(actions['dispatch']['launch'], 'launch_all')
+            self.assertEqual(actions['dispatch']['resume'], 'collect_all')
+            with patch('capabilities.scene_library.navigation_batch._route',
+                       return_value=({'state': 'RUNNING'}, None)):
+                from capabilities.scene_library.navigation_batch import collect_batch
+                pending = collect_batch(self.store, self.config, self.root, compact['request'])
+            self.assertEqual(pending['collect'], actions['collect_all'])
             self.assertEqual(actions['collect_all']['request'], compact['request'])
             self.assertEqual(read_batch(compact['request']['navigation_batch_path'])['routes'], routes)
             compact = {**compact, '_dsh_context': {'session_id': self.owner.scope.session_id}}
