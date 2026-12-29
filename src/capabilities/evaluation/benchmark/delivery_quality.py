@@ -1279,9 +1279,12 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
                                            'question_spec': variant['question_spec'],
                                            'provenance': variant['source_provenance']}))
     original = control_identity(frozen['record'])
-    if original in evidence or evidence[0] == evidence[1]:
-        raise QualityWorkRequired('template_controls', ['changed', 'invariant'],
-                                  'Counterfactual controls need distinct evidence or parameter bindings')
+    repeated = [role for role, identity in zip(('changed', 'invariant'), evidence) if identity == original]
+    if repeated or evidence[0] == evidence[1]:
+        detail = (' '.join(f'{role}: repeats the original.' for role in repeated) if repeated
+                  else 'The two controls repeat one another.')
+        raise QualityWorkRequired('template_controls', repeated or ['changed', 'invariant'],
+                                  'Counterfactual controls need distinct evidence or parameter bindings. ' + detail)
     return dependencies
 
 

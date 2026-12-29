@@ -137,7 +137,8 @@ def unbound_observations(result, parent):
 
     if any(not isinstance(row, dict) for row in source):
         return []
-    available = [row['row_id'] for row in addressable_observations(source) if row.get('template_id') == tid]
+    rows = [row for row in addressable_observations(source) if row.get('template_id') == tid]
+    available = [row['row_id'] for row in rows]
     used = [row.get('evidence_row_id') for row in submitted if isinstance(row, dict)]
     if (len(available) != result['required_items'] or len(used) != result['items']
             or not all(isinstance(key, str) and key for key in available + used)):
@@ -145,7 +146,24 @@ def unbound_observations(result, parent):
     selected = set(used)
     if len(set(available)) != len(available) or len(selected) != len(used) or not selected.issubset(available):
         return []
-    return [key for key in available if key not in selected]
+    return [row for row in rows if row['row_id'] not in selected]
+
+
+def unbound_findings(missing):
+    """Check legacy sources before instructing an author to fill an unbound slot."""
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, evidence_finding
+    from capabilities.dataset_authoring.scene_navigation_goals import require_goal_reference
+
+    findings = []
+    for row in missing:
+        finding = {'template_id': row['template_id'], 'evidence_row_id': row['row_id'],
+                   'check': 'question_supply', 'issue': 'Author this unbound observation.'}
+        try:
+            require_goal_reference(row['template_id'], row.get('provenance') or {})
+        except EvidenceDependencyError as error:
+            finding.update(check='derived_annotation', issue=str(error), **evidence_finding(error))
+        findings.append(finding)
+    return findings
 
 
 def retain_partial(current, previous, documents, name):

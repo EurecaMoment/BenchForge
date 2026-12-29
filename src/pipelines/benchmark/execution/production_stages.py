@@ -700,6 +700,16 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                                    'reference_frame', 'question_spec') if key not in record]
         eligible = record.get('production_eligible') is not False and record.get('non_production') is not True
         derive_answer = False
+        if interactive and eligible:
+            from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+            from capabilities.dataset_authoring.source_binding import require_automatic_replay
+
+            try:
+                require_automatic_replay(record, template, receipt)
+            except EvidenceDependencyError as error:
+                issues.append({**identity, 'check': 'derived_annotation', 'issue': str(error),
+                               **evidence_finding(error)})
+                continue
         if not missing and eligible:
             try:
                 changed = prepare_parameters(template, record, authored_options=True)

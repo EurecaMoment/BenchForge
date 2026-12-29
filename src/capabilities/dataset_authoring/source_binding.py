@@ -133,6 +133,30 @@ def fill_certified_derivation_source(record, template, receipt, base=None):
         origin.setdefault('kind', 'simulation')
 
 
+def require_automatic_replay(record, template, receipt):
+    """Classify a missing inherited replay separately from an invalid authored answer."""
+    origin = record.get('provenance') or {}
+    if (record.get('derive_answer') is not True or 'answer_selector' in record
+            or 'retained_interaction' in record or 'operator_program' in template
+            or not record.get('evidence_row_id') or not origin.get('native_episode_id')
+            or type(origin.get('revision')) is not int or origin['revision'] != receipt.get('revision')
+            or origin.get('task_id') != receipt.get('task_id')):
+        return
+    adapter = execution_template_id(template)
+    if adapter not in INTERACTIVE_PROGRAM_IDS:
+        return
+    from capabilities.dataset_authoring.scene_navigation_goals import require_goal_reference
+
+    require_goal_reference(adapter, origin)
+    if origin.get('derivation') is None:
+        from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+
+        raise EvidenceDependencyError(
+            'The bound observation lacks an executed replay recipe. Recover its registered episode '
+            'with provenance.derivation, or bind a separate measured answer and answer_selector.',
+            'native_replay_reference')
+
+
 def _replay_episode(record, template, receipt):
     """Resolve a single executed, authorized episode before deriving an interactive answer."""
     origin = record['provenance']

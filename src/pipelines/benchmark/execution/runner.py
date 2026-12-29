@@ -18,7 +18,7 @@ from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
 from pipelines.benchmark.execution.artifact_graph import binding_roots
 from pipelines.benchmark.execution.artifact_graph import make_record
 from pipelines.benchmark.execution.repair import create_plan
-from pipelines.benchmark.execution.recovery_tasks import readiness_tasks, recovery_guidance, step_tasks
+from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks, recovery_guidance, step_tasks
 from capabilities.dataset_authoring.item_bindings import collection_ref, record_binding
 from capabilities.dataset_authoring.production import produce
 from capabilities.dataset_authoring.production import normalize_item_repair, package
@@ -458,6 +458,7 @@ def execute_step(step, arguments, directory, environment, client):
                 result = {**result, 'quality_findings': [
                     {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required', 'review_receipts')
                         if name in row},
+                     **control_feedback(row),
                      **({'recovery': 'revise_question_evidence'} if review_requires_evidence_repair(row) else {})}
                     for row in report['issues'] if isinstance(row, dict)
                 ]}

@@ -5,6 +5,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 from capabilities.dataset_authoring.evidence_contract import capture_observation
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
 from capabilities.dataset_authoring.fixed_native import Capture
 from capabilities.dataset_authoring.fixed_temporal import Trajectory, body
 from capabilities.dataset_authoring.regions import region_for
@@ -18,6 +19,34 @@ from storage.artifacts import read
 
 IMAGE = 'C77-T02'
 HISTORY = 'C77-T03'
+
+
+def require_goal_reference(template, origin):
+    """A recorded goal needs evidence of the goal as well as the current movement."""
+    if template not in (IMAGE, HISTORY) or not origin.get('native_episode_id'):
+        return
+    recipe = origin.get('derivation')
+    if isinstance(recipe, dict) and ('native_goal' in recipe or
+                                    {'seed', 'actions'} <= recipe.keys() and 'native_navigation' not in recipe):
+        return
+    visits = origin.get('native_episode_ids') or []
+    missing_prior = template == HISTORY and not any(item != origin['native_episode_id'] for item in visits)
+    remedy = ('Record a separate earlier visit and the current route to the same measured goal. '
+              if missing_prior else 'Reuse the registered routes with replay_navigation and their original sample boundaries. ')
+    if template == HISTORY:
+        remedy += 'Include prior with its separate episode ID and category. '
+    raise EvidenceDependencyError(
+        remedy + 'Bind the complete returned s3_collection.evidence including parameters and '
+        'provenance.derivation. Retained frames alone cannot establish the goal.',
+        'native_goal_reference', prior_required=template == HISTORY, missing_prior=missing_prior)
+
+
+def goal_inputs(template):
+    roles = ['rgb', 'target_reference'] if template == IMAGE else ['rgb'] * 3
+    labels = (['Start', 'Target reference'] if template == IMAGE else
+              ['Current start', 'Earlier recorded visit', 'Last recorded visit'])
+    return [{'source': 'media', 'index': i, 'representation': 'image', 'role': role, 'label': labels[i]}
+            for i, role in enumerate(roles)]
 
 
 def _ref(frame):
@@ -169,11 +198,18 @@ def validate_goal(template, record, base, receipt, requirements=None):
         raise ValueError('Goal, media, history or actions differ from the registered navigation measurements')
     spec = record.get('question_spec', record.get('question_presentation'))
     if spec is not None:
-        roles = ['rgb', 'target_reference'] if template == IMAGE else ['rgb'] * 3
-        entries = spec.get('observation_inputs', [])
-        if [(ref.get('source'), ref.get('index'), ref.get('representation'), ref.get('role')) for ref in entries] != [
-                ('media', i, 'image', role) for i, role in enumerate(roles)]:
-            raise ValueError('Present the current start RGB followed by the exact target or ordered prior observations')
+        expected_inputs = goal_inputs(template)
+        entries = spec.get('observation_inputs')
+        fields = ('source', 'index', 'representation', 'role')
+        if (not isinstance(entries, list) or len(entries) != len(expected_inputs)
+                or any(not isinstance(entry, dict) or type(entry.get('index')) is not int
+                       or any(entry.get(field) != expected[field] for field in fields)
+                       for entry, expected in zip(entries, expected_inputs))):
+            order = ', '.join(f"{ref['index']}={ref['role']} ({ref['label']})" for ref in expected_inputs)
+            raise ValueError('Present the current start RGB followed by the exact target or ordered prior observations. '
+                             'In question_spec.observation_inputs use source=media, representation=image, '
+                             'index=position in the frozen media list, not the trajectory frame number. '
+                             'Order by index and role: ' + order)
     result = run_goal(template, record['parameters'], recipe['native_goal'], recipe['actions'])
     if (not result['success'] or type(recipe.get('turn')) is not int
             or not 0 <= recipe['turn'] < len(recipe['actions'])):

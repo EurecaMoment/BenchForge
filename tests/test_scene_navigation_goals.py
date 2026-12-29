@@ -65,6 +65,37 @@ class GoalControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Ambiguous'):
             self.candidate(goals.IMAGE)
 
+    def test_native_reference_is_checked_before_question_writing_and_after_legacy_binding(self):
+        from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+        from capabilities.dataset_authoring.source_binding import require_automatic_replay
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
+
+        template = {'id': goals.HISTORY, 'protocol': {'interaction_required': True}}
+        origin = {'native_episode_id': 'current', 'task_id': 'fixture', 'revision': 0}
+        record = {'provenance': origin}
+        with self.assertRaises(EvidenceDependencyError) as caught:
+            _preflight_declared_query(record, template, self.root, self.receipt)
+        self.assertTrue(caught.exception.dependency['missing_prior'])
+        origin['native_episode_ids'] = ['earlier']
+        record.update(evidence_row_id='observation', derive_answer=True)
+        with self.assertRaises(EvidenceDependencyError) as caught:
+            require_automatic_replay(record, template, self.receipt)
+        self.assertFalse(caught.exception.dependency['missing_prior'])
+        require_automatic_replay({**record, 'answer_selector': '/answer'}, template, self.receipt)
+        require_automatic_replay(record, template, {**self.receipt, 'revision': 1})
+
+    def test_authored_image_indices_are_frozen_media_positions(self):
+        from capabilities.scene_library.navigation_evidence import observation_inputs
+
+        row = self.candidate(goals.HISTORY)
+        row['question_spec'] = observation_inputs(goals.HISTORY)
+        result, _ = goals.validate_goal(goals.HISTORY, row, self.root, self.receipt)
+        self.assertTrue(result['success'])
+        for bad in (False, 31):
+            row['question_spec']['observation_inputs'][0]['index'] = bad
+            with self.assertRaisesRegex(ValueError, '0=rgb.*1=rgb.*2=rgb'):
+                goals.validate_goal(goals.HISTORY, row, self.root, self.receipt)
+
     def test_prior_must_be_earlier_and_reach_same_location(self):
         self.routes['prior'][0]['version'][1] = 22
         with self.assertRaisesRegex(ValueError, 'before'):

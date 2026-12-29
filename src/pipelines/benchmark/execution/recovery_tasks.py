@@ -108,11 +108,39 @@ def _findings(result):
                 yield issue
 
 
-def _restore_choice_actions(result, findings):
-    """Old compact receipts omitted the distinction between reorder and candidate edits."""
+def control_feedback(row):
+    """Expose the failed control and remedy, without relaying sealed review or answer text."""
+    if row.get('check') not in _CONTROL_CHECKS:
+        return {}
+    detail = row.get('issue')
+    if not isinstance(detail, str):
+        return {}
+    roles = [role for role in ('changed', 'invariant') if role + ': ' in detail
+             or role + ' control does not have the expected effect' in detail]
+    if 'distinct evidence or parameter bindings' in detail:
+        reason = 'The counterfactual repeats the base or the other control.'
+    elif 'expected effect' in detail:
+        reason = 'The replay did not produce the required effect.'
+    elif 'partition' in detail or 'lineage' in detail:
+        reason = 'Select controls in the same split and approved scene lineage.'
+    elif roles:
+        reason = 'The submitted replay did not pass source validation. Check the item quality report.'
+    else:
+        reason = 'A verified pair of distinct controls is required.'
+    if roles:
+        reason = 'Recheck ' + ' and '.join(roles) + '. ' + reason
+    return {'issue': reason,
+            'next': 'Keep three distinct bindings. With the original answer or actions, changed must fail '
+                    'and invariant must succeed. Reuse a verified S4 item ID or a complete source-bound '
+                    'record. If either outcome is missing, collect a compatible alternative.'}
+
+
+def _restore_quality_actions(result, findings):
+    """Recover scoped corrections missing from earlier compact receipts."""
     report = result.get('item_quality')
     pending = {(row.get('item_id'), row.get('check')) for row in findings
-               if row.get('check') in ('item_presentation_rejected', 'review_finding')
+               if (row.get('check') in ('item_presentation_rejected', 'review_finding')
+                   or row.get('check') in _CONTROL_CHECKS)
                and not row.get('recovery') and not row.get('issue')}
     if not pending or not isinstance(report, str):
         return findings
@@ -125,11 +153,18 @@ def _restore_choice_actions(result, findings):
         return findings
     if not isinstance(audit, dict) or not isinstance(audit.get('issues'), list):
         return findings
-    changes = {(row.get('item_id'), row.get('check')) for row in audit['issues']
-               if isinstance(row, dict) and choice_requires_question_revision(row)}
-    changed = pending & changes
-    return [{**row, 'recovery': 'revise_question_evidence'}
-            if (row.get('item_id'), row.get('check')) in changed else row for row in findings]
+    actions = {}
+    for row in audit['issues']:
+        if not isinstance(row, dict):
+            continue
+        key = row.get('item_id'), row.get('check')
+        if key not in pending:
+            continue
+        if choice_requires_question_revision(row):
+            actions[key] = {'recovery': 'revise_question_evidence'}
+        elif feedback := control_feedback(row):
+            actions[key] = feedback
+    return [{**row, **actions.get((row.get('item_id'), row.get('check')), {})} for row in findings]
 
 
 def _shortfalls(result):
@@ -209,7 +244,11 @@ def _split_question_gaps(tasks, groups):
     for index, findings in enumerate(groups):
         for finding in findings:
             row, template = finding.get('record'), finding.get('template_id')
-            if type(row) is not int or row < 1 or not isinstance(template, str) or template not in total:
+            if row is None and isinstance(finding.get('evidence_row_id'), str) and finding['evidence_row_id']:
+                row = finding['evidence_row_id']
+            elif type(row) is not int or row < 1:
+                return
+            if not isinstance(template, str) or template not in total:
                 return
             if row in owners:
                 if owners[row] != (index, template):
@@ -296,7 +335,7 @@ def step_tasks(step, result, *, plan=None):
         return []
     source_step = next(iter(roots))
     classified = defaultdict(list)
-    for row in _restore_choice_actions(result, findings):
+    for row in _restore_quality_actions(result, findings):
         check = row.get('check')
         if row.get('recovery') == 'replay_certified_s4':
             classified['replay_questions', 'replay_deficient_step'].append(row)
@@ -425,15 +464,18 @@ def readiness_tasks(plan, state):
             if task['operation'] == 'collect_evidence':
                 _collection_preview(task, plan, state)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
-            from pipelines.benchmark.execution.native_draft import draft_source, unbound_observations
+            from pipelines.benchmark.execution.native_draft import draft_source, unbound_findings, unbound_observations
 
             if not result.get('issues') and result.get('shortfall') and len(pending) == 1:
                 source = _collection_source(plan, step['id'])
                 parent = state['steps'].get(source, {})
                 if parent.get('state') == 'completed' and pending[0]['operation'] == 'repair_questions':
                     missing = unbound_observations(result, parent.get('result') or {})
-                    if missing:
-                        pending[0]['scope']['evidence_rows'] = missing
+                    findings = unbound_findings(missing)
+                    if any('dependency' in row for row in findings):
+                        pending = step_tasks(step, {**result, 'issues': findings}, plan=plan)
+                    elif missing:
+                        pending[0]['scope']['evidence_rows'] = [row['row_id'] for row in missing]
                         pending[0]['completion']['value'] = (
                             'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
                             'then submit the complete ledger in question_evidence_by_step.')

@@ -23,6 +23,7 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
             'checks': task['checks'],
             'completion': task['completion'],
             **({'corrections': task['corrections']} if task.get('corrections') else {}),
+            **({'source_replacement': task['source_replacement']} if task.get('source_replacement') else {}),
         } for task in tasks],
     }
     # Diagnostic wording can vary even when the same repair remains outstanding.

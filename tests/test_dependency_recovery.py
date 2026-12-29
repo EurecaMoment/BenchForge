@@ -40,6 +40,52 @@ def test_partial_recovery_lists_unbound_rows_and_ignores_stale_versions(tmp_path
     assert task['scope']['evidence_rows'] == []
 
 
+def test_partial_replay_distinguishes_observation_deficits_from_unwritten_questions(tmp_path):
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    tid = 'C77-T03'
+    source, partial = tmp_path/'observations.jsonl', tmp_path/'partial.jsonl'
+    rows = [{'row_id': name, 'template_id': tid, 'provenance': origin} for name, origin in [
+        ('used', {}), ('partial', {'native_episode_id': 'current'}), ('draft', {})]]
+    source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    partial.write_text(json.dumps({'evidence_row_id': 'used'}))
+    parent = {'evidence': str(source), 'evidence_version': file_version(source)}
+    result = {'state': 'needs_evidence', 'stage': 'S4', 'items': 1, 'submitted_rows': 1,
+              'required_items': 3, 'shortfall': {tid: 2}, 'accepted_collection': str(source),
+              'evidence': str(partial), 'submitted_evidence': str(partial), 'evidence_version': file_version(partial)}
+    plan = {'steps': [{'id': 'collect', 'uses': 'collection.validate'},
+                      {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}}]}
+    state = {'steps': {'collect': {'state': 'completed', 'result': parent},
+                       'write': {'state': 'needs_evidence', 'result': result}}}
+    collect, author = readiness_tasks(plan, state)
+    assert collect['source_replacement']['step'] == 'collect'
+    assert collect['dependencies'][0]['missing_prior']
+    assert collect['scope']['evidence_rows'] == ['partial']
+    assert author['scope']['evidence_rows'] == ['draft']
+    assert collect['scope']['missing'] == author['scope']['missing'] == {tid: 1}
+    source.write_text('{}')
+    task, = readiness_tasks(plan, state)
+    assert 'source_replacement' not in task
+
+
+def test_control_rejection_recovered_from_same_item_without_sealed_content(tmp_path):
+    from pipelines.benchmark.execution.recovery_tasks import control_feedback
+
+    report = tmp_path / 'quality.json'
+    check = {'item_id': 'one', 'check': 'template_controls', 'required': ['changed', 'invariant']}
+    report.write_text(json.dumps({'issues': [
+        {**check, 'issue': 'changed: private source details'},
+        {**check, 'item_id': 'other', 'issue': 'invariant: private other details'}]}))
+    step = {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}}
+    task, = step_tasks(step, {'state': 'needs_input', 'quality_findings': [check], 'item_quality': str(report)})
+    sample, = task['corrections']
+    assert sample['item_id'] == 'one' and 'Recheck changed.' in sample['reason']
+    assert 'private' not in str(sample) and 'invariant must succeed' in sample['fix']
+    assert not control_feedback({'check': 'review_finding', 'issue': 'sealed'})
+    repeated = control_feedback({**check, 'issue': 'Counterfactual controls need distinct evidence or parameter bindings. invariant: repeats the original.'})
+    assert 'Recheck invariant.' in repeated['issue']
+
+
 def test_partial_questions_schedule_only_missing_bindings():
     plan = {
         'requirement_contract': {'quantity': {'mode': 'exact'}},

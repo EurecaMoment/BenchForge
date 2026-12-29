@@ -202,9 +202,6 @@ def publish_navigation(store, directory, result):
 def observation_inputs(template):
     if template == 'C77-T01':
         return {}
-    roles = ['rgb', 'target_reference'] if template == 'C77-T02' else ['rgb'] * 3
-    labels = (['Start', 'Target reference'] if len(roles) == 2 else
-              ['Current start', 'Earlier recorded visit', 'Last recorded visit'])
-    return {'observation_inputs': [
-        {'source': 'media', 'index': i, 'representation': 'image', 'role': role, 'label': labels[i]}
-        for i, role in enumerate(roles)]}
+    from capabilities.dataset_authoring.scene_navigation_goals import goal_inputs
+
+    return {'observation_inputs': goal_inputs(template)}
