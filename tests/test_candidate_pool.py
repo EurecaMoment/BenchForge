@@ -38,6 +38,43 @@ class CandidateSupplyTests(TestCase):
             with self.assertRaises(ValueError):
                 bind([selection])
 
+    def test_seed_uses_only_complete_accepted_static_views_and_preserves_explicit_work(self):
+        from unittest.mock import Mock
+        from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
+
+        tid = 'C14-T01'
+        step = {'id': 'capture', 'uses': 'collection.validate'}
+        sources = [{'task_id': name, 'revision': 2} for name in ('first', 'second')]
+        args = {'evidence_template': tid, 'scene_sources': sources,
+                'validation_contract': 'benchforge.observation-collection/v1'}
+        policy = {'template_id': tid, 'required': 2, 'primary_candidates': 3, 'auto_reserve': True}
+        contract = {'id': tid, 'protocol': {'interaction_required': False}}
+        env = {'inputs': {}, '_assessment': {'annotations': {}}, '_template_replay_contracts': {tid: contract}}
+        receipts = Mock()
+        receipts.require.return_value = [
+            {**scene, 'source_directory': '/scene', 'artifacts': [
+                '/scene/capture/view_' + name for name in
+                ('4.png', '4.json', '1.png', '1.json', '0.png', '0-labels.json', '1-mask.png')]}
+            for scene in sources]
+
+        def collect():
+            return accepted_view_batch(step, args, policy, env, receipts)
+
+        self.assertEqual(collect(), [{**sources[0], 'view_index': 1}, {**sources[1], 'view_index': 1},
+                                     {**sources[0], 'view_index': 4}])
+        receipts.require.assert_called_once_with(sources)
+        receipts.require.reset_mock()
+        for scope, name, value in [(args, 'evidence', 'explicit.jsonl'), (env['inputs'], 'evidence', 'user.jsonl'),
+                                   (step, 'question_group_ids', ['one']),
+                                   (contract['protocol'], 'history_access_required', True),
+                                   (env['_assessment']['annotations'], 'require_native_episode', True)]:
+            scope[name] = value
+            self.assertEqual(collect(), [])
+            del scope[name]
+        receipts.require.assert_not_called()
+        policy.update(required=5, primary_candidates=6)
+        self.assertEqual(collect(), [])
+
     def test_new_plan_separates_exact_delivery_from_reserved_candidates(self):
         steps = [
             {'id': 'collection_1', 'uses': 'collection.validate', 'question_group_count': 50,

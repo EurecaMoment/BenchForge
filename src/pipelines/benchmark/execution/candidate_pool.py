@@ -1,6 +1,7 @@
 """Track bounded candidate batches without changing the S3 admission contract."""
 import json
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -57,6 +58,47 @@ def static_candidate(step, ref):
     indices = static_view_indices(ref, origin)
     return {'template_id': template, 'provenance': origin, 'view_indices': indices,
             **({'split': ref['split']} if 'split' in ref else {})}
+
+
+def accepted_view_batch(step, arguments, supply, environment, receipts):
+    """Propose one initial batch from authorized static captures. S3 still admits each row."""
+    from itertools import islice, zip_longest
+    from capabilities.task_catalog.execution_support import episode_requirements, STATIC_RGB_SOURCES
+
+    tid = arguments.get('evidence_template')
+    inputs = environment['inputs']
+    sources = arguments.get('scene_sources')
+    if (not sources or not supply or supply.get('auto_reserve') is not True
+            or supply.get('template_id') != tid or tid not in STATIC_RGB_SOURCES
+            or step.get('question_group_ids') or environment.get('_planned_question_groups')
+            or arguments.get('validation_contract') != 'benchforge.observation-collection/v1'
+            or arguments.get('evidence') or inputs.get('evidence') or inputs.get('preserve_source_splits')
+            or step['id'] in inputs.get('evidence_by_step', {}) or environment.get('_template_candidates')):
+        return []
+    contract = environment.get('_template_replay_contracts', {}).get(tid) or {}
+    if contract.get('id') != tid or 'interaction_required' not in contract.get('protocol', {}):
+        return []
+    requirements = environment.get('_template_observation_requirements', {}).get(tid, {})
+    required = episode_requirements({**contract, 'observation_requirements': requirements},
+                                    environment['_assessment'].get('annotations', {}))
+    if required['registered_trajectory'] or required['interactive_episode'] or required['history_access']:
+        return []
+
+    # Preserve the accepted scene order and spread the pilot across distinct scenes.
+    groups = []
+    for scene in receipts.require(sources):
+        if not scene.get('source_directory'):
+            continue
+        folder = Path(scene['source_directory']) / 'capture'
+        artifacts = set(scene.get('artifacts', ()))
+        views = sorted(int(match[1]) for name in artifacts
+                       if (match := re.fullmatch(r'view_(0|[1-9][0-9]*)[.]png', Path(name).name))
+                       and Path(name).parent == folder and str(Path(name).with_suffix('.json')) in artifacts)
+        groups.append([{'task_id': scene['task_id'], 'revision': scene['revision'], 'view_index': index}
+                       for index in views[:supply['primary_candidates']]])
+    candidates = (ref for level in zip_longest(*groups) for ref in level if ref)
+    batch = list(islice(candidates, supply['primary_candidates']))
+    return batch if len(batch) >= supply['required'] else []
 
 
 def _candidate_line(line, base):

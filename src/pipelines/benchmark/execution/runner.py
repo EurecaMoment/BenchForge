@@ -1198,6 +1198,24 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         step_environment['_collection_documents'] = RunDocuments(run_root)
         return step_environment
 
+    def seed_collection(step, arguments, supply):
+        from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
+        from service_access.production_receipts import SceneReceipts
+
+        if not environment.get('_bind_production_items') or not inputs.get('service_config'):
+            return
+        receipts = SceneReceipts(inputs['service_config'], client)
+        refs = accepted_view_batch(step, arguments, supply, environment, receipts)
+        if not refs:
+            return
+        name = step['id']
+        submitted = {'evidence_by_step': {name: refs}}
+        update = step_evidence_bindings(plan, state, submitted, inputs, args['_workspace'], documents,
+                                        source_policy=policy)
+        inputs.update(update)
+        state['bindings'].update(update)
+        arguments['evidence'] = inputs['evidence_by_step'][name]
+
     def dispatch_ready_collection_shards(start_index):
         pending = []
         active = len(state.get('active_shards', []))
@@ -1223,6 +1241,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             except MissingBinding:
                 continue
             candidate_policy = state.get('candidate_steps', {}).get(step_id)
+            if candidate_policy and not prior and not arguments.get('evidence'):
+                seed_collection(candidate, arguments, candidate_policy)
             if candidate_policy and prior and arguments.get('evidence'):
                 cached, _ = collection_attempt(arguments, candidate_policy,
                     state.get('candidate_progress', {}).get(step_id), prior.get('result'))
