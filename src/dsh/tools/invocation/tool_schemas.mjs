@@ -1,4 +1,5 @@
 import {defineTool, projectToolSchema} from '@deepseek-ai/dsh-tools';
+import {recoveryUsage} from '../../production/recovery_input.mjs';
 import {resolveToolName} from './identifiers.mjs';
 
 export const schemaToolName = 'benchforge_tool_schema';
@@ -38,6 +39,12 @@ export function compactToolSchema(schema) {
       if (fields?.[key]) fields[key].maxLength = maxLength;
     }
     result.description = 'Task character limits: title 120, description 320, note 400, details 4000. Put long logs in files. ' + result.description;
+    return result;
+  }
+  if (schema.name === 'benchforge_pipeline_run' && schema.parameters.properties?.bindings) {
+    const result = structuredClone(schema);
+    result.parameters.properties.bindings.description = recoveryUsage +
+      ' For controls use value={item_id:{changed,invariant}}. Use separate direct bindings without recovery.';
     return result;
   }
   if (schema.name === 'benchforge_pipeline_catalog') {

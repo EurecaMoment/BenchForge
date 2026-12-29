@@ -9,6 +9,7 @@ import {defineDomain, domainTable} from '@deepseek-ai/dsh-storage-domain';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
 import {historicalReplacement, sameWorkspacePath} from '../production/receipts.mjs';
+import {recoveryCorrection} from '../production/recovery_input.mjs';
 import {productionProjection} from '../production/projection.mjs';
 import {actionableRecovery, createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
 import {autonomousSessions, autonomousToolDecision, dispatchIsPaused, isQuestionTool} from './production_autonomy.mjs';
@@ -529,6 +530,11 @@ export async function apply(ctx, config) {
       reason: 'BenchForge production dispatch is paused by the operator.',
       info: {name: 'BenchForgeDispatchPaused', code: 'BENCHFORGE_DISPATCH_PAUSED'},
     };
+    if (exec.name === 'benchforge_pipeline_run' && exec.arguments?.bindings &&
+        productionSession(exec.agent?.session,exec.agent)) {
+      const reason = recoveryCorrection(exec.arguments, projection.stateOf(exec.agent.session).view);
+      if (reason) return {kind:'deny', reason, info:{name:'BenchForgeInputError', code:'INVALID_RECOVERY_INPUT'}};
+    }
     return autonomousToolDecision(exec,next,id => autonomous(id) || productionSession(exec.agent?.session,exec.agent),session=>({
       preset:nativePreset(session),sandbox:ctx.get('sandboxPolicy')?.resolve({session}).mode,
     }));

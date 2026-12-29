@@ -1,0 +1,99 @@
+import {sameWorkspacePath} from './receipts.mjs';
+
+export const recoveryUsage = 'Use bindings={recovery:{state_rev,task_id,value}} alone. For a batch put the array inside recovery, with distinct targets and one binding. Omit value only for automatic replay.';
+
+function automaticReplay({operation, completion, target_step}) {
+  if (operation === 'replay_questions') return true;
+  const replay = completion?.automatic_bindings?.replay_deficient_step;
+  return replay?.step === target_step && ['auto:native', 'auto:choice'].includes(replay?.question_evidence);
+}
+
+// Describe the payload inside the handle, not the expanded, step-keyed runner inputs.
+export function recoveryInput(task) {
+  const {operation, completion = {}} = task;
+  if (operation === 'replay_questions') return {automatic:true, value_shape:'omit value'};
+  const automatic = automaticReplay(task);
+  const input = automatic ? {automatic:true} : {};
+  switch (completion.binding) {
+    case 'evidence_by_step':
+      input.value_shape = 'array of new JSONL paths or registered camera groups';
+      break;
+    case 'question_quality_controls':
+      input.value_shape = '{item_id:{changed,invariant}}. Each role takes {item_id}, {path} or a native record';
+      break;
+    case 'item_repairs':
+      input.value_shape = '{item_id:repair}';
+      break;
+    case 'question_evidence_by_step':
+    case 'replay_deficient_step':
+      input.value_shape = 'workspace JSONL path';
+      break;
+  }
+  return input;
+}
+
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Only reject shapes the runner cannot use. The run lock still owns identity,
+// freshness, full item scope, admissibility of evidence and all quality checks.
+export function recoveryCorrection(args, view) {
+  const bindings = args?.bindings;
+  const tasks = view?.decision?.recovery_work?.tasks;
+  if (!object(bindings) || !view?.active || !tasks?.length ||
+      !sameWorkspacePath(view.workspace, args.plan, view.plan) ||
+      (args.run && !sameWorkspacePath(view.workspace, args.run, view.run))) return;
+  const controls = bindings.question_quality_controls;
+  if (!Object.hasOwn(bindings, 'recovery')) {
+    if (!object(controls)) return;
+    const task = tasks.find(t => t.completion?.binding === 'question_quality_controls' &&
+      (Object.hasOwn(controls, t.step) || Object.hasOwn(controls, t.target_step)));
+    if (Array.isArray(task?.scope?.items) && task.scope.items.length &&
+        !task.scope.items.some(id => Object.hasOwn(controls, id))) {
+      return 'Key question_quality_controls directly by item ID, not step. ' +
+        'For ' + task.step + ' use ' + JSON.stringify(task.scope.items.slice(0, 8)) +
+        ' with changed and invariant for each item. A workspace JSON file is also supported.';
+    }
+    return;
+  }
+  // Leave old nested inputs for production_bindings to normalize.
+  if (object(bindings.inputs)) return;
+  if (Object.keys(bindings).length !== 1) return recoveryUsage;
+  const refs = Array.isArray(bindings.recovery) ? bindings.recovery : [bindings.recovery];
+  if (!refs.length) return recoveryUsage;
+  const targets = new Set();
+  let batchBinding;
+  for (const ref of refs) {
+    if (!object(ref) || !ref.task_id || !Number.isSafeInteger(ref.state_rev) ||
+        Object.keys(ref).some(key => !['state_rev','task_id','value'].includes(key))) return recoveryUsage;
+    if (ref.state_rev !== view.decision.state_rev) return;
+    const task = tasks.find(row => row.task_id === ref.task_id);
+    if (!task?.target_step) return;
+    const {binding} = task.completion || {};
+    const {automatic, value_shape} = recoveryInput(task);
+    if (!value_shape) return;
+    const omitted = !Object.hasOwn(ref, 'value');
+    const effective = omitted && automatic ? 'replay_deficient_step' : binding;
+    if (targets.has(task.target_step) || (batchBinding && effective !== batchBinding)) return recoveryUsage;
+    targets.add(task.target_step);
+    batchBinding = effective;
+    if (omitted && automatic) continue;
+    const value = ref.value;
+    const hint = task.task_id + ' (' + task.operation + ') expects ' + value_shape + '. ';
+    if (binding === 'question_quality_controls' || binding === 'item_repairs') {
+      const items = task.scope?.items;
+      const keys = object(value) ? Object.keys(value) : [];
+      if (!keys.length || (Array.isArray(items) && items.length && keys.every(id => !items.includes(id)) &&
+          keys.some(id => ['changed', 'invariant', task.target_step, task.step].includes(id)))) {
+        return hint + 'Put each repair directly under its item ID in value. ' +
+          (Array.isArray(items) ? 'Scope starts with ' + JSON.stringify(items.slice(0, 8)) + '. ' : '') +
+          'See decision.recovery_work for full scope.';
+      }
+    } else if (binding === 'evidence_by_step') {
+      if (!Array.isArray(value) || !value.length) return hint + 'Pass the array directly as value.';
+    } else if (task.operation === 'replay_questions' || typeof value !== 'string' || !/\.jsonl$/i.test(value)) {
+      return hint + (automatic ? 'For automatic replay omit value entirely.' : 'Set value directly, without a step key.');
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import {recoveryInput, recoveryUsage} from '../production/recovery_input.mjs';
 import {receiptVersion} from './production_notices.mjs';
 import {resultReference} from './history_results.mjs';
 import path from 'node:path';
@@ -8,9 +9,8 @@ import {historicalReplacement, sameWorkspacePath} from '../production/receipts.m
 function taskFocus(task) {
   const {id, task_id, step, target_step, operation, scope = {}, completion = {}, checks} = task;
   const focus = {id, task_id, step, target_step, operation, binding: completion.binding,
-    tool: completion.tool, checks: checks?.slice(0, 6)};
+    tool: completion.tool, checks: checks?.slice(0, 6), ...recoveryInput(task)};
   if (completion.dispatch_batch) focus.batch = 'completion.dispatch_batch';
-  if (completion.automatic_bindings || operation === 'replay_questions') focus.automatic = true;
   for (const key of ['items', 'rows', 'groups', 'evidence_rows']) {
     const values = scope[key];
     if (Array.isArray(values) && values.length) {
@@ -50,12 +50,14 @@ export function receiptMessage(view, createMessage, summarySeq) {
   for (const task of work?.tasks.slice(0, 8) ?? []) {
     const entry = taskFocus(task);
     if (JSON.stringify(entry).length > 1300) {
-      focus.outstanding.push({id: task.id, task_id: task.task_id, step: task.step, operation: task.operation});
+      focus.outstanding.push({task_id:task.task_id, step:task.step, operation:task.operation,
+        binding:task.completion?.binding, ...recoveryInput(task)});
     } else focus.outstanding.push(entry);
     if (JSON.stringify(focus).length > 3500) {
       // Keep every displayed handle even if the first task has many item IDs.
-      focus.outstanding = work.tasks.slice(0, 8).map(({task_id, step, operation, completion}) =>
-        ({task_id, step, operation, binding: completion?.binding}));
+      focus.outstanding = work.tasks.slice(0, 8).map(task => ({
+        task_id:task.task_id, step:task.step, operation:task.operation,
+        binding:task.completion?.binding, ...recoveryInput(task)}));
       break;
     }
   }
@@ -69,8 +71,7 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +
     (focus.outstanding.some(task => task.task_id) ?
-      ' Use benchforge_pipeline_run with this plan and run, bindings.recovery={state_rev,task_id,value}. ' +
-      'Batch distinct targets of one binding as an array. Omit value for automatic replay. Refresh stale references with pipeline_status.' : '');
+      ' ' + recoveryUsage + ' Refresh stale references with benchforge_pipeline_status.' : '');
   const key = summarySeq == null ? ['benchforge/focus', run, decision.state_rev] :
     ['benchforge/checkpoint', run, summarySeq];
   return createMessage({source: {kind: 'benchforge/production-continue', form: 'notice',

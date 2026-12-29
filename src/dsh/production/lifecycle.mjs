@@ -5,6 +5,7 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
+import {recoveryUsage} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
 export function actionableRecovery(view, review=view?.review) {
@@ -43,8 +44,10 @@ export function recoveryInstruction(work, view, submitted) {
     const affected = ['items','rows','groups','evidence_rows'].flatMap(field =>
       scope?.[field]?.length ? [field+'='+scope[field].length] : []);
     const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
-    const target = completion.binding.endsWith('_by_step')
-      ? 'bindings.'+completion.binding+'['+completion.step+']' : completion.binding+' for '+completion.step;
+    let target = completion.binding+' for '+completion.step;
+    if (completion.binding.endsWith('_by_step')) target = 'bindings.'+completion.binding+'['+completion.step+']';
+    if (completion.binding === 'question_quality_controls')
+      target = 'bindings.question_quality_controls[item_id] with changed and invariant';
     const sample = corrections?.[0];
     const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
     const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+
@@ -68,6 +71,7 @@ export function recoveryInstruction(work, view, submitted) {
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
     (view?.run ? 'Resume run '+view.run+'. ' : '')+
+    (work.tasks.some(task => task.task_id) ? recoveryUsage + ' ' : '')+
     (submitted === 0 ? 'No matching submission recorded for this outstanding work. ' :
       'Change the failing input using the saved findings. ')+
     'Use the formal findings as diagnostic data. Choose a feasible task. Test a representative row before regenerating a whole shard. '+
