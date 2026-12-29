@@ -498,7 +498,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     reminders.set(agent.id,{...last,stop:key,response:state.lastResponse?.seq,attempts:attempts+1});
     const evidence = view.decision && !reportOnly && view.state !== 'completed'
-      ? 'Certified ' + view.decision.certified + ', authored ' + view.decision.authored +
+      ? 'Certified coverage ' + (view.decision.certified_coverage ?? view.decision.recovery_work?.progress?.[0] ??
+          view.decision.certified) + ', authored ' + view.decision.authored +
         ', target ' + view.decision.target + '. Choose your own scene, wording and repair strategy. ' +
         'Reuse verified work and address the remaining requirements in the receipt. ' : '';
     const action=work?recoveryInstruction(prioritizeOutstanding(work,state.recoveryRounds,key),view,submitted):preparingScenes?

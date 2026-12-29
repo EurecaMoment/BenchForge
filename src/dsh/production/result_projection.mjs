@@ -15,7 +15,7 @@ function receiptProgress(previous, decision, time) {
   const progress = decision.recovery_work?.progress ?? [];
   const counts = [
     decision.certified_coverage ?? progress[0],
-    decision.validated_questions ?? progress[1],
+    decision.validated_coverage ?? progress[1],
     decision.authored,
     decision.packaged ?? progress[2],
     decision.delivered,

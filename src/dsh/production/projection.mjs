@@ -20,6 +20,7 @@ export const ProductionView = z.object({
   productionStartedAt:z.number().optional(),
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),next_action:z.string().nullable(),due_at:z.string().nullable(),
+    certified_coverage:z.number().optional(),validated_coverage:z.number().optional(),packaged:z.number().optional(),
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
     release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
