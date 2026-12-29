@@ -1603,7 +1603,8 @@ test('status reads and unrelated submissions cannot exhaust the bound repair bud
   const step='collection_a';
   const work={revision:3,progress:[2,0,0],tasks:[{
     id:'acquire',operation:'collect_evidence',step,target_step:step,scope:{missing:{task:7}},
-    checks:[],completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step},
+    checks:[],completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step,
+      value:'Reuse the accepted rows and submit independent recordings.'},
   }]};
   const receipt={state:'needs_evidence',stage:'S3',run:'/workspace/run',
     decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
@@ -1614,6 +1615,7 @@ test('status reads and unrelated submissions cannot exhaust the bound repair bud
     const notice=h.agent.inbox.nextTurn.shift();
     assert.ok(notice);
     assert.match(notice.content[0].text,/task x 7/);
+    assert.match(notice.content[0].text,/Reuse the accepted rows and submit independent recordings/);
     assert.match(notice.content[0].text,/bindings.evidence_by_step\[collection_a\]/);
     h.event('user/message',notice);
   }

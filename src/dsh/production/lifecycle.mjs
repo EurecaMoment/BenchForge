@@ -40,8 +40,10 @@ export function recoveryInstruction(work, view, submitted) {
       ? ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
         '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.'
       : '';
+    const instructions = typeof completion.value === 'string' && completion.value.trim()
+      ? ' Completion guidance: '+completion.value.trim().slice(0, 768) : '';
     const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
-    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+automatic+preview;
+    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+instructions+automatic+preview;
   });
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
