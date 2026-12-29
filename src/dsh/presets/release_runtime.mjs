@@ -92,6 +92,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
 
+  let pendingStep;
   function openSteps(sessionOnly, preservesNativeApproval) {
     // A newly mounted observer missed step/start for models already generating.
     const agents = ctx.get('agents');
@@ -100,14 +101,20 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
       // Idle agents may retain a step/start from an interrupted turn.
       if (agent.status === 'idle' || parked.has(agent.session)) return false;
       holdResident(agent);
-      if (admitting.has(agent.session)) return true;
+      if (admitting.has(agent.session)) {
+        pendingStep = 'admission';
+        return true;
+      }
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       const started = openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
         lastStepBoundary.seq > openTurnStartSeq;
       if (started && (sessionOnly || preservesNativeApproval) &&
           nativeWait(agent.session, lastStepBoundary.seq, !sessionOnly)) return false;
       // A driver can be resolving tools before pre-step or between two steps.
-      return started || agent.status === 'running';
+      if (!started && agent.status !== 'running') return false;
+      const last = agent.session.eventAt?.(agent.session.seq - 1);
+      pendingStep = [agent.session.header?.id, agent.status, last?.type, last?.data?.name].filter(Boolean).join('/');
+      return true;
     });
   }
 
@@ -178,7 +185,10 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive, ba
     pending = true;
     const deadline = Date.now() + timeoutMs;
     const wait = async reason => {
-      if (Date.now() >= deadline) throw new Error('BenchForge release deferred: ' + reason);
+      if (Date.now() >= deadline) {
+        const detail = reason === 'model steps are still open' && pendingStep ? ' (' + pendingStep + ')' : '';
+        throw new Error('BenchForge release deferred: ' + reason + detail);
+      }
       await delay(50, undefined, {signal: lifetime.signal});
     };
     let resume, releaseSteps;

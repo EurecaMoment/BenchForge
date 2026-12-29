@@ -108,7 +108,20 @@ export default class LiveBenchForgePreset {
             ctx.get('benchforgeAccess')?.refreshActiveRoles?.();
           }
         };
-        await boundary(adopt, releaseOptions(changed));
+        // A preset contains its plugins. A bundle-only edit also marks the
+        // enclosing preset changed. Ignore that duplicate for drain policy
+        // only after proving every other setting is byte-for-byte equivalent.
+        let affected = changed;
+        if (changed.includes(rowId)) {
+          const projected = structuredClone(before);
+          for (const id of changed.filter(id => presetRows.includes(id))) {
+            lookup(projected, id).name = lookup(replacement, id).name;
+          }
+          if (JSON.stringify(presetRow(projected)) === JSON.stringify(presetRow(replacement))) {
+            affected = changed.filter(id => id !== rowId);
+          }
+        }
+        await boundary(adopt, releaseOptions(affected));
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins
             ?.filter(row => row.id?.startsWith('benchforge') || row.id === 'spatial-learning-tools')
