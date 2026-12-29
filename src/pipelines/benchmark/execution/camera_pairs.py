@@ -22,19 +22,36 @@ def unique_camera_tracks(assessment):
 def camera_episode_candidates(template, batch):
     """Accept grouped references only. Pixels and poses must come from authorized receipts."""
     keys = {'task_id', 'revision', 'native_episode_ids'}
-    if (template not in CAMERA_TEMPLATES or not keys <= batch.keys() <= keys | {'split'}
+    if (not template or not keys <= batch.keys() <= keys | {'split'}
             or not isinstance(batch['task_id'], str) or not batch['task_id']
             or type(batch['revision']) is not int or batch['revision'] < 0
             or not isinstance(batch['native_episode_ids'], list) or not batch['native_episode_ids']):
-        raise ValueError('Camera collection needs task_id, revision and a nonempty list of native_episode_ids')
+        raise ValueError('Camera collection or body recording needs task_id, revision and a nonempty list of native_episode_ids')
     for identifier in batch['native_episode_ids']:
         if not isinstance(identifier, str) or not re.fullmatch(r'trajectory-[0-9a-f]{32}', identifier):
             raise ValueError('Use registered native trajectory IDs returned by the collector')
+        flag = 'camera_pair_from_episode' if template in CAMERA_TEMPLATES else 'body_frames_from_episode'
         yield {'template_id': template, 'row_id': f'{template}-{identifier}',
                **({'split': batch['split']} if 'split' in batch else {}),
-               'camera_pair_from_episode': True,
+               flag: True,
                'provenance': {'task_id': batch['task_id'], 'revision': batch['revision'],
                               'kind': 'simulation', 'native_episode_id': identifier}}
+
+
+def body_frame_claim(origin, receipt):
+    """Resolve a whole registered body recording without deriving a camera pair."""
+    identifier = origin['native_episode_id']
+    episode = next((row for row in receipt.get('native_episodes', ()) if row['id'] == identifier), None)
+    if (not episode or not episode.get('succeeded') or not episode.get('path') or not episode.get('version')
+            or episode.get('action') not in ('record_trajectory', 'physx_interaction')
+            or not episode.get('motion_subject') or episode.get('camera_observation_sequence')):
+        raise ValueError('A successful registered native body recording is required')
+    refs = retained_references({'retained_frames': episode.get('frames', [])})
+    if (not refs or len(refs) != len(episode['frames'])
+            or any(not ref or ref['batch_id'] != identifier or not all(ref.values()) for ref in refs)
+            or len({(ref['job_id'], ref['view_id']) for ref in refs}) != len(refs)):
+        raise ValueError('Body recording requires distinct frames from the same registered episode')
+    return {**origin, 'retained_frames': refs}
 
 
 def camera_pair_claim(template, origin, receipt):

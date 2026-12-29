@@ -65,6 +65,33 @@ class ItemSupplyTests(unittest.TestCase):
         dep['unverified'] = 1
         self.assertIn('unreadable', _native_geometry_fix({'dependency': dep}))
 
+    def test_replan_only_on_verified_exhaustion_of_closed_inventory(self):
+        from pipelines.benchmark.execution.source_collection import closed_attribute_shortage
+
+        env = {'accepted_scenes': {'state': 'completed'}, 'inputs': {'split': 'test'}}
+        gap = {'example': 3}
+        dep = {'kind': 'native_scene_geometry', 'attribute': 'front_axis', 'source_count': 0, 'unverified': 0}
+        rows = [{'template_id': 'example', 'dependency': dep}]
+        self.assertEqual(closed_attribute_shortage(env, rows, gap), {'example': 'front_axis'})
+        from pipelines.benchmark.execution.recovery_tasks import scoped_step_tasks
+
+        step = {'id': 'observations', 'uses': 'collection.validate'}
+        plan = {'inputs': env['inputs'], 'steps': [{'id': 'accepted', 'uses': 'scene.acceptance'}, step]}
+        state = {'steps': {'accepted': {'result': env['accepted_scenes']}}}
+        receipt = {'state': 'needs_evidence', 'issues': rows, 'shortfall': gap}
+        work, = scoped_step_tasks(step, receipt, plan, state, None)
+        self.assertEqual(work['completion']['tool'], 'benchforge_pipeline_plan')
+        self.assertNotIn('dispatch', work)
+        state['steps']['accepted']['result'] = {'state': 'needs_evidence'}
+        work, = scoped_step_tasks(step, receipt, plan, state, None)
+        self.assertEqual(work['operation'], 'collect_evidence')
+        self.assertFalse(closed_attribute_shortage(env, rows, {}))
+        self.assertFalse(closed_attribute_shortage({**env, '_partial_scene_supply': True}, rows, gap))
+        for key in ('unverified', 'source_count'):
+            dep[key] = 1
+            self.assertFalse(closed_attribute_shortage(env, rows, gap))
+            dep[key] = 0
+
     def test_geometry_inventory_is_scoped_to_the_accepted_revision(self):
         self.tid = 'C19-T01'
         self.plan['template_contracts'] = [{'id': self.tid}]

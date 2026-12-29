@@ -223,7 +223,9 @@ def sample_evidence(jobs, session, import_path, previous, *, camera_path=None, b
     for name, (job, args) in jobs.items():
         value = document(job)['result']
         if args.get('session_id') != session or value.get('session_id') != session:
-            raise ValueError('Native trajectory jobs must refer to the same imported session')
+            raise ValueError(f'Native trajectory jobs must refer to the same imported session: {name} '
+                             f'job {job.job_id} differs from the import. Use its original import_job_id '
+                             'and all sample jobs from that world, or collect a fresh registered trajectory.')
         native[name] = value
     inventory = _inventory(jobs, native, previous, import_path, step_time, body_path=body_path)
     edit_result, captured = native.get('camera_edit'), native.get('sensor_capture')

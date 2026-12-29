@@ -163,6 +163,10 @@ def prepare_trajectory_batch(store, config, directory, args):
     if context.get('session_id') != access.scope.session_id:
         raise PermissionError('The trajectory batch must belong to this original conversation')
     value = args.get('request')
+    if isinstance(value, dict) and set(value) == {'body_preview'}:
+        from capabilities.scene_library.body_preview import preview_body_batch
+
+        return preview_body_batch(store, directory, value['body_preview'])
     preview_only = isinstance(value, dict) and 'validate_only' in value
     if preview_only:
         if set(value) != {'validate_only', 'routes'} or value['validate_only'] is not True:

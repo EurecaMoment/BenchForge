@@ -36,7 +36,7 @@ from capabilities.task_catalog.observation_contracts import minimum_public_views
 from capabilities.dataset_authoring.evidence_contract import static_view_indices
 from capabilities.dataset_authoring.ledger_input import ledger_text
 from pipelines.benchmark.execution.camera_pairs import (
-    CAMERA_TEMPLATES, additional_pairs, camera_pair_claim, resolve_pair_media, unique_camera_tracks,
+    CAMERA_TEMPLATES, additional_pairs, body_frame_claim, camera_pair_claim, resolve_pair_media, unique_camera_tracks,
 )
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from service_access.access_scope import current_access, workspace_path
@@ -381,6 +381,10 @@ def _same_observation_media(base, submitted, certified):
 
 def _bind_observation_row(record, frozen, base):
     """Inherit source identity and attachments while retaining the authored query."""
+    # A nullable optional selector is absent in automatic mode. The empty
+    # string, in contrast, is a valid pointer to the whole answer document.
+    if record.get('derive_answer') is True and record.get('answer_selector') is None:
+        record = {key: value for key, value in record.items() if key != 'answer_selector'}
     source = collection_capture_origin(frozen)
     for key, expected in {'template_id': frozen['template_id'], 'split': frozen['split'],
                           'scene_task_id': source['task_id'], 'scene_revision': source['revision'],
@@ -571,6 +575,23 @@ def _require_collection_receipts(receipts, scene_sources, origins, rejected):
                 pending.extend((indices[middle:], indices[:middle]))
 
 
+def closed_attribute_shortage(environment, findings, shortfall):
+    """A new view cannot add a missing authored property to frozen assets."""
+    inputs = environment.get('inputs', {})
+    if (environment.get('_partial_scene_supply') or inputs.get('preserve_source_splits')
+            or (environment.get('accepted_scenes') or {}).get('state') != 'completed'
+            or not inputs.get('split')):
+        return {}
+    missing = {}
+    for issue in findings:
+        dep = issue.get('dependency') or {}
+        tid = issue.get('template_id')
+        if (shortfall.get(tid) and dep.get('kind') == 'native_scene_geometry'
+                and dep.get('attribute') and dep.get('source_count') == 0 and dep.get('unverified') == 0):
+            missing[tid] = dep['attribute']
+    return missing
+
+
 def certify_collection_sources(arguments, directory, environment, client, *, preflight=False,
                                receipts_factory=SceneReceipts, episode_validator=validate_native_episode):
     source = Path(arguments['evidence']).resolve()
@@ -652,15 +673,26 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     # first and authorize all selected tuples together before normal S3 verification.
     pairs = {}
     for index, raw in records:
-        if (index not in origins or index in rejected or raw.get('camera_pair_from_episode') is not True):
+        if index not in origins or index in rejected:
+            continue
+        body = raw.get('body_frames_from_episode') is True
+        flag = 'body_frames_from_episode' if body else 'camera_pair_from_episode'
+        if raw.get(flag) is not True:
             continue
         try:
-            if (raw['template_id'] not in CAMERA_TEMPLATES
-                    or set(raw) - {'template_id', 'row_id', 'split', 'camera_pair_from_episode', 'provenance'}
+            if (not body and raw['template_id'] not in CAMERA_TEMPLATES
+                    or set(raw) - {'template_id', 'row_id', 'split', flag, 'provenance'}
                     or set(origins[index]) != {'kind', 'task_id', 'revision', 'native_episode_id'}):
-                raise ValueError('Camera episode binding cannot override explicit frame or evidence fields')
+                raise ValueError('Episode binding cannot override explicit frame or evidence fields')
             receipt = receipts.for_record({'provenance': origins[index]})
-            pairs[index] = camera_pair_claim(raw['template_id'], origins[index], receipt)
+            if body:
+                requirements = episode_requirements(templates[raw['template_id']],
+                    (environment.get('_assessment') or {}).get('annotations', {}))
+                if requirements['motion_source'] != 'body' or not requirements['registered_trajectory']:
+                    raise ValueError('Body frames require a registered body motion template')
+                pairs[index] = body_frame_claim(origins[index], receipt)
+            else:
+                pairs[index] = camera_pair_claim(raw['template_id'], origins[index], receipt)
             if index in claims and claims[index].get('discover_camera_recordings'):
                 pairs[index]['discover_camera_recordings'] = True
         except (ValueError, KeyError, OSError, TypeError, IndexError) as error:
@@ -671,7 +703,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         for index, claim in pairs.items():
             claim.pop('discover_camera_recordings', None)
             origins[index] = claim
-        records = [(index, {key: value for key, value in raw.items() if key != 'camera_pair_from_episode'}
+        records = [(index, {key: value for key, value in raw.items()
+                            if key not in ('camera_pair_from_episode', 'body_frames_from_episode')}
                     if index in pairs else raw) for index, raw in records]
     annotations = (environment.get('_assessment') or {}).get('annotations', {})
     planned = all_planned if group_ids is None else [group for group in all_planned
@@ -1018,6 +1051,15 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 occupied.add((record['template_id'], navigation['task_id'], navigation['revision'],
                               navigation['body_path'], route['native_navigation']['category']))
     added = sum(identity in extra_ids for _, _, _, identity in observations)
+    shortage = {} if complete else closed_attribute_shortage(environment, chain(issues, rejected_candidates), shortfall)
+    revision = {}
+    if shortage:
+        revision = {'state': 'needs_plan_revision', 'wait_for': 'input_revision',
+                    'missing_native_attributes': shortage,
+                    'issue': f'No eligible source in the accepted roster supplies {shortage}.',
+                    'next': 'Revise the execution plan within the original contract. Choose an authorized '
+                            'compatible source or an equivalent feasible template for the same requested '
+                            'capability. Do not repeat captures of unchanged assets or invent attributes.'}
     return {'schema': 'benchforge.collection-stage/v1', 'stage': 'S3',
         'state': 'completed' if complete else 'needs_evidence', 'validation_contract': OBSERVATION_COLLECTION,
         'validation_scope': 'accepted sources, certified observations, native episodes and collection coverage',
@@ -1043,4 +1085,5 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                                'rejected': len(rejected_candidates), 'diagnostics': rejected_candidates}}
            if candidate_pool else {}),
         'next': ('S3 observations are accepted. Author questions against this exact collection; supply bindings.question_evidence to continue S4.'
-                 if complete else 'Repair the listed observation provenance or coverage and resume S3; question wording is not required.')}
+                 if complete else 'Repair the listed observation provenance or coverage and resume S3; question wording is not required.'),
+        **revision}

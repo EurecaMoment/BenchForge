@@ -564,6 +564,13 @@ def _progress(key, ledger, sample_count, state, **extra):
         if 'template_id' in navigation:
             source['template_id'] = navigation.pop('template_id')
         extra['navigation_source'] = source
+    elif (state == 'SUCCEEDED' and plan.get('tracks') and not plan.get('camera_observation_sequence')
+          and all(track.get('body_path') and track.get('camera_path') for track in plan['tracks'])
+          and ledger['episodes'] and all(row.get('frames') for row in ledger['episodes'])):
+        extra['body_collection'] = {
+            'task_id': plan['task_id'], 'revision': plan['revision'],
+            'native_episode_ids': [episode['id'] for episode in ledger['episodes']],
+        }
     elif state == 'SUCCEEDED' and plan.get('tracks') and all(
             not track.get('body_path') for track in plan['tracks']):
         # References are a proposal only. S3 reopens the original scoped episodes.

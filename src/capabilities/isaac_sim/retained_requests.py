@@ -78,7 +78,9 @@ class RetainedRequests:
                     index['requests'].remove(previous)
                     previous = None
                 reused = previous is not None
-                if reused:
+                # Equal poses in this batch share the reservation. It gets its
+                # native ID only after the entire set of missing poses is known.
+                if reused and 'batch_id' in previous:
                     self._commit_reservation(previous, request)
                 if previous is None:
                     previous = {'spec': spec, 'evidence_request_id': request['request_id'],

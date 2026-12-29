@@ -430,6 +430,14 @@ class ObservationGroupScopeTests(TestCase):
         item = {'evidence_row_id': 'slot', 'provenance': recipe}
         result = _bind_observation_row(item, frozen, '.')
         self.assertEqual(result['provenance'], authority)
+        automatic = {**item, 'derive_answer': True, 'answer_selector': None}
+        self.assertNotIn('answer_selector', _bind_observation_row(automatic, frozen, '.'))
+        self.assertIn('answer_selector', automatic)
+        for pointer in ('', '/answer', 'invalid'):
+            explicit = {**automatic, 'answer_selector': pointer}
+            self.assertEqual(_bind_observation_row(explicit, frozen, '.')['answer_selector'], pointer)
+        manual = {**automatic, 'derive_answer': False}
+        self.assertIn('answer_selector', _bind_observation_row(manual, frozen, '.'))
         for field, value in [('frozen_s3_evidence_row_id', 'other'), ('revision', 1),
                              ('view_index', 3), ('capture_job_id', 'foreign')]:
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'conflicts'):

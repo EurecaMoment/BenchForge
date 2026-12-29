@@ -151,6 +151,30 @@ class CameraPairSupplyTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'Camera collection'):
             step_evidence_bindings(plan, {'steps': {}}, binding, {}, fixture.workspace, None, source_policy={})
 
+    def test_body_binding_preserves_registered_frames_and_rejects_foreign_batches(self):
+        from copy import deepcopy
+        from pipelines.benchmark.execution.camera_pairs import body_frame_claim
+        from pipelines.benchmark.execution.runner import step_evidence_bindings
+
+        fixture = self.fixture
+        plan = {'assessment': True, 'steps': [{'id': 'motion', 'uses': 'collection.validate',
+                                               'arguments': {'evidence_template': 'C16-T03'}}],
+                'evidence_supply': {'C16-T03': {'motion_source': 'body', 'registered_trajectory': True}}}
+        episode = deepcopy(self.episode)
+        episode['motion_subject'] = '/World/Objects/body'
+        group = {**fixture.scene_ref, 'native_episode_ids': [episode['id']]}
+        binding = {'evidence_by_step': {'motion': [group]}}
+        result = step_evidence_bindings(plan, {'steps': {}}, binding, {}, fixture.workspace, None, source_policy={})
+        candidate, = rows(result['evidence_by_step']['motion'])
+        self.assertTrue(candidate['body_frames_from_episode'])
+        receipt = {'native_episodes': [episode]}
+        claim = body_frame_claim(candidate['provenance'], receipt)
+        self.assertEqual([ref['job_id'] for ref in claim['retained_frames']],
+                         [ref['job_id'] for ref in episode['frames']])
+        episode['frames'][0]['batch_id'] = 'foreign'
+        with self.assertRaises(ValueError):
+            body_frame_claim(candidate['provenance'], receipt)
+
     def test_trajectory_key_does_not_count_two_pairs_from_one_recording(self):
         from copy import deepcopy
 

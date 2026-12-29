@@ -572,7 +572,9 @@ def _collection_preview(task, plan, state):
             'for this step in bindings.evidence_by_step. S3 finds ordered pairs from authorized recordings, '
             'merges prior observations and verifies each source. Include split for mixed-split plans.')
         return
-    if program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
+    body_motion = (supply.get('motion_source') == 'body' and supply.get('registered_trajectory')
+                   and not supply.get('interactive_episode') and not supply.get('robot_locomotion'))
+    if not body_motion and program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
         return
     covered = {}
     for prior in state.get('steps', {}).values():
@@ -591,10 +593,30 @@ def _collection_preview(task, plan, state):
                     if not plan.get('inputs', {}).get('preserve_source_splits'):
                         continue
                 entry = {'task_id': key[0], 'revision': key[1]}
-                if key in covered:
+                if not body_motion and key in covered:
                     entry['exclude_targets'] = [list(pair) for pair in sorted(covered[key])]
                 sources[key] = entry
     candidates = sorted(sources.values(), key=lambda row: len(row.get('exclude_targets', ())))
+    if body_motion:
+        completion = task['completion']
+        previews = [
+            {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+             'request': {'body_preview': {'candidates': candidates[i:i+8],
+                                          'batch_size': min(8, missing[template])}}}
+            for i in range(0, len(candidates), 8)]
+        if previews:
+            completion['preflight'] = previews[0]
+            if len(previews) > 1:
+                completion['additional_preflights'] = previews[1:]
+        completion['value'] = (
+            f"Collect {missing[template]} independent native body recordings. {supply.get('inputs', '')} "
+            'Reuse registered episodes first. For fixed-camera motion try preflight, then launch compatible '
+            'routes and resume with the same request IDs. For single-body motion references:false is available. '
+            'Use next_offset for more drafts. Author different routes as needed. If no drafts fit, check other '
+            'approved scenes and revise the execution plan within the user contract. Static views cannot '
+            'prove motion. Submit body_collection groups [{task_id, revision, native_episode_ids:[...]}] '
+            'or JSONL paths in bindings.evidence_by_step. Include split for mixed-split plans.')
+        return
     if candidates:
         def preflight(batch):
             return {'action': 'collect_trajectories', 'request': {'validate_only': True,
@@ -622,6 +644,26 @@ def scoped_step_tasks(step, result, plan, state, documents):
 
     if result.get('repair_stalled'):
         return []
+    if step['uses'] in COLLECTION_OPERATIONS and result.get('state') in ('needs_evidence', 'needs_plan_revision'):
+        from pipelines.benchmark.execution.source_collection import closed_attribute_shortage
+
+        scenes = next((state.get('steps', {}).get(row['id'], {}).get('result')
+                       for row in plan['steps'] if row.get('uses') == 'scene.acceptance'), None)
+        environment = {'inputs': plan.get('inputs', {}), 'accepted_scenes': scenes}
+        findings = list(_findings(result))
+        for row in (result.get('candidate_pool') or {}).get('diagnostics') or ():
+            if isinstance(row, dict) and (row.get('dependency') or {}).get('kind') == 'native_scene_geometry':
+                findings.append({k: row[k] for k in ('template_id', 'check', 'record', 'dependency') if k in row})
+        shortage = closed_attribute_shortage(environment, findings, _shortfalls(result))
+        if shortage:
+            task = _task(step, 'revise_execution_plan', result, findings, binding='request_path')
+            task['completion'].update(
+                tool='benchforge_pipeline_plan',
+                value=f'No accepted source supplies {shortage}. Stop recapturing these assets. '
+                      'Validate an execution repair within the approved selection and measurement contract. '
+                      'Keep quantity, split, and capability. If the contract has no compatible source or '
+                      'alternative, report the exact prerequisite and stop this path.')
+            return [task]
     if conflicts := prior_allocation_conflicts(plan, state, step, result):
         result = {**result, 'issues': conflicts, 'shortfall': dict(Counter(
             {row.get('item_id') or row['record']: row['template_id'] for row in conflicts}.values()))}

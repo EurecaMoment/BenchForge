@@ -1069,6 +1069,8 @@ test('host hands off registered references without re-reading frames or losing a
   const camera = {task_id:'scene', revision:0, native_episode_ids:[id]};
   const replies = {
     camera: {camera_collection:camera},
+    body: {body_collection:camera},
+    foreign: {body_collection:{...camera, native_episode_ids:['trajectory-' + 'b'.repeat(32)]}},
     wrong: {camera_collection:{...camera, native_episode_ids:['trajectory-' + 'b'.repeat(32)]}},
     goal: {s3_collection:{state:'candidate', candidates:1, template_id:'goal', evidence:'path.jsonl'}},
     rejected: {s3_collection:{state:'BLOCKED', check:'navigation_reference', issue:'missing reference'}},
@@ -1088,6 +1090,8 @@ test('host hands off registered references without re-reading frames or losing a
   const messages = Object.fromEntries(h.sent.map(message=>[
     message.source.capture.run_id.slice('trajectory:'.length),message.content[0].text]));
   assert.match(messages.camera,/camera_collection/);
+  assert.match(messages.body,/body_collection/);
+  assert.doesNotMatch(messages.foreign,/body_collection/);
   assert.doesNotMatch(messages.wrong,/camera_collection/);
   assert.match(messages.goal,/path.jsonl/);
   assert.match(messages.rejected,/missing reference/);

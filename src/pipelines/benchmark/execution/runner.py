@@ -113,7 +113,7 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
             files, episodes = [], []
             for name in value if incremental else [value]:
                 if incremental and isinstance(name, dict):
-                    from pipelines.benchmark.execution.camera_pairs import camera_episode_candidates
+                    from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, camera_episode_candidates
 
                     spec = next(row for row in plan['steps'] if row['id'] == step)
                     template = spec.get('arguments', {}).get('evidence_template')
@@ -122,6 +122,10 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
 
                         episodes.append(static_candidate(spec, name))
                     else:
+                        if template not in CAMERA_TEMPLATES:
+                            supply = (plan.get('evidence_supply') or {}).get(template) or {}
+                            if not (supply.get('motion_source') == 'body' and supply.get('registered_trajectory')):
+                                raise ValueError('Grouped episode IDs require a registered camera or body motion template')
                         episodes.extend(camera_episode_candidates(template, name))
                     continue
                 if not isinstance(name, str) or not name or Path(name).suffix.lower() != '.jsonl':
@@ -1585,7 +1589,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 }}
                 candidate_policy = fallback_policy
                 state.setdefault('candidate_steps', {})[step['id']] = fallback_policy
-            if not reused_candidate and candidate_progress is not None and 'candidate_pool' in result:
+            if (not reused_candidate and candidate_progress is not None and 'candidate_pool' in result
+                    and result.get('state') != 'needs_plan_revision'):
                 def revalidate(source):
                     return validate_collection_step(
                         step, {**arguments, 'evidence': source}, execution_root,

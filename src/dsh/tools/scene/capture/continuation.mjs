@@ -99,8 +99,9 @@ function trajectoryInstruction(state, result) {
     return 'Read and address specific missing items below. Resume along the original request_id, preserving completed samples.';
   if (result?.s3_collection?.state === 'BLOCKED')
     return 'The recording finished but its S3 candidate failed. Use the check and issue below to repair the evidence.';
-  if (result?.s3_collection?.evidence || result?.camera_collection) {
-    const reference = result.camera_collection ? 'camera_collection for camera-pair tasks' : 's3_collection.evidence';
+  if (result?.s3_collection?.evidence || result?.camera_collection || result?.body_collection) {
+    const reference = result.body_collection ? 'body_collection for body-motion tasks' :
+      result.camera_collection ? 'camera_collection for camera-pair tasks' : 's3_collection.evidence';
     return 'Batch ' + reference + ' from finished routes for the same shard in one incremental ' +
       'bindings.evidence_by_step array. Preserve accepted evidence. Only the S3 receipt certifies coverage.';
   }

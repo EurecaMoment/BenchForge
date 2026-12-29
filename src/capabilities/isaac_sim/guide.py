@@ -32,6 +32,9 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                 'request': {'task_id': '<accepted task ID>', 'revision': 0},
             },
             'benchforge.prepare_trajectory_batch': {
+                'body_preview': 'For fixed-camera body motion, request={body_preview:{candidates:[{task_id, revision}], '
+                                'batch_size:4, offset:0, references:true}}. Use references:false for a single mover. '
+                                'Review drafts before launch. Resume the same routes to obtain body_collection.',
                 'description': 'Prepare up to eight independent accepted worlds in the current original conversation. Each route holds request_id, workspace plan_path, and optional camera mount_path. The service opens the original scene, submits the declared native mounting job, verifies actual receipts, binds the trajectory plan and schedules native capture. Reuse the identical batch to resume any preparation_pending worlds. All ready routes continue under their original request IDs.',
                 'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
             },

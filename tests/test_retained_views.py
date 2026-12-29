@@ -477,6 +477,30 @@ class RetainedViewTests(unittest.TestCase):
         self.assertEqual(len(self.backend.payloads), 2)
         self.assertEqual(len(self.graph.requests), 1)
 
+    def test_missing_native_attribute_is_rejected_before_render(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   's3_collection': {'template_id': 'C19-T01', 'split': 'dev'},
+                   'cameras': [dict(self.body(3)['camera'], id='desk')]}
+        with access_context(self.owner), patch('capabilities.scene_library.acceptance.accepted_scene_source',
+                                               return_value=({}, None, None)):
+            with self.assertRaisesRegex(ValueError, 'front_axis'):
+                self.service.publish_views(request, 'no-axis', self.root)
+        self.assertEqual(len(self.backend.payloads), 0)
+
+    def test_duplicate_pose_within_batch_reserves_one_observation(self):
+        request = {'task_id': 'sf_example.scene0', 'revision': 0,
+                   'cameras': [dict(self.body(3)['camera'], id=name) for name in ('before', 'after')]}
+        directory = self.root / 'equal-poses'
+        directory.mkdir()
+        with access_context(self.owner):
+            result = self.service.publish_views(request, 'equal-poses', directory)
+            replay = self.service.publish_views(request, 'equal-poses', directory)
+        self.assertEqual(len(self.backend.payloads), 1)
+        self.assertEqual(result['distinct_views'], 1)
+        self.assertEqual(len(result['views']), 2)
+        self.assertEqual(len({item['view_id'] for item in result['views']}), 1)
+        self.assertEqual(result['job_id'], replay['job_id'])
+
     def test_concurrent_identical_camera_requests_submit_one_native_job(self):
         request = {'task_id': 'sf_example.scene0', 'revision': 0,
                    'cameras': [dict(self.body(3)['camera'], id='desk')]}

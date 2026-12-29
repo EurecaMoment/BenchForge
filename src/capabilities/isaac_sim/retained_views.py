@@ -125,9 +125,10 @@ def _collection_request(value, count):
     return request
 
 
-def _check_static_candidate(request):
+def _check_static_candidate(request, store, identity):
+    from capabilities.dataset_authoring.stock_object_views import SEMANTIC_ATTRIBUTES
     from capabilities.task_catalog.catalog_source import builtin_templates
-    from capabilities.task_catalog.execution_support import episode_requirements
+    from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id
 
     template_id = request['template_id']
     template = next((t for t in builtin_templates() if t['id'] == template_id), None)
@@ -140,6 +141,16 @@ def _check_static_candidate(request):
             'Reuse an authorized native episode or submit ordered plans with '
             'benchforge.prepare_trajectory_batch, then bind the episode ID and its original frames. '
             'For framing previews only, omit s3_collection.')
+    attribute = SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
+    if attribute:
+        from capabilities.dataset_authoring.fixed_geometry import semantic_inventory
+        from capabilities.scene_library.acceptance import accepted_scene_source
+
+        scene, _, _ = accepted_scene_source(store, identity['source_task_id'], identity['source_revision'])
+        if semantic_inventory(scene, attribute) == []:
+            raise ValueError(f'{template_id} requires native {attribute}. This accepted revision has no '
+                             'eligible target. Another camera pose cannot supply an authored property. '
+                             'Choose a compatible approved revision or revise the execution plan.')
 
 
 def _publish_collection(directory, request, views):
@@ -235,17 +246,23 @@ class RetainedViewService:
         group, identity = self._group(value, batch_id, len(members), True)
         # An older in-flight batch must still be able to retrieve its original frames.
         if collection and not (group / 'members.json').is_file():
-            _check_static_candidate(collection)
+            _check_static_candidate(collection, self.store, identity)
         self._join(group, identity, members)
         from capabilities.isaac_sim.retained_requests import RetainedRequests
         requests = RetainedRequests(self, value, group, identity)
         assignments = requests.reserve(members, group_ids)
+        distinct = len({row['evidence_request_id'] for row in assignments.values()})
+        duplicate_hint = {}
+        if distinct < len(members):
+            duplicate_hint = {'distinct_views': distinct, 'notice': (
+                'Equal camera poses share one observation. For temporal change use collect_trajectories '
+                'with ordered physics steps and registered frames. Camera IDs alone do not establish motion.')}
         if defer:
             jobs = requests.jobs(assignments)
             if any(job['state'] != 'SUCCEEDED' for job in jobs):
                 failed = any(job['state'] in ('FAILED', 'CANCELLED', 'INTERRUPTED') for job in jobs)
                 ids = [job['job_id'] for job in jobs]
-                return {'state': 'failed' if failed else 'pending', 'job_id': ids[0], 'job_ids': ids,
+                return {**duplicate_hint, 'state': 'failed' if failed else 'pending', 'job_id': ids[0], 'job_ids': ids,
                         'jobs': jobs, 'requested_batch_id': batch_id, 'source_task_id': identity['source_task_id'],
                         'source_revision': identity['source_revision'], 'render_mode': identity.get('render_mode'),
                         'resume': {'action': 'capture_views', 'request_id': batch_id, 'request': value},
@@ -271,7 +288,7 @@ class RetainedViewService:
                              'view_id': frame['view_id'], 'reused': assignment['reused']})
         jobs = list(dict.fromkeys(row['job_id'] for row in captures))
         batches = list(dict.fromkeys(row['batch_id'] for row in captures))
-        result = {'state': 'completed', 'batch_id': batches[0] if len(batches) == 1 else batch_id,
+        result = {**duplicate_hint, 'state': 'completed', 'batch_id': batches[0] if len(batches) == 1 else batch_id,
                 'requested_batch_id': batch_id, 'source_task_id': identity['source_task_id'],
                 'source_revision': identity['source_revision'], 'job_id': jobs[0], 'job_ids': jobs,
                 'capture_requests': captures,
