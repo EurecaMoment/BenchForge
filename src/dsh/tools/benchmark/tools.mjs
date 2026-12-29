@@ -9,6 +9,19 @@ import {definitions, schemas} from './contracts.mjs';
 import {createPreparationHandler} from './preparation.mjs';
 import {createDeliveryFileReview} from './delivery/delivery_files.mjs';
 
+const reviewAction = {oneOf: [
+  {type: 'object', additionalProperties: true},
+  {type: 'string'},
+]};
+
+function actionSequence(actions) {
+  return actions.map(action => {
+    if (typeof action !== 'string') return action;
+    if (!action.trim()) throw new Error('Provide a nonempty action name');
+    return {action};
+  });
+}
+
 export {Config};
 export const inject = [...pythonServices, 'benchforgeSessions', 'benchforgeAccess', 'agents'];
 export const name = 'benchmark-workflows-tools';
@@ -71,9 +84,10 @@ export async function apply(ctx, config) {
     description: 'Independent closed-loop template review. Apply a structured action prefix to the sealed case and receive the actual public observation.',
     parameters: {
       token: {type: 'string', description: 'For a single assigned delivery review, omit token or pass "assigned". For multi-case template review, supply the exact frozen episode token.'},
-      actions: {type: 'array', required: true, items: {type: 'object', additionalProperties: true}},
-      prefixes: {type: 'array', items: {type: 'array', items: {type: 'object', additionalProperties: true}},
-        description: 'Optional 1–32 independent public symbolic action prefixes. Use actions=[]; unavailable for a retained physical session.'},
+      actions: {type: 'array', required: true, items: reviewAction,
+        description: 'Use action objects. A bare action name is shorthand for {"action":name}. For a supported public search use actions=[{"public_search":query}].'},
+      prefixes: {type: 'array', items: {type: 'array', items: reviewAction},
+        description: 'With actions=[], give 1–32 independent lists of symbolic actions, e.g. [["north"],["east","north"]]. Unavailable for a retained physical session.'},
       execution_id: {type: 'string', description: 'Use the native execution ID returned by this review token.'},
       step_index: {type: 'integer', description: 'Native action index, or decision_index for a high-level skill.'},
       expected_state_version: {type: 'integer', description: 'state_version from the preceding native observation.'},
@@ -88,7 +102,8 @@ export async function apply(ctx, config) {
       if (!header?.cwd || header.id !== agent.id || header.origin !== 'subagent') {
         throw new Error('Episode review is available only in an independent review session');
       }
-      let request = args;
+      const request = {...args, actions: actionSequence(args.actions)};
+      if (args.prefixes) request.prefixes = args.prefixes.map(actionSequence);
       if (args.token === undefined || args.token === 'assigned') {
         const scope = currentAccessScope();
         if (scope?.session_id !== agent.id || scope.root_path !== header.cwd) {
@@ -96,7 +111,7 @@ export async function apply(ctx, config) {
         }
         const {episode} = await assignedReviewItem(ctx.get('benchforgeAccess'), agent);
         if (typeof episode !== 'string') throw new Error('This frozen review item has no interactive episode');
-        request = {...args, token: episode};
+        request.token = episode;
       }
       const result = await verifyTemplate('play', header.cwd, request, signal);
       const encoded = result.observation?.image_png_base64;

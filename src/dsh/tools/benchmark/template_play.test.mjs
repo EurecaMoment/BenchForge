@@ -113,13 +113,20 @@ test('assigned playback requires a unique, parent-granted, sealed review snapsho
   const access = {get: id => id === 'producer' ? {rootPath: parent} : binding};
   const get = ctx.get;
   ctx.get = name => name === 'benchforgeAccess' ? access : get(name);
-  const play = (token, current = scope) => runWithAccessScope(current, () =>
-    tools.get('benchforge_template_play').execute(token === undefined ? {actions: []} : {actions: [], token}, {agent, signal: new AbortController().signal}));
+  const invoke = (input, current = scope) => runWithAccessScope(current, () =>
+    tools.get('benchforge_template_play').execute(input, {agent, signal: new AbortController().signal}));
+  const play = (token, current) => invoke(token === undefined ? {actions: []} : {actions: [], token}, current);
   const episode = sealEpisode({template: {id: 'example'}}, secret, scope);
   const packet = {item_id: 'item', episode, attachments: []};
   await fs.writeFile(item, JSON.stringify(packet));
   assert.equal((await play('assigned')).state, 'awaiting_action');
   assert.equal((await play(undefined)).state, 'awaiting_action');
+  await invoke({actions: ['north', {action: 'pick', id: 3}]});
+  assert.deepEqual(JSON.parse(calls.at(-1).stdio.stdin.data).actions, [{action: 'north'}, {action: 'pick', id: 3}]);
+  await invoke({actions: [], prefixes: [['east'], [{action: 'north'}, 'STOP']]});
+  assert.deepEqual(JSON.parse(calls.at(-1).stdio.stdin.data).prefixes,
+    [[{action: 'east'}], [{action: 'north'}, {action: 'STOP'}]]);
+  await assert.rejects(invoke({actions: [42]}), /invalid arguments/i);
   await assert.rejects(play('invalid'), /Invalid or expired/);
   await assert.rejects(play('assigned', {...scope, session_id: 'other'}), /scope differs/);
   binding.grants = [grant, grant];
@@ -129,5 +136,5 @@ test('assigned playback requires a unique, parent-granted, sealed review snapsho
   binding.grants = [grant];
   await fs.writeFile(item, JSON.stringify({...packet, episode: 'truncated'}));
   await assert.rejects(play('assigned'), /Invalid or expired/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
 });
