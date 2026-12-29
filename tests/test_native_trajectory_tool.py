@@ -683,3 +683,33 @@ class TrajectoryRenderBoundaryTests(unittest.TestCase):
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'uint32'):
                     _plan({**plan, 'capture': {**plan['capture'], field: value}},
                           validate_only=True)
+
+
+def test_batch_preview_fills_unused_capacity_with_distinct_authorized_targets(tmp_path):
+    from unittest.mock import patch
+    from capabilities.scene_library import navigation_batch as batch
+
+    def discover(store, config, request, key):
+        query = request['navigation_preview']
+        candidate, = query['candidates']
+        assert candidate['exclude_targets'] == [['actor', 'old']]
+        offset = query['offset']
+        if offset >= 2:
+            return {'checked': []}
+        return {'task_id': candidate['task_id'], 'revision': 0, 'body_path': 'actor',
+                'navigation': {'category': ['one', 'two'][offset]}, 'navigation_plan': {}}
+
+    def publish(store, folder, preview):
+        route = {'request_id': folder.name, 'plan_path': str(folder / 'plan.json')}
+        return {**preview, 'launch': {'request': {'routes': [route]}}}
+
+    scene = {'task_id': 's', 'revision': 0, 'exclude_targets': [['actor', 'old']]}
+    query = {'candidates': [scene, scene], 'template_id': 'C77-T01', 'batch_size': 4, 'discover': True}
+    with patch.object(batch, 'collect_trajectories', discover), patch.object(batch, 'publish_navigation', publish):
+        result = batch.preview_batch(None, {}, tmp_path, query)
+        assert len(result['launch']['request']['routes']) == 2
+        assert [row['navigation']['category'] for row in result['checked']] == ['one', 'two']
+        query['candidates'] = [scene, {**scene, 'task_id': 'other'}]
+        result = batch.preview_batch(None, {}, tmp_path, query)
+        assert [row['task_id'] for row in result['checked']] == ['s', 'other', 's', 'other']
+        assert len({row['request_id'] for row in result['checked']}) == 4

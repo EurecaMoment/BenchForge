@@ -1,4 +1,5 @@
 """Bounded navigation previews and resumption of original scoped native runs."""
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
@@ -29,24 +30,30 @@ def _actions(template, routes):
 
 
 def preview_batch(store, config, directory, query):
-    """One independent target per approved revision per pass."""
+    """Visit approved revisions first, then fill spare slots with distinct targets."""
     limit = query['batch_size']
     candidates = query.get('candidates')
     if (type(limit) is not int or not 1 <= limit <= LIMIT or query.get('template_id') not in TEMPLATES
             or not isinstance(candidates, list) or not 1 <= len(candidates) <= 8):
         raise ValueError('Use a C77 template with 1..8 candidates and batch_size=1..4')
     routes, checked, seen = [], [], set()
-    for candidate in candidates:
+    # Each additional pass consumes a new authorized target in a fresh world.
+    # A duplicate or exhausted candidate cannot enqueue another pass.
+    pending = deque((candidate, query.get('offset', 0)) for candidate in candidates)
+    while pending:
+        candidate, offset = pending.popleft()
         single = {key: value for key, value in query.items() if key != 'batch_size'}
-        single['candidates'] = [candidate]
+        single.update(candidates=[candidate], offset=offset)
         preview = collect_trajectories(store, config, {'validate_only': True, 'navigation_preview': single}, None)
         if 'navigation_plan' not in preview:
             checked.extend(preview['checked'])
             continue
         identity = preview['task_id'], preview['revision']
-        if identity in seen:
+        target = (*identity, preview['body_path'], preview['navigation']['category'])
+        if target in seen:
             continue
-        seen.add(identity)
+        seen.add(target)
+        pending.append((candidate, offset + 1))
         folder = Path(directory) / f'route-{len(routes)}'
         folder.mkdir(exist_ok=True)
         result = publish_navigation(store, folder, preview)
