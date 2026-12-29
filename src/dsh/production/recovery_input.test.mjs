@@ -60,3 +60,30 @@ test('compact schemas and checkpoint receipts preserve value shapes for old and 
   assert.match(projection,/automatic.*omit value/);
   assert.match(projection,/recovery.*alone/);
 });
+
+test('direct replay source fields are explicit while alternate supported binding forms remain available', () => {
+  const replay = {step:'draft',question_evidence:'revised.jsonl'};
+  assert.match(check({replay_deficient_step:{draft:'revised.jsonl'}}),/step,question_evidence.*draft/);
+  assert.match(check({replay_deficient_steps:[replay,{package:'draft'}]}),/source step/);
+  assert.equal(check({replay_deficient_step:replay}),undefined);
+  assert.equal(check({replay_deficient_steps:[replay,{step:'other'}]}),undefined);
+  assert.equal(check({replay_deficient_step:{step:'acquire',evidence:'observations.jsonl'}}),undefined);
+  assert.equal(check({question_evidence_by_step:{draft:'revised.jsonl'}}),undefined);
+});
+
+test('reject control self references through either envelope and preserve native variants', () => {
+  const same = {changed:{item_id:'item-b'},invariant:{item_id:'item-b'}};
+  assert.match(check({question_quality_controls:{'item-a':same}}),/distinct/);
+  const recovery = {...handle('c'),value:{'item-a':{...pair,changed:{item_id:'item-a'}}}};
+  assert.match(check({recovery}),/distinct/);
+  assert.equal(check({question_quality_controls:{'item-a':{changed:{path:'a'}, invariant:{path:'b'}}}}),undefined);
+});
+
+test('receipt context carries only the current run quality report for matching work', () => {
+  const source = {...control,id:'job',sources:{item_quality:'/work/run/steps/draft/item_quality.json'}};
+  const snapshot = {...view,decision:{...view.decision,recovery_tasks:[source],recovery_work:{tasks:[{...control,id:'job'}]}}};
+  const render = () => receiptMessage(snapshot, msg=>msg).content[0].text;
+  assert.match(render(),/reports_relative_to_run.*steps.*draft.*item_quality.json/);
+  source.sources.item_quality = '/work/another/steps/draft/item_quality.json';
+  assert.doesNotMatch(render(),/item_quality.json/);
+});

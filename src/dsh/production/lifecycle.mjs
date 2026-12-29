@@ -47,7 +47,12 @@ export function recoveryInstruction(work, view, submitted) {
     let target = completion.binding+' for '+completion.step;
     if (completion.binding.endsWith('_by_step')) target = 'bindings.'+completion.binding+'['+completion.step+']';
     if (completion.binding === 'question_quality_controls')
-      target = 'bindings.question_quality_controls[item_id] with changed and invariant';
+      target = 'bindings.question_quality_controls[item_id] with distinct changed and invariant records';
+    if (completion.binding === 'replay_deficient_step') {
+      const replay = {step:completion.step};
+      for (const field of completion.requires || []) replay[field] = '<revised JSONL path>';
+      target = 'bindings.replay_deficient_step=' + JSON.stringify(replay);
+    }
     const sample = corrections?.[0];
     const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
     const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+

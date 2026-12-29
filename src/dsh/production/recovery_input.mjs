@@ -19,7 +19,7 @@ export function recoveryInput(task) {
       input.value_shape = 'array of new JSONL paths or registered camera groups';
       break;
     case 'question_quality_controls':
-      input.value_shape = '{item_id:{changed,invariant}}. Each role takes {item_id}, {path} or a native record';
+      input.value_shape = '{item_id:{changed,invariant}}. Use distinct frozen {item_id}, {path} or native records. Change then preserve the answer.';
       break;
     case 'item_repairs':
       input.value_shape = '{item_id:repair}';
@@ -36,6 +36,39 @@ function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// Direct recovery and versioned handles use different envelopes. Neither may
+// substitute a package name for a source step or an item identifier.
+function replayCorrection(bindings, tasks) {
+  const single = Object.hasOwn(bindings, 'replay_deficient_step');
+  const batch = Object.hasOwn(bindings, 'replay_deficient_steps');
+  if (!single && !batch) return;
+  if (single && batch) return 'Choose a single replay or one replay_deficient_steps array.';
+  const requests = single ? [bindings.replay_deficient_step] : bindings.replay_deficient_steps;
+  if (!Array.isArray(requests) || !requests.length)
+    return 'Use replay_deficient_steps=[{step,question_evidence}] for a batch.';
+  for (const request of requests) {
+    if (object(request) && typeof request.step === 'string' && request.step &&
+        Object.keys(request).every(key => ['step','evidence','question_evidence'].includes(key))) continue;
+    const targets = tasks.filter(t => t.completion?.binding === 'replay_deficient_step')
+      .map(t => t.target_step).slice(0, 8);
+    return 'Use bindings.replay_deficient_step={step,question_evidence} for a revised S4 JSONL or {step,evidence} for S3. ' +
+      'Put the source step ID in step, never in the key. Pending sources: ' + JSON.stringify(targets);
+  }
+}
+
+function repeatedControl(controls) {
+  if (!object(controls)) return;
+  for (const [item, pair] of Object.entries(controls)) {
+    if (!object(pair)) continue;
+    const changed = pair.changed?.item_id;
+    const invariant = pair.invariant?.item_id;
+    if (changed === item || invariant === item || (typeof changed === 'string' && changed === invariant))
+      return 'Controls for ' + JSON.stringify(item) + ' must be distinct from the base and each other. ' +
+        'Use a different frozen item for each role or supply two source-bound replay records. ' +
+        'The changed control must alter the answer and the invariant control must preserve it.';
+  }
+}
+
 // Only reject shapes the runner cannot use. The run lock still owns identity,
 // freshness, full item scope, admissibility of evidence and all quality checks.
 export function recoveryCorrection(args, view) {
@@ -46,6 +79,8 @@ export function recoveryCorrection(args, view) {
       (args.run && !sameWorkspacePath(view.workspace, args.run, view.run))) return;
   const controls = bindings.question_quality_controls;
   if (!Object.hasOwn(bindings, 'recovery')) {
+    const invalidReplay = replayCorrection(bindings, tasks);
+    if (invalidReplay) return invalidReplay;
     if (!object(controls)) return;
     const task = tasks.find(t => t.completion?.binding === 'question_quality_controls' &&
       (Object.hasOwn(controls, t.step) || Object.hasOwn(controls, t.target_step)));
@@ -55,7 +90,7 @@ export function recoveryCorrection(args, view) {
         'For ' + task.step + ' use ' + JSON.stringify(task.scope.items.slice(0, 8)) +
         ' with changed and invariant for each item. A workspace JSON file is also supported.';
     }
-    return;
+    return repeatedControl(controls);
   }
   // Leave old nested inputs for production_bindings to normalize.
   if (object(bindings.inputs)) return;
@@ -89,6 +124,10 @@ export function recoveryCorrection(args, view) {
         return hint + 'Put each repair directly under its item ID in value. ' +
           (Array.isArray(items) ? 'Scope starts with ' + JSON.stringify(items.slice(0, 8)) + '. ' : '') +
           'See decision.recovery_work for full scope.';
+      }
+      if (binding === 'question_quality_controls') {
+        const reason = repeatedControl(value);
+        if (reason) return reason;
       }
     } else if (binding === 'evidence_by_step') {
       if (!Array.isArray(value) || !value.length) return hint + 'Pass the array directly as value.';

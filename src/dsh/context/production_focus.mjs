@@ -61,6 +61,18 @@ export function receiptMessage(view, createMessage, summarySeq) {
       break;
     }
   }
+  // The task list is compacted more aggressively than the original findings.
+  // Carry forward only report locations from this receipt and this run.
+  const reports = {};
+  for (const task of work?.tasks.slice(0, 8) ?? []) {
+    const source = decision.recovery_tasks?.find(row => row.id === task.id && row.step === task.step &&
+      row.operation === task.operation && row.target_step === task.target_step);
+    const report = source?.sources?.item_quality;
+    if (typeof report !== 'string' || !run || !task.step || /[\\/]/.test(task.step)) continue;
+    const expected = path.join(run, 'steps', task.step, 'item_quality.json');
+    if (sameWorkspacePath(view.workspace, report, expected)) reports[task.step] = path.join('steps', task.step, 'item_quality.json');
+  }
+  if (Object.keys(reports).length) focus.reports_relative_to_run = reports;
   const remaining = work?.tasks.slice(8) ?? [];
   if (remaining.length) {
     const handles = remaining.map(task => task.task_id);
@@ -70,6 +82,8 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +
+    (focus.reports_relative_to_run ?
+      ' Read current report issues by item_id for the exact rejection before retrying. A successful tool call does not mean a control passed.' : '') +
     (focus.outstanding.some(task => task.task_id) ?
       ' ' + recoveryUsage + ' Refresh stale references with benchforge_pipeline_status.' : '');
   const key = summarySeq == null ? ['benchforge/focus', run, decision.state_rev] :
