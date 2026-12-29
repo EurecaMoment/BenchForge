@@ -18,6 +18,7 @@ export const ProductionView = z.object({
   sceneProgress:z.object({accepted:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).optional(),
   repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
   productionStartedAt:z.number().optional(),
+  productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),next_action:z.string().nullable(),due_at:z.string().nullable(),
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
@@ -92,7 +93,7 @@ function settleSubmission(state, match, message) {
 }
 
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:37, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:38, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
   init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
@@ -138,7 +139,7 @@ export const productionProjection = {
       const {requestAction: _priorAction, requestSeq: _priorSeq, requestSettings: _priorSettings, ...rest} = state;
       const requestAction = isNewProductionRequest(event.data) ? 'new' : isAppendProductionRequest(event.data) ? 'append' : undefined;
       const requestSettings = productionRequestSettings(event.data);
-      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,decision:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
+      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
     }
     if(event.type === 'user/message' && event.data.source?.kind==='user') {
       const text=(event.data.content || []).filter(block=>block.type==='text').map(block=>block.text).join('\n').trim();

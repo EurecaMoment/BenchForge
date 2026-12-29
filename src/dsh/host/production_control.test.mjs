@@ -87,3 +87,30 @@ test('persistent pending cancellation remains unconfirmed after bounded retries'
   assert.equal(manager.receipt('root').cleanup,'unconfirmed');
   assert.equal(manager.receipt('root').receipt.task_code_pending_cancel,2);
 });
+
+test('receipt gains extend idle time through reload but never extend the hard deadline', async t => {
+  let clock = 125;
+  const view = {active:true, state:'needs_evidence', productionStartedAt:10,
+    productionProgress:{at:100,counts:[1,0,0,0,0]}};
+  const agent = {id:'root',session:{header:{}},cancel(){}};
+  const closures = new Map();
+  const manager = createProductionControl({
+    ctx:{agents:{get:()=>agent,list:()=>[agent]},get:()=>undefined},
+    projection:{stateOf:()=>({view})},
+    closures:{get:id=>closures.get(id),put:async(id,row)=>closures.set(id,row)},
+    cancelSceneWork:async()=>({}), now:()=>clock, timeoutMs:250, idleTimeoutMs:100,
+    onError:error=>assert.fail(error),
+  });
+  t.after(()=>manager.dispose());
+  manager.arm(agent);
+  assert.equal(manager.isClosed(agent),false);
+  clock = 200;
+  manager.arm(agent);
+  assert.equal(manager.isClosed(agent),true);
+  view.productionStartedAt = 210;
+  view.productionProgress = {at:450,counts:[4,3,1,0,0]};
+  clock = 460;
+  manager.arm(agent);
+  assert.equal(manager.isClosed(agent),true);
+  assert.equal(manager.receipt(agent.id).startedAt,210);
+});

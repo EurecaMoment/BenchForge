@@ -1,7 +1,7 @@
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 
 /** Close dispatch and reconcile the owned work when a production request stops. */
-export function createProductionControl({ctx, projection, closures, cancelSceneWork, onError, timeoutMs, now = Date.now, retryDelays = [0, 1000, 3000, 10000]}) {
+export function createProductionControl({ctx, projection, closures, cancelSceneWork, onError, timeoutMs, idleTimeoutMs = timeoutMs, now = Date.now, retryDelays = [0, 1000, 3000, 10000]}) {
   const timers = new Map(), closed = new Map(), aborts = new Map(), cleanup = new Map();
   const lifetime = new AbortController();
   const viewOf = agent => agent.coldView ?? projection.stateOf(agent.session).view;
@@ -133,12 +133,16 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
       disarm(agent.id);
       return;
     }
-    const remaining = started + timeoutMs - now();
+    // Bound idle time using durable receipt timestamps, including after hot reload.
+    const lastGain = Math.max(started, view.productionProgress?.at ?? started);
+    const deadline = Math.min(started + timeoutMs, lastGain + idleTimeoutMs);
+    const remaining = deadline - now();
     if (remaining <= 0) {
       void stop(agent, 'production_deadline_exceeded');
       return;
     }
-    if (timers.get(agent.id)?.started === started) return;
+    const armed = timers.get(agent.id);
+    if (armed?.started === started && armed.deadline === deadline) return;
     disarm(agent.id);
     if (aborts.get(agent.id)?.signal.aborted) aborts.delete(agent.id);
     const id = agent.id;
@@ -146,11 +150,11 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
     const timer = setTimeout(() => {
       timers.delete(id);
       const current = ctx.agents.get(id) ?? snapshot;
-      if (viewOf(current).productionStartedAt === started) void stop(current, 'production_deadline_exceeded');
-      else arm(current);
+      // Re-read the projection in case a receipt arrived at the timer boundary.
+      arm(current);
     }, remaining);
     timer.unref?.();
-    timers.set(agent.id, {timer, started});
+    timers.set(agent.id, {timer, started, deadline});
   }
 
   // Restore ownership without starting a cold parent agent or advancing its review.
@@ -159,7 +163,7 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
     if (!owner) throw new Error('Invalid production owner chain');
     const root = ctx.agents.get(owner);
     if (root) return arm(root);
-    if (timers.get(owner)?.started + timeoutMs > now()) return;
+    if (timers.get(owner)?.deadline > now()) return;
     const observation = await ctx.get('sessionQuery').observeSession(owner, {signal});
     try {
       const {header} = observation;

@@ -615,7 +615,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,37);
+    assert.equal(productionProjection.stateVersion,38);
   }
 });
 
@@ -1719,4 +1719,28 @@ test('a rejected or unrelated replay cannot exhaust a different repair target', 
   assert.doesNotMatch(next,/at left/);
   submit('left',5);
   assert.match(notice(),/at right/);
+});
+
+test('only net new production coverage renews the idle deadline', () => {
+  const h=harness();
+  h.event('turn/start',{turn:1});
+  h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:[
+    'Please run a BenchForge dataset production task, with the selected scenes.',
+    'production_action=new','execution_mode=production;quantity_contract=minimum.',
+  ].join('\n')}]});
+  const report = (revision,coverage,packaged) => {
+    h.setTime(100000+revision);
+    h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:revision,next_action:'dispatch_recovery',
+        due_at:null,certified:200+revision,authored:140,delivered:0,target:200,
+        issues:{},quantity_status:'unsatisfied',recovery_work:{revision,progress:[coverage,140,packaged],tasks:[]}}});
+  };
+  report(1,152,140);
+  report(2,151,140);
+  report(3,152,140);
+  assert.deepEqual(h.view().productionProgress,{at:100001,counts:[152,140,140,140,0]});
+  report(4,153,140);
+  assert.equal(h.view().productionProgress.at,100004);
+  report(5,153,141);
+  assert.equal(h.view().productionProgress.at,100005);
 });

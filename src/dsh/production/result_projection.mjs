@@ -9,6 +9,28 @@ import {visible, parse, patch} from './projection_helpers.mjs';
 
 const formalMutations = new Set(['benchforge_pipeline_plan','benchforge_pipeline_run','benchforge_stage_review']);
 
+// A retry, a surplus observation or a temporary drop followed by recovery
+// cannot renew the production window. The projection survives host reloads.
+function receiptProgress(previous, decision, time) {
+  const progress = decision.recovery_work?.progress ?? [];
+  const counts = [
+    decision.certified_coverage ?? progress[0],
+    decision.validated_questions ?? progress[1],
+    decision.authored,
+    decision.packaged ?? progress[2],
+    decision.delivered,
+  ];
+  if (!Number.isSafeInteger(decision.target) || decision.target <= 0 || !Number.isFinite(time)) return;
+  const best = counts.map((value, index) => {
+    const prior = previous?.counts[index] ?? 0;
+    if (!Number.isSafeInteger(value)) return prior;
+    return Math.max(prior, Math.min(value, decision.target));
+  });
+  if (best.some((value, index) => value > (previous?.counts[index] ?? 0))) {
+    return {at: Math.max(time, previous?.at ?? 0), counts: best};
+  }
+}
+
 function serviceFailure(call, receipt, text) {
   if (!formalMutations.has(call.name)) return null;
   const diagnostic = receipt ?? parse(text.trim().split('\n').at(-1).replace(/^Error:\s*/, ''));
@@ -225,6 +247,10 @@ export function projectToolResult(state, event) {
   if(receipt.decision?.schema==='benchforge.decision/v2') {
     const work=receipt.decision.recovery_work;
     changes.decision=receipt.decision;
+    if (call.name === 'benchforge_pipeline_run' && view.productionStartedAt) {
+      const progress = receiptProgress(view.productionProgress, receipt.decision, event.time);
+      if (progress) changes.productionProgress = progress;
+    }
     // Recovery identity only depends on scope. Refresh the corrective instructions
     // from the latest formal receipt, even when the same shard is still deficient.
     if (work?.tasks?.length && Array.isArray(receipt.repair_actions)) {

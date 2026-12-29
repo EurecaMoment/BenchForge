@@ -45,7 +45,8 @@ export const Config = Schema.object({
   maxStopRecoveries: Schema.number().min(1).default(4),
   maxStopsWithoutProgress: Schema.number().min(1).default(8),
   maxPreparationConcurrency: Schema.natural().min(1).default(8),
-  productionTimeoutMs: Schema.number().min(1000).max(86_400_000).default(14_400_000),
+  productionTimeoutMs: Schema.number().min(1000).max(86_400_000).default(86_400_000),
+  productionIdleTimeoutMs: Schema.number().min(1000).max(86_400_000).default(14_400_000),
 });
 
 const notices = defineDomain({name:'benchforge_production',version:1,tables:{sessions:domainTable(z.object({
@@ -122,7 +123,8 @@ export async function apply(ctx, config) {
       receipt:z.record(z.string(),z.unknown()).optional()})),
   }}));
   const control = createProductionControl({ctx, projection, closures:controlDomain.table('closures'),
-    cancelSceneWork, timeoutMs: config.productionTimeoutMs, onError:error=>logger.error(error)});
+    cancelSceneWork, timeoutMs: config.productionTimeoutMs, idleTimeoutMs: config.productionIdleTimeoutMs,
+    onError:error=>logger.error(error)});
 
   const notificationWrites=new Map();
   // Cache only exported revisions. A new child event invalidates the entry,
