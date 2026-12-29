@@ -199,9 +199,12 @@ def marker_layout(size, markers):
         if width >= image_width - 6:
             return None
         text_x = min(max(3, x - width // 2), image_width - width - 4)
-        for text_y in (y - height - 10, y + 10):
+        side_y = min(max(3, y - height // 2), image_height - height - 3)
+        positions = ((text_x, y - height - 10), (text_x, y + 10),
+                     (x - width - 10, side_y), (x + 10, side_y))
+        for text_x, text_y in positions:
             box = (text_x - 3, text_y - 3, text_x + width + 3, text_y + height + 2)
-            if (box[1] < 0 or box[3] >= image_height
+            if (box[0] < 0 or box[2] >= image_width or box[1] < 0 or box[3] >= image_height
                     or any(box[0] <= r and box[2] >= l and box[1] <= b and box[3] >= t
                            for l, t, r, b in occupied)):
                 continue
@@ -233,6 +236,17 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
             and not {'media_labels', 'observation_inputs', 'image_display'}.intersection(spec)):
         spec = {**spec, 'media_labels': ['Figure 1', 'Figure 2']}
         record['question_spec'] = spec
+
+    if correspondence and not assets and 'image_display' not in spec:
+        # A resubmitted spec can retain the output references after the
+        # generated images were removed. Resolve only the two derived views.
+        inputs = spec.get('observation_inputs')
+        if isinstance(inputs, list) and all(isinstance(ref, dict) for ref in inputs):
+            markers = [ref for ref in inputs if ref.get('source') == 'assets']
+            if ([ref.get('index') for ref in markers] == [0, 1]
+                    and all(ref.get('role') == 'marker_image' and ref.get('representation') == 'image'
+                            for ref in markers)):
+                spec = {**spec, 'observation_inputs': [ref for ref in inputs if ref.get('source') != 'assets']}
 
     try:
         presentation = validate_spec(spec, record['parameters'], len(media), assets)

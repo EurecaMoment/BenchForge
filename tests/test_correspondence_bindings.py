@@ -6,7 +6,7 @@ from unittest import TestCase
 import numpy as np
 from PIL import Image
 
-from capabilities.dataset_authoring.camera_publication import publish_certified_rgbd
+from capabilities.dataset_authoring.camera_publication import marker_layout, publish_certified_rgbd
 from capabilities.dataset_authoring.fixed_native import Capture
 from capabilities.dataset_authoring.native_questions import draft_native_question
 from capabilities.dataset_authoring.stock_calibrated_views import _matrix_choice, rotation_choice
@@ -34,6 +34,15 @@ class CorrespondenceBindings(TestCase):
             bind_frozen_public_query(template, parameters, spec)
         bind_frozen_public_query({**template, 'operator_program': {}}, parameters, spec)
         bind_frozen_public_query({'id': 'C27-T02'}, parameters, spec)
+
+    def test_marker_layout_uses_free_sides_without_moving_measurement_points(self):
+        markers = {'A': [60, 30], 'B': [60, 47], 'C': [60, 64]}
+        _, placements = marker_layout((120, 96), markers)
+        self.assertEqual({label: [x, y] for label, x, y, *_ in placements}, markers)
+        for label, x, y, box, *_ in placements:
+            if label == 'B':
+                self.assertTrue(box[2] < x - 5 or box[0] > x + 5)
+        self.assertIsNone(marker_layout((120, 96), {'A': [14, 19], 'B': [16, 20]}))
 
     def test_bind_and_publish_only_verified_instance_pixels(self):
         with TemporaryDirectory() as folder:
@@ -88,6 +97,9 @@ class CorrespondenceBindings(TestCase):
             self.assertEqual([Path(asset).read_bytes() for asset in record['assets']], expected)
             self.assertEqual([ref['index'] for ref in record['question_spec']['observation_inputs']
                               if ref.get('role') == 'marker_image'], [0, 1])
+            record['assets'] = []
+            publish_certified_rgbd(record, {'id': 'C27-T03'}, root, receipt, root / 'recovered', {})
+            self.assertEqual([Path(asset).read_bytes() for asset in record['assets']], expected)
             # A destination fragment below the visibility-summary threshold
             # cannot support either a marker or an assertion of absence.
             fragment = {'id': 'fragment', 'prim_path': '/fragment', 'kind': 'mesh'}
