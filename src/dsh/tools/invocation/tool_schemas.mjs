@@ -26,10 +26,20 @@ export function fullToolSchema(tool) {
 function compactProperty(schema) {
   if (typeof schema !== 'object' || schema === null) return schema;
   const {type, enum: choices, const: constant, items} = schema;
+  // A deferred description is retrievable. Required keys, including keys
+  // inside array rows, must already be visible on the first invocation.
+  const fields = {};
+  if (type === 'object' && schema.properties && Array.isArray(schema.required) && schema.required.length) {
+    fields.required = [...schema.required];
+    fields.properties = Object.fromEntries(Object.entries(schema.properties)
+      .map(([name, property]) => [name, compactProperty(property)]));
+    if (typeof schema.additionalProperties === 'boolean') fields.additionalProperties = schema.additionalProperties;
+  }
   const bounds = Object.fromEntries(['minimum','maximum','minLength','maxLength','minItems','maxItems']
     .filter(key => schema[key] !== undefined).map(key => [key, schema[key]]));
   return {
     ...bounds,
+    ...fields,
     ...(type === undefined ? {} : {type}),
     ...(choices === undefined ? {} : {enum: choices}),
     ...(constant === undefined ? {} : {const: constant}),

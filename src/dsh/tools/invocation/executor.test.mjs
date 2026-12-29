@@ -209,7 +209,10 @@ test('large tools keep their native names and admission while full arguments are
   const {tools} = await ctx.systemPrompt.assemble({scope: agent, toolSet});
   const compact = tools.find(tool => tool.name === name);
   assert.deepEqual(compact.parameters.required, ['scene']);
-  assert.deepEqual(compact.parameters.properties.options, {type: 'object'});
+  assert.deepEqual(compact.parameters.properties.options, {
+    type:'object', additionalProperties:false, required:['mode'],
+    properties:{mode:{type:'string',enum:['native','threejs']}},
+  });
   assert.match(compact.description, new RegExp(schemaToolName));
   assert.deepEqual(tools.find(tool => tool.name === 'a_native_tool').parameters, definition.parameters);
   assert.ok(tools.some(tool => tool.name === schemaToolName));
@@ -483,4 +486,20 @@ test('timeline translates only the admitted running alias without echoing task p
   assert.doesNotMatch(JSON.stringify(reply.additionalContexts),/private note/);
   const rejected = await call('timeline_tasks',{tasks:[{status:'invented'}]});
   assert.equal(rejected.results[0].result.isError,true);
+});
+
+test('compact menus preserve the required keys and types of nested list rows', () => {
+  const row = {type:'object', required:['ids','quantity'],additionalProperties:false,properties:{
+    ids:{type:'array',items:{type:'string'},description:'Details '.repeat(300)},
+    quantity:{type:'integer',minimum:1}, optional:{type:'string'},
+  }};
+  const schema = {name:'benchforge_batch',description:'Batch',parameters:{type:'object',
+    properties:{records:{type:'array',items:row}}}};
+  const shown = compactToolSchema(schema).parameters.properties.records.items;
+  assert.deepEqual(shown.required,row.required);
+  assert.deepEqual(shown.properties.ids,{type:'array',items:{type:'string'}});
+  assert.deepEqual(shown.properties.quantity,{type:'integer',minimum:1});
+  assert.equal(shown.properties.optional.type,'string');
+  assert.equal(shown.additionalProperties,false);
+  assert.ok(row.properties.ids.description);
 });
