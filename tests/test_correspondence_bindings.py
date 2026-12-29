@@ -81,6 +81,13 @@ class CorrespondenceBindings(TestCase):
             self.assertIn(capture / 'view_7_instance.npy', deps)
             self.assertEqual([ref['role'] for ref in record['question_spec']['observation_inputs'][-2:]],
                              ['marker_image', 'marker_image'])
+            # A full resubmission can reference same-named images from an older ordering.
+            expected = [Path(asset).read_bytes() for asset in record['assets']]
+            record['assets'].reverse()
+            publish_certified_rgbd(record, {'id': 'C27-T03'}, root, receipt, root / 'revision', {})
+            self.assertEqual([Path(asset).read_bytes() for asset in record['assets']], expected)
+            self.assertEqual([ref['index'] for ref in record['question_spec']['observation_inputs']
+                              if ref.get('role') == 'marker_image'], [0, 1])
             # A destination fragment below the visibility-summary threshold
             # cannot support either a marker or an assertion of absence.
             fragment = {'id': 'fragment', 'prim_path': '/fragment', 'kind': 'mesh'}

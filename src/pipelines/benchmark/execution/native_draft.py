@@ -39,7 +39,7 @@ def _preserved_rows(result, observations, source, count, offset):
     if not result.get('items'):
         if path and (path != result.get('evidence') or changed_sources(result)):
             raise ValueError('Refresh the S4 submission before drafting missing rows')
-        return {}, set()
+        return {}, set(), {}, set()
     if (not path or path != result.get('evidence') or not result.get('evidence_version')
             or changed_sources(result) or result.get('required_items') != count):
         raise ValueError('Refresh the partial S4 receipt before drafting missing rows')
@@ -53,9 +53,21 @@ def _preserved_rows(result, observations, source, count, offset):
     from pipelines.benchmark.execution.source_collection import observation_identity
 
     by_identity = {}
-    fixed, unassigned, used = {}, [], set()
-    for number, line in lines.items():
+    fixed, unassigned, used, difficulty_slots = {}, [], set(), set()
+    complete = len(lines) == count
+    replacements = {}
+    for original_slot, (number, line) in enumerate(lines.items(), offset):
         if number in rejected:
+            # The rejected row can only identify an existing observation. Its
+            # annotations, answer and difficulty must never enter the new draft.
+            try:
+                rejected_row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if complete and isinstance(rejected_row, dict):
+                key = rejected_row.get('evidence_row_id')
+                if isinstance(key, str) and key in observations:
+                    replacements[original_slot] = key
             continue
         row = json.loads(line)
         key = row.get('evidence_row_id')
@@ -72,17 +84,28 @@ def _preserved_rows(result, observations, source, count, offset):
             raise ValueError('Accepted S4 rows need distinct certified observations')
         used.add(key)
         difficulty = row.get('question_spec', {}).get('difficulty')
-        if difficulty is None:
-            unassigned.append(row)
-        else:
+        if difficulty is not None:
             slot = difficulty.get('slot') if isinstance(difficulty, dict) else None
-            if type(slot) is not int or slot in fixed or not offset <= slot < offset + count:
+            if type(slot) is not int or slot in difficulty_slots or not offset <= slot < offset + count:
                 raise ValueError('Accepted S4 slots conflict with the saved allocation')
+            difficulty_slots.add(slot)
+        # Full ledgers already assign item IDs by position. A difficulty slot
+        # is an independent constraint, not permission to move an accepted item.
+        if complete:
+            fixed[original_slot] = row
+        elif difficulty is not None:
             fixed[slot] = row
+        else:
+            unassigned.append(row)
     free = (slot for slot in range(offset, offset + count) if slot not in fixed)
     for row in unassigned:
         fixed[next(free)] = row
-    return fixed, used
+    reserved = {}
+    for slot, key in replacements.items():
+        if slot not in fixed and key not in used:
+            reserved[slot] = key
+            used.add(key)
+    return fixed, used, reserved, difficulty_slots
 
 
 def draft_attempted(state, name, source, result):
@@ -138,12 +161,22 @@ def write_native_draft(workspace, step, plan, state):
     observations = {row['row_id']: row for row in candidates}
     if len(observations) < count or len(observations) != len(candidates):
         raise ValueError('Native drafts require enough distinct certified observations for this template')
-    fixed, used = _preserved_rows(result, observations, receipt['evidence'], count, offset)
+    fixed, used, reserved, occupied = _preserved_rows(result, observations, receipt['evidence'], count, offset)
     remaining = (key for key in observations if key not in used)
-    drafts = [fixed[slot] if slot in fixed else {
-        'evidence_row_id': next(remaining), 'native_question': True,
-        'question_spec': {'difficulty': {'seed': seed, 'slot': slot}},
-    } for slot in range(offset, offset + count)]
+    positions = range(offset, offset + count)
+    # Reserve each free position's own difficulty before assigning conflicts.
+    spare = (slot for slot in positions if slot in fixed and slot not in occupied)
+    drafts = []
+    for position in positions:
+        if position in fixed:
+            drafts.append(fixed[position])
+            continue
+        difficulty = next(spare) if position in occupied else position
+        drafts.append({
+            'evidence_row_id': reserved[position] if position in reserved else next(remaining),
+            'native_question': True,
+            'question_spec': {'difficulty': {'seed': seed, 'slot': difficulty}},
+        })
     content = ''.join(json.dumps(row) + '\n' for row in drafts).encode()
     if len(content) > LEDGER_LIMIT:
         raise ValueError('Native draft exceeds the supported ledger size')

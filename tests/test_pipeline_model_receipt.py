@@ -394,3 +394,48 @@ def test_native_retry_after_rejected_explicit_shard_and_legacy_preparation_failu
         with patch.object(runner, '_run_locked_impl', return_value=rejected) as execute:
             runner._run_locked(args, tmp_path, None, None)
             assert execute.call_count == 1
+
+
+def test_native_repair_keeps_unaffected_positions_and_certified_holes(tmp_path):
+    from pathlib import Path
+
+    from pipelines.benchmark.execution.native_draft import write_native_draft
+    from storage.file_versions import file_version
+
+    source = tmp_path / 'observations.jsonl'
+    source.write_text(''.join(json.dumps({'row_id': key, 'template_id': 'C14-T01'}) + '\n'
+                              for key in ('extra', 'a', 'b', 'c', 'd')))
+    ledger = tmp_path / 'questions.jsonl'
+    rows = [{'evidence_row_id': 'a'}, {'evidence_row_id': 'd', 'question': 'rejected'},
+            {'evidence_row_id': 'c'}, {'evidence_row_id': 'b', 'question': 'rejected'}]
+    ledger.write_text('\n\n'.join(map(json.dumps, rows)) + '\n')
+    receipt = {'state': 'completed', 'validation_contract': 'benchforge.observation-collection/v1',
+               'evidence': str(source), 'evidence_version': file_version(source)}
+    result = {'state': 'needs_evidence', 'accepted_collection': str(source),
+              'submitted_evidence': str(ledger), 'evidence': str(ledger), 'evidence_version': file_version(ledger),
+              'required_items': 4, 'items': 2, 'submitted_rows': 4, 'issues': [{'record': 3}, {'record': 7}]}
+    step = {'id': 'items', 'uses': 'templates.produce', 'question_group_slot_start': 6,
+            'arguments': {'selections': '$inputs.selections', 'evidence': '$obs.evidence'}}
+    plan = {'inputs': {'seed': 12, 'selections': [{'template_ids': ['C14-T01'], 'count': 4}]}, 'steps': [step]}
+    state = {'steps': {'obs': {'state': 'completed', 'result': receipt}, 'items': {'result': result}}}
+
+    def replay():
+        path = Path(write_native_draft(tmp_path, step, plan, state))
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    draft = replay()
+    assert [row['evidence_row_id'] for row in draft] == ['a', 'd', 'c', 'b']
+    assert draft[0] == rows[0] and draft[2] == rows[2]
+    for slot in (1, 3):
+        assert draft[slot] == {'native_question': True, 'evidence_row_id': rows[slot]['evidence_row_id'],
+                               'question_spec': {'difficulty': {'seed': 12, 'slot': slot + 6}}}
+
+    rows[2]['question_spec'] = {'difficulty': {'seed': 12, 'slot': 7}}
+    ledger.write_text(json.dumps(rows[0]) + '\n\n{broken\n\n' + json.dumps(rows[2]) +
+                      '\n\n' + json.dumps({'evidence_row_id': 'c'}) + '\n')
+    result['evidence_version'] = file_version(ledger)
+    draft = replay()
+    assert draft[0] == rows[0] and draft[2] == rows[2]
+    assert draft[1]['question_spec']['difficulty']['slot'] == 6
+    assert draft[3]['question_spec']['difficulty']['slot'] == 9
+    assert len({row['evidence_row_id'] for row in draft}) == len(draft) == 4

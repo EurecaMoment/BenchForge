@@ -319,11 +319,19 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         if template['id'] != 'C14-T01' or 0 not in certified:
             raise ValueError('Point markers require the certified RGB frame')
         overlays[0] = record['parameters']['points']
-    if correspondence and 'marker_image' not in roles.values():
+    marker_slots = {}
+    if correspondence:
         from capabilities.dataset_authoring.stock_object_views import match_objects
 
         parameters = record['parameters']
         match_objects(capture, parameters)
+        # Overlay filenames are local to a build. Rebuild supplied markers
+        # from the current certified views, including on full-ledger revisions.
+        previous = [i for i, role in roles.items() if role == 'marker_image']
+        slots = [references[i]['index'] for i in previous if references[i]['source'] == 'assets']
+        if len(previous) != len(set(slots)) or len(previous) > 2:
+            raise InvalidQuestionPresentation('Use one distinct marker asset per view or omit the marker assets')
+        replaced.update(previous)
         for name in ('viewA', 'viewB'):
             view = parameters[name]
             index = view['index']
@@ -331,6 +339,8 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                 raise ValueError(f'{name}.index must identify a certified RGB slot in observation_inputs')
             if any(not re.fullmatch(r'[A-Za-z0-9_.-]{1,36}', key) for key in view['markers']):
                 raise InvalidQuestionPresentation('Use short alphanumeric marker IDs or provide labeled marker images')
+            if slots:
+                marker_slots[index] = slots.pop(0)
             overlays[index] = view['markers']
     if not missing and not labels and not overlays:
         return capture.dependencies
@@ -363,9 +373,13 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                     path = output / f'marker_view_{len(published) + 1}.png'
                     overlay.save(path, compress_level=1)
                     published[key] = path
-                additions.append({'source': 'assets', 'index': len(assets), 'representation': 'image',
+                asset_index = marker_slots.get(index, len(assets))
+                if asset_index == len(assets):
+                    assets.append(str(path.resolve()))
+                else:
+                    assets[asset_index] = str(path.resolve())
+                additions.append({'source': 'assets', 'index': asset_index, 'representation': 'image',
                                   'label': prefix + ref['label'], 'role': 'marker_image'})
-                assets.append(str(path.resolve()))
         if not missing:
             continue
         view = capture.view(index, camera_only=True)
