@@ -84,3 +84,18 @@ test('a failed summary keeps the admission and backs off on the next step', asyn
   assert.equal(await f.run(), f.decision);
   assert.deepEqual(f.calls, ['attempt']);
 });
+
+test('the active preset supplies its own isolated compaction engine', async () => {
+  const f = fixture();
+  const engine = f.services.compaction;
+  delete f.services.compaction;
+  f.services.agentPresets = {
+    serviceFor(agent, name) {
+      assert.equal(agent.session, f.session);
+      if (name === 'compaction') return engine;
+    },
+  };
+  const result = await f.run();
+  assert.deepEqual(f.calls, [[1, 1]]);
+  assert.equal(result.messages.length, 2);
+});

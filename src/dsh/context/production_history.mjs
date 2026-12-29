@@ -50,9 +50,15 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
         !Number.isSafeInteger(view.decision?.state_rev)) return decision;
     const {plan, run} = view;
     try {
-      const meter = agent.ctx?.get('tokenMeter') || ctx.get('tokenMeter');
-      const engine = agent.ctx?.get('compaction') || ctx.get('compaction');
-      if (!meter?.measure || !engine?.compactRegion) return decision;
+      // Compaction is isolated inside the agent's mounted preset. Its revision may
+      // differ from the host generation after a rolling update.
+      const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
+      const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
+      const meter = service('tokenMeter');
+      const engine = service('compaction');
+      if (!meter?.measure || !engine?.compactRegion) {
+        throw new Error('Missing token meter or compaction service in the active preset');
+      }
       signal.throwIfAborted();
       const range = productionRange(session, meter.measure(session));
       if (!range) return decision;
