@@ -72,12 +72,15 @@ def _unpack_grid(grid):
 def compact_symbolic_review_packet(packet):
     template = packet['template']
     if ('operator_program' in template or template.get('controller_id') or template.get('base_template_id')
-            or template['id'] not in {'C77-T01', 'C80-T01', 'P006-T01', 'P005-T01'}):
+            or template['id'] not in {'C77-T01', 'C77-T02', 'C77-T03', 'C80-T01', 'P006-T01', 'P005-T01'}):
         return packet
     episode = packet['episode']
-    if not any(key in episode for key in ('native_navigation', 'native_exploration', 'native_information')):
+    if not any(key in episode for key in ('native_navigation', 'native_goal', 'native_exploration', 'native_information')):
         return packet
     episode = dict(episode)
+    if 'native_goal' in episode:
+        goal = episode['native_goal']
+        episode['native_goal'] = {**goal, 'grid': _pack_grid(goal['grid'])}
     if 'native_navigation' in episode:
         episode['native_navigation'] = _pack_grid(episode['native_navigation'])
     # These three fixed replay adapters use their registered template ID.
@@ -99,6 +102,9 @@ def expand_symbolic_review_packet(packet):
         raise ValueError('Invalid bounded review packet')
     value = json.loads(raw)
     episode = value['episode']
+    if 'native_goal' in episode:
+        goal = episode['native_goal']
+        episode['native_goal'] = {**goal, 'grid': _unpack_grid(goal['grid'])}
     if 'native_navigation' in episode:
         episode['native_navigation'] = _unpack_grid(episode['native_navigation'])
     return value

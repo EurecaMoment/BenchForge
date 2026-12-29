@@ -134,6 +134,10 @@ def replay_interaction(template_id, parameters, derivation, actions):
         return native_run(template_id, parameters, actions)
     if template_id in PIPE_IDS:
         return replay_pipe(parameters, actions, template_id=template_id)
+    if template_id in ('C77-T02', 'C77-T03') and 'native_goal' in derivation:
+        from capabilities.dataset_authoring.scene_navigation_goals import run_goal
+
+        return run_goal(template_id, parameters, derivation['native_goal'], actions)
     if template_id == 'C77-T01' and 'native_navigation' in derivation:
         from capabilities.dataset_authoring.scene_navigation import replay_navigation
 
@@ -188,7 +192,8 @@ def interaction_turn(template_id, parameters, derivation):
     if template_id in PIPE_IDS:
         result = replay_pipe(parameters, derivation['actions'], template_id=template_id)
         return answer_from_trace(template_id, result, derivation['turn'])
-    if ((template_id == 'C77-T01' and 'native_navigation' in derivation)
+    if ((template_id in ('C77-T02', 'C77-T03') and 'native_goal' in derivation)
+            or (template_id == 'C77-T01' and 'native_navigation' in derivation)
             or (template_id in ('C80-T01', 'P006-T01') and 'native_exploration' in derivation)
             or (template_id == 'P005-T01' and 'native_information' in derivation)):
         result = replay_interaction(template_id, parameters, derivation, derivation['actions'])
@@ -205,6 +210,8 @@ def initial_observation(template_id, parameters, derivation):
         return native_run(template_id, parameters, initial_only=True)
     if template_id in PIPE_IDS:
         return _pipe(template_id, parameters).observe()
+    if template_id in ('C77-T02', 'C77-T03') and 'native_goal' in derivation:
+        return replay_interaction(template_id, parameters, derivation, [])['initial']
     if template_id == 'C77-T01' and 'native_navigation' in derivation:
         from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
 

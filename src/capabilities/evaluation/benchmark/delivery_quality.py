@@ -247,7 +247,8 @@ def review_payload(root, question, omitted, authority=None, *, _signed_text=None
     if 'interaction' in question and authority is not None:
         derivation = authority['source_provenance']['derivation']
         payload['episode_binding'] = blake2b(json.dumps([
-            authority['template_id'], authority['oracle_version'], authority['parameters'], derivation.get('seed')],
+            authority['template_id'], authority['oracle_version'], authority['parameters'],
+            derivation.get('native_goal', derivation.get('seed'))],
             sort_keys=True, ensure_ascii=False, allow_nan=False).encode(), digest_size=20).hexdigest()
     return payload
 
@@ -598,6 +599,8 @@ def item_review(request, seal=False, *, config=None):
 
             derivation = authority['source_provenance']['derivation']
             episode = {key: derivation[key] for key in ('seed',) if key in derivation}
+            if controller_id(template) in ('C77-T02', 'C77-T03') and 'native_goal' in derivation:
+                episode['native_goal'] = derivation['native_goal']
             if controller_id(template) == 'C77-T01' and 'native_navigation' in derivation:
                 # The private review controller must use the same certified
                 # scene grid as the published navigation item.

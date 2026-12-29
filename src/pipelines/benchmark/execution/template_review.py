@@ -710,7 +710,7 @@ def play(packet, actions, *, config=None, execution_id=None, step_index=None, ex
     if not isinstance(actions, list):
         raise ValueError('Provide a sequence of structured actions')
     measured_prefix = any(key in packet.get('episode', {}) for key in (
-        'native_navigation', 'native_exploration', 'native_information'))
+        'native_navigation', 'native_goal', 'native_exploration', 'native_information'))
     if search_query is not None:
         episode = packet.get('episode', {})
         if prefixes is not None or not ('native_navigation' in episode or 'native_exploration' in episode):

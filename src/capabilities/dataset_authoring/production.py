@@ -1014,9 +1014,14 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     source_media = source_media.resolve()
                     stat = source_media.stat()
                     version = (str(source_media), stat.st_size, stat.st_mtime_ns)
+                    filename = f'observation_{index}{source_media.suffix}'
+                    if (tid == 'C77-T02' and index == 1
+                            and 'native_goal' in sample.get('source_provenance', {}).get('derivation', {})):
+                        filename = 'target_reference.png'
+                        version = (*version, 'target_reference')
                     target = media_copies.get(version)
                     if target is None:
-                        target = pending_media.setdefault(version, media_dir / f'observation_{index}{source_media.suffix}')
+                        target = pending_media.setdefault(version, media_dir / filename)
                     media.append(target.relative_to(root).as_posix())
                 if using_source:
                     # Use the published filenames and projected roles. Read

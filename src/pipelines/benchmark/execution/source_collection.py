@@ -129,6 +129,12 @@ def _preflight_declared_query(record, template, base, receipt):
     parameters = record.get('parameters')
     origin = record['provenance']
     recipe = origin.get('derivation')
+    if (base_id in ('C77-T02', 'C77-T03') and isinstance(recipe, dict) and 'native_goal' in recipe
+            and 'operator_program' not in template):
+        from capabilities.dataset_authoring.scene_navigation_goals import validate_goal
+
+        _, measured = validate_goal(base_id, record, base, receipt, template.get('observation_requirements'))
+        return dependencies | measured
     if (base_id in ('C77-T02', 'C77-T03') and isinstance(recipe, dict) and 'native_navigation' in recipe
             and 'operator_program' not in template):
         raise ValueError('A category navigation track cannot certify image matching or historical recall. '

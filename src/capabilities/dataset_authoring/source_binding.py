@@ -322,7 +322,13 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             from capabilities.dataset_authoring.pipeline_interaction import answer_from_trace, interaction_turn
             from capabilities.task_catalog.interactive_programs import SYMBOLIC_EPISODES
 
-            if task_id == 'C77-T01' and provenance.get('native_episode_id'):
+            if task_id in ('C77-T02', 'C77-T03') and 'native_goal' in derivation:
+                from capabilities.dataset_authoring.scene_navigation_goals import validate_goal
+
+                result, measured = validate_goal(task_id, record, base, receipt, template.get('observation_requirements'))
+                dependencies.update(measured)
+                replayed = answer_from_trace(task_id, result, derivation.get('turn'))
+            elif task_id == 'C77-T01' and provenance.get('native_episode_id'):
                 from capabilities.dataset_authoring.scene_navigation import validate_native_reference
 
                 requirements = template.get('observation_requirements')

@@ -69,11 +69,16 @@ def validate_native_episode(record, receipt, *, required=False, interaction=Fals
     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
 
     embodied_sensor = ((template or {}).get('observation_requirements') or {}).get('sensor_mount_contract') == MOUNT_CONTRACT
-    if (require_physical_interaction and adapter in ('C77-T02', 'C77-T03')
+    origin = record.get('provenance') or {}
+    recipe = origin.get('derivation')
+    measured_goal = (adapter in ('C77-T02', 'C77-T03') and isinstance(recipe, dict)
+                     and 'native_goal' in recipe and 'operator_program' not in (template or {}))
+    if measured_goal and not origin.get('native_episode_id'):
+        raise ValueError('A measured image or history goal requires a registered navigation episode')
+    if (require_physical_interaction and adapter in ('C77-T02', 'C77-T03') and not measured_goal
             and 'operator_program' not in (template or {})):
-        raise ValueError(f'{adapter} uses a seeded grid. A registered moving body cannot certify its '
-                         'goal and STOP. Request navigation_preview with this template_id for missing '
-                         'bindings. Physical interaction requires a reviewed compatible controller.')
+        raise ValueError(f'{adapter} physical interaction needs a reviewed compatible controller. '
+                         'Use replay_navigation with this template_id and the registered navigation episode.')
     if (adapter in INTERACTIVE_PROGRAM_IDS and interaction and not robot_locomotion and not require_registered
             and not require_physical_interaction and not embodied_sensor
             and not (record.get('provenance') or {}).get('native_episode_id')):

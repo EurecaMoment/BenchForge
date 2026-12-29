@@ -139,7 +139,8 @@ def navigation_preview(store, request):
             raise ValueError('Use a separate physical navigation_preview for scene and body arguments')
         return {'action': 'collect_trajectories', 'state': 'GRID_REPLAYED', 'preflight_only': True,
                 'template_id': 'C77-T01', 'grid_preview': _grid_preview('C77-T01', request['grid_preview'])}
-    if isinstance(request, dict) and request.get('template_id') in ('C77-T02', 'C77-T03'):
+    if (isinstance(request, dict) and request.get('template_id') in ('C77-T02', 'C77-T03')
+            and request.get('discover') is not True):
         template = request['template_id']
         image_goal = template == 'C77-T02'
         preview = {}
@@ -155,17 +156,22 @@ def navigation_preview(store, request):
                 'missing': (['registered_target_reference_rgb', 'image_goal_stop_replay'] if image_goal else
                             ['registered_prior_visits', 'recall_action_receipt', 'history_goal_stop_replay']),
                 'supported_contract': 'seeded_grid_replay',
+                'native_source': 'replay_navigation',
                 'grid_preview_fields': ['seed', 'budget'] + ([] if image_goal else ['history_cue']),
                 'required_inputs': (['seed', 'actions', 'turn', 'accepted_initial_rgb', 'target_reference.png']
                                     if image_goal else ['seed', 'history_cue', 'recall', 'actions', 'turn']),
-                'next': ('Use the frozen grid controller only if authorized by the plan. '
-                         'Physical routes require a reviewed matching controller. Preserve the original template.')}
+                'next': ('Use collect_trajectories with navigation_preview={task_id,revision,discover:true} '
+                         'and validate_only=true to draft an actuated route. Launch, collect, then '
+                         'use replay_navigation with this template_id, task_id, revision, category and '
+                         'native_episode_id. Supply action_sample_ends for corrections. '
+                         'C77-T03 also requires prior={native_episode_id,category} from an earlier registered '
+                         'visit crossing two regions and reaching the same goal before the new run.')}
     if isinstance(request, dict) and request.get('discover') is True:
         required = {'task_id', 'revision', 'discover'}
         if (not required <= request.keys() or request.keys() - required - {'template_id', 'offset'}
-                or request.get('template_id', 'C77-T01') != 'C77-T01'
+                or request.get('template_id', 'C77-T01') not in ('C77-T01', 'C77-T02', 'C77-T03')
                 or type(request.get('offset', 0)) is not int or request.get('offset', 0) < 0):
-            raise ValueError('Route discovery requires C77-T01, task_id, revision and optional nonnegative offset')
+            raise ValueError('Route discovery requires a C77 template, task_id, revision and optional nonnegative offset')
         scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
         return _discover(scene, request)
     required = {'task_id', 'revision', 'body_path', 'category'}
@@ -366,7 +372,8 @@ def _discover(scene, request):
     offset = request.get('offset', 0)
     rejected = Counter()
     eligible = 0
-    base = {'task_id': request['task_id'], 'revision': request['revision'], 'template_id': 'C77-T01'}
+    requested = request.get('template_id', 'C77-T01')
+    base = {'task_id': request['task_id'], 'revision': request['revision'], 'template_id': requested}
     actors = sorted(key for key, entity in entities.items() if entity['dynamic'])
     geometry = {key for room in program['rooms'] for key in room.get('geometry', {}).get('object_ids', [])}
     if not program.get('cameras'):
@@ -406,14 +413,30 @@ def _discover(scene, request):
                        if _category_matches(item['label'], category)}
             goals = navigation_goals(grid['origin_world_xy_m'], grid['walkable'], targets)
             candidate = {**grid, 'category': category, 'goals': goals}
-            draft = {**base, 'body_path': body, 'category': category, 'camera_path': root + '/Cameras/View0',
+            draft = {**base, 'template_id': 'C77-T01', 'body_path': body, 'category': category, 'camera_path': root + '/Cameras/View0',
                      'camera_offset_m': [0., 0., height-initial[2]], 'rotation_deg': [0., 0., 0.]}
             try:
                 route = _preview_route(scene, draft, {**params, 'category': category}, candidate, initial)
             except ValueError as error:
                 rejected[str(error)] += 1
                 continue
+            if requested == 'C77-T03':
+                from capabilities.dataset_authoring.regions import region_for
+
+                zones = program.get('zones', [])
+                samples = route['navigation_plan']['samples']
+                visits = [region_for({'current_center': changes[0]['translation']}, zones) for changes in samples]
+                if not visits[-1] or not any(v and v != visits[-1] for v in visits[:-2]):
+                    rejected['need_distinct_historical_regions'] += 1
+                    continue
             if eligible == offset:
+                route['template_id'] = requested
+                if requested == 'C77-T02':
+                    route['after_registration'] = 'Run image_goal_replay to verify the real target before S3.'
+                if requested == 'C77-T03':
+                    route['after_registration'] = ('Keep the first history_source. Reopen this route in a fresh world '
+                                                   'and supply that history_source as prior in replay_navigation '
+                                                   'with template_id=C77-T03 on the second recording.')
                 route['discovery'] = {'offset': offset, 'preview': draft,
                                       'next_preview': {**request, 'offset': offset + 1}}
                 return route

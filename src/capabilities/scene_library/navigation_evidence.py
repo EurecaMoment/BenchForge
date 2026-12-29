@@ -22,14 +22,28 @@ def recover_navigation(store, request):
     from capabilities.scene_library.registered_episode_receipts import ID_PATTERN
 
     fields = {'task_id', 'revision', 'native_episode_id', 'category'}
-    if (not isinstance(request, dict) or set(request) - {'action_sample_ends'} != fields
+    if (not isinstance(request, dict) or set(request) - {'action_sample_ends', 'template_id', 'prior'} != fields
             or not isinstance(request['native_episode_id'], str)
             or not re.fullmatch(ID_PATTERN, request['native_episode_id'])
             or not isinstance(request['category'], str) or not request['category'].strip()):
         raise ValueError('Replay requires task_id, revision, registered native_episode_id and category')
     source = {'task_id': request['task_id'], 'revision': request['revision']}
     identifier = request['native_episode_id']
-    scene, = accepted_scenes(store, [{**source, 'native_episode_ids': [identifier]}])['scenes']
+    template = request.get('template_id', 'C77-T01')
+    if template not in ('C77-T01', 'C77-T02', 'C77-T03') or ('prior' in request) != (template == 'C77-T03'):
+        raise ValueError('Choose C77-T01, C77-T02 or C77-T03. Only T03 requires prior={native_episode_id,category}')
+    identifiers = [identifier]
+    if template == 'C77-T03':
+        prior = request['prior']
+        if (not isinstance(prior, dict) or set(prior) - {'action_sample_ends'} != {'category', 'native_episode_id'}
+                or not isinstance(prior['native_episode_id'], str) or not re.fullmatch(ID_PATTERN, prior['native_episode_id'])
+                or prior['native_episode_id'] == identifier or not isinstance(prior['category'], str)):
+            raise ValueError('Use the earlier separately registered visit under prior with its original category')
+        identifiers.append(prior['native_episode_id'])
+    scene, = accepted_scenes(store, [{**source, 'native_episode_ids': identifiers}])['scenes']
+    source['template_id'] = template
+    if template == 'C77-T03':
+        source['prior'] = prior
     matches = [item for item in scene['native_episodes'] if item['id'] == identifier]
     if len(matches) != 1:
         raise ValueError('An authorized navigation episode must resolve to one registered receipt')
@@ -78,8 +92,28 @@ def navigation_candidate(store, result, directory):
     refs = [{key: frame[key] for key in ('batch_id', 'job_id', 'view_id')} for frame in track['frames']]
     request = {'task_id': source['task_id'], 'revision': source['revision'],
                'native_episode_ids': [episode_id], 'retained_frames': refs}
+    if 'prior' in source:
+        request['native_episode_ids'].append(source['prior']['native_episode_id'])
     scene, = accepted_scenes(store, [request])['scenes']
-    return replay_candidate(scene, route, track, refs, directory)
+    category_row = replay_candidate(scene, route, track, refs, directory)
+    template = source.get('template_id', 'C77-T01')
+    if template == 'C77-T01':
+        return category_row
+    from capabilities.dataset_authoring.scene_navigation_goals import goal_candidate
+
+    def reference(row):
+        return {'episode_id': row['provenance']['native_episode_id'], 'parameters': row['parameters'],
+                'derivation': row['provenance']['derivation']}
+
+    prior = None
+    if 'prior' in source:
+        earlier = source['prior']
+        approved, = [row for row in scene['native_episodes'] if row['id'] == earlier['native_episode_id']]
+        old_track, old_route = _registered_route(approved, earlier)
+        prior = reference(replay_candidate({**scene, 'retained_frames': approved['frames']},
+                                           old_route, old_track, old_track['frames'], directory))
+    row, _ = goal_candidate(template, scene, directory, reference(category_row), prior)
+    return row
 
 
 def replay_candidate(scene, route, track, refs, directory):
@@ -141,4 +175,21 @@ def publish_navigation(store, directory, result):
             result['s3_collection'] = {'state': 'candidate', 'template_id': row['template_id'],
                                        'candidates': 1, 'evidence': str(logical_path(path)),
                                        'next': 'Preflight this evidence with the frozen S3 navigation shard.'}
+            if row['template_id'] == 'C77-T01':
+                source = result['navigation_source']
+                track, = result['episodes']
+                result['history_source'] = {'category': source['navigation']['category'],
+                                            'native_episode_id': track['id'],
+                                            'action_sample_ends': track['action_sample_ends']}
+                result['image_goal_replay'] = {'action': 'collect_trajectories', 'request': {'replay_navigation': {
+                    'template_id': 'C77-T02', 'task_id': source['task_id'], 'revision': source['revision'],
+                    'category': source['navigation']['category'], 'native_episode_id': track['id'],
+                    'action_sample_ends': track['action_sample_ends']}}}
+            else:
+                roles = ['rgb', 'target_reference'] if row['template_id'] == 'C77-T02' else ['rgb'] * 3
+                labels = (['Start', 'Target reference'] if len(roles) == 2 else
+                          ['Current start', 'Earlier recorded visit', 'Last recorded visit'])
+                result['s3_collection']['observation_inputs'] = [
+                    {'source': 'media', 'index': i, 'representation': 'image', 'role': role, 'label': labels[i]}
+                    for i, role in enumerate(roles)]
     return result
