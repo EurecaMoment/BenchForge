@@ -56,13 +56,25 @@ function replayCorrection(bindings, tasks) {
   }
 }
 
+// Match load_submitted_controls. A complete native record can carry the
+// originating item label while varying its bound parameters or observations.
+function controlReference(candidate) {
+  if (typeof candidate === 'string') return {path:candidate};
+  if (!object(candidate) || !Object.keys(candidate).every(key =>
+    ['item_id','path','kind','task_id','revision'].includes(key))) return;
+  if (Object.hasOwn(candidate, 'item_id') === Object.hasOwn(candidate, 'path')) return;
+  return candidate;
+}
+
 function repeatedControl(controls) {
   if (!object(controls)) return;
   for (const [item, pair] of Object.entries(controls)) {
     if (!object(pair)) continue;
-    const changed = pair.changed?.item_id;
-    const invariant = pair.invariant?.item_id;
-    if (changed === item || invariant === item || (typeof changed === 'string' && changed === invariant))
+    const changed = controlReference(pair.changed);
+    const invariant = controlReference(pair.invariant);
+    const sameItem = typeof changed?.item_id === 'string' && changed.item_id === invariant?.item_id;
+    const sameFile = typeof changed?.path === 'string' && changed.path === invariant?.path;
+    if (changed?.item_id === item || invariant?.item_id === item || sameItem || sameFile)
       return 'Controls for ' + JSON.stringify(item) + ' must be distinct from the base and each other. ' +
         'Use a different frozen item for each role or supply two source-bound replay records. ' +
         'The changed control must alter the answer and the invariant control must preserve it.';

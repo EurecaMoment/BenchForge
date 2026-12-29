@@ -228,3 +228,15 @@ test('delegation shows required input and output fields in the actual compact sc
   assert.match(compactToolSchema(native).parameters.properties.cwd.description,/isolated workspace/);
   assert.equal(native.parameters.properties.cwd.description,'Inherit workspace');
 });
+
+test('queued reminders coalesce across attempts only for equivalent recovery notices', () => {
+  const source = {kind:'benchforge/production-continue',receiptVersion:receiptVersion(version)};
+  const old = text('Check gaps',{...source,noticeKey:'run:recovery:1'});
+  const newer = text('Check gaps',{...source,noticeKey:'run:recovery:2'});
+  const review = text('Check gaps',{...source,noticeKey:'review',review:{state:'elapsed'}});
+  const user = text('Check gaps',{kind:'user'});
+  const waiting = text('Wait for evidence',{...source,noticeKey:'other:recovery:1'});
+  const messages = [old, user, review, waiting, newer];
+  const result = projectNotices(history(), {messages}, version, createUserMessage);
+  assert.deepEqual(result.messages,[user, review, waiting, newer]);
+});

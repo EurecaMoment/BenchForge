@@ -87,3 +87,17 @@ test('receipt context carries only the current run quality report for matching w
   source.sources.item_quality = '/work/another/steps/draft/item_quality.json';
   assert.doesNotMatch(render(),/item_quality.json/);
 });
+
+test('native variants are judged by their evidence instead of a copied item label', () => {
+  const record = {item_id:'item-a', template_id:'template', provenance:{task_id:'scene',revision:2,path:'capture'},
+    parameters:{target:'first'}, question_spec:{parameter_bindings:{target:'first'}}};
+  const other = {...record, parameters:{target:'second'}, question_spec:{parameter_bindings:{target:'second'}}};
+  const value = {'item-a':{changed:other, invariant:record}};
+  assert.equal(check({question_quality_controls:value}), undefined);
+  assert.equal(check({recovery:{...handle('c'),value}}), undefined);
+  const self = {item_id:'item-a',task_id:'scene',kind:'changed',revision:2};
+  assert.match(check({question_quality_controls:{'item-a':{changed:self}}}), /distinct/);
+  const sameFile = {'item-a':{changed:'record.json',invariant:{path:'record.json'}}};
+  assert.match(check({recovery:{...handle('c'),value:sameFile}}), /distinct/);
+  assert.match(receiptMessage(view,msg => msg).content[0].text, /question_spec.parameter_bindings/);
+});

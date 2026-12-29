@@ -79,6 +79,11 @@ export function receiptMessage(view, createMessage, summarySeq) {
     if (handles.every(Boolean) && JSON.stringify(handles).length <= 2048) focus.remaining_task_ids = handles;
     else focus.remaining_scope = 'Refresh decision.recovery_work.tasks before selecting additional targets';
   }
+  if (focus.outstanding.some(task => task.binding === 'question_quality_controls')) {
+    focus.control_rules = 'Use distinct evidence or parameter bindings for base, changed and invariant. ' +
+      'For native records, align parameters with question_spec.parameter_bindings. ' +
+      'For interactions, replay the original actions to check that changed fails and invariant succeeds.';
+  }
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +

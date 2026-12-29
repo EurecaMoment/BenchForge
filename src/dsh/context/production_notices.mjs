@@ -49,6 +49,7 @@ export function projectNotices(session, admission, view, createMessage) {
   if (!session.append || !session.surface?.nodes) return admission;
   const latest = new Map();
   const queued = new Map();
+  const reminders = new Map();
   const messages = [];
   let changed = false;
   for (let message of admission.messages) {
@@ -67,6 +68,19 @@ export function projectNotices(session, admission, view, createMessage) {
         // A refresh and its stale predecessor can enter the same model step.
         // Prefer the current decision without disturbing intervening messages.
         messages[previous.index] = null;
+      }
+      // A followup and a steer may convey the same reminder under different
+      // attempt numbers. Keep the last copy, scoped to its work and receipt.
+      if (!stale && !source.review && source.receiptVersion && category(source, text) === 'recovery' &&
+          /:recovery:\d+$/.test(source.noticeKey)) {
+        const group = source.noticeKey.replace(/:recovery:\d+$/, '');
+        const identity = JSON.stringify([group, source.receiptVersion, text]);
+        const prior = reminders.get(identity);
+        if (prior !== undefined) {
+          messages[prior] = null;
+          changed = true;
+        }
+        reminders.set(identity, messages.length);
       }
       queued.set(source.noticeKey, {index:messages.length, stale});
       if (stale) {
