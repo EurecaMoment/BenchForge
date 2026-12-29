@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
-from storage.file_versions import changed_sources, file_version
+from storage.file_versions import changed_sources, file_version, matches_version
 
 
 def candidate_bindings(plan, bindings, prior_policies=None):
@@ -75,10 +75,22 @@ def merge_candidate_ledgers(workspace, files, previous, receipt, policy, *, epis
             raise ValueError('The previous S3 ledger is outside the current workspace')
     rejected = set()
     expected = None
+    revised = False
     if retained and str(retained) == receipt.get('evidence'):
         expected = receipt.get('evidence_version')
-        if expected:
-            rejected = {row.get('record') for row in (receipt.get('candidate_pool') or {}).get('diagnostics', [])}
+        pool = receipt.get('candidate_pool') or {}
+        # An unfinished input is a draft. A writer may append, reorder or
+        # replace it between attempts. Never transfer row numbers or credit
+        # from the previous revision. Pin the replacement for a fresh S3 pass.
+        if (expected and receipt.get('stage') == 'S3' and receipt.get('state') == 'needs_evidence'
+                and not receipt.get('collection_revision') and not matches_version(retained, expected)):
+            revised = True
+            if retained.exists():
+                expected = file_version(retained)
+            else:
+                retained = None
+        elif expected and not pool.get('retained_previous'):
+            rejected = {row.get('record') for row in pool.get('diagnostics', [])}
     paths = dict.fromkeys(([retained] if retained else []) + files)
     lines = {}
     original_count = 0
@@ -104,7 +116,7 @@ def merge_candidate_ledgers(workspace, files, previous, receipt, policy, *, epis
             original_count = len(lines)
     for record in episodes:
         append(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
-    if retained and len(lines) == original_count:
+    if retained and not revised and len(lines) == original_count:
         return retained
     if not lines:
         raise ValueError('The submitted S3 candidate files contain no records')

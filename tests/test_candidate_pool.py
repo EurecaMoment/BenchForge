@@ -152,6 +152,31 @@ class CandidateAdmissionTests(TestCase):
         retained.write_text('{}')
         self.assertIs(retain_verified_progress(prior, rejected, self.fail), rejected)
 
+    def test_revised_partial_drafts_revalidate_rows_without_stale_rejections(self):
+        from storage.artifacts import jsonl, rows
+        from storage.file_versions import file_version
+        from pipelines.benchmark.execution.candidate_pool import merge_candidate_ledgers
+
+        workspace = self.case.fixture.workspace
+        source = workspace / 'draft.jsonl'
+        correction = workspace / 'new.jsonl'
+        jsonl(source, [{'old': True}])
+        prior = {'stage': 'S3', 'state': 'needs_evidence', 'evidence': str(source),
+                 'submitted_evidence': str(source), 'evidence_version': file_version(source),
+                 'candidate_pool': {'diagnostics': [{'record': 1}]}}
+        jsonl(source, [{'corrected': True}, {'appended': True}])
+        jsonl(correction, [{'appended': True}])
+        for path in (source, correction):
+            merged = merge_candidate_ledgers(workspace, [path], str(source), prior, {})
+            self.assertNotEqual(merged, source)
+            self.assertEqual(list(rows(merged)), [{'corrected': True}, {'appended': True}])
+        for frozen in ({**prior, 'state': 'completed'}, {**prior, 'collection_revision': 'locked'}):
+            with self.assertRaisesRegex(ValueError, 'Ledger version changed'):
+                merge_candidate_ledgers(workspace, [source], str(source), frozen, {})
+        source.unlink()
+        recovered = merge_candidate_ledgers(workspace, [correction], str(source), prior, {})
+        self.assertEqual(list(rows(recovered)), [{'appended': True}])
+
     def test_incremental_shards_keep_previous_rows_and_validate_the_merged_candidates(self):
         from unittest.mock import patch
         from capabilities.scene_library.acceptance import accepted_scenes
