@@ -59,8 +59,7 @@ const text = record => {
   const state = outcome(record);
   if (record.retained?.request) {
     const result=record.observation?.tasks[0]?.result;
-    const instruction=state==='SUCCEEDED' ? 'Use resume to read registered episodes and frames, binding formal evidence.' :
-      'Read and address specific missing items below. Resume along the original request_id, preserving completed samples.';
+    const instruction = trajectoryInstruction(state, result);
     return 'Native trajectory job: '+state+'. '+instruction+'\n'+JSON.stringify({request_id:record.retained.request,
       ...result,error:record.error});
   }
@@ -92,6 +91,21 @@ If real external conditions prevent repair, use benchforge_scene_blocker to save
 };
 
 /** Durable host-owned observations. Only the service decides task outcomes. */
+function trajectoryInstruction(state, result) {
+  if (state !== 'SUCCEEDED')
+    return 'Read and address specific missing items below. Resume along the original request_id, preserving completed samples.';
+  if (result?.s3_collection?.state === 'BLOCKED')
+    return 'The recording finished but its S3 candidate failed. Use the check and issue below to repair the evidence.';
+  if (result?.s3_collection?.evidence || result?.camera_collection) {
+    const reference = result.camera_collection ? 'camera_collection for camera-pair tasks' : 's3_collection.evidence';
+    return 'Batch ' + reference + ' from finished routes for the same shard in one incremental ' +
+      'bindings.evidence_by_step array. Preserve accepted evidence. Only the S3 receipt certifies coverage.';
+  }
+  if (result?.history_source)
+    return 'Use the original collect_all handle to link the separate visits. A single visit cannot certify recall.';
+  return 'Use resume to read registered episodes and frames, binding formal evidence.';
+}
+
 /** Create a host-held persistent collection observer to coordinate reload recovery, pausing, deduplicated delivery, and task ownership. */
 export function createCaptureContinuation({table, artifacts, read, observeRetained, advanceTrajectory, retryService, resolveAgent, readOwner, deliverMessage, createMessage, repairImages,
   readReview = () => null, canObserve = () => true, signal, onError = () => {}, now = Date.now,

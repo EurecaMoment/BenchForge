@@ -54,7 +54,7 @@ export function recoveryInstruction(work, view, submitted) {
     let preview = '';
     if (batch) {
       preview = ' Start compatible routes together with benchforge_isaac_sim ' + JSON.stringify(batch) +
-        '. Resume by batch handle. Use collect_all and submit [s3_collection.evidence] while pending routes continue.';
+        '. Resume by batch handle. Batch the returned s3_collection.evidence paths for each shard while pending routes continue. Use collect_all for missing paths and return visits.';
     } else if (completion.preflight) {
       preview = ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
         '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.';

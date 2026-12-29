@@ -31,6 +31,17 @@ def _prepare_route(store, config, directory, root, context, route, *, draft=None
         plan = dict(draft)
     _plan({key:value for key,value in plan.items() if key not in ('import_job_id','mount_job_id')},
           validate_only=True)
+    bound = plan.get('import_job_id') not in (None, 'PENDING_OPEN_SCENE', 'PENDING_AUTHORIZED_IMPORT')
+    if bound:
+        _plan(plan)
+        if route.get('fresh_world'):
+            if plan.get('mount_job_id') and not route.get('mount_path'):
+                raise ValueError('A fresh world requires the original mounting recipe under mount_path')
+            # Copy only the authored inputs. The simulator will issue its own import
+            # and mounting receipts for this exact approved scene revision.
+            plan = {key: value for key, value in plan.items() if key not in ('import_job_id', 'mount_job_id')}
+        elif not route.get('mount_path'):
+            return collect_trajectories(store, config, {**plan, 'background': True}, request_id)
     output = directory / request_id
     output.mkdir(parents=True, exist_ok=True)
 
@@ -150,7 +161,8 @@ def prepare_trajectory_batch(store, config, directory, args):
     identifiers=set()
     for route in routes:
         if (not isinstance(route,dict) or not {'request_id','plan_path'} <= set(route)
-                or set(route)-{'request_id','plan_path','mount_path','placement'}
+                or set(route)-{'request_id','plan_path','mount_path','placement','fresh_world'}
+                or type(route.get('fresh_world', False)) is not bool
                 or not isinstance(route['request_id'],str)
                 or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}',route['request_id'])
                 or route['request_id'] in identifiers
@@ -158,9 +170,31 @@ def prepare_trajectory_batch(store, config, directory, args):
                 or ('mount_path' in route and not isinstance(route['mount_path'],str))):
             raise ValueError('Each route needs distinct stable native preparation identity and workspace paths')
         identifiers.add(route['request_id'])
-    root=Path(access.root_path).resolve()
+    root = Path(access.root_path).resolve()
+    # A pinned world can execute only one plan. Detect conflicts before concurrent
+    # workers can consume imports or publish checkpoints for incompatible routes.
+    conflicts = set()
+    owners = {}
+    for route in routes:
+        if drafts or route.get('fresh_world'):
+            continue
+        try:
+            saved = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+        except (ValueError, OSError):
+            continue  # Preserve the individual route diagnostic below.
+        imported = saved.get('import_job_id') if isinstance(saved, dict) else None
+        if isinstance(imported, str) and re.fullmatch('[0-9a-f]{32}', imported):
+            first = owners.setdefault(imported, route['request_id'])
+            if first != route['request_id']:
+                conflicts.update((first, route['request_id']))
+
     def prepare(route):
         try:
+            if route['request_id'] in conflicts:
+                return {'action': 'prepare_trajectory', 'request_id': route['request_id'],
+                        'state': 'BLOCKED', 'code': 'shared_import',
+                        'issue': 'One imported world cannot execute different tracks independently. '
+                                 'Launch fresh_world routes or resume only the original recording.'}
             if preview_only:
                 preview = collect_trajectories(store, config, {
                     'plan_path': route['plan_path'], 'validate_only': True,
@@ -186,6 +220,11 @@ def prepare_trajectory_batch(store, config, directory, args):
     with ThreadPoolExecutor(max_workers=min(4,len(routes)),thread_name_prefix='native-world-preparation') as workers:
         pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
         result=[work.result() for work in pending]
+    retry = {}
+    if conflicts:
+        retry = {'launch_independent': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                 'request': {'routes': [{**route, 'fresh_world': True} for route in routes
+                                        if route['request_id'] in conflicts]}}}
     if preview_only:
         ready = [route for route, status in zip(routes, result)
                  if status['state'] == 'NATIVE_CLEARANCE_PENDING']
@@ -197,7 +236,7 @@ def prepare_trajectory_batch(store, config, directory, args):
         if ready:
             preview['launch'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
                                  'request': {'routes': ready}}
-        return preview
+        return {**preview, **retry}
     waiting=sum(row['state']=='PREPARING' for row in result)
     receipt = {'action': 'collect_trajectory_batch', 'routes': result, 'preparation_pending': waiting,
                'state': 'RUNNING' if waiting or any(row['state'] == 'RUNNING' for row in result)
@@ -210,4 +249,4 @@ def prepare_trajectory_batch(store, config, directory, args):
             receipt['launch_all'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
                                      'request': batch_request}
             receipt['next'] = 'Repeat launch_all for PREPARING. ' + receipt['next']
-    return receipt
+    return {**receipt, **retry}

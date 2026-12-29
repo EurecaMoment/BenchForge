@@ -44,10 +44,37 @@ export function trajectoryObservation(capture, receipt) {
     throw Error('Trajectory observation differs from the original checkpoint');
   const state=receipt.state==='BLOCKED' ? 'FAILED_FINAL' : receipt.state;
   const {samples_completed,samples_total,episodes,resume,failure,after_renderer_update}=receipt;
+  const handoff = state === 'SUCCEEDED' ? trajectoryHandoff(receipt) : {};
   return {run_id:capture.run_id,state,terminal:state!=='RUNNING',tasks:[{
     id:capture.request,workflow:'native_trajectory',state,
-    result:{samples_completed,samples_total,episodes_completed:episodes.length,
+    result:{samples_completed,samples_total,episodes_completed:episodes.length,...handoff,
       ...(failure && {failure}),...(after_renderer_update && {after_renderer_update}),
       resume:resume || {action:'collect_trajectories',request_id:capture.request}},
   }]};
+}
+
+// Only forward the references produced for this exact registered route. Keep
+// frames and simulator internals in the original scoped operation.
+function trajectoryHandoff(receipt) {
+  const candidate = receipt.s3_collection;
+  if (candidate?.state === 'BLOCKED') {
+    return {s3_collection: {state: candidate.state, check: candidate.check, issue: candidate.issue}};
+  }
+  if (candidate?.state === 'candidate' && typeof candidate.evidence === 'string' && candidate.evidence) {
+    const {template_id, evidence, candidates} = candidate;
+    return {s3_collection: {state: candidate.state, template_id, evidence, candidates}};
+  }
+  const ids = receipt.episodes.map(episode => episode.id);
+  const camera = receipt.camera_collection;
+  if (camera && typeof camera.task_id === 'string' && Number.isSafeInteger(camera.revision) &&
+      camera.revision >= 0 && ids.length && Array.isArray(camera.native_episode_ids) &&
+      camera.native_episode_ids.length === ids.length &&
+      ids.every((id, i) => /^trajectory-[0-9a-f]{32}$/.test(id) && id === camera.native_episode_ids[i])) {
+    return {camera_collection: {task_id: camera.task_id, revision: camera.revision, native_episode_ids: ids}};
+  }
+  if (receipt.history_source?.native_episode_id && ids.includes(receipt.history_source.native_episode_id)) {
+    const {native_episode_id, category, action_sample_ends} = receipt.history_source;
+    return {history_source: {native_episode_id, category, action_sample_ends}};
+  }
+  return {};
 }

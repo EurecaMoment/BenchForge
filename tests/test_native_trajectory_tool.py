@@ -532,6 +532,33 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(native.call_count, 4)
             self.assertFalse((self.root / 'bound').exists())
 
+    def test_same_world_is_detected_before_import_and_recovery_keeps_original_plan(self):
+        from capabilities.scene_library import prepared_trajectory_batch as batch
+
+        paths = ['a.json', 'b.json']
+        plan = {'task_id': 'source', 'revision': 2, 'import_job_id': 'a' * 32}
+        for path in paths:
+            (self.root / path).write_text(json.dumps(plan))
+        routes = [{'request_id': p[0], 'plan_path': p} for p in paths]
+        args = {'_dsh_context': {'session_id': self.owner.scope.session_id}, 'request': {'routes': routes}}
+        with access_context(self.owner), patch.object(batch, 'execute') as native, \
+                patch.object(batch, 'collect_trajectories') as collect, patch.object(batch, '_plan'):
+            blocked = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual([v['code'] for v in blocked['routes']], ['shared_import'] * 2)
+            native.assert_not_called()
+            collect.assert_not_called()
+            single = {**args, 'request': {'routes': routes[:1]}}
+            collect.return_value = {'state': 'RUNNING'}
+            batch.prepare_trajectory_batch(self.store, self.config, self.root, single)
+            self.assertEqual(collect.call_args.args[2], {**plan, 'background': True})
+            native.assert_not_called()
+            native.return_value = {'job': {'state': 'RUNNING', 'job_id': 'pending'}}
+            restart = {**args, 'request': blocked['launch_independent']['request']}
+            prepared = batch.prepare_trajectory_batch(self.store, self.config, self.root, restart)
+            self.assertEqual(prepared['preparation_pending'], 2)
+            for path in paths:
+                self.assertEqual(json.loads((self.root / path).read_text()), plan)
+
     def test_camera_handoff_references_only_completed_camera_recordings(self):
         from capabilities.scene_library.trajectory_collection import _progress
 

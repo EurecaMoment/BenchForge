@@ -1008,3 +1008,35 @@ test('missing owner has a durable infrastructure blocker after bounded retries',
   assert.equal(attempts,8);
   assert.equal(h.requests.length,0);
 });
+
+test('host hands off registered references without re-reading frames or losing a rejected candidate', async()=>{
+  const id = 'trajectory-' + 'a'.repeat(32);
+  const camera = {task_id:'scene', revision:0, native_episode_ids:[id]};
+  const replies = {
+    camera: {camera_collection:camera},
+    wrong: {camera_collection:{...camera, native_episode_ids:['trajectory-' + 'b'.repeat(32)]}},
+    goal: {s3_collection:{state:'candidate', candidates:1, template_id:'goal', evidence:'path.jsonl'}},
+    rejected: {s3_collection:{state:'BLOCKED', check:'navigation_reference', issue:'missing reference'}},
+    visit: {history_source:{native_episode_id:id, category:'object', action_sample_ends:[2,4]}},
+  };
+  const route = request_id => ({action:'collect_trajectories', request_id, samples_total:4,
+    samples_completed:0, state:'RUNNING', episodes:[]});
+  const h = harness({advanceTrajectory:async ({request})=>({
+    ...route(request), ...replies[request], state:'SUCCEEDED', samples_completed:4,
+    episodes:[{id,frames:['private-frame']}],
+  })});
+  h.plan();
+  h.call('benchforge_isaac_sim',{action:'collect_trajectory_batch',state:'RUNNING',
+    routes:Object.keys(replies).map(route)});
+  await h.stop();
+  await h.runtime.settled();
+  const messages = Object.fromEntries(h.sent.map(message=>[
+    message.source.capture.run_id.slice('trajectory:'.length),message.content[0].text]));
+  assert.match(messages.camera,/camera_collection/);
+  assert.doesNotMatch(messages.wrong,/camera_collection/);
+  assert.match(messages.goal,/path.jsonl/);
+  assert.match(messages.rejected,/missing reference/);
+  assert.match(messages.visit,/collect_all/);
+  assert.doesNotMatch(JSON.stringify(messages),/private-frame/);
+  await h.dispose();
+});
