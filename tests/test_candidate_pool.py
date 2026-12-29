@@ -5,7 +5,9 @@ from pathlib import Path
 from unittest import TestCase
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
-from pipelines.benchmark.execution.candidate_pool import candidate_bindings, collection_attempt, record_candidate_attempt
+from pipelines.benchmark.execution.candidate_pool import (
+    candidate_bindings, collection_attempt, record_candidate_attempt, retain_verified_progress,
+)
 from tests.test_collection_stage_separation import CollectionStageSeparationTests
 
 
@@ -109,6 +111,43 @@ class CandidateAdmissionTests(TestCase):
         self.assertEqual((receipt['state'], receipt['items'], receipt['shortfall']['C43-T01']),
                          ('needs_evidence', 0, 1))
         self.assertEqual(receipt['candidate_pool']['rejected'], 1)
+
+    def test_bad_handoff_keeps_only_revalidated_partial_coverage(self):
+        from unittest.mock import Mock
+        from storage.file_versions import file_version
+
+        fixture = self.case.fixture
+        fixture.environment['inputs']['selections'][0]['count'] = 2
+        prior = fixture.collect([self.case.observation()])
+        self.assertEqual((prior['state'], prior['items']), ('needs_evidence', 1))
+        old = Path(prior['evidence'])
+        retained = old.with_name('accepted.jsonl')
+        old.rename(retained)
+        prior.update(submitted_evidence=str(retained), evidence=str(retained),
+                     evidence_version=file_version(retained))
+        policy = {'lane': 'primary', 'primary_candidates': 3, 'fallback_candidates': 1,
+                  'max_batches_without_gain': 2}
+        fixture.environment['_candidate_pool'] = policy
+        bad = self.case.observation()
+        bad['provenance'].pop('revision')
+        rejected = fixture.collect([bad])
+        check = Mock(return_value=prior)
+        kept = retain_verified_progress(prior, rejected, check)
+        check.assert_called_once_with(str(retained))
+        self.assertEqual((kept['items'], kept['shortfall'], kept['submitted_evidence']),
+                         (1, {'C43-T01': 1}, str(retained)))
+        self.assertEqual(kept['candidate_pool']['diagnostics'], rejected['candidate_pool']['diagnostics'])
+        self.assertEqual(kept['candidate_pool']['attempted_items'], 0)
+        self.assertEqual(kept['candidate_pool']['attempted_evidence'], str(old))
+        self.assertEqual(kept['candidate_pool']['rejected'], 1)
+        self.assertTrue(kept['candidate_pool']['retained_previous'])
+        receipt = record_candidate_attempt(kept, policy, {'best': 1})
+        self.assertEqual(receipt['without_gain'], 1)
+        for other in (rejected, {**prior, 'required_items': 3}, {**prior, 'state': 'completed'}):
+            self.assertIs(retain_verified_progress(prior, rejected, Mock(return_value=other)), rejected)
+        self.assertIs(retain_verified_progress(prior, rejected, Mock(side_effect=PermissionError)), rejected)
+        retained.write_text('{}')
+        self.assertIs(retain_verified_progress(prior, rejected, self.fail), rejected)
 
     def test_candidate_limit_prevents_unbounded_review(self):
         good = self.case.observation()

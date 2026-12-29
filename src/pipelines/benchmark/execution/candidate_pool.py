@@ -47,13 +47,43 @@ def collection_attempt(arguments, policy, previous, prior_result):
     if (same_lane and previous.get('input') == [arguments['evidence'], version]
             and not changed_sources(prior_result or {})):
         return prior_result, previous
-    if same_lane and previous.get('stopped'):
+    if same_lane and previous.get('stopped') and not changed_sources(prior_result or {}):
         # Existing runs may have counted an oversized submission as a failed capture.
         if not oversized_batch(prior_result):
             return prior_result, previous
         previous = {**previous, 'without_gain': 0, 'stopped': False}
     return None, dict(previous if same_lane else {}, scenes=sources, lane=lane,
                       input=[arguments['evidence'], version])
+
+
+def retain_verified_progress(prior, result, validate):
+    """A proposed pool must not erase a better, still valid S3 ledger."""
+    if (not prior or result.get('state') != 'needs_evidence' or not result.get('candidate_pool')
+            or prior.get('state') != 'needs_evidence' or prior.get('stage') != 'S3'
+            or prior.get('items', 0) <= result.get('items', 0)):
+        return result
+    source = prior.get('submitted_evidence')
+    if not source or source == result.get('submitted_evidence') or changed_sources(prior):
+        return result
+    # Use the current scope, scene revisions and quotas, even for unchanged files.
+    try:
+        verified = validate(source)
+    except (FileNotFoundError, PermissionError, ValueError):
+        return result
+    if (verified.get('state') != 'needs_evidence' or verified.get('items', 0) <= result.get('items', 0)
+            or verified.get('required_items') != result.get('required_items')
+            or verified.get('submitted_evidence') != source or changed_sources(verified)
+            or any(verified.get('per_template', {}).get(tid, 0) < count
+                   for tid, count in result.get('per_template', {}).items())):
+        return result
+    guidance = (result['next'] if oversized_batch(result) else
+                'Merge eligible candidate rows with the retained ledger and use the rejection diagnostics '
+                'to correct the missing observations.')
+    return {**verified, 'candidate_pool': {
+        **result['candidate_pool'], 'retained_previous': True,
+        'attempted_evidence': result.get('submitted_evidence'),
+        'attempted_items': result.get('items', 0),
+    }, 'next': 'Keep the revalidated observations. ' + guidance}
 
 
 def record_candidate_attempt(result, policy, receipt):

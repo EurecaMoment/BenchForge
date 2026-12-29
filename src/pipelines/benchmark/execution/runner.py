@@ -29,7 +29,9 @@ from capabilities.scene_library.source_policy import load_policy
 from storage.execution_lock import exclusive_run, RunBusyError
 from pipelines.benchmark.execution.bindings import MissingBinding
 from pipelines.benchmark.execution.bindings import bind
-from pipelines.benchmark.execution.candidate_pool import candidate_bindings, collection_attempt, record_candidate_attempt
+from pipelines.benchmark.execution.candidate_pool import (
+    candidate_bindings, collection_attempt, record_candidate_attempt, retain_verified_progress,
+)
 from pipelines.benchmark.execution.scene_handoff import compatible_scene_families, production_bindings
 from pipelines.benchmark.execution.review_steps import review_scope
 from pipelines.benchmark.execution.review_steps import completed_stage
@@ -192,23 +194,27 @@ def check_item_repairs(plan, state, submitted, saved):
 
 
 # Dispatch scenario acceptance, collection validation, nested pipelines, and standard service steps by operation type.
+def validate_collection_step(step, arguments, directory, environment, client, *, preflight=False):
+    from capabilities.task_catalog.template_admission import planned_template_scope
+    from pipelines.benchmark.execution.production_stages import validate_collection
+
+    legacy = step['uses'] != 'collection.validate'
+    if 'question_group_ids' in step and not legacy:
+        arguments = {**arguments, 'question_group_ids': step['question_group_ids'],
+                     'question_group_count': step['question_group_count'],
+                     'question_group_slot_start': step['question_group_slot_start']}
+    with planned_template_scope(environment.get('_template_candidates', []), builtin_templates()):
+        return validate_collection(arguments, directory, environment, client, legacy=legacy, preflight=preflight)
+
+
 def execute_step(step, arguments, directory, environment, client):
     operation = step['uses']
-    if operation == 'scene.acceptance' or operation in COLLECTION_OPERATIONS:
-        from functools import partial
-        from pipelines.benchmark.execution.production_stages import scene_acceptance, validate_collection
-        handler = (scene_acceptance if operation == 'scene.acceptance' else
-                   partial(validate_collection, legacy=operation != 'collection.validate'))
-        if 'question_group_ids' in step and operation == 'collection.validate':
-            arguments = {**arguments, 'question_group_ids': step['question_group_ids'],
-                         'question_group_count': step['question_group_count'],
-                         'question_group_slot_start': step['question_group_slot_start']}
-        from capabilities.task_catalog.template_admission import planned_template_scope
+    if operation == 'scene.acceptance':
+        from pipelines.benchmark.execution.production_stages import scene_acceptance
 
-        if operation in COLLECTION_OPERATIONS:
-            with planned_template_scope(environment.get('_template_candidates', []), builtin_templates()):
-                return handler(arguments, directory, environment, client)
-        return handler(arguments, directory, environment, client)
+        return scene_acceptance(arguments, directory, environment, client)
+    if operation in COLLECTION_OPERATIONS:
+        return validate_collection_step(step, arguments, directory, environment, client)
     if operation == 'pipeline':
         from pipelines.catalog import pipeline_files
         recipes = {p['id']: p for p in pipeline_files()}
@@ -1480,6 +1486,14 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 candidate_policy = fallback_policy
                 state.setdefault('candidate_steps', {})[step['id']] = fallback_policy
             if not reused_candidate and candidate_progress is not None and 'candidate_pool' in result:
+                def revalidate(source):
+                    return validate_collection_step(
+                        step, {**arguments, 'evidence': source}, execution_root,
+                        {**environment, '_candidate_pool': candidate_policy}, client, preflight=True)
+
+                result = retain_verified_progress((prior or {}).get('result'), result, revalidate)
+                if result['candidate_pool'].get('retained_previous'):
+                    candidate_progress['best'] = max(candidate_progress.get('best', 0), result['items'])
                 progress[step['id']] = record_candidate_attempt(result, candidate_policy, candidate_progress)
             if requirement and result.get('state') in ('needs_evidence', 'needs_input'):
                 coverage_checks = {'layout_counts', 'distribution', 'instance_quota', 'question_group_members'}
