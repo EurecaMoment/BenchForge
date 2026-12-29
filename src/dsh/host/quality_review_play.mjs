@@ -19,11 +19,18 @@ export const Config = Schema.object({
 const reviewItemPath = /^synthesis\/item-quality-[a-f0-9]{32}(?:-retry-[12])?(?:-format)?\/item\.json$/;
 
 export async function frozenReviewItem(access, agent, eligible) {
+  if (!eligible.has(agent?.session?.header?.parentSession))
+    throw new Error('Use the assigned review tool within its enabled parent session');
+  return assignedReviewItem(access, agent);
+}
+
+// The standard template player can read only the snapshot already granted to this child.
+export async function assignedReviewItem(access, agent) {
   const header=agent?.session?.header;
-  if (!header || header.id!==agent.id || header.origin!=='subagent' || !eligible.has(header.parentSession))
+  if (!header || header.id!==agent.id || header.origin!=='subagent' || !header.parentSession)
     throw new Error('Use this tool inside the assigned independent review session');
   const binding=access.get(agent.id), parent=access.get(header.parentSession);
-  if (binding.rootPath!==header.cwd || binding.parentSessionId!==header.parentSession)
+  if (!parent || !binding || binding.rootPath!==header.cwd || binding.parentSessionId!==header.parentSession)
     throw new Error('The review does not belong to this managed session');
   const grants=binding.grants.filter(grant=>grant.kind==='input' && grant.parentSessionId===header.parentSession);
   const packets=grants.filter(grant=>reviewItemPath.test(path.relative(parent.rootPath,grant.source).split(path.sep).join('/')));

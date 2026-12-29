@@ -55,7 +55,7 @@ async function runtime(t) {
     token: sealEpisode(packet, secret, scope), actions: [], step_index: 3,
     expected_state_version: 7, answers: {where: 'left'},
   }, {agent, signal: new AbortController().signal}));
-  return {scope, reviewScope, invoke, calls, child};
+  return {scope, reviewScope, invoke, calls, child, parent, tools, agent, ctx, secret};
 }
 
 test('native independent review invokes Python under the frozen parent scope and carries typed answers', async t => {
@@ -98,4 +98,36 @@ test('symbolic review keeps the independent reviewer workspace', async t => {
   assert.equal(request.argv[request.argv.indexOf('--workspace') + 1], f.child);
   const identity = JSON.parse(Buffer.from(request.env.BENCHFORGE_ACCESS_TICKET.split('.')[0], 'base64url'));
   assert.equal(identity.session_id, f.scope.session_id);
+});
+
+test('assigned playback requires a unique, parent-granted, sealed review snapshot in the current child', async t => {
+  const {scope, child, parent, tools, agent, ctx, secret, calls} = await runtime(t);
+  const task = path.join('synthesis', 'item-quality-' + 'a'.repeat(32));
+  await fs.mkdir(path.join(child, task), {recursive: true});
+  const snapshot = path.join(path.dirname(child), 'resources', 'reviewer');
+  await fs.mkdir(snapshot, {recursive: true});
+  const item = path.join(snapshot, 'item.json');
+  agent.session.header.parentSession = 'producer';
+  const grant = {kind: 'input', parentSessionId: 'producer', path: item, source: path.join(parent, task, 'item.json')};
+  const binding = {rootPath: child, parentSessionId: 'producer', grants: [grant]};
+  const access = {get: id => id === 'producer' ? {rootPath: parent} : binding};
+  const get = ctx.get;
+  ctx.get = name => name === 'benchforgeAccess' ? access : get(name);
+  const play = (token, current = scope) => runWithAccessScope(current, () =>
+    tools.get('benchforge_template_play').execute(token === undefined ? {actions: []} : {actions: [], token}, {agent, signal: new AbortController().signal}));
+  const episode = sealEpisode({template: {id: 'example'}}, secret, scope);
+  const packet = {item_id: 'item', episode, attachments: []};
+  await fs.writeFile(item, JSON.stringify(packet));
+  assert.equal((await play('assigned')).state, 'awaiting_action');
+  assert.equal((await play(undefined)).state, 'awaiting_action');
+  await assert.rejects(play('invalid'), /Invalid or expired/);
+  await assert.rejects(play('assigned', {...scope, session_id: 'other'}), /scope differs/);
+  binding.grants = [grant, grant];
+  await assert.rejects(play('assigned'), /exactly one/);
+  binding.grants = [{...grant, parentSessionId: 'other'}];
+  await assert.rejects(play('assigned'), /exactly one/);
+  binding.grants = [grant];
+  await fs.writeFile(item, JSON.stringify({...packet, episode: 'truncated'}));
+  await assert.rejects(play('assigned'), /Invalid or expired/);
+  assert.equal(calls.length, 2);
 });

@@ -27,6 +27,6 @@ export function openEpisode(token, secret, scope) {
     if (Date.now() >= expires) throw new Error('Expired episode');
     return packet;
   } catch {
-    throw new Error('Invalid or expired review episode. Use the current frozen review packet.');
+    throw new Error('Invalid or expired review episode. For a single assigned delivery review, call benchforge_template_play with token="assigned". For template cases use the current frozen review packet.');
   }
 }

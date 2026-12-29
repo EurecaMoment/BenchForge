@@ -1,3 +1,5 @@
+import {assignedReviewItem} from '../../host/quality_review_play.mjs';
+import {currentAccessScope} from '../../access/context.mjs';
 import {createTemplateReviewRuntime, attachScopedQualityReviewQueue} from './review_runtime.mjs';
 import {Config, inject as pythonServices, registerPythonTools} from '../../host/python_tools.mjs';
 import {defineTool} from '@deepseek-ai/dsh-tools';
@@ -68,7 +70,7 @@ export async function apply(ctx, config) {
     name: 'benchforge_template_play',
     description: 'Independent closed-loop template review. Apply a structured action prefix to the sealed case and receive the actual public observation.',
     parameters: {
-      token: {type: 'string', required: true, description: 'Opaque episode token from the frozen review item.'},
+      token: {type: 'string', description: 'For a single assigned delivery review, omit token or pass "assigned". For multi-case template review, supply the exact frozen episode token.'},
       actions: {type: 'array', required: true, items: {type: 'object', additionalProperties: true}},
       prefixes: {type: 'array', items: {type: 'array', items: {type: 'object', additionalProperties: true}},
         description: 'Optional 1–32 independent public symbolic action prefixes. Use actions=[]; unavailable for a retained physical session.'},
@@ -86,7 +88,17 @@ export async function apply(ctx, config) {
       if (!header?.cwd || header.id !== agent.id || header.origin !== 'subagent') {
         throw new Error('Episode review is available only in an independent review session');
       }
-      const result = await verifyTemplate('play', header.cwd, args, signal);
+      let request = args;
+      if (args.token === undefined || args.token === 'assigned') {
+        const scope = currentAccessScope();
+        if (scope?.session_id !== agent.id || scope.root_path !== header.cwd) {
+          throw new Error('Review scope differs from the current assigned child');
+        }
+        const {episode} = await assignedReviewItem(ctx.get('benchforgeAccess'), agent);
+        if (typeof episode !== 'string') throw new Error('This frozen review item has no interactive episode');
+        request = {...args, token: episode};
+      }
+      const result = await verifyTemplate('play', header.cwd, request, signal);
       const encoded = result.observation?.image_png_base64;
       if (!encoded) return result;
       const attachments = ctx.get('attachments');
