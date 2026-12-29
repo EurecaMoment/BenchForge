@@ -364,6 +364,24 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return view.state!=='completed' || !productionNotices.has(kind) ||
         message.source?.newRequest===true || message.source?.completedDelivery===true&&!view.delivered;
     });
+    // An old run can outlive its collector. A resumed goal otherwise sees the
+    // same rejected ledger forever, even after the server adds a preflight.
+    const work = actionableRecovery(view, authoritative || view.review);
+    if (view.stage === 'S3' && work && !state.subagent &&
+        messages.some(message => message.source?.kind === 'goal') &&
+        work.tasks.some(task => task.operation === 'collect_evidence' && !task.completion?.preflight)) {
+      const key = JSON.stringify(['benchforge/collection-capabilities/v2', view.run]);
+      if (!state.notices.includes(key)) {
+        messages.push(notice('benchforge/production-continue', key,
+          'Collection capabilities were updated. Read benchforge_pipeline_status for the current run ' +
+          view.run + ' before relying on previous feasibility reports. Inspect decision.recovery_work.tasks ' +
+          'and use completion.preflight with benchforge_isaac_sim when available. For navigation, ' +
+          'collect_trajectories supports validate_only with navigation_preview containing template_id, ' +
+          'discover=true and candidates (up to eight accepted task_id and revision pairs). Check other ' +
+          'accepted sources if needed. Execute and register the route before submitting evidence. ' +
+          'For motion, the collector can now verify extra ordered frame pairs from a registered trajectory.'));
+      }
+    }
     const result=messages.length===decision.messages.length?decision:{...decision,messages};
     const review=observed?.reviewReceipt;
     if(!review || review.state===view.review?.state || view.state==='completed' ||

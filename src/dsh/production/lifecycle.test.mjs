@@ -1744,3 +1744,22 @@ test('only net new production coverage renews the idle deadline', () => {
   report(5,153,141);
   assert.equal(h.view().productionProgress.at,100005);
 });
+
+test('an archived S3 receipt refreshes capabilities once on resumed goal work', async t => {
+  const h=harness(), runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  const recovery = {id:'e/collect_evidence',step:'e',target_step:'e',operation:'collect_evidence',
+    scope:{missing:{template:1}},checks:[],completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step:'e'}};
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
+      certified:2,authored:1,delivered:0,target:3,issues:{},quantity_status:'unsatisfied',
+      recovery_work:{revision:3,progress:[2,1,0],tasks:[recovery]}}});
+  const enter=kind=>runtime.preStep({agent:h.agent},async()=>({kind:'enter',messages:[{source:{kind}}]}));
+  assert.equal((await enter('user')).messages.length,1);
+  const {messages}=await enter('goal');
+  assert.equal(messages.length,2);
+  assert.match(messages[1].content[0].text,/benchforge_pipeline_status/);
+  h.event('user/message',messages[1]);
+  assert.equal((await enter('goal')).messages.length,1);
+});
