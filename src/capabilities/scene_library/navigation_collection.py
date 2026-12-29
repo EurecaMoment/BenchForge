@@ -13,7 +13,8 @@ from storage.artifacts import read
 def validate_plan_shape(plan):
     navigation = plan['navigation']
     tracks, samples = plan['tracks'], plan['samples']
-    if (not isinstance(navigation, dict) or set(navigation) != {'category', 'actions', 'budget'}
+    if (not isinstance(navigation, dict) or set(navigation) - {'template_id'} != {'category', 'actions', 'budget'}
+            or navigation.get('template_id', 'C77-T01') not in ('C77-T01', 'C77-T02', 'C77-T03')
             or not isinstance(navigation['category'], str) or not navigation['category']
             or type(navigation['budget']) is not int
             or len(tracks) != 1 or set(tracks[0]) != {'body_path', 'camera_path'}
@@ -444,8 +445,10 @@ def _discover(scene, request):
                     continue
             if eligible == offset:
                 route['template_id'] = requested
+                # A route may be launched individually, outside the batch manifest.
+                route['navigation_plan']['navigation'] = {**route['navigation'], 'template_id': requested}
                 if requested == 'C77-T02':
-                    route['after_registration'] = 'Run image_goal_replay to verify the real target before S3.'
+                    route['after_registration'] = 'Use the verified image goal in s3_collection after registration.'
                 if requested == 'C77-T03':
                     route['after_registration'] = ('Keep the first history_source. Reopen this route in a fresh world '
                                                    'and supply that history_source as prior in replay_navigation '

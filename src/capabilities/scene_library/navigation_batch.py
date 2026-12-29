@@ -96,7 +96,9 @@ def preview_batch(store, config, directory, query):
             'preflight_only': True, 'physical_route_certified': False,
             'state': 'NATIVE_CLEARANCE_PENDING' if routes else 'BLOCKED',
             **(_actions(query['template_id'], routes, directory) if routes else {'code': 'no_route_in_candidates'}),
-            'next': ('Use launch_all for parallel execution and collect_all for the batch, or select individual routes from launch. Repeat the same launch for PREPARING. '
+            'next': ('When several routes fit the remaining quota, prefer launch_all once, then collect_all. '
+                     'Each world advances independently. Use individual routes from launch for a subset. '
+                     'Repeat the same launch for PREPARING. '
                      'For T03 repeat with the returned second launch and collect after history registration.'
                      if routes else 'Use the next set of accepted revisions.')}
 
@@ -112,6 +114,8 @@ def _route(store, config, template, route, directory):
         source = result.get('navigation_source')
         if not source:
             raise ValueError('This checkpoint does not contain an actuated navigation route')
+        if source.get('template_id', template) != template:
+            raise ValueError('Use the original navigation template for this route or replay the registered episode explicitly')
         if template == 'C77-T03' and 'prior' not in route:
             # A prior visit must be real and fully replayable before reopening the world.
             navigation_candidate(store, result, directory)

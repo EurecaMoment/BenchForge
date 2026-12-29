@@ -809,7 +809,11 @@ def _packaged_dome_failure(failure):
 def _progress(key, ledger, sample_count, state, **extra):
     plan = ledger.get('plan', {}).get('plan', {})
     if state == 'SUCCEEDED' and 'navigation' in plan:
-        extra['navigation_source'] = {field: plan[field] for field in ('task_id', 'revision', 'navigation')}
+        navigation = dict(plan['navigation'])
+        source = {'task_id': plan['task_id'], 'revision': plan['revision'], 'navigation': navigation}
+        if 'template_id' in navigation:
+            source['template_id'] = navigation.pop('template_id')
+        extra['navigation_source'] = source
     return {'action': 'collect_trajectories', 'request_id': key, 'state': state,
             'samples_completed': len(ledger['samples']), 'samples_total': sample_count,
             'pending': ledger.get('pending', {}), 'episodes': ledger['episodes'],

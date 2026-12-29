@@ -245,7 +245,10 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(actions['collect']['request']['navigation_batch']['routes'], routes)
             self.assertEqual(len({row['request_id'] for row in routes}), 2)
             for row in routes:
-                self.assertTrue(safe_path(self.root, row['plan_path'], must_exist=True).is_file())
+                plan_file = safe_path(self.root, row['plan_path'], must_exist=True)
+                frozen = json.loads(plan_file.read_text())
+                self.assertEqual(frozen['navigation']['template_id'], batch['template_id'])
+                collection._plan(frozen, validate_only=True)
             route, = prepared['launch']['request']['routes']
             self.assertEqual(route['request_id'], prepared['collect']['request_id'])
             plan_file = safe_path(self.root, route['plan_path'], must_exist=True)
@@ -310,6 +313,37 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 collection.collect_trajectories(self.store, self.config, request, None)
             client.assert_not_called()
+
+    def test_single_checkpoint_uses_original_goal_and_requires_history(self):
+        from capabilities.scene_library import trajectory_collection, navigation_evidence
+
+        track = {'id': 'trajectory-' + 'a' * 32, 'frames': [], 'action_sample_ends': [1, 2]}
+        source = {'task_id': 'scene', 'revision': 1, 'navigation': {'category': 'desk'}}
+        ledger = {'plan': {'plan': source}, 'samples': [], 'episodes': [track]}
+        legacy = trajectory_collection._progress('old', ledger, 2, 'SUCCEEDED')
+        self.assertEqual(legacy['navigation_source'], source)
+        category = {'parameters': {}, 'provenance': {'native_episode_id': track['id'], 'derivation': {}}}
+        with (patch.object(navigation_evidence, 'accepted_scenes', return_value={'scenes': [{}]}),
+              patch.object(navigation_evidence, 'replay_candidate', return_value=category),
+              patch('capabilities.dataset_authoring.scene_navigation_goals.goal_candidate') as goal):
+            source['navigation']['template_id'] = 'C77-T03'
+            history = trajectory_collection._progress('first', ledger, 2, 'SUCCEEDED')
+            navigation_evidence.publish_navigation(self.store, self.root, history)
+            self.assertNotIn('s3_collection', history)
+            self.assertEqual(history['history_source']['native_episode_id'], track['id'])
+            goal.assert_not_called()
+            source['navigation']['template_id'] = 'C77-T02'
+            result = trajectory_collection._progress('image', ledger, 2, 'SUCCEEDED')
+            goal.return_value = ({'template_id': 'C77-T02'}, None)
+            navigation_evidence.publish_navigation(self.store, self.root, result)
+            self.assertEqual(result['s3_collection']['template_id'], 'C77-T02')
+            self.assertEqual(goal.call_args.args[0], 'C77-T02')
+            self.assertEqual(source['navigation']['template_id'], 'C77-T02')
+            goal.side_effect = ValueError('missing target')
+            failed = trajectory_collection._progress('image', ledger, 2, 'SUCCEEDED')
+            navigation_evidence.publish_navigation(self.store, self.root, failed)
+            self.assertEqual(failed['s3_collection']['state'], 'BLOCKED')
+            self.assertEqual(failed['s3_collection']['candidates'], 0)
 
     def test_navigation_batch_waits_for_history_and_reuses_exact_prior(self):
         from capabilities.scene_library import navigation_batch

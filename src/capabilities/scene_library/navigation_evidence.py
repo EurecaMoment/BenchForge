@@ -99,6 +99,9 @@ def navigation_candidate(store, result, directory):
     template = source.get('template_id', 'C77-T01')
     if template == 'C77-T01':
         return category_row
+    if template == 'C77-T03' and 'prior' not in source:
+        # The first validated visit is history, never an answerable recall item.
+        return None
     from capabilities.dataset_authoring.scene_navigation_goals import goal_candidate
 
     def reference(row):
@@ -170,17 +173,23 @@ def publish_navigation(store, directory, result):
             result['s3_collection'] = {'state': 'BLOCKED', 'check': 'navigation_reference',
                                        'issue': str(error)[:500], 'candidates': 0}
         else:
+            source = result['navigation_source']
+            if row is None or row['template_id'] == 'C77-T01':
+                track, = result['episodes']
+                result['history_source'] = {'category': source['navigation']['category'],
+                                            'native_episode_id': track['id'],
+                                            'action_sample_ends': track['action_sample_ends']}
+            if row is None:
+                result['next'] = ('First visit registered. Execute a second visit in a fresh world. '
+                                  'Use replay_navigation with template_id=C77-T03, the second episode and '
+                                  'this history_source as prior, or use the batch return-visit instructions.')
+                return result
             path = Path(directory) / 'navigation-candidate.jsonl'
             write_jsonl(path, [row])
             result['s3_collection'] = {'state': 'candidate', 'template_id': row['template_id'],
                                        'candidates': 1, 'evidence': str(logical_path(path)),
                                        'next': 'Preflight this evidence with the frozen S3 navigation shard.'}
             if row['template_id'] == 'C77-T01':
-                source = result['navigation_source']
-                track, = result['episodes']
-                result['history_source'] = {'category': source['navigation']['category'],
-                                            'native_episode_id': track['id'],
-                                            'action_sample_ends': track['action_sample_ends']}
                 result['image_goal_replay'] = {'action': 'collect_trajectories', 'request': {'replay_navigation': {
                     'template_id': 'C77-T02', 'task_id': source['task_id'], 'revision': source['revision'],
                     'category': source['navigation']['category'], 'native_episode_id': track['id'],
