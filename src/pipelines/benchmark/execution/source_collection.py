@@ -302,6 +302,29 @@ def _observation_rows(collection, accepted):
     return identifiers
 
 
+def _same_observation_media(base, submitted, certified):
+    """Recognize a local copy, but always bind the original certified file."""
+    from storage.confined_files import open_read
+
+    if len(submitted) != len(certified):
+        return False
+    try:
+        for candidate, original in zip(submitted, certified):
+            if candidate == original:
+                continue
+            if candidate in certified:
+                return False
+            with open_read(Path(base).resolve(), candidate) as copy, Path(original).open('rb') as source:
+                while block := source.read(256 * 1024):
+                    if copy.read(len(block)) != block:
+                        return False
+                if copy.read(1):
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _bind_observation_row(record, frozen, base):
     """Inherit source identity and attachments while retaining the authored query."""
     source = collection_capture_origin(frozen)
@@ -339,8 +362,12 @@ def _bind_observation_row(record, frozen, base):
                          + '. With evidence_row_id, inherit the certified source fields. Keep only the '
                            'kind, path, and derivation fields of an authored answer recipe.')
     media = frozen['media']
-    if 'media' in record and _file_paths(record, 'media', base) != media:
-        raise ValueError('media must retain the referenced S3 observation and its order')
+    if 'media' in record:
+        submitted = _file_paths(record, 'media', base)
+        if submitted != media and (source.get('native_episode_id') or retained_references(source)
+                                   or not _same_observation_media(base, submitted, media)):
+            raise ValueError('media must retain the referenced S3 observation and its order. '
+                             'Omit media to inherit the certified files from evidence_row_id.')
     if not source.get('native_episode_id') and not retained_references(source):
         declared = static_view_indices(record, {})
         if declared and (len(declared) != len(media) or any(

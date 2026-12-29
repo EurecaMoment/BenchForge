@@ -382,6 +382,32 @@ class ObservationGroupScopeTests(TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'conflicts'):
                 _bind_observation_row({**item, 'provenance': {**recipe, field: value}}, frozen, '.')
 
+    def test_s4_rebinds_ordered_local_copies_only_to_certified_originals(self):
+        from tempfile import TemporaryDirectory
+        from pipelines.benchmark.execution.source_collection import _bind_observation_row
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = root / 'draft'
+            draft.mkdir()
+            originals = [root / 'view_0.png', root / 'view_3.png']
+            copies = [draft / 'a.png', draft / 'b.png']
+            for original, copy in zip(originals, copies):
+                original.write_bytes(original.name.encode())
+                copy.write_bytes(original.read_bytes())
+            media = list(map(str, originals))
+            frozen = {'row_id': 'slot', 'template_id': 'C28-T03', 'media': media,
+                      'split': 'test', 'provenance': {'task_id': 's', 'revision': 0}}
+            item = {'evidence_row_id': 'slot', 'media': ['a.png', 'b.png']}
+            result = _bind_observation_row(item, frozen, draft)
+            self.assertEqual(result['media'], media)
+            for supplied in (['b.png', 'a.png'], ['a.png'], ['a.png', 'a.png']):
+                with self.assertRaisesRegex(ValueError, 'media must retain'):
+                    _bind_observation_row({**item, 'media': supplied}, frozen, draft)
+            copies[0].write_bytes(originals[0].read_bytes() + b'!')
+            with self.assertRaisesRegex(ValueError, 'media must retain'):
+                _bind_observation_row(item, frozen, draft)
+
     def test_s4_reuses_ordered_views_and_preserves_collected_assets(self):
         from tempfile import TemporaryDirectory
         from pipelines.benchmark.execution.source_collection import (
