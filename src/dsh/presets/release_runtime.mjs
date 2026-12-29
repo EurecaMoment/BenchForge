@@ -18,6 +18,23 @@ export function releaseOptions(changed) {
   };
 }
 
+// These tools live in the native host. Only an outstanding approval on the
+// first call, with native read-only siblings, can outlive session operations.
+// The native approval owner keeps its decision and the original audit trail.
+const nativeReads = new Set(['read', 'glob', 'grep']);
+function nativeApproval(session, index, request) {
+  const call = session.eventAt(index - 1);
+  const response = session.eventAt(index - 2);
+  if (!request?.callId || call?.type !== 'tool/call' ||
+      request.callId !== call.data.callId || request.toolName !== call.data.name ||
+      response?.type !== 'assistant/message') return false;
+  const tools = response.data.message.content.filter(block => block.type === 'tool-call');
+  return tools[0]?.id === request.callId && tools[0].name === request.toolName &&
+    (request.toolName === 'bash' || nativeReads.has(request.toolName)) &&
+    tools.slice(1).every(tool => nativeReads.has(tool.name)) &&
+    tools.every(tool => tool.id) && new Set(tools.map(tool => tool.id)).size === tools.length;
+}
+
 // A single already-dispatched harness job is independent of session operations.
 // Match the actual call before allowing its lease to span an update.
 function nativeWait(session, start) {
@@ -25,6 +42,8 @@ function nativeWait(session, start) {
   let index = session.seq - 1;
   while (index > start && session.eventAt(index)?.type === 'agent/inbox/spliced') index--;
   const tail = session.eventAt(index);
+  if (tail?.type === 'approval/asked' && index >= start + 3)
+    return nativeApproval(session, index, tail.data);
   const job = tail?.type === 'job/registered' ? tail.data : null;
   const call = job ? session.eventAt(--index) : tail;
   if (call?.type !== 'tool/call') return false;

@@ -422,3 +422,31 @@ test('an already started resident batch drains normally and a timed-out release 
   assert.equal(lease.executor, original);
   assert.equal(await lease.executor.execute(), 'recorded');
 });
+
+test('session-only update leaves a native approval pending and preserves its read-only siblings', async () => {
+  const {boundary, session} = liveStep({timeoutMs: 0});
+  const content = [{type: 'tool-call', name: 'bash', id: 'b'}, {type: 'tool-call', name: 'glob', id: 'g'}];
+  const asked = {id: 'a', callId: 'b', toolName: 'bash'};
+  const events = [
+    {type: 'assistant/message', data: {message: {content}}},
+    {type: 'tool/call', data: {name: 'bash', callId: 'b'}},
+    {type: 'approval/asked', data: asked},
+  ];
+  session.seq = 6;
+  session.eventAt = index => events[index - 3];
+  const release = () => boundary(() => 'ok', {sessionOnly: true});
+  assert.equal(await release(), 'ok');
+  await assert.rejects(boundary(assert.fail), /deferred/);
+  asked.callId = 'other';
+  await assert.rejects(release(), /deferred/);
+  asked.callId = 'b';
+  for (const name of ['benchforge_pipeline_run', 'write', 'bash']) {
+    content[1].name = name;
+    await assert.rejects(release(), /deferred/);
+  }
+  content[1].name = 'read';
+  assert.equal(await release(), 'ok');
+  events.push({type: 'approval/decided', data: {id: 'a', outcome: 'rejected'}});
+  session.seq++;
+  await assert.rejects(release(), /deferred/);
+});
