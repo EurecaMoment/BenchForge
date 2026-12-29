@@ -105,7 +105,7 @@ export function compactToolSchema(schema) {
   }
   if (schema.name === 'benchforge_prepare') {
     const result = structuredClone(schema);
-    result.description = 'Start workers using plan_path, batch_key and tasks. Each task needs key, label, prompt, outputDirectory and explicit inputFiles for parent files. Use status with the same batch_key to collect drafts. For S3 gaps use action=deficits with run and its saved plan_path. For full instructions, use ' + schemaToolName + '.';
+    result.description = 'Start workers using plan_path, batch_key and tasks. Each task needs key, label, prompt, outputDirectory and explicit inputFiles for parent files. Use status with the same batch_key to collect drafts. For append_inputs copy batch_key and child_id. Only pass parent workspace files in input_files. Use scene_evidence for authorized captures. For S3 gaps use action=deficits with run and its saved plan_path. For full instructions, use ' + schemaToolName + '.';
     const fields = result.parameters.properties?.tasks?.items?.properties;
     for (const [key, property] of Object.entries(fields || {})) {
       if (key !== 'inputFiles' && key !== 'outputDirectory') fields[key] = compactProperty(property);

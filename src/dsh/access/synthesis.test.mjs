@@ -79,6 +79,9 @@ test('preparation starts a native child in its independent root with only frozen
   const notifications = [];
   services.subagents.sendMessage = async (owner, id, content) => notifications.push({owner, id, content});
   const append = {action: 'append_inputs', batch_key: 'one', child_id: childId};
+  await assert.rejects(handle({...append, input_files: [path.join(root, '..', 'external-capture')]},
+    {agent:parent}), /benchforge_scene_evidence.*task_id and revision/);
+  assert.equal(notifications.length,0);
   for (const file of [plan, path.dirname(plan)]) {
     await assert.rejects(handle({...append, input_files: [file]}, {agent: parent}), /Plan revisions require/);
   }

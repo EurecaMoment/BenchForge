@@ -46,6 +46,16 @@ export function createPreparationHandler(preparation, activePlan) {
     if (['status', 'append_inputs', 'pause', 'resume'].includes(args.action)) {
       const header = agent?.session?.header;
       if (!header?.cwd || !agent.id || agent.id !== header.id) throw new Error('Preparation needs the current parent Agent');
+      if (args.action === 'append_inputs' && Array.isArray(args.input_files)) {
+        const root = await fs.realpath(header.cwd);
+        const cwd = path.resolve(header.cwd);
+        const external = file => typeof file === 'string' && !inside(root, path.resolve(root, file))
+          && !inside(cwd, path.resolve(cwd, file));
+        if (args.input_files.some(external))
+          throw new Error('Only append explicit parent workspace files or directories. For approved scene captures use ' +
+            'benchforge_scene_evidence with task_id and revision in the authorized session. ' +
+            'Pass only needed workspace exports to the assigned child using batch_key, child_id and input_files.');
+      }
       const batches = preparation(header.cwd);
       const identity = {parentId: agent.id, batchKey: args.batch_key};
       if (['pause','resume'].includes(args.action))

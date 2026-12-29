@@ -147,7 +147,8 @@ export async function apply(ctx, config) {
       reasoning_effort:{type:'string',description:'Optional exact supported reasoning effort for the selected child model.'},
     }}},
   },output:{...output,render:(_args,value)=>[{type:'text',text:JSON.stringify({
-    ...value, tasks:(value.tasks || []).map(({inputFiles,inputSnapshots,reasoningSelection,...task}) => task),
+    ...value, ...(value.batchKey ? {batch_key:value.batchKey} : {}),
+    tasks:(value.tasks || []).map(({inputFiles,inputSnapshots,reasoningSelection,...task}) => task),
     ...(value.recordPath ? {assignment_details_in:value.recordPath} : {})
   })}]},execute:createPreparationHandler(workspace =>
     ctx.benchforgeSessions.preparation(workspace), session => ctx.benchforgeSessions.activePreparationPlan?.(session))}));
