@@ -43,6 +43,21 @@ class CertifiedQueryPreflightTests(TestCase):
         self.assertEqual(answer, {'value': 5.0, 'unit': 'm'})
         self.assertEqual(validate_source_binding(self.template, self.record, self.root, self.receipt, answer), sources)
 
+    def test_supplied_answer_is_checked_against_implicit_fixed_replay(self):
+        from capabilities.dataset_authoring.evidence_contract import ReplayMismatch
+        self.scene([4, 5, 1], [5, 6, 2])
+        record = {**self.record, 'oracle_version': 'builtin-template/v1', 'answer_selector': '',
+                  'provenance': {'kind': 'simulation', 'path': str(self.evidence)}}
+        self.assertFalse(prepare_certified_answer(record, self.template, self.root, self.receipt))
+        self.assertEqual(record['answer_selector'], '')
+        self.assertEqual(record['provenance']['path'], str(self.evidence))
+        validate_source_binding(self.template, record, self.root, self.receipt, {'value': 5, 'unit': 'm'})
+        with self.assertRaises(ReplayMismatch):
+            validate_source_binding(self.template, record, self.root, self.receipt, {'value': 6, 'unit': 'm'})
+        record['provenance']['derivation'] = {'oracle': 'different'}
+        self.assertFalse(prepare_certified_answer(record, self.template, self.root, self.receipt))
+        self.assertEqual(record['provenance']['derivation'], {'oracle': 'different'})
+
     def test_semantic_usd_templates_require_a_certified_layer_before_authoring(self):
         template = next(row for row in all_templates() if row['id'] == 'C27-T02')
         record = {'provenance': {}}
@@ -129,6 +144,17 @@ class CertifiedQueryPreflightTests(TestCase):
         self.assertIn('options', prepare_parameters(template, record, authored_options=True))
         self.assertEqual(record['question_spec']['options'], ['C: 3.0 m', 'A: 1.0 m', 'B: 2.0 m', 'D: 4.0 m'])
         self.assertEqual(record['parameters']['options'], canonical)
+        aliases = [{'choice_id': row['id'], 'value': row['value_m'], 'unit': 'm'} for row in flat]
+        record['parameters']['options'] = aliases
+        record['question_spec']['options'] = aliases[::-1]
+        prepare_parameters(template, record, authored_options=True)
+        self.assertEqual(record['parameters']['options'], canonical)
+        self.assertEqual(record['question_spec']['options'][0], 'D: 4.0 m')
+        aliases[0]['id'] = 'B'
+        record['parameters']['options'] = aliases
+        with self.assertRaisesRegex(ValueError, 'Conflicting'):
+            prepare_parameters(template, record, authored_options=True)
+        record['parameters']['options'] = canonical
         self.assertEqual(render_metre_options(canonical, ['A: 9 m', 'C: 3 m', 'B: 1 m', 'D: 4 m']),
                          ['A: 1.0 m', 'C: 3.0 m', 'B: 2.0 m', 'D: 4.0 m'])
         self.assertEqual(_metre_choice(record['parameters'], 2.0, 4), {'choice_id': 'B'})

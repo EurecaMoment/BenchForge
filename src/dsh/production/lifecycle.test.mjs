@@ -1619,6 +1619,47 @@ test('a drained S2 scene wait wakes only the idle owner of the same run and stay
   await runtime.dispose();
 });
 
+test('a retained camera wait permits one independent handoff per coverage change',async t=>{
+  const h=harness(undefined,undefined,{hasPendingWait:()=>true});
+  const runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status='idle';
+  const step='collection_a';
+  function update(stage,revision,checks=[]) {
+    const delivery=stage==='S5';
+    const task={id:'acquire',operation:'collect_evidence',step,target_step:step,scope:{missing:{task:7}},
+      checks,completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step,value:'Use source evidence.'}};
+    h.receipt('benchforge_pipeline_run',{state:delivery?'needs_input':'needs_evidence',stage,run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:revision,contract_rev:1,
+        next_action:delivery?'needs_input':'dispatch_recovery',due_at:null,certified:delivery?9:2,
+        authored:delivery?9:0,delivered:0,target:9,issues:{},quantity_status:delivery?'satisfied':'unmet',
+        ...(!delivery && {recovery_work:{revision,progress:[2,0,0],tasks:[task]}})}});
+  }
+  update('S3',1,['native_episode']);
+  h.view().pendingCaptures=[{run:'retained:scene:0:batch',name:'scene'}];
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,0);
+  update('S3',2,['query_truth_feasibility']);
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,1);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  update('S3',3,['query_truth_feasibility']);
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,1);
+  update('S5',4);
+  h.view().pendingCaptures.push({run:'trajectory:request',name:'motion'});
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,1);
+  h.view().pendingCaptures.pop();
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,2);
+  assert.match(h.sent[1].content[0].text,/review receipts/);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,2);
+});
+
 test('status reads and unrelated submissions cannot exhaust the bound repair budget', async t => {
   let closed=0;
   const h=harness(undefined,undefined,{maxStopRecoveries:2,maxStopsWithoutProgress:5,

@@ -214,7 +214,22 @@ def _replay_episode(record, template, receipt):
 
 def prepare_certified_answer(record, template, base, receipt):
     """Use the registered oracle when the author supplies no separate answer file."""
-    if 'answer_selector' in record or record.get('derive_answer') is False or execution_template_id(template) == 'C47-T01':
+    if execution_template_id(template) == 'C47-T01':
+        return False
+    if 'answer_selector' in record:
+        # A supplied answer still needs an independent replay. Resolve only
+        # unambiguous static inputs, preserving the author's source and value.
+        origin = record['provenance']
+        if (isinstance(record['answer_selector'], str) and origin.get('path')
+                and 'derivation' not in origin and not template['protocol']['interaction_required']
+                and 'operator_program' not in template and record.get('oracle_version')
+                and record['oracle_version'] == template_program_binding(template)):
+            inputs = _certified_parameter_inputs(template, record, base, receipt, record['oracle_version'])
+            if inputs is not None:
+                origin['derivation'] = {'schema': 'benchforge.native-derivation/v1',
+                                        'oracle': record['oracle_version'], **inputs}
+        return False
+    if record.get('derive_answer') is False:
         return False
     if template['protocol']['interaction_required']:
         if record.get('derive_answer') is not True:

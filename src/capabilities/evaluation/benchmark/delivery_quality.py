@@ -134,8 +134,19 @@ def content_id(path):
     return cached_file(path, 'review_content', identify, capacity=4096)
 
 
-def review_item(root, question, omitted, *, _signed_text=None):
+def _review_question(question):
     from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation, project_presentation
+
+    presentation = bind_presentation(question['question_presentation'], question.get('template_id'))
+    presentation, _ = project_presentation(presentation, question.get('template_id'), question)
+    return {**question, 'question_presentation': presentation}
+
+
+def review_item(root, question, omitted, *, _signed_text=None):
+    return _review_item(root, _review_question(question), omitted, _signed_text=_signed_text)
+
+
+def _review_item(root, question, omitted, *, _signed_text=None):
     from capabilities.dataset_authoring.question_writing import question_text
     from capabilities.dataset_authoring.production import (
         observation_bundles, packaged_public_assets, packaged_public_media,
@@ -143,9 +154,7 @@ def review_item(root, question, omitted, *, _signed_text=None):
 
     packaged_public_media([question], root)
     packaged_public_assets([question], root)
-    presentation = bind_presentation(question['question_presentation'], question.get('template_id'))
-    presentation, _ = project_presentation(presentation, question.get('template_id'), question)
-    question = {**question, 'question_presentation': presentation}
+    presentation = question['question_presentation']
     from capabilities.dataset_authoring.observation_inputs import public_file
 
     bundles = observation_bundles(question, lambda value: public_file(root, value),
@@ -232,18 +241,24 @@ def review_key(root, question, omitted):
     return REVIEW_FOLDER / (blake2b(identity, digest_size=20).hexdigest() + '.json')
 
 
+def _omission_schedule(attachments, context):
+    return [
+        *({'index': index, 'label': ref['label'], 'kind': 'attachment'} for index, ref in enumerate(attachments)),
+        *({'index': len(attachments) + index, 'label': 'Context fact ' + str(index + 1), 'kind': 'context'}
+          for index in range(len(context))),
+    ]
+
+
 def review_payload(root, question, omitted, authority=None, *, _signed_text=None):
-    item = review_item(root, question, omitted, _signed_text=_signed_text)
+    question = _review_question(question)
+    item = _review_item(root, question, omitted, _signed_text=_signed_text)
     payload = {'item': item, 'omitted': omitted, 'evidence': [
         content_id(root / Path(ref['file']).relative_to(logical_path(root))) for ref in item['attachments']
     ]}
-    if question['question_presentation']['context']:
-        full = review_item(root, question, None)
-        payload['omission_schedule'] = [
-            *({'index': index, 'label': ref['label'], 'kind': 'attachment'} for index, ref in enumerate(full['attachments'])),
-            *({'index': len(full['attachments']) + index, 'label': 'Context fact ' + str(index + 1), 'kind': 'context'}
-              for index in range(len(question['question_presentation']['context']))),
-        ]
+    context = question['question_presentation']['context']
+    if context:
+        full = item if omitted is None else _review_item(root, question, None)
+        payload['omission_schedule'] = _omission_schedule(full['attachments'], context)
     if 'interaction' in question and authority is not None:
         derivation = authority['source_provenance']['derivation']
         payload['episode_binding'] = blake2b(json.dumps([
@@ -390,7 +405,16 @@ def review_receipt(root, question, omitted, authority=None):
             ref['file'] = old['file']
         proof['_inherited_receipt'] = str(key)
     if proof['public'] != current:
-        return None
+        # Earlier full static reviews counted unprojected context lines in the
+        # schedule. Reproduce that exact metadata only for the identical packet.
+        # Reduced packets and interactive execution identities need a fresh seal.
+        context = question.get('question_presentation', {}).get('context', [])
+        if (omitted is not None or 'interaction' in question or not context
+                or len(context) <= len(_review_question(question)['question_presentation']['context'])):
+            return None
+        legacy = _omission_schedule(current['item']['attachments'], context)
+        if proof['public'] != {**current, 'omission_schedule': legacy}:
+            return None
     # Verify the original signed independent response before accepting a
     # lossless encoding of its explicitly supplied navigation actions.
     proof['result'] = normalize_navigation_review_actions(proof['result'], question)
@@ -1077,13 +1101,13 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
                                     if role in (projections or {}) and projections[role][1] in (
                                         NATIVE_CONTROL_FIELDS | {'margin', 'opening', 'step', 'box_size'}) else {})}
                           for role in ('changed', 'invariant')})
-    full_review = review_receipt(root, question, None, authority)
+    full_review = review_receipt(root, published_question, None, authority)
     if _review_needs_format_repair(question, full_review):
         full_review = None
     if work['review'] or full_review is not None:
         full = full_review
-        count = (len(review_item(root, question, None)['attachments']) + len(presentation['context'])) if work['ablation'] else 0
-        omissions = [review_receipt(root, question, index, authority) for index in range(count)]
+        count = (len(review_item(root, published_question, None)['attachments']) + len(presentation['context'])) if work['ablation'] else 0
+        omissions = [review_receipt(root, published_question, index, authority) for index in range(count)]
         omissions = [None if (_review_needs_format_repair(question, proof)
                               or (proof and proof['result'].get('answer_contract_error'))) else proof
                      for proof in omissions]

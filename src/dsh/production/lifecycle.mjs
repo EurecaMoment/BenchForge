@@ -21,6 +21,25 @@ function awaitingReceipt(view) {
   return view.decision?.in_flight?.length > 0 || view.decision?.next_action === 'await_receipt';
 }
 
+// Additional camera views cannot change native scene geometry or invalidate
+// a full authored allocation. Keep tracking the views while this work proceeds.
+function independentWork(view) {
+  const decision=view.decision;
+  if (!view.active || !view.plan || !view.run || view.serviceBlock || view.review ||
+      !decision || awaitingReceipt(view) || !view.pendingCaptures?.length ||
+      !view.pendingCaptures.every(row=>row.run.startsWith('retained:'))) return;
+  if (view.stage==='S5' && view.state==='needs_input' && decision.next_action==='needs_input' &&
+      decision.target>0 && decision.authored>=decision.target && decision.quantity_status==='satisfied' &&
+      !decision.recovery_work?.tasks?.length && !Object.keys(decision.issues || {}).length)
+    return 'Reconcile existing review receipts once with benchforge_pipeline_run on the original run. ' +
+      'Reuse the frozen items. If reviews are still pending, wait for their receipts.';
+  if (view.stage==='S3' && actionableRecovery(view)?.tasks.some(task=>
+      task.operation==='revise_execution_plan' || task.checks?.includes('query_truth_feasibility')))
+    return 'Read benchforge_pipeline_status for the latest certified feasibility checks. ' +
+      'Resolve the independent source or plan gap within the approved contract. ' +
+      'If a different authorized source is needed, preserve the measurement objective and completed work.';
+}
+
 // Re-evaluate against the current task set. A status read can add a new
 // strategy, resolve one shard or return to a previously rejected approach.
 function recoveryPriority(view, work, rounds, key) {
@@ -379,6 +398,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const authoritative=reviewSnapshot(observed?.reviewReceipt,view.review);
     const messages=decision.messages.filter(message=>{
       const {kind, review:queuedReview, noticeKey}=message.source || {};
+      if (kind==='benchforge/production-continue' && message.source.independentWork &&
+          (!independentWork(view) || authoritative && !['elapsed','continued','approved'].includes(authoritative.state) ||
+           noticeKey!==independentKey(view) || state.notices.includes(noticeKey))) return false;
       if(kind==='benchforge/production-progress')return false;
       if (kind==='benchforge/production-continue' && noticeKey?.startsWith('["benchforge/recovery",')) {
         const work=actionableRecovery(view,authoritative || view.review);
@@ -680,10 +702,26 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     entry.timer?.unref?.();
   }
 
+  function independentKey(view) {
+    const {contract_rev,certified_coverage,authored,packaged}=view.decision;
+    return JSON.stringify(['benchforge/independent-work',view.run,view.stage,contract_rev,
+      certified_coverage,authored,packaged]);
+  }
+
   function resumeRecovery(agent, {endedSceneWait} = {}) {
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
-        table.get(agent.id)?.suspended || inbox(agent).length || hasPendingWait(agent)) return;
+        table.get(agent.id)?.suspended || inbox(agent).length) return;
     const {view,notices,receiptProgressSeq,recoveryRounds}=projection.stateOf(agent.session);
+    if (hasPendingWait(agent)) {
+      const instruction=independentWork(view);
+      if (!instruction || waitingForCapture(agent) || waitingForScenes(agent,view) ||
+          waitingForPreparation(agent,view)) return;
+      const key=independentKey(view);
+      if (!notices.includes(key)) agent.followup(notice('benchforge/production-continue',key,
+        'The host is tracking the submitted camera views. Leave them running. '+instruction+
+        ' Run: '+view.run, {independentWork:true,receiptVersion:receiptVersion(view)}));
+      return;
+    }
     if (awaitingReceipt(view)) {
       scheduleRetry(agent,view);
       return;

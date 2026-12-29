@@ -132,6 +132,40 @@ class ItemRepairTests(TestCase):
                 with self.assertRaisesRegex(ValueError, 'Invalid independent'):
                     quality.review_receipt(root, row, 0)
 
+    def test_review_schedule_uses_only_visible_context_and_checks_legacy_packets(self):
+        import json
+        from types import SimpleNamespace
+        from capabilities.evaluation.benchmark import delivery_quality as quality
+
+        spec = {'stem': 'Where is A?', 'context': ['Visible fact.', 'Hidden fact.'],
+                'conditions': [], 'options': [], 'response': 'Use one word.'}
+        raw = {'item_id': 'a', 'question_presentation': spec, 'media': [], 'assets': []}
+        visible = {**raw, 'question_presentation': {**spec, 'context': ['Visible fact.']}}
+        with TemporaryDirectory() as directory, patch(
+                'capabilities.dataset_authoring.assessment_input_contracts.project_presentation',
+                return_value=(visible['question_presentation'], [])):
+            root = Path(directory)
+            packet = quality.review_payload(root, raw, None)
+            self.assertEqual(packet, quality.review_payload(root, visible, None))
+            self.assertEqual(len(packet['omission_schedule']), 1)
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                quality.review_payload(root, raw, 1)
+            access = SimpleNamespace(template_key='test', root_path=root,
+                                     scope=SimpleNamespace(session_id='s', workspace_id='w'))
+            def verify(signed, omitted=None):
+                payload = json.dumps({'public': signed, 'result': {'status': 'answerable', 'answer': 'left'}})
+                envelope = {'payload': payload, 'signature': quality._sign(access, payload.encode())}
+                with patch.object(quality, 'current_access', return_value=access), \
+                        patch.object(quality, 'read_bytes', return_value=json.dumps(envelope)):
+                    return quality.review_receipt(root, raw, omitted)
+
+            packet['omission_schedule'].append({'index': 1, 'label': 'Context fact 2', 'kind': 'context'})
+            self.assertIsNotNone(verify(packet))
+            self.assertIsNone(verify({**packet, 'evidence': ['other']}))
+            self.assertIsNone(verify({**packet, 'item': {**packet['item'], 'question': 'Other?'}}))
+            reduced = quality.review_payload(root, raw, 0)
+            self.assertIsNone(verify({**reduced, 'omission_schedule': packet['omission_schedule']}, 0))
+
     def test_repaired_public_binding_checks_original_media_and_authorized_spec(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

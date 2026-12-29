@@ -68,15 +68,22 @@ def bind_pixel_depth_question(template_id, parameters, spec, media_count):
 
 
 
+def _choice_identifier(row):
+    identifier = row.get('id', row.get('choice_id'))
+    if 'choice_id' in row and identifier != row['choice_id']:
+        raise ValueError('Conflicting id and choice_id in distance option')
+    return identifier
+
+
 def normalize_metre_options(options):
     """Accept explicit flat measurements alongside the canonical nested records."""
     if not isinstance(options, list) or not any(isinstance(row, dict) and 'unit' in row for row in options):
         return options
     result = []
     for row in options:
-        if not isinstance(row, dict) or not row.keys() <= {'id', 'value', 'value_m', 'unit', 'display_text'}:
+        if not isinstance(row, dict) or not row.keys() <= {'id', 'choice_id', 'value', 'value_m', 'unit', 'display_text'}:
             raise ValueError('Use explicit ID, value and metre unit for each flat distance option')
-        identifier, unit = row.get('id'), row.get('unit')
+        identifier, unit = _choice_identifier(row), row.get('unit')
         value = row.get('value', row.get('value_m'))
         if (not isinstance(identifier, str) or not identifier.strip() or unit != 'm'
                 or type(value) not in (int, float) or not math.isfinite(value) or value <= 0
@@ -105,8 +112,9 @@ def render_metre_options(options, authored):
     def identifier(entry):
         if isinstance(entry, str):
             return entry.partition(':')[0].strip()
-        if isinstance(entry, dict) and isinstance(entry.get('id'), str):
-            return entry['id']
+        if isinstance(entry, dict):
+            key = _choice_identifier(entry)
+            return key if isinstance(key, str) else None
         return None
 
     order = [identifier(entry) for entry in authored] if isinstance(authored, list) else []

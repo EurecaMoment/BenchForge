@@ -190,6 +190,9 @@ def pixel_depth(capture, p):
     if view['depth_kind'] != 'optical_axis_z_m':
         raise ValueError('The public image needs optical-axis depth in metres')
     pixel = p['pixel']
+    if not isinstance(pixel, dict) or not {'row', 'column'} <= pixel.keys():
+        raise ValueError('Specify pixel as {"row": i, "column": j} using zero-based coordinates. '
+                         'An array does not establish the axis order.')
     row, column = pixel['row'], pixel['column']
     depth, valid = (capture.array(view, key) for key in ('depth', 'valid'))
     if (depth.ndim != 2 or depth.shape != valid.shape or type(row) is not int
