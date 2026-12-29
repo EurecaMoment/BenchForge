@@ -551,7 +551,7 @@ class RegistrationEntryTests(unittest.TestCase):
         drafts = {'r1': plan, 'mounted': {**plan, 'mount_job_id': 'old'}}
         with patch.object(inventory, 'selected_scene_pins', return_value=pins), \
                 patch.object(inventory, 'accepted_scene_source', side_effect=authorized), \
-                patch.object(collection, '_frozen_native_clearance') as sweep:
+                patch.object(inventory, '_frozen_native_clearance') as sweep:
             self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts),
                              [{'request_id': 'r1', 'task_id': 'sf_ok.scene0', 'revision': 1,
                                'tracks': [{'camera_path': camera}]}])
