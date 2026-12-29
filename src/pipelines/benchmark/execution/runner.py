@@ -18,7 +18,7 @@ from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
 from pipelines.benchmark.execution.artifact_graph import binding_roots
 from pipelines.benchmark.execution.artifact_graph import make_record
 from pipelines.benchmark.execution.repair import create_plan
-from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks, recovery_guidance, step_tasks
+from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks, recovery_guidance, scoped_step_tasks
 from capabilities.dataset_authoring.item_bindings import collection_ref, record_binding
 from capabilities.dataset_authoring.production import produce
 from capabilities.dataset_authoring.production import normalize_item_repair, package
@@ -593,7 +593,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 or logical_value(state.get('run_path')) != str(logical_path(run_root))
                 or logical_value(state.get('source_plan')) != str(logical_path(plan_path))):
             raise ValueError('Use recovery alone with the original plan and run from pipeline_status')
-        raw_bindings = resolve_recovery(plan, state, raw_bindings['recovery'])
+        raw_bindings = resolve_recovery(plan, state, raw_bindings['recovery'], documents=documents)
     graph = ArtifactGraph(run_root, committed=state)
     state['run_path'] = str(logical_path(run_root))
     rebind = validate_rebinding(previous_plan, plan, state)
@@ -1556,7 +1556,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 from pipelines.benchmark.execution.native_draft import retain_partial
 
                 retain_partial(result, prior.get('result'), documents, step['id'])
-            if environment.get('_bind_production_items') and (recovery := step_tasks(step, result, plan=plan)):
+            if environment.get('_bind_production_items') and (recovery := scoped_step_tasks(
+                    step, result, plan, state, documents)):
                 result = {**result, 'recovery_tasks': recovery,
                           'next': recovery_guidance(recovery) + (result.get('next') or '')}
                 if (session and operation == 'templates.produce' and result['state'] == 'needs_input'
@@ -1783,7 +1784,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         queue = state['ready_queue']['items']
         # Stop only repeated, unrepairable submissions. Keep original receipts
         # for an authorized replay or a changed ledger on the same run.
-        if (not advanced and not precomputed_steps and not readiness_tasks(plan, state)
+        if (not advanced and not precomputed_steps and not readiness_tasks(plan, state, documents=documents)
                 and not state.get('dispatch_budget', {}).get('reserved')
                 and not any(item['state'] in ('ready', 'running') or item.get('retry_at')
                             or item['state'] == 'waiting' and name not in deferred
@@ -2073,7 +2074,7 @@ def status(args, directory=None, config=None):
     if state.get('state') in ('needs_input', 'needs_evidence') and state.get('decision'):
         from pipelines.benchmark.execution.decision_state import refresh_recovery_view
 
-        state = refresh_recovery_view(documents.load('plan.json') or {}, state)
+        state = refresh_recovery_view(documents.load('plan.json') or {}, state, documents=documents)
     # Previously saved needs_evidence receipts can use newly supported oracles
     # immediately, without resubmitting evidence or rewriting the audit ledger.
     for step in state.get('steps', {}).values():

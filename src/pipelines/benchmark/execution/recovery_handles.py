@@ -39,13 +39,13 @@ def _expand(task, request):
     return binding, {'step': target, field: value}
 
 
-def resolve_recovery(plan, state, submitted):
+def resolve_recovery(plan, state, submitted, *, documents=None):
     """Resolve all handles before applying any existing validation or replay operation."""
     if (not plan.get('assessment') or state.get('release')
             or state.get('state') not in ('needs_input', 'needs_evidence')
             or (state.get('stage_review') or {}).get('can_continue') is False):
         raise ValueError('Recovery requires a pending production receipt. Read pipeline_status for this run.')
-    decision = refresh_recovery_view(plan, state).get('decision') or {}
+    decision = refresh_recovery_view(plan, state, documents=documents).get('decision') or {}
     revision = decision.get('state_rev')
     if (type(revision) is not int or revision != state.get('state_rev')
             or decision.get('workflow_state') != state.get('state')

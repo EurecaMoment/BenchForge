@@ -1,4 +1,5 @@
 """Formal partial receipts schedule scoped work and preserve native replay."""
+from copy import deepcopy
 from pathlib import Path
 import json
 
@@ -66,6 +67,59 @@ def test_partial_replay_distinguishes_observation_deficits_from_unwritten_questi
     source.write_text('{}')
     task, = readiness_tasks(plan, state)
     assert 'source_replacement' not in task
+
+
+def test_rejected_draft_does_not_hide_retained_observation_dependency(tmp_path):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.decision_state import refresh_recovery_view
+    from pipelines.benchmark.execution.recovery_handles import resolve_recovery
+
+    tid = 'C77-T03'
+    source = tmp_path / 'observations.jsonl'
+    partial = tmp_path / 'questions.jsonl'
+    source.write_text(''.join(json.dumps({'row_id': key, 'template_id': tid,
+                      'provenance': {'native_episode_id': key}}) + '\n' for key in ['a', 'b']))
+    partial.write_text(json.dumps({'evidence_row_id': 'a'}))
+    parent = {'evidence': str(source), 'evidence_version': file_version(source), 'per_template': {tid: 2}}
+    admitted = {'state': 'needs_evidence', 'stage': 'S4', 'items': 1, 'submitted_rows': 1,
+                'required_items': 2, 'shortfall': {tid: 1}, 'accepted_collection': str(source),
+                'evidence': str(partial), 'submitted_evidence': str(partial), 'evidence_version': file_version(partial)}
+    docs = RunDocuments(tmp_path / 'run')
+    receipt = '.step-receipts/' + '1' * 32 + '.json'
+    docs.save(receipt, {'state': 'needs_evidence', 'result': admitted})
+    rejected = {'state': 'needs_evidence', 'stage': 'S4', 'items': 0, 'required_items': 2,
+                'accepted_collection': str(source), 'shortfall': {tid: 2},
+                'retained_questions': {'items': 1, 'receipt': receipt},
+                'issues': [{'record': 1, 'check': 'annotation_fields', 'evidence_row_id': 'a'}]}
+    plan = {'assessment': {'annotations': {}}, 'requirement_contract': {'quantity': {'mode': 'exact'}},
+            'inputs': {'selections': [{'template_ids': [tid], 'count': 2}]},
+            'steps': [{'id': 'collect', 'uses': 'collection.validate'},
+                      {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}},
+                      {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}},
+                      {'id': 'sibling', 'uses': 'collection.validate'}]}
+    state = {'contract_rev': 1, 'state': 'needs_evidence', 'run_path': str(docs.root),
+             'dispatch_budget': {'reserved': {}, 'spent': 1, 'limits': {}},
+             'steps': {'collect': {'state': 'completed', 'result': parent},
+                       'write': {'state': 'needs_evidence', 'result': rejected},
+                       'sibling': {'state': 'completed'}}}
+    decision = transition(plan, state, documents=docs)['decision']
+    task, = decision['recovery_work']['tasks']
+    assert task['operation'] == 'resolve_question_evidence'
+    assert task['scope']['evidence_rows'] == ['b'] and task['scope']['missing'] == {tid: 1}
+    assert decision['validated_questions'] == decision['delivered'] == 0
+    assert state['steps']['write']['result'] == rejected
+    assert refresh_recovery_view(plan, state, documents=docs)['decision']['recovery_work'] == decision['recovery_work']
+    handle = {'state_rev': state['state_rev'], 'task_id': task['task_id'], 'value': 'draft.jsonl'}
+    assert resolve_recovery(plan, state, handle, documents=docs) == {
+        'question_evidence_by_step': {'write': 'draft.jsonl'}}
+    request = {'step': 'collect', 'evidence': str(source)}
+    assert prepare_replay(plan, deepcopy(state), request, tmp_path, docs) == {
+        'evidence_by_step': {'collect': str(source)}}
+    partial.write_text('{}')
+    stale = refresh_recovery_view(plan, state, documents=docs)['decision']['recovery_work']['tasks'][0]
+    assert stale['operation'] == 'repair_questions' and 'source_replacement' not in stale
+    with pytest.raises(ValueError, match='formal S5 finding'):
+        prepare_replay(plan, state, request, tmp_path, docs)
 
 
 def test_control_rejection_recovered_from_same_item_without_sealed_content(tmp_path):

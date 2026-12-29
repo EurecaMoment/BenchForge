@@ -132,7 +132,7 @@ class RunDocuments:
         if name == 'state.json' and getattr(self, 'decision_plan', None):
             from pipelines.benchmark.execution.decision_state import transition
 
-            event = transition(self.decision_plan, document)
+            event = transition(self.decision_plan, document, documents=self)
         if self.access is not None:
             if name not in self.revisions:
                 self.load(name)

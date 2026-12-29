@@ -445,7 +445,35 @@ def _collection_preview(task, plan, state):
                 preflight(candidates[i:i+8]) for i in range(8, len(candidates), 8)]
 
 
-def readiness_tasks(plan, state):
+def scoped_step_tasks(step, result, plan, state, documents):
+    """Use the same verified work scope on the step receipt and the decision."""
+    pending = step_tasks(step, result, plan=plan)
+    if len(pending) != 1 or pending[0]['operation'] != 'repair_questions' or not result.get('shortfall'):
+        return pending
+    source = _collection_source(plan, step['id'])
+    parent = state['steps'].get(source, {})
+    if parent.get('state') != 'completed':
+        return pending
+    from pipelines.benchmark.execution.native_draft import partial_bindings, unbound_findings
+
+    proof, missing = partial_bindings(result, parent.get('result') or {}, documents)
+    if not missing:
+        return pending
+    findings = unbound_findings(missing)
+    if any('dependency' in row for row in findings):
+        return step_tasks(step, {**proof, 'issues': findings}, plan=plan)
+    if proof is not result:
+        # An actionable error in the new draft takes precedence unless the
+        # retained submission proves a missing upstream dependency.
+        return pending
+    pending[0]['scope']['evidence_rows'] = [row['row_id'] for row in missing]
+    pending[0]['completion']['value'] = (
+        'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
+        'then submit the complete ledger in question_evidence_by_step.')
+    return pending
+
+
+def readiness_tasks(plan, state, *, documents=None):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
     if (state.get('release') or state.get('state') in
             ('paused', 'waiting_user', 'cancelled', 'plan_superseded', 'budget_exhausted', 'failed')
@@ -459,26 +487,12 @@ def readiness_tasks(plan, state):
         if str(entry.get('blocked_by', '')).startswith('budget.'):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
-        pending = step_tasks(step, result, plan=plan)
+        pending = scoped_step_tasks(step, result, plan, state, documents)
         for task in pending:
             if task['operation'] == 'collect_evidence':
                 _collection_preview(task, plan, state)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
-            from pipelines.benchmark.execution.native_draft import draft_source, unbound_findings, unbound_observations
-
-            if not result.get('issues') and result.get('shortfall') and len(pending) == 1:
-                source = _collection_source(plan, step['id'])
-                parent = state['steps'].get(source, {})
-                if parent.get('state') == 'completed' and pending[0]['operation'] == 'repair_questions':
-                    missing = unbound_observations(result, parent.get('result') or {})
-                    findings = unbound_findings(missing)
-                    if any('dependency' in row for row in findings):
-                        pending = step_tasks(step, {**result, 'issues': findings}, plan=plan)
-                    elif missing:
-                        pending[0]['scope']['evidence_rows'] = [row['row_id'] for row in missing]
-                        pending[0]['completion']['value'] = (
-                            'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
-                            'then submit the complete ledger in question_evidence_by_step.')
+            from pipelines.benchmark.execution.native_draft import draft_source
 
             if draft_source(step, plan, state):
                 for task in pending:

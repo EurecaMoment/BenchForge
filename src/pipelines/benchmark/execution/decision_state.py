@@ -36,7 +36,7 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
     return work
 
 
-def transition(plan, state):
+def transition(plan, state, *, documents=None):
     contract = plan['requirement_contract']
     expected = counts_for(plan['inputs']['selections'])
     accepted, authored, validated = Counter(), Counter(), Counter()
@@ -81,7 +81,7 @@ def transition(plan, state):
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
-    recovery_tasks = readiness_tasks(plan, state)
+    recovery_tasks = readiness_tasks(plan, state, documents=documents)
     last_decision = state.get('decision') or {}
     previous = last_decision.get('recovery_work') or {'revision': last_decision.get('recovery_revision', 0)}
     work = recovery_work(
@@ -142,7 +142,7 @@ def transition(plan, state):
             'release': state.get('release')}
 
 
-def refresh_recovery_view(plan, state):
+def refresh_recovery_view(plan, state, *, documents=None):
     '''Project current repair capabilities without issuing a new production receipt.'''
     previous = state.get('decision') or {}
     if (previous.get('schema') != 'benchforge.decision/v2'
@@ -151,7 +151,7 @@ def refresh_recovery_view(plan, state):
             or state.get('release') or state.get('state') not in ('needs_input', 'needs_evidence')
             or not plan.get('assessment') or not state.get('dispatch_budget')):
         return state
-    snapshot = transition(plan, dict(state))['decision']
+    snapshot = transition(plan, dict(state), documents=documents)['decision']
     view = {**previous, 'recovery_tasks': snapshot['recovery_tasks'],
             'recovery_revision': snapshot['recovery_revision']}
     for key in ('certified_coverage', 'validated_coverage', 'evidence_shortfall'):

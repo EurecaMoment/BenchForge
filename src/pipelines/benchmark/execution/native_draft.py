@@ -149,6 +149,23 @@ def unbound_observations(result, parent):
     return [row for row in rows if row['row_id'] not in selected]
 
 
+def partial_bindings(result, parent, documents):
+    """Derive missing slots from pinned inputs, including a superseded clean partial.
+
+    A fully rejected attempt provides no new bindings. Its errors remain on the
+    failed receipt, but must not hide independent source defects in open slots.
+    Never merge two accepted subsets or count a saved draft towards delivery.
+    """
+    if (not result.get('shortfall') or result.get('question_collection')
+            or not parent.get('evidence_version') or result.get('accepted_collection') != parent.get('evidence')):
+        return result, []
+    proof = result
+    if result.get('items') == 0 and result.get('retained_questions'):
+        proof = retained_input(result, documents)
+    missing = unbound_observations(proof, parent)
+    return (proof, missing) if missing else (result, [])
+
+
 def unbound_findings(missing):
     """Check legacy sources before instructing an author to fill an unbound slot."""
     from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, evidence_finding

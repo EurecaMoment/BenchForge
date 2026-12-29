@@ -267,11 +267,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 if result.get('stage') == 'S4' and result.get('state') in ('needs_input', 'needs_evidence'):
                     findings = [row for row in result.get('issues', ())
                                 if isinstance(row.get('dependency'), dict)]
-                    if not findings and not result.get('issues') and result.get('shortfall'):
-                        from pipelines.benchmark.execution.native_draft import unbound_findings, unbound_observations
+                    if not findings and result.get('shortfall'):
+                        from pipelines.benchmark.execution.native_draft import partial_bindings, unbound_findings
 
-                        # Re-read versioned receipts. A suggested task alone never authorizes replacement.
-                        missing = unbound_observations(result, state['steps'][target].get('result') or {})
+                        # Re-read the proof inside the run lock, including any retained partial.
+                        _, missing = partial_bindings(result, state['steps'][target].get('result') or {}, documents)
                         findings = [row for row in unbound_findings(missing) if 'dependency' in row]
                     if not findings and witness.get('deficits'):
                         findings = [{'check': 'question_supply', 'stage': 'S4', 'deficits': witness['deficits']}]
