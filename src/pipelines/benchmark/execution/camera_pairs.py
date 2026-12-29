@@ -1,0 +1,65 @@
+"""Additional S3 observations from the same authorized native camera recording."""
+from itertools import combinations
+from urllib.error import HTTPError
+
+from service_access.production_receipts import retained_references
+
+
+CAMERA_TEMPLATES = frozenset({'C15-T01', 'C15-T02', 'C15-T03'})
+
+
+def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids):
+    """Run only after explicit rows. Never copy their question, answer, or role bindings."""
+    for (template_id, task, revision, identifier), (split, episode, original, used) in seeds.items():
+        if remaining <= 0:
+            return
+        if accepted[template_id] >= counts[template_id]:
+            continue
+        frames = episode['frames']
+        refs = retained_references({'retained_frames': frames})
+        if any(not ref or ref['batch_id'] != identifier or not all(ref.values()) for ref in refs):
+            continue
+        source = {'kind': 'simulation', 'task_id': task, 'revision': revision,
+                  'native_episode_id': identifier}
+        # Request the complete set through the original service scope. A client
+        # episode.frames list cannot grant access to any additional capture.
+        try:
+            receipt = receipts.for_record({'provenance': {**source, 'retained_frames': refs}})
+        except (PermissionError, ValueError, HTTPError) as error:
+            if isinstance(error, HTTPError) and error.code not in (400, 403, 404, 409):
+                raise
+            continue
+        if any(receipt.get(key) != original.get(key) for key in (
+                'task_id', 'revision', 'scene_group_id', 'layout_id', 'split', 'capture_token', 'source_directory')):
+            continue
+        fresh = next((item for item in receipt.get('native_episodes', ()) if item['id'] == identifier), None)
+        if not fresh or fresh.get('version') != episode['version'] or fresh.get('path') != episode['path']:
+            continue
+        for first, last in combinations(range(len(refs)), 2):
+            if remaining <= 0:
+                return
+            if accepted[template_id] >= counts[template_id]:
+                break
+            row_id = f'{template_id}-{identifier}-{first}-{last}'
+            jobs = (refs[first]['job_id'], refs[last]['job_id'])
+            if row_id in row_ids or jobs in used:
+                continue
+            remaining -= 1
+            origin = {**source, 'retained_frames': [refs[first], refs[last]]}
+            yield {'template_id': template_id, 'split': split, 'row_id': row_id,
+                   'provenance': origin}, receipt
+
+
+def resolve_pair_media(row, origin):
+    """Allow index-only RGB declarations only when both exact native identities agree."""
+    media = row.get('media')
+    if (row.get('template_id') not in CAMERA_TEMPLATES or not origin.get('native_episode_id')
+            or not isinstance(media, list) or len(media) != 2 or not all(isinstance(v, dict) for v in media)):
+        return row
+    fields = {'role', 'frame', 'batch_id', 'job_id', 'view_id'}
+    if (any(set(item) != fields or item['role'] != 'trajectory_rgb' or item['frame'] != role
+            or item['batch_id'] != origin['native_episode_id']
+            for item, role in zip(media, ('before', 'after')))
+            or retained_references({'retained_frames': media}) != retained_references(origin)):
+        raise ValueError('Ordered trajectory RGB references must exactly match the certified retained frame claims')
+    return {**row, 'media': None}

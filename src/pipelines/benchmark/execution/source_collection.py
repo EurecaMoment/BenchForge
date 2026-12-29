@@ -1,5 +1,6 @@
 """S3 observation certification independent of formal question authoring."""
 from collections import Counter, defaultdict
+from itertools import chain
 from pathlib import Path
 import json
 import re
@@ -30,6 +31,7 @@ from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.task_catalog.observation_contracts import minimum_public_views
 from capabilities.dataset_authoring.evidence_contract import static_view_indices
 from capabilities.dataset_authoring.ledger_input import ledger_text
+from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, additional_pairs, resolve_pair_media
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
@@ -602,7 +604,16 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 if lineage in partition_claims and partition_claims[lineage] != split:
                     raise ValueError('A scene lineage cannot span collected partitions')
                 partition_claims[lineage] = split
-    for index, raw in records:
+    # Consume explicit rows first, then fill remaining slots from verified recordings.
+    seeds, accepted_counts = {}, Counter()
+    remaining = limit - len(records) - len(syntax) if candidate_pool else max(256, 8 * sum(counts.values()))
+    row_ids = {row.get('row_id') for _, row in records if isinstance(row, dict)
+               and isinstance(row.get('row_id'), str)}
+    extras = additional_pairs(seeds, receipts, counts, accepted_counts, remaining, row_ids)
+    original = ((index, raw, None) for index, raw in records)
+    generated = ((None, raw, receipt) for raw, receipt in extras)
+    extra_ids = set()
+    for index, raw, extra_receipt in chain(original, generated):
         check = 'collected_observation'
         reusable_observation = None
         try:
@@ -615,12 +626,23 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if index in rejected:
                 check = rejection_checks.get(index, 'collected_observation')
                 raise ValueError(rejected[index])
-            origin = origins[index]
+            if extra_receipt is not None:
+                origin = collection_capture_origin(raw)
+                split = evidence_partition(raw, environment['inputs'])
+                receipt = extra_receipt
+                if receipt.get('split') and split != receipt['split']:
+                    continue
+                if observation_identity(raw, source.parent) in identities:
+                    continue
+            else:
+                origin = origins[index]
+                receipt = source_receipts[index]
+                split = partitions[index]
             template = templates[raw['template_id']]
             requirements = environment.get('_template_observation_requirements', {}).get(
                 template['id'], template.get('observation_requirements', {}))
             template = {**template, 'observation_requirements': requirements}
-            receipt = source_receipts[index]
+            raw = resolve_pair_media(raw, origin)
             observation = capture_observation({**raw, 's3_provenance': origin}, source.parent, receipt)
             record = {**raw, **observation, 'provenance': origin,
                       'media': [str((source.parent / path).resolve()) for path in observation['media']]}
@@ -648,7 +670,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     sensor_episode=episode, source=origin)
             validate_public_media(record['media'], origin.get('path'))
             validate_public_assets(assets, origin.get('path'), assets_checked)
-            record['split'] = partitions[index]
+            record['split'] = split
             check_source(policy, task_id=origin['task_id'], run_id=origin.get('run_id'),
                          scene_group=receipt['scene_group_id'])
             identity = observation_identity(record, source.parent)
@@ -702,9 +724,22 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if episode:
                 episodes[(origin['task_id'], origin['revision'], episode['id'])] = episode.get('samples', 0)
             identities.add(identity)
+            accepted_counts[template['id']] += 1
+            if extra_receipt is not None:
+                extra_ids.add(identity)
+            elif (template['id'] in CAMERA_TEMPLATES and not all_planned and group_ids is None
+                  and not tag and not assets and 'question_spec' not in raw
+                  and episode and episode.get('action') == 'record_trajectory'
+                  and episode.get('path') and episode.get('version') and len(episode.get('frames', ())) > 2):
+                key = (template['id'], origin['task_id'], origin['revision'], episode['id'])
+                _, _, _, used = seeds.setdefault(key, (split, episode, receipt, set()))
+                used.add(tuple(ref['job_id'] for ref in retained_references(origin) if ref))
             if tag:
                 tags.add(tag)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            if extra_receipt is not None:
+                # Non-qualifying segments are not errors in the submitted evidence.
+                continue
             diagnostics = rejected_candidates if candidate_pool else issues
             issue = {'record': index, 'template_id': raw.get('template_id') if isinstance(raw, dict) else None,
                      'check': check, 'issue': str(error)}
@@ -808,6 +843,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
 
         evidence_index = register_collection_evidence(
             [(record, receipts.for_record(record)) for record, _, _, _ in observations], source.parent, environment)
+    added = sum(identity in extra_ids for _, _, _, identity in observations)
     return {'schema': 'benchforge.collection-stage/v1', 'stage': 'S3',
         'state': 'completed' if complete else 'needs_evidence', 'validation_contract': OBSERVATION_COLLECTION,
         'validation_scope': 'accepted sources, certified observations, native episodes and collection coverage',
@@ -823,6 +859,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         **({'evidence_index': evidence_index} if evidence_index else {}),
         'collection': {'records': len(observations), 'scenes': len(groups), 'media_files': len(media_files),
                        'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
+        **({'additional_camera_pairs': added} if added else {}),
         'annotations': {'items': 0}, 'question_authoring_required': True,
         **({'instance_coverage': coverage} if quotas else {}),
         **({'issues': issues, 'issue': issues[0]['issue']} if issues else {}),
