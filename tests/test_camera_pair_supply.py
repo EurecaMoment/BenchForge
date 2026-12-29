@@ -88,3 +88,36 @@ class CameraPairSupplyTests(TestCase):
         result = self.fixture.collect([self.seed])
         self.assertEqual(result['shortfall'], {'C15-T01': 2})
         self.assertEqual(result['items'], 1)
+
+    def test_native_question_replays_motion_and_rejects_wrong_kind(self):
+        from capabilities.dataset_authoring.fixed_temporal import Trajectory, PROGRAMS
+        from capabilities.dataset_authoring.native_questions import draft_native_question
+        from capabilities.task_catalog.benchmark import all_templates
+        from storage.artifacts import read
+
+        templates = {item['id']: item for item in all_templates()}
+        receipt = {'source_directory': str(self.fixture.scene), 'artifacts': [], 'native_episodes': [self.episode]}
+        request = {'native_question': True, 'evidence_row_id': 'seed', 'provenance': self.seed['provenance'],
+                   'media': [f['rgb_path'] for f in self.episode['frames'][:2]]}
+        base = self.fixture.workspace
+        pure = dict(request)
+        draft_native_question(pure, templates['C15-T01'], base, receipt)
+        self.assertEqual(PROGRAMS['C15-T01'](Trajectory(pure, receipt), pure['parameters']), {'label': 'right'})
+        self.assertEqual(pure['parameters']['options'], pure['question_spec']['options'])
+        with self.assertRaisesRegex(ValueError, 'requires yaw'):
+            draft_native_question(dict(request), templates['C15-T03'], base, receipt)
+
+        path = self.fixture.scene / 'episode.json'
+        doc = read(path)
+        pose = doc['trajectory'][1]['frame']['camera_world']
+        pose[0][:3], pose[2][:3] = [0, 0, 1], [-1, 0, 0]
+        write(path, doc)
+        self.episode['version'] = [path.stat().st_size, path.stat().st_mtime_ns]
+        mixed = dict(request)
+        draft_native_question(mixed, templates['C15-T03'], base, receipt)
+        answer = PROGRAMS['C15-T03'](Trajectory(mixed, receipt), mixed['parameters'])
+        options = mixed['parameters']['options']
+        self.assertEqual(options[answer['choice_id']], {'translation': 'right', 'yaw': 'turn left'})
+        self.assertEqual(len(mixed['question_spec']['options']), 4)
+        with self.assertRaisesRegex(ValueError, 'excludes camera rotation'):
+            draft_native_question(dict(request), templates['C15-T01'], base, receipt)

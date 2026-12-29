@@ -202,6 +202,41 @@ def _distance(capture):
     }
 
 
+def _camera_motion(capture, tid, rng):
+    from capabilities.dataset_authoring.fixed_temporal import Trajectory, camera_motion, combined_camera_components
+    from capabilities.dataset_authoring.label_domains import native_domain
+
+    episode = Trajectory(capture.record, capture.receipt)
+    capture.dependencies.add(episode.path)
+    frames = {'start_index': 0, 'end_index': 1, 'count': 2}
+    directions = native_domain('C15-T01', {})
+    context = ['Figure 1 is the starting view and Figure 2 is the ending view.',
+               'Use the starting camera frame, with +X right, +Y up and -Z forward.']
+    if tid == 'C15-T01':
+        parameters = {'frames': frames, 'options': list(directions)}
+        camera_motion(episode, parameters)
+        return parameters, {
+            'stem': 'In which direction did the camera move from Figure 1 to Figure 2?',
+            'context': context,
+            'conditions': ['The camera translates without turning. Choose its dominant displacement direction.'],
+            'options': list(directions),
+            'response': 'Return one direction label from the options.',
+        }
+    measured = combined_camera_components(episode)
+    alternate = rng.choice([value for value in directions if value != measured['translation']])
+    pairs = [{'translation': movement, 'yaw': turn} for movement in (measured['translation'], alternate)
+             for turn in ('turn left', 'turn right')]
+    rng.shuffle(pairs)
+    options = dict(zip('ABCD', pairs))
+    return {'frames': frames, 'options': options}, {
+        'stem': 'Which combination of camera translation and yaw takes Figure 1 to Figure 2?',
+        'context': context,
+        'conditions': ['Choose the dominant translation direction and the turn of the camera itself.'],
+        'options': [f"{key}: move {pair['translation']} and {pair['yaw']}" for key, pair in options.items()],
+        'response': 'Return a single option ID (A, B, C, or D).',
+    }
+
+
 def _camera(capture, tid, rng):
     parameters = {'views': [0, 1], 'A': 0, 'B': 1}
     if tid == 'C21-T01':
@@ -274,6 +309,8 @@ def draft_native_question(record, template, base, receipt):
     rng = Random(str(record['evidence_row_id']))
     if tid == 'C27-T03':
         parameters, question = _correspondence(capture, rng)
+    elif tid in {'C15-T01', 'C15-T03'}:
+        parameters, question = _camera_motion(capture, tid, rng)
     elif tid == 'C14-T01':
         parameters, question = _referring_point(capture, rng)
     elif tid == 'C24-T03':

@@ -341,7 +341,9 @@ def _retained_support(adapter, requirements=None):
 
 
 # Report whether templates include built-in procedural generators and evidence binding capabilities, clarifying verification scope.
-NATIVE_QUESTION_TEMPLATES = frozenset({'C01-T01', 'C14-T01', 'C21-T01', 'C21-T03', 'C24-T03', 'C27-T03'})
+NATIVE_QUESTION_TEMPLATES = frozenset({
+    'C01-T01', 'C14-T01', 'C15-T01', 'C15-T03', 'C21-T01', 'C21-T03', 'C24-T03', 'C27-T03',
+})
 
 
 def _native_question_hint(template_id):
