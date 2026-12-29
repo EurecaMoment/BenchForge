@@ -498,6 +498,51 @@ class RegistrationEntryTests(unittest.TestCase):
                 publish_navigation(self.store, self.root, complete)
         self.assertFalse((self.root / 'navigation-candidate.jsonl').exists())
 
+    def test_batch_preview_and_launch_share_confined_plan_paths(self):
+        from capabilities.scene_library import prepared_trajectory_batch as batch
+        from capabilities.scene_library import trajectory_collection as collection
+
+        camera = '/World/Scene/Camera'
+        plan = {'task_id': 'sf_source.scene0', 'revision': 0,
+                'tracks': [{'camera_path': camera}], 'physics': {'steps': 8, 'dt': .02},
+                'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 0., 1.)],
+                'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                              'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
+                              'static_obstacles': []}}
+        file = self.root / 'camera.json'
+        file.write_text(json.dumps(plan))
+        link = self.root / 'linked.json'
+        link.symlink_to(file)
+        routes = [{'request_id': f'route-{i}', 'plan_path': path} for i, path in enumerate(
+            [str(file), file.name, str(link), '../camera.json', str(self.root.parent / 'outside.json')])]
+        args = {'_dsh_context': {'session_id': self.owner.scope.session_id},
+                'request': {'routes': routes, 'validate_only': True}}
+        with access_context(self.owner), patch.object(batch, 'execute') as native, \
+                patch.object(collection, 'A100Client') as client:
+            result = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual(result['state'], 'PARTIAL')
+            self.assertEqual(result['launch']['request']['routes'], routes[:2])
+            native.assert_not_called()
+            client.assert_not_called()
+            native.return_value = {'job': {'state': 'RUNNING', 'job_id': 'test'}}
+            args['request'] = {'routes': routes}
+            launched = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual([r['state'] for r in launched['routes']], ['PREPARING'] * 2 + ['BLOCKED'] * 3)
+            self.assertEqual(native.call_count, 4)
+            self.assertFalse((self.root / 'bound').exists())
+
+    def test_camera_handoff_references_only_completed_camera_recordings(self):
+        from capabilities.scene_library.trajectory_collection import _progress
+
+        plan = {'task_id': 'scene', 'revision': 0, 'tracks': [{'camera_path': '/Camera'}]}
+        ledger = {'plan': {'plan': plan}, 'episodes': [{'id': 'a'}, {'id': 'b'}], 'samples': [1, 2]}
+        self.assertNotIn('camera_collection', _progress('route', ledger, 2, 'RUNNING'))
+        self.assertEqual(_progress('route', ledger, 2, 'SUCCEEDED')['camera_collection'],
+                         {'task_id': 'scene', 'revision': 0, 'native_episode_ids': ['a', 'b']})
+        plan['tracks'][0]['body_path'] = '/Body'
+        self.assertNotIn('camera_collection', _progress('route', ledger, 2, 'SUCCEEDED'))
+
     def test_trajectory_preflight_requires_no_native_import_and_reports_all_nearby_conflicts(self):
         from capabilities.scene_library import trajectory_collection as collection
 

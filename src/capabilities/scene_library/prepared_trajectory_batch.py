@@ -20,8 +20,12 @@ from storage.files import safe_path, write_json
 def _prepare_route(store, config, directory, root, context, route, *, draft=None):
     request_id = route['request_id']
     if draft is None:
-        plan_path = safe_path(root, route['plan_path'], must_exist=True)
-        plan = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+        # Use the same confined descriptor read as single-route validation.
+        # A workspace-absolute path also names its own bound/ directory.
+        plan_path = root / route['plan_path']
+        plan = json.loads(read_bytes(root, plan_path, limit=2 * 1024 * 1024))
+        if not isinstance(plan, dict):
+            raise ValueError('The trajectory plan file must contain an object')
     else:
         # The trusted preview is still in this operation's private staging area.
         plan = dict(draft)
@@ -117,6 +121,11 @@ def prepare_trajectory_batch(store, config, directory, args):
     if context.get('session_id') != access.scope.session_id:
         raise PermissionError('The trajectory batch must belong to this original conversation')
     value = args.get('request')
+    preview_only = isinstance(value, dict) and 'validate_only' in value
+    if preview_only:
+        if set(value) != {'validate_only', 'routes'} or value['validate_only'] is not True:
+            raise ValueError('For batch preflight use validate_only=true with routes')
+        value = {'routes': value['routes']}
     drafts = {}
     batch_request = None
     if isinstance(value, dict) and set(value) == {'navigation_preview'}:
@@ -152,6 +161,11 @@ def prepare_trajectory_batch(store, config, directory, args):
     root=Path(access.root_path).resolve()
     def prepare(route):
         try:
+            if preview_only:
+                preview = collect_trajectories(store, config, {
+                    'plan_path': route['plan_path'], 'validate_only': True,
+                }, None)
+                return {**preview, 'request_id': route['request_id']}
             if drafts:
                 return _prepare_route(store, config, Path(directory), root, context, route,
                                       draft=drafts[route['request_id']])
@@ -172,6 +186,18 @@ def prepare_trajectory_batch(store, config, directory, args):
     with ThreadPoolExecutor(max_workers=min(4,len(routes)),thread_name_prefix='native-world-preparation') as workers:
         pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
         result=[work.result() for work in pending]
+    if preview_only:
+        ready = [route for route, status in zip(routes, result)
+                 if status['state'] == 'NATIVE_CLEARANCE_PENDING']
+        preview = {'action': 'collect_trajectory_batch', 'preflight_only': True,
+                   'state': 'NATIVE_CLEARANCE_PENDING' if len(ready) == len(routes) else
+                            'PARTIAL' if ready else 'BLOCKED',
+                   'routes': result, 'ready': len(ready),
+                   'next': 'Correct rejected plans separately. Native import, mounting and clearance run at launch.'}
+        if ready:
+            preview['launch'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                                 'request': {'routes': ready}}
+        return preview
     waiting=sum(row['state']=='PREPARING' for row in result)
     receipt = {'action': 'collect_trajectory_batch', 'routes': result, 'preparation_pending': waiting,
                'state': 'RUNNING' if waiting or any(row['state'] == 'RUNNING' for row in result)

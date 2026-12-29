@@ -37,7 +37,9 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
             },
             'benchforge.collect_trajectories': {
                 'description': 'Submit a coherent trajectory plan to the Host using a stable request_id. '
-                               'Before opening a world, use request={plan_path, validate_only:true} to audit the saved route. '
+                               'Before opening worlds, check up to eight drafts in one request with '
+                               '{routes:[{request_id, plan_path}], validate_only:true}, or {plan_path, validate_only:true} '
+                               'for a single plan. Launch the eligible routes from the preview. '
                                'For production in DSH pass request={plan_path, background:true} for a prompt checkpoint receipt. '
                                'DSH tracks RUNNING checkpoints in the background. '
                                'Continue independent work and use the terminal notification to retrieve the registered episode. '

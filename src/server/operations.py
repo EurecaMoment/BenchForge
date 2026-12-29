@@ -48,6 +48,10 @@ def isaac_sim(args, directory, config):
         from capabilities.scene_library.trajectory_collection import collect_trajectories
         store = capture_store()
         request = args.get('request')
+        if isinstance(request, dict) and 'routes' in request and 'validate_only' in request:
+            from capabilities.scene_library.prepared_trajectory_batch import prepare_trajectory_batch
+
+            return prepare_trajectory_batch(store, config, directory, args)
         if isinstance(request, dict) and set(request) in ({'navigation_batch'}, {'navigation_batch_path'}):
             from capabilities.scene_library.navigation_batch import collect_batch
 

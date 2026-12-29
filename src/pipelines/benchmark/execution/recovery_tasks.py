@@ -355,7 +355,9 @@ def _collection_preview(task, plan, state):
             f"Keep accepted rows and fill {missing[template]} observations of {motion[program]}. " + unit +
             'Use registered native RGB pairs first. For missing tracks save approved camera plans, '
             'then invoke benchforge.prepare_trajectory_batch with request.routes containing up to eight '
-            'independent {request_id, plan_path} entries. Reuse stable IDs when resuming. '
+            'independent {request_id, plan_path} entries. Optional validate_only:true checks all drafts '
+            'in one call. Launch the returned eligible routes. Reuse stable IDs when resuming. '
+            'Use camera_collection directly when the host reports completed camera tracks. '
             'Submit an array of {task_id, revision, native_episode_ids:[...]} groups or new JSONL paths '
             'for this step in bindings.evidence_by_step. S3 finds ordered pairs from authorized recordings, '
             'merges prior observations and verifies each source. Include split for mixed-split plans.')
