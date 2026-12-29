@@ -111,6 +111,28 @@ class RegistrationEntryTests(unittest.TestCase):
                 collection.collect_trajectories(self.store, self.config, {'tracks': []}, 'same-batch')
             client.return_value.submit.assert_not_called()
 
+    def test_launch_options_do_not_change_trajectory_identity(self):
+        from capabilities.scene_library.trajectory_collection import _submission, _resume_plan
+
+        draft = {'task_id': 'scene', 'revision': 0, 'tracks': [{'camera_path': '/World/Cam'}]}
+        (self.root / 'draft.json').write_text(json.dumps(draft))
+        plan = {**draft, 'import_job_id': 'a'*32}
+        ledger = {'plan': {'plan': plan, 'endpoint': 'native'}}
+        request = {'plan_path': 'draft.json', 'task_id': 'scene', 'revision': 0, 'import_job_id': 'a'*32}
+        for data in (plan, request):
+            for flag in (True, False):
+                body = {**data, 'background': flag}
+                value, background = _submission(body)
+                self.assertIs(background, flag)
+                self.assertEqual(_resume_plan(self.root, value, ledger, 'original', 'native'), plan)
+                self.assertIn('background', body)
+        for bad in ({'revision': 1}, {'revision': False}, {'task_id': 'other'},
+                    {'import_job_id': 'b'*32}, {'samples': []}):
+            with self.assertRaises(ValueError):
+                _resume_plan(self.root, {**request, **bad}, ledger, 'original', 'native')
+        with self.assertRaisesRegex(ValueError, 'boolean'):
+            _submission({**plan, 'background': 'false'})
+
     def test_compatible_trajectory_reuses_the_same_owned_checkpoint(self):
         from capabilities.scene_library.trajectory_collection import _checkpoint_directory, _compatible_request
 

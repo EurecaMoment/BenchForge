@@ -39,6 +39,10 @@ from storage.operation_outputs import persistent_outputs
 
 def _plan(value, *, validate_only=False):
     fields = {'task_id', 'revision', 'import_job_id', 'tracks', 'samples', 'capture', 'physics', 'clearance'}
+    if not validate_only and isinstance(value, dict) and set(value) == fields - {'import_job_id'}:
+        raise ValueError('This draft needs an authorized import_job_id. Use benchforge.prepare_trajectory_batch '
+                         'with request.routes=[{request_id, plan_path}] for a new world, or pass the '
+                         'existing import_job_id with plan_path to collect_trajectories.')
     allowed_fields = (fields, fields - {'import_job_id'}) if validate_only else (fields,)
     if (not isinstance(value, dict)
             or set(value) - {'event', 'public_sensors', 'sensor_mount_contract', 'mount_job_id', 'navigation', 'camera_observation_sequence'} not in allowed_fields):
@@ -321,6 +325,16 @@ def _preview_candidates(store, request, preview):
             'next': 'Check other accepted scene revisions or adjust the planned camera and actor.'}
 
 
+def _submission(value):
+    if not isinstance(value, dict) or 'background' not in value:
+        return value, False
+    plan = dict(value)
+    background = plan.pop('background')
+    if type(background) is not bool or not ('plan_path' in plan or 'tracks' in plan):
+        raise ValueError('Use a boolean background flag with a trajectory plan or plan_path')
+    return plan, background
+
+
 def collect_trajectories(store, config, value, key):
     access = current_access()
     if access is None:
@@ -359,9 +373,7 @@ def collect_trajectories(store, config, value, key):
                 'samples_total': len(plan['samples']), 'tracks': len(plan['tracks']), 'tracked_bodies': len(bodies)}
     if not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}', key):
         raise ValueError('Provide a stable request_id for this trajectory plan')
-    background = isinstance(value, dict) and set(value) == {'plan_path', 'background'} and value['background'] is True
-    if background:
-        value = {'plan_path': value['plan_path']}
+    value, background = _submission(value)
     retry_capture = value == {'retry_failed_capture': True}
     if retry_capture:
         value = None
@@ -549,8 +561,18 @@ def _resume_plan(workspace, value, ledger, key, endpoint):
         if not ledger:
             raise ValueError(f'No trajectory checkpoint for request_id={key!r}; submit request.plan_path first')
         value = ledger['plan']['plan']
-    elif isinstance(value, dict) and set(value) == {'plan_path'}:
-        value = json.loads(read_bytes(workspace, value['plan_path'], limit=2 * 1024 * 1024))
+    elif isinstance(value, dict) and 'plan_path' in value:
+        bindings = {'task_id', 'revision', 'import_job_id'}
+        if value.keys() - bindings - {'plan_path'}:
+            raise ValueError('Use only plan_path, optional task_id, revision, import_job_id and background')
+        plan = json.loads(read_bytes(workspace, value['plan_path'], limit=2 * 1024 * 1024))
+        if not isinstance(plan, dict):
+            raise ValueError('The trajectory plan file must contain an object')
+        for field in bindings.intersection(value):
+            if field in plan and (type(plan[field]) is not type(value[field]) or plan[field] != value[field]):
+                raise ValueError(f'{field} differs from the referenced trajectory plan')
+            plan[field] = value[field]
+        value = plan
     if ledger and (ledger['plan']['plan'] != value or ledger['plan']['endpoint'] != endpoint):
         raise ValueError('Trajectory plan or endpoint changed; use a new request_id and a fresh import')
     return value
