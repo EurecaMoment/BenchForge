@@ -664,9 +664,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     if plan.get('assessment'):
         bindings = route_question_ledgers(bindings, state)
     automatic_replay = False
-    authored_batch = bindings.get('question_evidence_by_step')
-    isolated_submission = (set(bindings) == {'question_evidence_by_step'}
-                           and isinstance(authored_batch, dict) and bool(authored_batch))
+    isolated_submission = (bool(bindings)
+                           and bindings.keys() <= {'question_evidence_by_step', 'evidence_by_step'}
+                           and all(isinstance(batch, dict) and batch for batch in bindings.values()))
     if ('replay_deficient_step' not in bindings and 'replay_deficient_steps' not in bindings
             and not rebind and not args.get('_review_nested') and (isolated_submission or not bindings.keys() & {
                 'scene_sources', 'evidence', 'question_evidence', 'evidence_by_step', 'question_evidence_by_step',
@@ -678,11 +678,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                                  if request.get('question_evidence') == 'auto:native'
                                  and request['step'] in native_targets]
         if isolated_submission:
-            # An explicit ledger owns its step. Other independently certified
-            # sources may still need the first draft offered by their receipts.
-            requested_repairs = [request for request in requested_repairs
-                                 if request.get('question_evidence') == 'auto:native'
-                                 and request['step'] not in authored_batch]
+            from pipelines.benchmark.execution.native_draft import independent_drafts
+
+            requested_repairs = independent_drafts(plan, requested_repairs, bindings)
         if requested_repairs:
             sid = args.get('_dsh_context', {}).get('session_id')
             current_plan = active_plan(args['_workspace'], sid) if sid else None

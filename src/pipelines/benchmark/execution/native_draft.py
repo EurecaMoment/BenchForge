@@ -314,6 +314,16 @@ def draft_repair_targets(plan, state):
         yield {'step': name, 'question_evidence': 'auto:native'}
 
 
+def independent_drafts(plan, requests, bindings):
+    """Keep automatic repairs separate from all explicitly submitted inputs."""
+    submitted = {name for batch in bindings.values() for name in batch}
+    eligible = {step['id'] for step in plan['steps']
+                if step['uses'] == 'templates.produce' and step['id'] not in submitted
+                and submitted.isdisjoint(binding_roots(step.get('arguments', {})))}
+    return [request for request in requests if request.get('question_evidence') == 'auto:native'
+            and request['step'] in eligible]
+
+
 def rejected_draft_steps(plan, state, submitted, workspace):
     """Continue only explicit per-shard inputs already rejected by this production run."""
     if (state.get('execution_mode') != 'production' or not plan.get('assessment')

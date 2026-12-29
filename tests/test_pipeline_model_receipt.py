@@ -526,3 +526,18 @@ def test_regressed_questions_reuse_only_a_current_version_of_the_same_source(tmp
     assert retained_input(other, docs) == other
     ledger.write_text('changed')
     assert retained_input(failed, docs) == failed
+
+
+def test_collection_update_allows_only_independent_native_drafts():
+    from pipelines.benchmark.execution.native_draft import independent_drafts
+
+    plan = {'steps': [
+        {'id': name, 'uses': 'templates.produce', 'arguments': {'evidence': '$' + name + '_source.evidence'}}
+        for name in ('left', 'right', 'third')
+    ]}
+    drafts = [{'step': name, 'question_evidence': 'auto:native'} for name in ('left', 'right', 'third')]
+    requests = [*drafts, {'step': 'right'}]
+    bindings = {'evidence_by_step': {'left_source': 'new.jsonl'}}
+    assert independent_drafts(plan, requests, bindings) == drafts[1:]
+    bindings['question_evidence_by_step'] = {'third': 'edited.jsonl'}
+    assert independent_drafts(plan, requests, bindings) == [drafts[1]]
