@@ -162,6 +162,30 @@ def _audit_motion(plan, poses, body_geometry, obstacles, margin, bounds, conflic
     return rotating, minimum
 
 
+def validate_parked_paths(parked):
+    """Check the same parked-body records before native admission and during the sweep."""
+    if not isinstance(parked, list):
+        raise ValueError("clearance.parked_paths must be a list of {path, radius_m} objects")
+    paths = set()
+    for index, row in enumerate(parked):
+        field = f"clearance.parked_paths[{index}]"
+        if not isinstance(row, dict) or set(row) != {"path", "radius_m"}:
+            raise ValueError(f"{field} requires an object with exactly path and radius_m. "
+                             "Use the absolute /World/ prim path from the imported scene and "
+                             "a positive radius_m covering the frozen horizontal bounds. "
+                             "A path string alone is insufficient.")
+        path = row["path"]
+        if not isinstance(path, str) or not path.startswith("/World/"):
+            raise ValueError(f"{field}.path requires an absolute /World/ prim path from the imported scene")
+        radius = row["radius_m"]
+        if type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0:
+            raise ValueError(f"{field}.radius_m must be a positive finite number covering the frozen horizontal bounds")
+        if path in paths:
+            raise ValueError(f"{field}.path repeats a parked body. Keep one record per native path.")
+        paths.add(path)
+    return paths
+
+
 def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None, body_geometry=None):
     """Audit each tracked body's and camera's swept corridor against scene geometry."""
     contract = plan.get("clearance")
@@ -181,17 +205,9 @@ def audit_trajectory_clearance(plan, *, native_obstacles=(), initial_poses=None,
            for v in (margin, body_radius, camera_radius)):
         raise ValueError("clearance radii and margin must be finite nonnegative metres")
     parked, obstacles = contract["parked_paths"], contract["static_obstacles"]
-    if not isinstance(parked, list) or not isinstance(obstacles, list):
-        raise ValueError("clearance parked_paths and static_obstacles must be lists")
-    for row in parked:
-        if (not isinstance(row, dict) or set(row) != {"path", "radius_m"} or not isinstance(row["path"], str)
-                or not row["path"].startswith("/World/")
-                or type(row["radius_m"]) not in (int, float) or not math.isfinite(row["radius_m"])
-                or row["radius_m"] <= 0):
-            raise ValueError("Each parked path requires an absolute prim path and positive radius_m")
-    parked_paths = [row["path"] for row in parked]
-    if len(set(parked_paths)) != len(parked_paths):
-        raise ValueError("parked_paths must contain unique path and radius_m records")
+    if not isinstance(obstacles, list):
+        raise ValueError("clearance.static_obstacles must be a list")
+    parked_paths = validate_parked_paths(parked)
     for row in obstacles:
         if (not isinstance(row, dict) or set(row) != {"id", "center", "half_extents"}
                 or not isinstance(row["id"], str)

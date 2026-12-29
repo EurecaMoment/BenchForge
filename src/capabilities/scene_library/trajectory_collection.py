@@ -17,7 +17,7 @@ from capabilities.isaac_sim.grpc.unified_transport import ObservationWindowExpir
 from capabilities.isaac_sim.resource_access import NativeResources
 from capabilities.isaac_sim.retained_views import _source
 from capabilities.scene_library.acceptance import accepted_scenes
-from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
+from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance, validate_parked_paths
 from capabilities.scene_library.trajectory_geometry import native_geometry
 from capabilities.scene_library.registered_episode_receipts import authored_camera_id, registered_native_episodes
 from capabilities.scene_library.registered_trajectory import (
@@ -143,15 +143,13 @@ def _plan(value, *, validate_only=False):
     # are initialized from the accepted native scene during production.
     first_paths = {row['path'] for row in samples[0]}
     contract = value['clearance']
-    if not isinstance(contract, dict) or not isinstance(contract.get('parked_paths'), list):
+    if not isinstance(contract, dict):
         raise ValueError('Provide the clearance geometry and parked path list')
-    parked = contract['parked_paths']
-    if any(not isinstance(row, dict) or not isinstance(row.get('path'), str) for row in parked):
-        raise ValueError('Parked bodies require exact native prim paths')
+    parked = validate_parked_paths(contract.get('parked_paths'))
     moved_bodies = [track['body_path'] for track in tracks if 'body_path' in track]
     if event:
         moved_bodies.append(event['subject_path'])
-    inherited = set(cameras + moved_bodies).union(row['path'] for row in parked) - first_paths
+    inherited = set(cameras + moved_bodies).union(parked) - first_paths
     if 'camera_observation_sequence' in value:
         from capabilities.scene_library.camera_observation_sequence import validate_plan
 

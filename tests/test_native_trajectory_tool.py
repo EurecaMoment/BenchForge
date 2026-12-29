@@ -438,6 +438,19 @@ class RegistrationEntryTests(unittest.TestCase):
             result = collection.collect_trajectories(self.store, self.config, request, None)
             self.assertTrue(result['preflight_only'])
             self.assertEqual((result['state'], result['samples_total']), ('NATIVE_CLEARANCE_PENDING', 3))
+            parked_path = '/World/Scene/Objects/reference'
+            for record, error in [(parked_path, r'parked_paths\[0\].*radius_m'),
+                                  ({'path': parked_path, 'radius_m': 0}, r'parked_paths\[0\].radius_m'),
+                                  ({'path': 'relative', 'radius_m': 1}, r'parked_paths\[0\].path')]:
+                plan['clearance']['parked_paths'] = [record]
+                file.write_text(json.dumps(plan))
+                with self.assertRaisesRegex(ValueError, error):
+                    collection.collect_trajectories(self.store, self.config, request, None)
+            plan['clearance']['parked_paths'] = [{'path': parked_path, 'radius_m': .4}]
+            file.write_text(json.dumps(plan))
+            result = collection.collect_trajectories(self.store, self.config, request, None)
+            self.assertEqual(result['state'], 'NATIVE_CLEARANCE_PENDING')
+            plan['clearance']['parked_paths'] = []
             plan['clearance']['static_obstacles'] = [
                 {'id': 'start', 'center': [-1., 0.], 'half_extents': [.1, .1]},
                 {'id': 'finish', 'center': [1., 0.], 'half_extents': [.1, .1]},
