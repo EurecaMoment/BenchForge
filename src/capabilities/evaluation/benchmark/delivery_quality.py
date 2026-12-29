@@ -1662,8 +1662,16 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 detail = str(error)
                 if error.check == 'template_controls' and key in control_issues:
                     detail += ' | ' + ' | '.join(control_issues[key])
+                receipt_names = []
+                if error.check == 'independent_review' and access and access.template_key:
+                    # Follow the actual audit root, including unmodified items in a repaired package.
+                    receipt_names = [
+                        review_key(item_root, question, None if part == 'full' else part).name
+                        for part in error.required
+                    ]
                 issues.append({'item_id': key, 'template_id': question['template_id'], 'check': error.check,
                                'required': error.required, 'issue': detail,
+                               **({'review_receipts': receipt_names} if receipt_names else {}),
                                **({'findings': error.findings} if error.findings else {}),
                                **({'recovery': error.recovery} if error.recovery else {})})
                 if error.check == 'independent_review' and work[key]['control'] and variants.get(key) is None:

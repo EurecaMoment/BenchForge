@@ -1,4 +1,5 @@
 """Durable, step-scoped scheduling state for resumable benchmark runs."""
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from pipelines.benchmark.execution.decision_policy import dispatch_reason, reser
 
 QUEUE_SCHEMA = 'benchforge.pipeline-ready-queue/v1'
 MAX_RETRIES = 6
+REVIEW_RECHECK = timedelta(minutes=3)
 WAITING_STEP_STATES = {
     'needs_evidence', 'needs_input', 'waiting', 'waiting_user', 'paused',
     'check_failed', 'needs_plan_application', 'needs_plan_revision', 'plan_superseded',
@@ -128,6 +130,42 @@ def _dependencies_ready(dependencies, state, available_steps):
                for name in dependencies)
 
 
+def _awaiting_review_receipts(result, workspace, finished_at, now):
+    """Coalesce redundant resume calls while every requested proof is still absent."""
+    if not workspace or result.get('state') != 'needs_input' or result.get('review_preflight'):
+        return False
+    # On a later resume, reconcile lost notifications and late inherited proofs.
+    try:
+        elapsed = now - datetime.fromisoformat(finished_at)
+    except (TypeError, ValueError):
+        return False
+    if elapsed < timedelta(0) or elapsed >= REVIEW_RECHECK:
+        return False
+    pending = [row for row in result.get('quality_findings') or ()
+               if isinstance(row, dict) and row.get('check') == 'independent_review']
+    if not pending or len(pending) != (result.get('issues_by_check') or {}).get('independent_review'):
+        return False
+    from capabilities.evaluation.benchmark.delivery_quality import REVIEW_FOLDER
+
+    folder = Path(workspace) / REVIEW_FOLDER
+    for row in pending:
+        names = row.get('review_receipts')
+        if not isinstance(names, list) or not names or len(names) != len(row.get('required') or ()):
+            return False
+        for name in names:
+            if not isinstance(name, str) or not re.fullmatch(r'[0-9a-f]{40}\.json', name):
+                return False
+            try:
+                (folder / name).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            # Arrival wakes the normal validator. Existence never certifies a review.
+            return False
+    return True
+
+
 def requires_input_revision(step, result, attempts):
     """A rejected frozen submission needs new inputs, a live review may change independently."""
     if step.get('await_terminal') or result.get('stage_review') or result.get('pending_runs'):
@@ -219,6 +257,10 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             status = 'ready'
             blocked_by = None
             resume_requested = True
+        elif (step.get('uses') == 'data.package' and receipt_state == 'needs_input'
+              and previous.get('last_attempt_input_version') == input_version
+              and _awaiting_review_receipts(result, workspace, previous.get('finished_at'), moment)):
+            status, blocked_by = 'waiting', 'independent_review'
         elif waiting_for_inputs and previous.get('last_attempt_input_version') == input_version:
             status, blocked_by = 'waiting', 'unchanged_inputs'
         elif recover_waiting and receipt_state in WAITING_STEP_STATES - {'waiting'}:

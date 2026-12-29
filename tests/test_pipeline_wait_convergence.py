@@ -200,6 +200,36 @@ def test_external_receipts_can_arrive_without_input_version_change(execute, exte
     assert start([])['state'] == 'completed'
 
 
+def test_package_resumes_on_requested_receipt_only(execute, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, 'operation_workspace', lambda _: tmp_path)
+    start, worker = execute
+    names = ['a' * 40 + '.json', 'b' * 40 + '.json']
+    pending = {
+        'state': 'needs_input',
+        'issues_by_check': {'independent_review': 1, 'review_finding': 1},
+        'quality_findings': [
+            {'check': 'independent_review', 'required': ['full', 0], 'review_receipts': names},
+            {'check': 'review_finding', 'item_id': 'another'},
+        ],
+    }
+    folder = tmp_path / '.benchforge' / 'item-quality'
+    folder.mkdir(parents=True)
+    worker.side_effect = [pending, pending, {'state': 'completed'}]
+    start([{'id': 'quality', 'uses': 'data.package', 'arguments': {}}])
+    (folder / ('c' * 40 + '.json')).write_text('{}')
+    for _ in range(3):
+        waiting = start([])
+        assert waiting['state'] == 'needs_input'
+        assert waiting['ready_queue']['items']['quality']['blocked_by'] == 'independent_review'
+    assert worker.call_count == 1
+    # A changed binding bypasses the wait even before a review file arrives.
+    start([], bindings={'question_quality_controls': 'revised.json'})
+    assert worker.call_count == 2
+    (folder / names[1]).write_text('{}')
+    assert start([])['state'] == 'completed'
+    assert worker.call_count == 3
+
+
 def test_missing_input_binding_has_explicit_same_run_work(execute):
     start, worker = execute
     first = start([{**step('one'), 'arguments': {'spec': '$inputs.options.spec'}}])

@@ -426,7 +426,7 @@ def execute_step(step, arguments, directory, environment, client):
                 report = {}
             if report.get('issues'):
                 result = {**result, 'quality_findings': [
-                    {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required')
+                    {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required', 'review_receipts')
                         if name in row},
                      **({'recovery': 'revise_question_evidence'} if review_requires_evidence_repair(row) else {})}
                     for row in report['issues'] if isinstance(row, dict)
@@ -1269,7 +1269,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         queue_entry = state['ready_queue']['items'][step['id']]
         precomputed = resolve_precomputed(step['id'])
         if not (prior and prior.get('state') == 'completed') and queue_entry['state'] != 'ready' and not precomputed:
-            if queue_entry.get('blocked_by') == 'unchanged_inputs' and prior:
+            if queue_entry.get('blocked_by') == 'independent_review' and prior:
+                deferred[step['id']] = {**prior['result'], 'stage': stage_of(step)}
+            elif queue_entry.get('blocked_by') == 'unchanged_inputs' and prior:
                 result = prior.get('result') or {}
                 if requires_input_revision(step, result, queue_entry['input_attempts']):
                     deferred[step['id']] = result
