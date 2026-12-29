@@ -135,6 +135,10 @@ def _repair_actions(result):
             if rows:
                 examples[0]['affected_rows'] = rows[:5]
         action = {'step': step, 'operation': task['operation'], 'examples': examples}
+        if task.get('source_replacement'):
+            action['source_replacement'] = task['source_replacement']
+        if (task.get('scope') or {}).get('missing'):
+            action['missing'] = task['scope']['missing']
         completion = task.get('completion') or {}
         if completion.get('binding'):
             action['resume'] = completion

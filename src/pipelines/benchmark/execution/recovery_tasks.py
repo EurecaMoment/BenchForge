@@ -1,5 +1,5 @@
 """Turn committed validation deficits into scoped work on the same run."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
 from pipelines.benchmark.execution.bindings import binding_roots
@@ -191,14 +191,32 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
             value='Map changed and invariant to frozen S4 item references or complete native replay records '
                   'with parameters and question_spec. Place each pair directly under its item ID.',
         )
-    if operation == 'resolve_question_evidence':
-        observations = binding_roots(step.get('arguments', {}).get('evidence'))
-        if len(observations) == 1:
-            task['source_replacement'] = {
-                'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
-                'step': next(iter(observations)), 'requires': ['evidence'],
-            }
     return task
+
+
+def _split_question_gaps(tasks, groups):
+    """Only partition a shard deficit when distinct rejected rows account for it exactly."""
+    total = tasks[0]['scope']['missing']
+    for task in tasks:
+        # The whole deficit remains in decision.question_shortfall. Repeating it
+        # on each action tells the caller to refill the same positions twice.
+        task['scope']['missing'] = {}
+    owners = {}
+    portions = [Counter() for _ in groups]
+    for index, findings in enumerate(groups):
+        for finding in findings:
+            row, template = finding.get('record'), finding.get('template_id')
+            if type(row) is not int or row < 1 or not isinstance(template, str) or template not in total:
+                return
+            if row in owners:
+                if owners[row] != (index, template):
+                    return
+                continue
+            owners[row] = (index, template)
+            portions[index][template] += 1
+    if sum(portions, Counter()) == total:
+        for task, counts in zip(tasks, portions):
+            task['scope']['missing'] = dict(counts)
 
 
 def _collection_source(plan, question_step):
@@ -246,10 +264,27 @@ def step_tasks(step, result, *, plan=None):
                     any(row.get(key) is not None for key in ('item_id', 'record', 'evidence_row_id')))]
         tasks = []
         if missing_dependencies:
-            tasks.append(_task(step, 'resolve_question_evidence', result, missing_dependencies,
-                               binding='question_evidence_by_step'))
+            task = _task(step, 'resolve_question_evidence', result, missing_dependencies,
+                         binding='question_evidence_by_step')
+            sources = binding_roots(step.get('arguments', {}).get('evidence'))
+            source = _collection_source(plan, step['id'])
+            if plan is None and len(sources) == 1:
+                source = next(iter(sources))
+            if source:
+                task['source_replacement'] = {
+                    'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
+                    'step': source, 'requires': ['evidence'],
+                }
+                for sample in task.get('corrections', []):
+                    sample['fix'] = (
+                        'Use a supported accepted observation. If new evidence is required, submit '
+                        f'bindings.replay_deficient_step with step={source} and evidence pointing to the '
+                        'complete revised S3 ledger. Preserve valid rows, then bind S4 to the accepted media.')
+            tasks.append(task)
         if repairs or not tasks and result.get('shortfall'):
             tasks.append(_task(step, 'repair_questions', result, repairs, binding='question_evidence_by_step'))
+        if missing_dependencies and repairs:
+            _split_question_gaps(tasks, (missing_dependencies, repairs))
         return tasks
     if operation != 'data.package':
         return []

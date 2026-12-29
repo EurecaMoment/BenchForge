@@ -61,6 +61,42 @@ def test_partial_questions_schedule_only_missing_bindings():
     assert transition(plan, state)['decision']['recovery_work']['revision'] == 2
 
 
+def test_mixed_question_repairs_partition_each_template_once():
+    from server.pipeline_receipt import pipeline_model_receipt
+
+    step = {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}}
+    plan = {'steps': [{'id': 'collect', 'uses': 'collection.validate'}, step]}
+    dependency = {'check': 'public_observation', 'template_id': 'A', 'record': 1,
+                  'dependency': {'kind': 'missing_input'}, 'issue': 'No matching observation'}
+    repair = {'check': 'question_and_answer', 'template_id': 'A', 'record': 2, 'issue': 'Unclear query'}
+    receipt = {'state': 'needs_evidence', 'accepted_collection': 'ledger.jsonl',
+               'shortfall': {'A': 2, 'B': 1},
+               'issues': [dependency, repair, dict(repair), dict(repair, template_id='B', record=3)]}
+    tasks = step_tasks(step, receipt, plan=plan)
+    assert [task['scope']['missing'] for task in tasks] == [{'A': 1}, {'A': 1, 'B': 1}]
+    assert receipt['shortfall'] == {'A': 2, 'B': 1}
+    model = pipeline_model_receipt({'artifact_dir': 'op', 'decision': {'recovery_tasks': tasks}})
+    collect, revise = model['repair_actions']
+    assert collect['missing'] == {'A': 1} and revise['missing'] == {'A': 1, 'B': 1}
+    assert collect['source_replacement']['step'] == 'collect'
+    assert 'replay_deficient_step' in collect['examples'][0]['fix']
+    assert 'source_replacement' not in revise
+    assert step_tasks(step, receipt)[0]['source_replacement']['step'] == 'collect'
+    plan['steps'].append(dict(step, id='other'))
+    assert 'source_replacement' not in step_tasks(step, receipt, plan=plan)[0]
+
+
+@pytest.mark.parametrize('other', [1, 2, None])
+def test_ambiguous_mixed_rows_keep_only_the_global_shortfall(other):
+    receipt = {'state': 'needs_evidence', 'accepted_collection': 'ledger.jsonl', 'shortfall': {'A': 3},
+               'issues': [{'record': 1, 'template_id': 'A', 'dependency': {'kind': 'missing_input'}},
+                          {'record': other, 'template_id': 'A', 'check': 'public_observation'}]}
+    tasks = step_tasks({'id': 'write', 'uses': 'templates.produce'}, receipt)
+    assert len(tasks) == 2 and all(task['scope']['missing'] == {} for task in tasks)
+    assert tasks[0]['scope']['rows'] == [1]
+    assert receipt['shortfall'] == {'A': 3}
+
+
 def test_collection_does_not_wait_for_question_outputs():
     step = {'id': 'collect', 'uses': 'collection.validate'}
     task, = step_tasks(step, {'state': 'needs_evidence', 'shortfall': {'shape': 1}})
