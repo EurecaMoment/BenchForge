@@ -226,6 +226,26 @@ def substitute_calibrated_view(record, template, value, receipt):
     return updated
 
 
+def selector_options(options, targets, solve):
+    """Recognize a fixed name menu only when every label replays to its displayed key."""
+    labels = set()
+    keys = set()
+    for option in options:
+        if not isinstance(option, str):
+            return set()
+        match = re.fullmatch(r'\s*([\w-]+)\s*[:：]\s*(.+?)\s*', option)
+        if not match:
+            return set()
+        key, label = match.groups()
+        if label not in targets or label in labels or key in keys:
+            return set()
+        if solve(label) != {'choice_id': key}:
+            return set()
+        labels.add(label)
+        keys.add(key)
+    return labels
+
+
 def selector_trials(record, template, receipt):
     """Keep observations and candidate geometry fixed, changing only a uniquely bound target."""
     from capabilities.dataset_authoring.fixed_geometry import PROGRAMS as geometry, UNIQUE_TARGET_PARAMETERS, unique_entity_targets
@@ -240,11 +260,11 @@ def selector_trials(record, template, receipt):
     stem = spec.get('stem', '')
     if not isinstance(original, str) or not original.strip() or stem.count(original) != 1:
         return
-    # Only substitute a standalone name. Rewriting a second mention in a
-    # condition or option could change the task instead of just the selector.
+    # Change exactly one standalone mention in the query. Keep every choice fixed.
     if not re.search(r'(?<!\w)' + re.escape(original) + r'(?!\w)', stem):
         return
-    if any(original in str(spec.get(key, '')) for key in ('conditions', 'context', 'options', 'response')):
+    constraints = [str(spec.get(key, '')) for key in ('conditions', 'context', 'response')]
+    if any(original in text for text in constraints):
         return
     try:
         capture = Capture(record, Path(receipt['source_directory']), receipt)
@@ -252,14 +272,33 @@ def selector_trials(record, template, receipt):
         if original not in targets:
             return
         program = geometry[tid]
-        answer = program(capture, record['parameters'])
-    except (KeyError, ValueError, TypeError, OSError):
+
+        def solve(name):
+            return program(capture, {**record['parameters'], parameter: name})
+
+        options = spec.get('options') or []
+        menu = None
+        if any(original in str(option) for option in options):
+            menu = selector_options(options, targets, solve)
+            if original not in menu:
+                return
+        else:
+            answer = solve(original)
+    except (KeyError, ValueError, TypeError, OSError, ArithmeticError):
         return
     for target in targets:
         if not isinstance(target, str) or not target.strip() or target == original:
             continue
+        if any(target in text for text in constraints) or target in stem:
+            continue
+        if menu is not None:
+            if target in menu:
+                yield 'target_selector', target
+            continue
+        if any(target in str(option) for option in options):
+            continue
         try:
-            alternate = program(capture, {**record['parameters'], parameter: target})
+            alternate = solve(target)
         except (KeyError, ValueError, TypeError, ArithmeticError):
             continue
         if alternate != answer:

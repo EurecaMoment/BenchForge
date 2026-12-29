@@ -200,6 +200,37 @@ class BatchDeliveryTests(TestCase):
             record['question_spec']['stem'] = 'Select the armchair.'
             self.assertEqual(list(question_controls.selector_trials(record, template, receipt)), [])
 
+    def test_selector_menu_requires_a_bijection_with_replayed_choice_ids(self):
+        from capabilities.dataset_authoring import fixed_geometry
+
+        tid = next(key for key, fields in fixed_geometry.UNIQUE_TARGET_PARAMETERS.items()
+                   if fields == ('referring', 'label'))
+        template = next(row for row in all_templates() if row['id'] == tid)
+        record = {'parameters': {'referring': 'chair'}, 'question_spec': {'stem': 'Find the chair.'}}
+        receipt = {'source_directory': '.'}
+        labels = {'chair': 'A', 'desk': 'B', 'lamp': 'C'}
+
+        def solve(_, params):
+            return {'choice_id': labels[params['referring']]}
+
+        with patch('capabilities.dataset_authoring.fixed_native.Capture') as capture, patch.dict(
+                fixed_geometry.PROGRAMS, {tid: solve}):
+            capture.return_value.entities.return_value = {key: {'label': key} for key in labels}
+            spec = record['question_spec']
+            spec['options'] = ['A: chair', 'B: desk']
+            variant = question_controls.apply_public_control(
+                record, template, ('changed', 'target_selector', 'desk'), receipt=receipt)
+            self.assertEqual(variant['question_spec']['stem'], 'Find the desk.')
+            self.assertEqual(spec['options'], variant['question_spec']['options'])
+            self.assertEqual(list(question_controls.selector_trials(record, template, receipt)),
+                             [('target_selector', 'desk')])
+            for bad in (['A: desk', 'B: chair'], ['A: chair', 'A: desk'], ['A: chair', 'B: near chair'],
+                        ['A: chair', 'B: absent'], ['A: chair', 'B: desk', 'C: desk']):
+                spec['options'] = bad
+                self.assertEqual(list(question_controls.selector_trials(record, template, receipt)), [])
+            spec.update(options=['A: chair', 'B: desk'], conditions=['Ignore the desk.'])
+            self.assertEqual(list(question_controls.selector_trials(record, template, receipt)), [])
+
     def test_projected_order_updates_public_query_and_axis_instruction(self):
         tid = 'C26-T01'
         template = next(row for row in all_templates() if row['id'] == tid)
