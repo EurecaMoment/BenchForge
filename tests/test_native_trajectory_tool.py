@@ -205,6 +205,20 @@ class RegistrationEntryTests(unittest.TestCase):
                 actions = isaac_sim({'action': 'collect_trajectories', 'request': {
                     'validate_only': True, 'navigation_preview': batch}}, stage, self.config)
             routes = actions['launch']['request']['routes']
+            from capabilities.scene_library.navigation_batch import read_batch
+            from capabilities.scene_library.prepared_trajectory_batch import prepare_trajectory_batch
+            compact = actions['launch_all']
+            self.assertEqual(actions['collect_all']['request'], compact['request'])
+            self.assertEqual(read_batch(compact['request']['navigation_batch_path'])['routes'], routes)
+            compact = {**compact, '_dsh_context': {'session_id': self.owner.scope.session_id}}
+            with patch('capabilities.scene_library.prepared_trajectory_batch._prepare_route',
+                       return_value={'state': 'RUNNING'}) as prepare:
+                prepared_batch = prepare_trajectory_batch(self.store, self.config, self.root, compact)
+            self.assertEqual(prepared_batch['state'], 'RUNNING')
+            self.assertCountEqual([call.args[-1] for call in prepare.call_args_list], routes)
+            other = TrustedAccess(AccessScope('host', 'other', 'ws', 'owner', 1, 1), str(self.root))
+            with access_context(other), self.assertRaises(PermissionError):
+                read_batch(compact['request']['navigation_batch_path'])
             self.assertEqual(len(routes), 2)
             self.assertEqual(actions['collect']['request']['navigation_batch']['routes'], routes)
             self.assertEqual(len({row['request_id'] for row in routes}), 2)
@@ -324,6 +338,15 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(result['routes'][1]['state'], 'duplicate_navigation')
             rows = Path(result['s3_collection']['evidence']).read_text().splitlines()
             self.assertEqual([json.loads(row)['row_id'] for row in rows], ['a', 'c'])
+            def mixed(store, config, template, route, directory):
+                if route['request_id'] == 'c':
+                    return {'state': 'RUNNING'}, None
+                return resume(store, config, template, route, directory)
+            with patch.object(navigation_batch, '_route', side_effect=mixed):
+                pending = navigation_batch.collect_batch(self.store, self.config, self.root, query)
+            self.assertEqual(pending['state'], 'RUNNING')
+            self.assertEqual(pending['collect']['request']['navigation_batch'], query)
+            self.assertEqual(pending['s3_collection']['candidates'], 1)
 
     def test_navigation_publication_requires_complete_registration_and_verified_owner(self):
         from capabilities.scene_library.navigation_evidence import publish_navigation

@@ -2,6 +2,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+import json
 from pathlib import Path
 import re
 
@@ -13,7 +14,8 @@ from capabilities.scene_library.navigation_evidence import (
 )
 from capabilities.scene_library.trajectory_collection import collect_trajectories
 from service_access.access_scope import current_access
-from storage.json_io import write_jsonl
+from storage.confined_files import read_bytes
+from storage.json_io import write_json, write_jsonl
 from storage.operation_outputs import logical_path
 
 
@@ -21,9 +23,36 @@ TEMPLATES = ('C77-T01', 'C77-T02', 'C77-T03')
 LIMIT = 4
 
 
-def _actions(template, routes):
+def read_batch(path):
+    access = current_access()
+    if access is None:
+        raise PermissionError('Open the navigation batch in its original workspace')
+    if not isinstance(path, str) or not path.endswith('/navigation-batch.json'):
+        raise ValueError('Use the navigation_batch_path returned by the preview or history receipt')
+    data = json.loads(read_bytes(access.root_path, path, limit=65536))
+    if not isinstance(data, dict) or data.get('session_id') != access.scope.session_id:
+        raise PermissionError('Open the navigation batch in its original conversation')
+    query = data.get('query')
+    _validate_query(query)
+    if any('replay_navigation' in route for route in query['routes']):
+        raise ValueError('Batch paths require original plan references')
+    return query
+
+
+def _actions(template, routes, directory):
+    access = current_access()
+    compact = {}
+    if access is not None:
+        path = Path(directory) / 'navigation-batch.json'
+        write_json(path, {'session_id': access.scope.session_id,
+                          'query': {'template_id': template, 'routes': routes}})
+        request = {'navigation_batch_path': logical_path(path).relative_to(access.root_path).as_posix()}
+        compact = {'launch_all': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                                  'request': request},
+                   'collect_all': {'action': 'collect_trajectories', 'request': request}}
+
     launch = [{key: row[key] for key in ('request_id', 'plan_path')} for row in routes]
-    return {'launch': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+    return {**compact, 'launch': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
                        'request': {'routes': launch}},
             'collect': {'action': 'collect_trajectories',
                         'request': {'navigation_batch': {'template_id': template, 'routes': routes}}}}
@@ -66,8 +95,8 @@ def preview_batch(store, config, directory, query):
     return {'action': 'collect_trajectories', 'template_id': query['template_id'], 'checked': checked,
             'preflight_only': True, 'physical_route_certified': False,
             'state': 'NATIVE_CLEARANCE_PENDING' if routes else 'BLOCKED',
-            **(_actions(query['template_id'], routes) if routes else {'code': 'no_route_in_candidates'}),
-            'next': ('Submit launch, repeat it for PREPARING, then submit collect and reuse collect while RUNNING. '
+            **(_actions(query['template_id'], routes, directory) if routes else {'code': 'no_route_in_candidates'}),
+            'next': ('Use launch_all for parallel execution and collect_all for the batch, or select individual routes from launch. Repeat the same launch for PREPARING. '
                      'For T03 repeat with the returned second launch and collect after history registration.'
                      if routes else 'Use the next set of accepted revisions.')}
 
@@ -107,10 +136,7 @@ def _identity(row):
     return origin['task_id'], origin['revision'], grid['actor_path'], goal
 
 
-def collect_batch(store, config, directory, query):
-    """Resume each checkpoint in its original scope and replay every candidate before publication."""
-    if current_access() is None:
-        raise PermissionError('Trajectory collection requires a verified original conversation')
+def _validate_query(query):
     if (not isinstance(query, dict) or set(query) != {'template_id', 'routes'}
             or query['template_id'] not in TEMPLATES or not isinstance(query['routes'], list)
             or not 1 <= len(query['routes']) <= LIMIT):
@@ -133,6 +159,17 @@ def collect_batch(store, config, directory, query):
         seen.add(item['request_id'])
     if len(shapes) != 1:
         raise ValueError('Keep each navigation batch in one recording or recovery phase')
+
+
+def collect_batch(store, config, directory, query):
+    """Resume each checkpoint in its original scope and replay every candidate before publication."""
+    if current_access() is None:
+        raise PermissionError('Trajectory collection requires a verified original conversation')
+    if isinstance(query, dict) and set(query) == {'navigation_batch_path'}:
+        query = read_batch(query['navigation_batch_path'])
+    else:
+        _validate_query(query)
+    template, routes = query['template_id'], query['routes']
 
     def resume(route):
         try:
@@ -160,13 +197,17 @@ def collect_batch(store, config, directory, query):
         result.update(state='RUNNING', collect={'action': 'collect_trajectories', 'request': {'navigation_batch': query}},
                       next='Resume this same collect request. Completed registrations are reused.')
     elif second:
-        result.update(state='HISTORY_REGISTERED', **_actions(template, second),
+        result.update(state='HISTORY_REGISTERED', **_actions(template, second, directory),
                       next='Use the new launch and collect to execute the return visits in separate worlds.')
-    elif rows:
+    if rows:
         path = Path(directory) / 'navigation-candidates.jsonl'
         write_jsonl(path, rows)
-        result.update(state='SUCCEEDED' if len(rows) == len(routes) else 'PARTIAL',
-                      s3_collection={'state': 'candidate', 'template_id': template, 'candidates': len(rows),
-                                     'evidence': str(logical_path(path)), **observation_inputs(template)},
-                      next='Bind s3_collection.evidence to this template in the original S3 shard.')
+        result['s3_collection'] = {'state': 'candidate', 'template_id': template, 'candidates': len(rows),
+                                   'evidence': str(logical_path(path)), **observation_inputs(template)}
+        if result['state'] == 'RUNNING':
+            result['next'] = ('The current candidates can enter S3 now. Resume collect for the other routes. '
+                              'Later snapshots include the earlier candidates, so use the latest file once.')
+        else:
+            result.update(state='SUCCEEDED' if len(rows) == len(routes) else 'PARTIAL',
+                          next='Bind s3_collection.evidence to this template in the original S3 shard.')
     return result

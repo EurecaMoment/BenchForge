@@ -109,6 +109,11 @@ def prepare_trajectory_batch(store, config, directory, args):
     if context.get('session_id') != access.scope.session_id:
         raise PermissionError('The trajectory batch must belong to this original conversation')
     value = args.get('request')
+    if isinstance(value, dict) and set(value) == {'navigation_batch_path'}:
+        from capabilities.scene_library.navigation_batch import read_batch
+
+        batch = read_batch(value['navigation_batch_path'])
+        value = {'routes': [{key: row[key] for key in ('request_id', 'plan_path')} for row in batch['routes']]}
     if not isinstance(value,dict) or set(value) != {'routes'}:
         raise ValueError('Provide routes with stable request_id, plan_path and optional mount_path')
     routes = value['routes']
