@@ -117,14 +117,18 @@ def certified_grid(capture, parameters, actor_path, position, *, measured_route=
                     and clear_segment(_cell_position(origin, cell), _cell_position(origin, adjacent))):
                 links.append([list(cell), list(adjacent)])
     links.sort()
-    goals = [[cell, sorted(identifier for identifier, point in targets.items()
-                           if math.dist(_cell_position(origin, cell), point) <= GOAL_RADIUS)]
-             for cell in cells]
     return {'schema': 'benchforge.certified-scene-navigation/v1',
             'environment': program['scene_id'], 'category': category, 'room': room['id'],
             'actor_path': actor_path, 'origin_world_xy_m': origin, 'cell_size_m': CELL,
             'goal_radius_m': GOAL_RADIUS, 'walkable': cells, 'links': links,
-            'goals': dict((f'{cell[0]},{cell[1]}', identifiers) for cell, identifiers in goals if identifiers)}
+            'goals': navigation_goals(origin, cells, targets)}
+
+
+def navigation_goals(origin, cells, targets):
+    goals = [[cell, sorted(identifier for identifier, point in targets.items()
+                           if math.dist(_cell_position(origin, cell), point) <= GOAL_RADIUS)]
+             for cell in cells]
+    return {f'{cell[0]},{cell[1]}': identifiers for cell, identifiers in goals if identifiers}
 
 
 def shift_navigation_grid(grid, start_position):

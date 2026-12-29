@@ -139,7 +139,7 @@ class RegistrationEntryTests(unittest.TestCase):
         request = {'validate_only': True, 'navigation_preview': {**task, 'body_path': actor, 'category': 'post'}}
         program = self.root / 'program.json'
         evidence = self.root / 'capture/evidence.json'
-        write_json(program, {'scene_id': 'hall', 'rooms': [
+        write_json(program, {'scene_id': 'hall', 'cameras': [{'id': 'view_0'}], 'rooms': [
             {'id': 'room', 'bounds': {'center': [2, 0, 1.5], 'size': [10, 5, 3]}}]})
         write_json(evidence, {'entities': {
             'cart': {'id': 'cart', 'dynamic': True, 'size': [.2, .2, .5],
@@ -156,6 +156,19 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertFalse(preview['physical_route_certified'])
             self.assertEqual(preview['navigation']['actions'], ['east'] * 8 + ['STOP'])
             self.assertEqual(preview['samples_total'], 10)
+            discover = {'validate_only': True, 'navigation_preview': {**task, 'discover': True}}
+            route = collection.collect_trajectories(self.store, self.config, discover, None)
+            self.assertEqual(route['navigation'], preview['navigation'])
+            self.assertEqual(route['navigation_plan']['tracks'][0]['body_path'], '/World/Scene/Scene/Objects/cart')
+            self.assertFalse(route['physical_route_certified'])
+            discover['navigation_preview'] = route['discovery']['next_preview']
+            exhausted = collection.collect_trajectories(self.store, self.config, discover, None)
+            self.assertEqual(exhausted['eligible'], 1)
+            self.assertEqual(exhausted['state'], 'BLOCKED')
+            self.assertNotIn('navigation_plan', exhausted)
+            with self.assertRaisesRegex(ValueError, 'offset'):
+                collection.collect_trajectories(self.store, self.config,
+                    {'validate_only': True, 'navigation_preview': {**task, 'discover': True, 'offset': True}}, None)
             from storage.operation_outputs import operation_outputs
             from storage.files import safe_path
 
@@ -195,6 +208,37 @@ class RegistrationEntryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'intersects'):
                 collection.collect_trajectories(self.store, self.config, check, None)
             source.side_effect = PermissionError('unavailable')
+            with self.assertRaises(PermissionError):
+                collection.collect_trajectories(self.store, self.config, request, None)
+            client.assert_not_called()
+
+    def test_navigation_recovery_requires_scoped_actions_and_explicit_stop(self):
+        from capabilities.scene_library import trajectory_collection as collection
+
+        identifier = 'trajectory-' + '2' * 32
+        payload = {'task_id': self.body['task_id'], 'revision': 0, 'native_episode_id': identifier,
+                   'category': 'post', 'action_sample_ends': [2, 3]}
+        request = {'replay_navigation': payload}
+        commands = [{'command_linear_velocity_world_m_s': velocity}
+                    for velocity in ([.5, 0, 0], [.15, 0, 0], [0, 0, 0])]
+        episode = {'id': identifier, 'succeeded': True, 'samples': 4, 'motion_subject': '/World/Scene/Objects/cart',
+                   'action': 'physx_interaction', 'executed_body_commands': commands,
+                   'executed_body_motion': commands[:-1],
+                   'frames': [{'batch_id': identifier, 'job_id': str(i), 'view_id': 'view_0'} for i in range(4)]}
+        with (access_context(self.owner), patch.object(collection, 'A100Client') as client,
+              patch('capabilities.scene_library.navigation_evidence.accepted_scenes',
+                    return_value={'scenes': [{'native_episodes': [episode]}]}) as authorize):
+            recovered = collection.collect_trajectories(self.store, self.config, request, None)
+            self.assertEqual(recovered['navigation_source']['navigation']['actions'], ['east', 'STOP'])
+            self.assertEqual(recovered['state'], 'REGISTERED')
+            self.assertNotIn('s3_collection', recovered)
+            commands[-1]['command_linear_velocity_world_m_s'] = [.1, 0, 0]
+            with self.assertRaisesRegex(ValueError, 'STOP'):
+                collection.collect_trajectories(self.store, self.config, request, None)
+            episode['action'] = 'record_trajectory'
+            with self.assertRaisesRegex(ValueError, 'measured body'):
+                collection.collect_trajectories(self.store, self.config, request, None)
+            authorize.side_effect = PermissionError('owner')
             with self.assertRaises(PermissionError):
                 collection.collect_trajectories(self.store, self.config, request, None)
             client.assert_not_called()

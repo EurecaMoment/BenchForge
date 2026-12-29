@@ -16,6 +16,59 @@ from storage.json_io import write_json, write_jsonl
 from storage.operation_outputs import logical_path
 
 
+def recover_navigation(store, request):
+    """Reopen only an authorized registered C77 reference. Preserve the original sample clock."""
+    import re
+    from capabilities.scene_library.registered_episode_receipts import ID_PATTERN
+
+    fields = {'task_id', 'revision', 'native_episode_id', 'category'}
+    if (not isinstance(request, dict) or set(request) - {'action_sample_ends'} != fields
+            or not isinstance(request['native_episode_id'], str)
+            or not re.fullmatch(ID_PATTERN, request['native_episode_id'])
+            or not isinstance(request['category'], str) or not request['category'].strip()):
+        raise ValueError('Replay requires task_id, revision, registered native_episode_id and category')
+    source = {'task_id': request['task_id'], 'revision': request['revision']}
+    identifier = request['native_episode_id']
+    scene, = accepted_scenes(store, [{**source, 'native_episode_ids': [identifier]}])['scenes']
+    matches = [item for item in scene['native_episodes'] if item['id'] == identifier]
+    if len(matches) != 1:
+        raise ValueError('An authorized navigation episode must resolve to one registered receipt')
+    track, route = _registered_route(matches[0], request)
+    return {'action': 'collect_trajectories', 'state': 'REGISTERED', 'episodes': [track],
+            'navigation_source': {**source, 'navigation': route}, 'reused_registration': True}
+
+
+def _registered_route(episode, request):
+    commands = episode.get('executed_body_commands') or []
+    frames = episode.get('frames') or []
+    if (episode.get('succeeded') is not True or episode.get('action') != 'physx_interaction'
+            or not episode.get('executed_body_motion') or len(commands) < 2
+            or len(commands) != len(frames) - 1 or len(frames) != episode.get('samples')):
+        raise ValueError('Recovery needs measured body commands and one registered observation per sample')
+    ends = request.get('action_sample_ends', list(range(1, len(frames))))
+    if (not isinstance(ends, list) or not ends or len(ends) > 127
+            or any(type(end) is not int for end in ends) or ends[-1] != len(commands)
+            or any(end-start not in (1, 2) for start, end in zip([0, *ends[:-1]], ends))):
+        raise ValueError('Provide the ordered action_sample_ends including every registered corrective substep')
+    actions = []
+    for start, end in zip([0, *ends[:-1]], ends):
+        x, y, z = commands[start]['command_linear_velocity_world_m_s']
+        if end == len(commands):
+            if end != start+1 or (x, y, z) != (0, 0, 0):
+                raise ValueError('A measured explicit final STOP command is required')
+            actions.append('STOP')
+        elif abs(x) > abs(y):
+            actions.append('east' if x > 0 else 'west')
+        elif abs(y) > abs(x):
+            actions.append('north' if y > 0 else 'south')
+        else:
+            raise ValueError('A cardinal movement command is required before STOP')
+    refs = [{key: frame[key] for key in ('batch_id', 'job_id', 'view_id')} for frame in frames]
+    track = {'id': episode['id'], 'body_path': episode['motion_subject'], 'frames': refs,
+             'action_sample_ends': ends}
+    return track, {'category': request['category'], 'actions': actions, 'budget': len(actions)+1}
+
+
 @with_replay_cache
 def navigation_candidate(store, result, directory):
     source = result['navigation_source']
@@ -76,7 +129,7 @@ def publish_navigation(store, directory, result):
                       next='Review camera framing, orientation and render settings. Submit launch through '
                            'benchforge_isaac_sim. Repeat launch if PREPARING, then use collect for the '
                            'registered S3 candidate. Keep both request IDs unchanged.')
-    if result.get('state') == 'SUCCEEDED' and 'navigation_source' in result:
+    if result.get('state') in ('SUCCEEDED', 'REGISTERED') and 'navigation_source' in result:
         try:
             row = navigation_candidate(store, result, directory)
         except (ValueError, KeyError, IndexError, TypeError, FileNotFoundError) as error:

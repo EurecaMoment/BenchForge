@@ -296,6 +296,10 @@ def collect_trajectories(store, config, value, key):
     access = current_access()
     if access is None:
         raise PermissionError('Trajectory collection requires a verified original conversation')
+    if isinstance(value, dict) and set(value) == {'replay_navigation'}:
+        from capabilities.scene_library.navigation_evidence import recover_navigation
+
+        return recover_navigation(store, value['replay_navigation'])
     if isinstance(value, dict) and set(value) == {'navigation_preview', 'validate_only'} and value['validate_only'] is True:
         from capabilities.scene_library.navigation_collection import navigation_preview
 

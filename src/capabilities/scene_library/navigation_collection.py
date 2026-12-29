@@ -132,7 +132,6 @@ def _grid_source_check(scene, seed):
 
 def navigation_preview(store, request):
     """Plan against an authorized source. Execution still requires an imported world and measured commands."""
-    from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
     from capabilities.scene_library.acceptance import accepted_scene_source
 
     if isinstance(request, dict) and request.get('template_id') == 'C77-T01' and 'grid_preview' in request:
@@ -161,6 +160,14 @@ def navigation_preview(store, request):
                                     if image_goal else ['seed', 'history_cue', 'recall', 'actions', 'turn']),
                 'next': ('Use the frozen grid controller only if authorized by the plan. '
                          'Physical routes require a reviewed matching controller. Preserve the original template.')}
+    if isinstance(request, dict) and request.get('discover') is True:
+        required = {'task_id', 'revision', 'discover'}
+        if (not required <= request.keys() or request.keys() - required - {'template_id', 'offset'}
+                or request.get('template_id', 'C77-T01') != 'C77-T01'
+                or type(request.get('offset', 0)) is not int or request.get('offset', 0) < 0):
+            raise ValueError('Route discovery requires C77-T01, task_id, revision and optional nonnegative offset')
+        scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
+        return _discover(scene, request)
     required = {'task_id', 'revision', 'body_path', 'category'}
     optional = {'template_id', 'camera_path', 'camera_offset_m', 'rotation_deg'}
     if (not isinstance(request, dict) or not required <= request.keys() or request.keys() - required - optional
@@ -169,6 +176,12 @@ def navigation_preview(store, request):
         raise ValueError('navigation_preview requires task_id, revision, dynamic body_path and category')
     scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
     _, _, _, params, grid, initial = _route_geometry(scene, request['body_path'], request['category'])
+    return _preview_route(scene, request, params, grid, initial)
+
+
+def _preview_route(scene, request, params, grid, initial):
+    from capabilities.dataset_authoring.scene_navigation import SceneNavigationEpisode
+
     episode = SceneNavigationEpisode({**params, 'budget': 64}, grid)
     if not 8 <= episode.shortest_path <= 62:
         raise ValueError('Select another actor or category: shortest path has '
@@ -340,3 +353,72 @@ def validate_measurement(plan, clearance, index, stepped, observed, previous=Non
                                for point in clearance['target_centers'])):
                 raise ValueError('The native STOP did not retain a stable category target state')
     return state
+
+
+def _discover(scene, request):
+    """Screen the accepted inventory, then independently recheck the selected full draft."""
+    from collections import Counter
+    from capabilities.dataset_authoring.scene_navigation import _category_matches, _contains, navigation_goals
+
+    capture = Capture({}, scene['source_directory'], scene)
+    program = read(capture.file('program.json'))
+    entities = capture.entities()
+    offset = request.get('offset', 0)
+    rejected = Counter()
+    eligible = 0
+    base = {'task_id': request['task_id'], 'revision': request['revision'], 'template_id': 'C77-T01'}
+    actors = sorted(key for key, entity in entities.items() if entity['dynamic'])
+    geometry = {key for room in program['rooms'] for key in room.get('geometry', {}).get('object_ids', [])}
+    if not program.get('cameras'):
+        rejected['no_authored_camera'] += 1
+    if not actors:
+        rejected['no_dynamic_body'] += 1
+    for identity in actors:
+        if not program.get('cameras'):
+            break
+        actor = entities[identity]
+        initial = actor['world_transform'][-1][:3]
+        rooms = [room for room in program['rooms'] if _contains(room['bounds'], initial)]
+        if len(rooms) != 1:
+            rejected['ambiguous_start_room'] += 1
+            continue
+        bounds = rooms[0]['bounds']
+        stationary = {key: item for key, item in entities.items() if not item['dynamic']
+                      and _contains(bounds, item['current_center'])}
+        labels = sorted({item['label'] for key, item in stationary.items()
+                         if key not in geometry and item.get('label', '').strip()})
+        if not labels:
+            rejected['no_stationary_target'] += 1
+            continue
+        # The service imports the original USD World beneath /World/Scene.
+        root = '/World/Scene/Scene'
+        body = root + '/Objects/' + identity
+        params = {'environment': program['scene_id'], 'api': 'north/east/south/west/STOP', 'category': labels[0]}
+        grid = certified_grid(capture, params, body, initial)
+        # Keep the last elevated STOP frame below the ceiling and away from the actor.
+        ceiling = bounds['center'][2] + bounds['size'][2] / 2
+        height = min(ceiling - .2, initial[2] + 3.)
+        if height <= actor['world_aabb']['max'][2] + .1:
+            rejected['no_camera_headroom'] += 1
+            continue
+        for category in labels:
+            targets = {key: item['current_center'][:2] for key, item in stationary.items()
+                       if _category_matches(item['label'], category)}
+            goals = navigation_goals(grid['origin_world_xy_m'], grid['walkable'], targets)
+            candidate = {**grid, 'category': category, 'goals': goals}
+            draft = {**base, 'body_path': body, 'category': category, 'camera_path': root + '/Cameras/View0',
+                     'camera_offset_m': [0., 0., height-initial[2]], 'rotation_deg': [0., 0., 0.]}
+            try:
+                route = _preview_route(scene, draft, {**params, 'category': category}, candidate, initial)
+            except ValueError as error:
+                rejected[str(error)] += 1
+                continue
+            if eligible == offset:
+                route['discovery'] = {'offset': offset, 'preview': draft,
+                                      'next_preview': {**request, 'offset': offset + 1}}
+                return route
+            eligible += 1
+    return {**base, 'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
+            'physical_route_certified': False, 'code': 'discovery_exhausted', 'eligible': eligible,
+            'rejected': dict(rejected.most_common(8)),
+            'next': 'Use another approved scene revision or explicitly preview another camera configuration.'}

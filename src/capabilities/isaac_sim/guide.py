@@ -68,7 +68,13 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                'from the preview with the accepted observation. Physical evidence requires native execution.',
             },
             'category_navigation': {
-                'description': 'For native C77-T01 call collect_trajectories first with request={validate_only:true, '
+                'description': 'For native C77-T01 call collect_trajectories with request={validate_only:true, '
+                               'navigation_preview:{task_id, revision, discover:true}} to find a draft. '
+                               'Pass discovery.next_preview as navigation_preview for the next route. '
+                               'To recover a completed authorized recording use request={replay_navigation:'
+                               '{task_id,revision,native_episode_id,category}}. Include original action_sample_ends '
+                               'inside replay_navigation for corrected moves. Check s3_collection before submitting. '
+                               'To plan with explicit paths use request={validate_only:true, '
                                'navigation_preview:{task_id, revision, body_path, category}}. The accepted geometry '
                                'provides a candidate shortest route, not a motion receipt. Use its navigation and '
                                'physics fields in the saved plan. Add camera_path, camera_offset_m=[x,y,z] in world metres '
