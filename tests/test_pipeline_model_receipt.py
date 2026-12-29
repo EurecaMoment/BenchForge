@@ -214,6 +214,15 @@ def test_optional_native_replay_requires_the_same_certified_collection(tmp_path)
     state = {'steps': {'obs': {'state': 'completed', 'result': receipt},
                        'items': {'state': 'needs_input', 'result': {
                            'state': 'needs_input', 'authoring_required': True}}}}
+    from pipelines.benchmark.execution.native_draft import initial_draft_steps
+
+    pending = {**state, 'state': 'needs_evidence', 'execution_mode': 'production'}
+    approved = {**plan, 'requirement_contract': {'items': 1}}
+    assert initial_draft_steps(approved, pending) == {'items'}
+    assert not initial_draft_steps(plan, pending)
+    assert not initial_draft_steps(approved, {**pending, 'dispatch_budget': {'reserved': {'obs': 1}}})
+    assert not initial_draft_steps(approved, {**pending, 'native_draft_sources': {'items': str(source)}})
+    assert not initial_draft_steps(approved, {**pending, 'bindings': {'question_evidence': 'custom.jsonl'}})
     state['native_draft_sources'] = {'items': str(source)}
     state['native_draft_outcomes'] = {'items': {'source': str(source), 'state': 'preparation_failed'}}
     task, = readiness_tasks(plan, state)

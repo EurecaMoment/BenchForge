@@ -561,17 +561,22 @@ def _run_locked(args, directory, config, client):
     with ThreadPoolExecutor(max_workers=shard_parallelism,
                             thread_name_prefix='benchforge-shard') as workers:
         result = _run_locked_impl(args, directory, config, client, workers, shard_parallelism)
-        # The authored ledger gets its own ordinary receipt first. If rejected,
-        # allow a single continuation through the same plan and budget gates.
+        # Keep the first receipt durable. A missing native draft or a rejected
+        # submission gets at most one continuation through the same plan and budget gates.
         bindings = production_bindings(args.get('bindings'), {'assessment': True})
-        if (set(bindings) != {'question_evidence_by_step'} or args.get('_review_nested')
+        authored = set(bindings) == {'question_evidence_by_step'}
+        if (not authored and bindings.keys() - {'scene_sources', 'evidence', 'evidence_by_step'}
+                or args.get('_review_nested')
                 or result.get('state') not in ('needs_input', 'needs_evidence')
                 or monotonic() >= args['_soft_deadline']):
             return result
-        from pipelines.benchmark.execution.native_draft import rejected_draft_steps
+        from pipelines.benchmark.execution.native_draft import initial_draft_steps, rejected_draft_steps
 
         plan = RunDocuments(args['run']).load('plan.json') or {}
-        targets = rejected_draft_steps(plan, result, bindings['question_evidence_by_step'], args['_workspace'])
+        if authored:
+            targets = rejected_draft_steps(plan, result, bindings['question_evidence_by_step'], args['_workspace'])
+        else:
+            targets = initial_draft_steps(plan, result)
         if (not targets or monotonic() >= args['_soft_deadline']
                 or logical_value(read(Path(args['plan']))) != logical_value(plan)):
             return result

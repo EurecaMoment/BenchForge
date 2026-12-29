@@ -344,7 +344,8 @@ def _retained_support(adapter, requirements=None):
 # A single accepted static RGB observation can seed these acquisition contracts.
 # Multiview, trajectory and interactive sources require an explicit selection.
 STATIC_RGB_SOURCES = frozenset({
-    'C01-T01', 'C12-T01', 'C13-T01', 'C14-T01', 'C24-T03', 'P002-T01',
+    'C01-T01', 'C12-T01', 'C12-T02', 'C12-T03', 'C13-T01', 'C13-T02', 'C13-T03',
+    'C14-T01', 'C24-T03', 'P002-T01',
 })
 
 NATIVE_QUESTION_TEMPLATES = frozenset({

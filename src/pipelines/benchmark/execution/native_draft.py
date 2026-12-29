@@ -359,6 +359,24 @@ def independent_drafts(plan, requests, bindings):
             and request['step'] in eligible]
 
 
+def initial_draft_steps(plan, state):
+    """Continue an unclaimed S4 draft when S3 already supplied its complete source."""
+    if (state.get('execution_mode') != 'production' or not plan.get('assessment')
+            or state.get('state') not in ('needs_evidence', 'needs_input') or state.get('release')
+            or state.get('dispatch_budget', {}).get('reserved') or not plan.get('requirement_contract')):
+        return set()
+    targets = set()
+    for request in draft_repair_targets(plan, state):
+        name = request['step']
+        result = state['steps'][name]['result']
+        if (result.get('authoring_required') and not result.get('submitted_evidence')
+                and not result.get('stage_review') and not result.get('items')
+                and name not in state.get('native_draft_sources', {})
+                and name not in state.get('bindings', {}).get('question_evidence_by_step', {})):
+            targets.add(name)
+    return targets
+
+
 def rejected_draft_steps(plan, state, submitted, workspace):
     """Continue only explicit per-shard inputs already rejected by this production run."""
     if (state.get('execution_mode') != 'production' or not plan.get('assessment')
