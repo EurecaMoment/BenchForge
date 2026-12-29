@@ -563,6 +563,32 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(denied['ready'], 0)
             native.assert_not_called()
 
+    def test_revised_route_preflight_reuses_no_bound_world_and_offers_stable_retry(self):
+        from capabilities.scene_library import prepared_trajectory_batch as batch
+
+        original = {'task_id': 'sf_source.scene0', 'revision': 0, 'samples': [1], 'import_job_id': 'a' * 32}
+        bound = self.root / 'bound' / 'x.plan.json'
+        bound.parent.mkdir()
+        bound.write_text(json.dumps(original))
+        revised = {'task_id': original['task_id'], 'revision': 0, 'samples': [2]}
+        (self.root / 'a.json').write_text(json.dumps(revised))
+        route = {'plan_path': 'a.json', 'request_id': 'x'}
+        args = {'_dsh_context': {'session_id': self.owner.scope.session_id}, 'request': {'routes': [route]}}
+        with access_context(self.owner), patch.object(batch, 'inventory_check'), patch.object(batch, '_plan'), \
+                patch.object(batch, 'execute') as native, patch.object(batch, 'collect_trajectories', return_value={}):
+            first = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            args['request']['validate_only'] = True
+            preview = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
+            self.assertEqual(first['launch_revised'], preview['launch_revised'])
+            self.assertEqual(preview['ready'], 0)
+            self.assertEqual(first['routes'][0]['changed_fields'], ['samples'])
+            retry, = first['launch_revised']['request']['routes']
+            self.assertNotEqual(retry['request_id'], route['request_id'])
+            self.assertTrue(retry['fresh_world'])
+            self.assertEqual(json.loads(bound.read_text()), original)
+            self.assertIsNone(batch._bound_change(self.root, route, {**revised, 'samples':[1]}))
+            native.assert_not_called()
+
     def test_same_world_is_detected_before_import_and_recovery_keeps_original_plan(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch
 

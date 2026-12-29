@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import json
+from hashlib import blake2s
 from pathlib import Path
 import re
 
@@ -16,6 +17,32 @@ from service_access.access_scope import current_access
 from storage.confined_files import read_bytes
 from storage.execution_lock import RunBusyError
 from storage.files import safe_path, write_json
+
+
+def _bound_change(root, route, plan):
+    """A completed import owns one immutable plan. Preview revised work separately."""
+    key = route['request_id']
+    file = Path(route['plan_path']).parent / 'bound' / (key + '.plan.json')
+    try:
+        before = json.loads(read_bytes(root, file, limit=2 * 1024 * 1024))
+    except FileNotFoundError:
+        return None
+    if not isinstance(before, dict):
+        raise ValueError('Invalid saved trajectory binding')
+    changed = sorted(field for field in before.keys() | plan.keys()
+                     if field not in ('import_job_id', 'mount_job_id') and before.get(field) != plan.get(field))
+    if not changed:
+        return None
+    # A stable suggestion is safe to resubmit after a lost reply. Never mutate
+    # the original world or advance an existing ID to a different recipe.
+    encoded = json.dumps([key, plan, route.get('mount_path'), route.get('placement')],
+                         sort_keys=True, separators=(',', ':')).encode()
+    revision = blake2s(encoded, digest_size=10).hexdigest()
+    return {'action': 'prepare_trajectory', 'request_id': key, 'state': 'BLOCKED',
+            'code': 'bound_plan_changed', 'changed_fields': changed,
+            'issue': 'This request_id belongs to the old plan. Resume the original unchanged, '
+                     'or use launch_revised for these edits with a new world and request_id.',
+            'revised_route': {**route, 'request_id': key[:97] + '-v-' + revision, 'fresh_world': True}}
 
 
 def _prepare_route(store, config, directory, root, context, route, *, check_inventory, draft=None):
@@ -44,6 +71,8 @@ def _prepare_route(store, config, directory, root, context, route, *, check_inve
         elif not route.get('mount_path'):
             return collect_trajectories(store, config, {**plan, 'background': True}, request_id)
     check_inventory(plan)
+    if draft is None and (conflict := _bound_change(root, route, plan)):
+        return conflict
     output = directory / request_id
     output.mkdir(parents=True, exist_ok=True)
 
@@ -203,7 +232,8 @@ def prepare_trajectory_batch(store, config, directory, args):
                 preview = collect_trajectories(store, config, {
                     'plan_path': route['plan_path'], 'validate_only': True,
                 }, None, check_inventory=check_inventory)
-                return {**preview, 'request_id': route['request_id']}
+                plan = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+                return _bound_change(root, route, plan) or {**preview, 'request_id': route['request_id']}
             return _prepare_route(store, config, Path(directory), root, context, route,
                                   check_inventory=check_inventory, draft=drafts.get(route['request_id']))
         except RunBusyError:
@@ -223,10 +253,14 @@ def prepare_trajectory_batch(store, config, directory, args):
         pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
         result=[work.result() for work in pending]
     retry = {}
+    revised = [row.pop('revised_route') for row in result if row.get('code') == 'bound_plan_changed']
+    if revised:
+        retry['launch_revised'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                                   'request': {'routes': revised}}
     if conflicts:
-        retry = {'launch_independent': {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+        retry['launch_independent'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
                  'request': {'routes': [{**route, 'fresh_world': True} for route in routes
-                                        if route['request_id'] in conflicts]}}}
+                                        if route['request_id'] in conflicts]}}
     if preview_only:
         ready = [route for route, status in zip(routes, result)
                  if status['state'] == 'NATIVE_CLEARANCE_PENDING']
