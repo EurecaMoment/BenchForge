@@ -42,7 +42,7 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const {decision, plan, run, stage} = view;
   const work = decision.recovery_work;
   const focus = {plan, run, stage, state_rev: decision.state_rev, contract_rev: decision.contract_rev,
-    next_action: decision.next_action, recovery_revision: work?.revision, in_flight: decision.in_flight,
+    next_action: decision.next_action, ready: decision.ready?.slice(0, 8), recovery_revision: work?.revision, in_flight: decision.in_flight,
     outstanding: [], task_count: work?.tasks.length ?? 0};
   // Limit the projection, never the underlying task or the authorized choices.
   for (const task of work?.tasks.slice(0, 8) ?? []) {
@@ -50,7 +50,12 @@ export function receiptMessage(view, createMessage, summarySeq) {
     if (JSON.stringify(entry).length > 1300) {
       focus.outstanding.push({id: task.id, task_id: task.task_id, step: task.step, operation: task.operation});
     } else focus.outstanding.push(entry);
-    if (JSON.stringify(focus).length > 3500) break;
+    if (JSON.stringify(focus).length > 3500) {
+      // Keep every displayed handle even if the first task has many item IDs.
+      focus.outstanding = work.tasks.slice(0, 8).map(({task_id, step, operation, completion}) =>
+        ({task_id, step, operation, binding: completion?.binding}));
+      break;
+    }
   }
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +

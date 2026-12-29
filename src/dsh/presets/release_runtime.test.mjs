@@ -313,3 +313,19 @@ test('a single registered harness shell job survives a session operations releas
   content.push({type: 'tool-call', name: 'benchforge_pipeline_run', id: 'other'});
   await assert.rejects(release(), /deferred/);
 });
+
+test('observer publication drains pre-step hooks without waiting for an unrelated model stream', async () => {
+  const {boundary, preStep} = liveStep({timeoutMs: 1000});
+  const running = Promise.withResolvers();
+  const events = [];
+  const first = preStep(() => running.promise);
+  const publishing = boundary(() => events.push('publish'), {changesToolRoster: false});
+  const following = preStep(() => {
+    events.push('next');
+    return {kind: 'enter'};
+  });
+  assert.deepEqual(events, []);
+  running.resolve({kind: 'enter'});
+  await Promise.all([first, publishing, following]);
+  assert.deepEqual(events, ['publish', 'next']);
+});

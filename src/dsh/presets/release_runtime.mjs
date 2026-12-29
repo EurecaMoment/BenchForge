@@ -32,7 +32,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
   const inherited = new AsyncLocalStorage();
   const admitting = new WeakSet();
   const parked = new WeakSet();
-  let active = 0, gate, nextSteps, pending = false;
+  let active = 0, preparing = 0, gate, nextSteps, pending = false;
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
 
@@ -63,6 +63,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     // An admitted step can still be assembling its prompt before step/start.
     const {session} = agent;
     admitting.add(session);
+    preparing++;
     let entered = false;
     try {
       // The native driver has already resolved this step's tools. Let it use
@@ -71,6 +72,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
       entered = decision.kind === 'enter' && !signal.aborted;
       return decision;
     } finally {
+      preparing--;
       if (!entered) admitting.delete(session);
     }
   }, {prepend: true});
@@ -119,7 +121,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
         while (openSteps(sessionOnly)) await wait('model steps are still open');
       }
       gate = new Promise(resolve => { resume = resolve; });
-      while (active || await backendActive()) await wait('tool calls have not drained');
+      while (preparing || active || await backendActive()) await wait('tool calls have not drained');
       lifetime.signal.throwIfAborted();
       if (changesToolRoster && openSteps(sessionOnly)) throw new Error('BenchForge release deferred: a model step started during drain');
       return await operation();

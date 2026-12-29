@@ -3,10 +3,21 @@ import {toolPairingBalancedAfter, toolPairingBalancedBefore} from '@deepseek-ai/
 import {productionCompactor, recoverCheckpoint} from './production_checkpoint.mjs';
 
 // Only the replayed conversation counts. System prompts and tool definitions are fixed overhead.
-const historyThreshold = 192 * 1024;
-const recentHistory = 64 * 1024;
+const standardHistory = {threshold: 192 * 1024, tail: 64 * 1024};
+const referencedHistory = {threshold: 96 * 1024, tail: 32 * 1024};
 
-function productionRange(session, measurement) {
+function historyBudget(view, assignment) {
+  if (assignment?.assignment) return referencedHistory;
+  const work = view?.decision?.recovery_work;
+  const tasks = work?.tasks;
+  if (!Array.isArray(tasks) || !tasks.length || tasks.length > 8 ||
+      !Number.isSafeInteger(work.revision) || !tasks.every(task =>
+        task.task_id && task.step && task.completion?.binding && task.completion?.tool))
+    return standardHistory;
+  return referencedHistory;
+}
+
+function productionRange(session, measurement, {threshold, tail}) {
   const surface = session.surface.nodes;
   const {nodes} = measurement;
   if (!nodes.length || nodes.length !== surface.length ||
@@ -14,13 +25,13 @@ function productionRange(session, measurement) {
   const first = session.eventAt(surface[0])?.type === 'system/message' ? 1 : 0;
   let history = 0;
   for (let i = first; i < nodes.length; i++) history += nodes[i].tokens;
-  if (history < historyThreshold || !toolPairingBalancedAfter(session, surface.at(-1))) return null;
+  if (history < threshold || !toolPairingBalancedAfter(session, surface.at(-1))) return null;
   let retained = 0;
   let cut = nodes.length;
-  while (cut > first && (retained < recentHistory || !toolPairingBalancedBefore(session, surface[cut]))) {
+  while (cut > first && (retained < tail || !toolPairingBalancedBefore(session, surface[cut]))) {
     retained += nodes[--cut].tokens;
   }
-  if (cut <= first || history - retained < recentHistory ||
+  if (cut <= first || history - retained < tail ||
       !toolPairingBalancedBefore(session, surface[first])) return null;
   return {start: surface[first], end: surface[cut - 1], history, retained};
 }
@@ -62,15 +73,17 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
       const service = name => presets?.serviceFor?.(agent, name) || agent.ctx?.get(name) || ctx.get(name);
       const meter = service('tokenMeter');
-      if ((retryAfter.get(session) || 0) > Date.now()) return admission;
       if (!child) {
         const saved = pruneReceipts(session, view, meter);
         if (saved) logger.info({sessionId: agent.id, stateRev: view.decision.state_rev,
           estimatedTokensRemoved: saved}, 'Archived production receipts shortened');
       }
+      // Backoff applies only to model summaries. Reference pruning is local.
+      if ((retryAfter.get(session) || 0) > Date.now()) return admission;
       const engine = service('compaction');
       if (!meter?.measure || !engine?.compactRegion) return admission;
-      const range = productionRange(session, meter.measure(session));
+      const budget = historyBudget(view, assignment);
+      const range = productionRange(session, meter.measure(session), budget);
       if (!range) return admission;
       retryAfter.set(session, Date.now() + 120_000);
       const guarded = productionCompactor(engine, isCurrent);
@@ -80,7 +93,7 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       if (!result) return admission;
       const latest = child ? null : current();
       logger.info({sessionId: agent.id, historyTokens: range.history, retainedTokens: range.retained,
-        summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
+        threshold: budget.threshold, summarySeq: result.summarySeq, stateRev: latest?.decision.state_rev, child}, 'Production history compacted');
       const reference = child ? createMessage({
         source: {kind: 'benchforge/production-continue', form: 'notice',
           noticeKey: JSON.stringify(['benchforge/assignment', session.header.id, result.summarySeq])},

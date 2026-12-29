@@ -103,11 +103,11 @@ export default class LiveBenchForgePreset {
             throw error;
           }
         };
-        // The UI publishes projections and browser assets, with no model tool registrations.
-        // Its Python calls must still drain before the old host component is disposed.
-        const uiOnly = changed.length === 1 && changed[0] === 'benchforge-workbench-ui';
-        const sessionOnly = changed.length === 1 && changed[0] === 'benchforge-session-operations';
-        if (retiredIds.length) await boundary(adopt, {changesToolRoster: !uiOnly, sessionOnly});
+        // These host components own no model tool registrations. Drain their
+        // hooks and Python calls while an inference keeps its existing roster.
+        const observersOnly = changed.every(id => id === 'benchforge-workbench-ui' ||
+          id === 'benchforge-session-operations' || id === 'benchforge-capture');
+        if (retiredIds.length) await boundary(adopt, {changesToolRoster: !observersOnly});
         else await adopt();
         await record({adopted: true, changed,
           preset_modules: ctx.get('agentPresets').definitions.get('benchforge')?.config?.plugins

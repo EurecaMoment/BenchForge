@@ -183,3 +183,29 @@ test('a single outer summary wrapper is normalized before native framing', async
   await f.run();
   assert.equal(saved.summary[0].text, body);
 });
+
+test('short history requires addressable work and retains at least 32 Ki tokens in complete pairs', async () => {
+  for (const eligible of [true, false]) {
+    const f = fixture();
+    const task = f.view.decision.recovery_work.tasks[0];
+    if (eligible) task.task_id = 'work-address';
+    f.nodes[1].tokens = 70 * 1024;
+    f.nodes[3].tokens = 31 * 1024;
+    await f.run();
+    assert.deepEqual(f.calls, eligible ? [[1, 1]] : []);
+  }
+});
+
+test('short windows keep all task handles on large projections and leave larger queues on the original budget', async () => {
+  const f = fixture();
+  const work = f.view.decision.recovery_work;
+  work.tasks = Array.from({length:9}, (_, i) => ({...work.tasks[0],
+    task_id:'ref-'+i, scope:{items:['x'.repeat(950)]}}));
+  f.nodes[1].tokens = 80 * 1024;
+  await f.run();
+  assert.equal(f.calls.length,0);
+  work.tasks.pop();
+  const reply = await f.run();
+  assert.equal(f.calls.length,1);
+  for (const task of work.tasks) assert.ok(reply.messages.at(-1).content[0].text.includes(task.task_id));
+});
