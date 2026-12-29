@@ -66,3 +66,26 @@ class RetainedArtifactAckTests(unittest.TestCase):
         self.client.submit.assert_not_called()
         self.client.download.assert_not_called()
         store.publish_capture.assert_not_called()
+
+
+def test_registered_trajectory_releases_only_completed_metadata_jobs():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from capabilities.isaac_sim.grpc.native_pb2 import SUCCEEDED
+    from capabilities.scene_library.registered_trajectory import _release_metadata_jobs
+
+    def status(method, request, timeout):
+        assert method == 'GetJob'
+        identity = request.job_id
+        native = SimpleNamespace(job_id=identity, state=SUCCEEDED if identity != 'busy' else 0,
+                                 artifacts=['image'] if identity == 'native' else [])
+        return SimpleNamespace(id='other' if identity == 'wrong' else identity, native_job=native,
+                               artifacts=['snapshot'] if identity == 'snapshot' else [])
+
+    client = Mock()
+    client.call.side_effect = status
+    rows = [{'state_observation': name, 'camera_edit': 'edit', 'sensor_capture': 'capture'}
+            for name in ('snapshot', 'native', 'busy', 'wrong')]
+    _release_metadata_jobs(client, rows)
+    client.ack.assert_called_once_with('edit', timeout=1)
+    assert client.call.call_count == 5

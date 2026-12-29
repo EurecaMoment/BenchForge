@@ -4,10 +4,12 @@ from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
+import time
 
 from google.protobuf.json_format import ParseDict
 from capabilities.isaac_sim.grpc.native_pb2 import Job, SUCCEEDED
@@ -17,6 +19,7 @@ from sqlalchemy import select
 
 from capabilities.isaac_sim.grpc.receipts import job_summary, refresh_receipt, request_id
 from capabilities.isaac_sim.grpc.transport import A100Client, document
+from capabilities.isaac_sim.grpc import simulation_pb2
 from capabilities.isaac_sim.resource_access import NativeResources
 from capabilities.isaac_sim.retained_views import _source
 from capabilities.scene_library.acceptance import accepted_scenes
@@ -406,7 +409,36 @@ def _register_episode(config, owner, scene, attempt, identity, client, request_i
     with file_lock(manifest.with_suffix('.lock')):
         if not manifest.is_file():
             _register(config, scene, attempt, identity, manifest, identifier, client, value, request_index, lookup)
-        return registered_native_episodes(scene, [identifier])[0]
+        episode, = registered_native_episodes(scene, [identifier])
+    _release_metadata_jobs(client, value['samples'])
+    return episode
+
+
+def _release_metadata_jobs(client, samples):
+    """Make fileless jobs prunable after the registered trajectory has been verified."""
+    # The caller has checked the signed-in owner, the request-derived episode ID
+    # and the stored media. Never acknowledge an artifact-bearing job here.
+    if not callable(getattr(client, 'ack', None)):
+        return
+    deadline = time.monotonic() + 3
+    identifiers = dict.fromkeys(sample[role] for sample in samples
+                                for role in ('camera_edit', 'state_observation') if role in sample)
+    for job_id in identifiers:
+        if time.monotonic() >= deadline:
+            break
+        try:
+            request = simulation_pb2.GetJobRequest(job_id=job_id)
+            envelope = client.call('GetJob', request, timeout=1)
+            job = envelope.native_job
+            if (envelope.id == job_id and job.job_id == job_id and job.state == SUCCEEDED
+                    and not envelope.artifacts and not job.artifacts):
+                client.ack(job_id, timeout=1)
+        except grpc.RpcError as error:
+            # A concurrent replay may already have released this entry.
+            if error.code() != grpc.StatusCode.NOT_FOUND:
+                logging.getLogger(__name__).warning('Trajectory acknowledgment pending for %s: %s',
+                                                    job_id, error.code())
+                break
 
 
 def _executed_body_commands(samples, references, body_path, lookup):
