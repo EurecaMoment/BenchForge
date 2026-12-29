@@ -53,7 +53,8 @@ def complete_scene_selection(inputs, workspace, session):
         return
     refs = selection.get('selected')
     shorthand = isinstance(refs, list) and any(isinstance(item, str) for item in refs)
-    if not shorthand and {'schema', 'version'} <= selection.keys():
+    reference_only = not any(key in selection for key in ('selected', 'selected_scenes', 'sources'))
+    if not reference_only and 'path' not in selection and not shorthand and {'schema', 'version'} <= selection.keys():
         return
     from service_access.access_scope import current_access
     from service_access.resource_files import read_owned_resource
@@ -62,15 +63,25 @@ def complete_scene_selection(inputs, workspace, session):
     if access is None or access.scope.session_id != session:
         return
     canonical = Path(workspace) / 'scene-library' / 'selections' / (session + '.json')
-    if selection.get('selection_path') != str(canonical):
+    reference = selection.get('selection_path', selection.get('path'))
+    if 'path' in selection and selection['path'] != reference:
+        raise ValueError('Conflicting scene selection paths. Use the saved selection_path.')
+    if reference != str(canonical):
         return
     raw, _ = read_owned_resource(canonical, limit=16 * 1024 * 1024)
     saved = json.loads(raw.decode('utf-8-sig'))
     if saved.get('session_id') != session or saved.get('schema') != 'benchforge.scene-selection/v1':
         raise ValueError('The workbench selection does not identify this production session')
+    for key in ('schema', 'version', 'session_id', 'allow_new_scenes'):
+        if key in selection and (type(selection[key]) is not type(saved.get(key)) or selection[key] != saved.get(key)):
+            raise ValueError(f'Refresh the workbench scene selection before resolving scene IDs ({key})')
+    selection['selection_path'] = str(canonical)
+    selection.pop('path', None)
+    if reference_only:
+        selection['selected'] = saved['selected']
+    if 'allow_new_scenes' in saved:
+        selection.setdefault('allow_new_scenes', saved['allow_new_scenes'])
     if shorthand:
-        if any(key in selection and selection[key] != saved[key] for key in ('schema', 'version')):
-            raise ValueError('Refresh the workbench scene selection before resolving scene IDs')
         versions = {}
         for ref in saved['selected']:
             versions.setdefault(ref['id'], []).append(ref)

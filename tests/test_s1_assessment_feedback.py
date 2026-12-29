@@ -22,6 +22,35 @@ class AssessmentFeedbackTests(TestCase):
                 with self.assertRaisesRegex(AssessmentValidationError, r'inputs.scene_selection.selected\[0\]'):
                     validate_assessment(self.draft, self.selections, {'scene_selection': {'selected': selected}})
 
+    def test_owned_selection_reference_preserves_revisions_policy_and_explicit_subsets(self):
+        import json
+        from types import SimpleNamespace
+        from pipelines.benchmark.design.plan_input import complete_scene_selection
+
+        path = '/work/scene-library/selections/owner.json'
+        saved = {'schema': 'benchforge.scene-selection/v1', 'version': 3, 'session_id': 'owner',
+                 'selected': [{'id': 'A', 'revision': 7}], 'allow_new_scenes': False}
+        access = SimpleNamespace(scope=SimpleNamespace(session_id='owner'))
+
+        def resolve(**selection):
+            complete_scene_selection({'scene_selection': selection}, '/work', 'owner')
+            return selection
+
+        with patch('service_access.access_scope.current_access', return_value=access), patch(
+                'service_access.resource_files.read_owned_resource', return_value=(json.dumps(saved).encode(), None)) as read:
+            self.assertNotIn('selected', resolve(path='/other.json'))
+            read.assert_not_called()
+            data = resolve(path=path, allow_new_scenes=False)
+            self.assertEqual(data, resolve(selection_path=path, schema=saved['schema'], version=3))
+            self.assertEqual(data['selected'], saved['selected'])
+            self.assertEqual(data['selection_path'], path)
+            self.assertFalse(data['allow_new_scenes'])
+            self.assertEqual(resolve(path=path, selected=[])['selected'], [])
+            for changed in ({'version': 2}, {'allow_new_scenes': True}, {'selection_path': '/other.json'},
+                            {'session_id': 'another'}):
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    resolve(path=path, **changed)
+
     def test_scene_shorthand_only_resolves_in_matching_saved_selection(self):
         import json
         from types import SimpleNamespace
