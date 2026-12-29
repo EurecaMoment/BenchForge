@@ -94,6 +94,41 @@ def _source_collision_findings(plan, state, members, target, question):
     return findings, occupied
 
 
+def route_question_ledgers(bindings, state):
+    """Resolve a submitted shard map against the current formal recovery tasks."""
+    shared = bindings.get('question_evidence')
+    if isinstance(shared, dict):
+        if 'question_evidence_by_step' in bindings:
+            raise ValueError('Supply a single question_evidence_by_step map for S4 ledgers')
+        bindings = dict(bindings)
+        bindings['question_evidence_by_step'] = bindings.pop('question_evidence')
+    batch = bindings.get('question_evidence_by_step')
+    if not isinstance(batch, dict) or not batch or set(bindings) != {'question_evidence_by_step'}:
+        return bindings
+
+    # Only an explicit new submission can trigger the ordinary audited replay.
+    # Never promote a previously saved, ignored binding during a status resume.
+    targets = set()
+    for task in (state.get('decision') or {}).get('recovery_tasks', []):
+        completion = task.get('completion') or {}
+        step = task.get('target_step')
+        if (task.get('operation') == 'revise_question_evidence'
+                and completion.get('binding') == 'replay_deficient_step'
+                and completion.get('step') == step and completion.get('requires') == ['question_evidence']
+                and state['steps'].get(step, {}).get('state') == 'completed'):
+            targets.add(step)
+    if not targets.intersection(batch):
+        return bindings
+    if not batch.keys() <= targets:
+        raise ValueError('Submit revised question ledgers separately from other S4 shard inputs')
+    requests = []
+    for step, path in batch.items():
+        if not isinstance(path, str) or Path(path).suffix.lower() != '.jsonl':
+            raise ValueError(f'{step}: submit a complete workspace JSONL ledger for the reviewed shard')
+        requests.append({'step': step, 'question_evidence': path})
+    return {'replay_deficient_steps': requests}
+
+
 def certified_replays(plan, state):
     """Offer one bounded repair of each eligible shard on an unbound production resume."""
     if not plan.get('assessment') or state.get('execution_mode') != 'production':

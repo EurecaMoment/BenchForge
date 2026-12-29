@@ -51,7 +51,8 @@ from pipelines.benchmark.execution.run_identity import (
     resolve_assessment_request, run_root as resolve_run_root, validate_rebinding,
 )
 from pipelines.benchmark.execution.targeted_replay import (
-    certified_replays, prepare_replay, review_requires_evidence_repair, stage_identity, selected_sources,
+    certified_replays, prepare_replay, review_requires_evidence_repair, route_question_ledgers,
+    selected_sources, stage_identity,
 )
 from service_access.model_call_telemetry import (combine_model_usage, model_call_scope,
     summarize_model_calls)
@@ -660,6 +661,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             pass
         write(result_path, prior['result'])
     bindings = production_bindings(args.get('bindings'), plan)
+    if plan.get('assessment'):
+        bindings = route_question_ledgers(bindings, state)
     automatic_replay = False
     authored_batch = bindings.get('question_evidence_by_step')
     isolated_submission = (set(bindings) == {'question_evidence_by_step'}
@@ -742,6 +745,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     bindings['scene_sources'] = [*bindings['scene_sources'], {'task_id': key[0], 'revision': key[1]}]
                     submitted.add(key)
     saved_bindings = production_bindings(state.get('bindings'), plan)
+    if plan.get('assessment') and isinstance(saved_bindings.get('question_evidence'), dict):
+        # Older runs could store a per-step map where a single shared path was expected.
+        saved_bindings.pop('question_evidence')
     saved_bindings = frozen_repair_bindings(state, saved_bindings, documents)
     bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents))
     # S5 control repairs are independently scoped by item, just like shard

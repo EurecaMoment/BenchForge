@@ -130,6 +130,32 @@ class PipelineShardRecoveryTests(TestCase):
             self.assertEqual(first['steps']['collection_1'], second['steps']['collection_1'])
             self.assertEqual(second['steps']['package_2']['state'], 'completed')
 
+    def test_scoped_question_map_requires_a_matching_replay_receipt(self):
+        from pipelines.benchmark.execution.targeted_replay import route_question_ledgers
+
+        completion = {'binding': 'replay_deficient_step', 'step': 'questions', 'requires': ['question_evidence']}
+        task = {'operation': 'revise_question_evidence', 'target_step': 'questions', 'completion': completion}
+        state = {'steps': {'questions': {'state': 'completed'}}, 'decision': {'recovery_tasks': [task]}}
+        batch = {'questions': 'fix.jsonl'}
+        supplied = {'question_evidence': batch}
+        expected = {'replay_deficient_steps': [{'step': 'questions', 'question_evidence': 'fix.jsonl'}]}
+        self.assertEqual(route_question_ledgers(supplied, state), expected)
+        self.assertEqual(route_question_ledgers({'question_evidence_by_step': batch}, state), expected)
+        self.assertEqual(route_question_ledgers({}, state), {})
+        self.assertEqual(route_question_ledgers({'question_evidence': 'a.jsonl'}, state),
+                         {'question_evidence': 'a.jsonl'})
+        with self.assertRaisesRegex(ValueError, 'single'):
+            route_question_ledgers({**supplied, 'question_evidence_by_step': batch}, state)
+        with self.assertRaisesRegex(ValueError, 'separately'):
+            route_question_ledgers({'question_evidence': {**batch, 'sibling': 'other.jsonl'}}, state)
+        with self.assertRaisesRegex(ValueError, 'JSONL'):
+            route_question_ledgers({'question_evidence': {'questions': 'auto:native'}}, state)
+        state['steps']['questions']['state'] = 'needs_evidence'
+        self.assertEqual(route_question_ledgers(supplied, state), {'question_evidence_by_step': batch})
+        state['steps']['questions']['state'] = 'completed'
+        state['decision']['recovery_tasks'].clear()
+        self.assertEqual(route_question_ledgers(supplied, state), {'question_evidence_by_step': batch})
+
     def test_formal_review_evidence_findings_allow_only_scoped_upstream_repair(self):
         from copy import deepcopy
         from unittest.mock import Mock
