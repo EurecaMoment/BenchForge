@@ -29,13 +29,14 @@ jobs:
       - name: Install benchmark workflows and test dependencies
         run: python -m pip install -e ".[dsh,production,research,test]"
       - name: Python behavior contracts
+        id: python-tests
         run: python -m coverage run --branch --source=src -m pytest tests -ra --junitxml=python-tests.xml
         env:
           PYTHONPATH: src
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: 1
       - name: Python coverage
-        if: always()
+        if: always() && steps.python-tests.outcome != 'skipped'
         run: python -m coverage xml -o python-coverage.xml
       - name: DSH behavior contracts
         if: matrix.python == '3.12'

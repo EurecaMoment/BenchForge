@@ -2194,9 +2194,7 @@ var benchforgeClient = (() => {
         pipeline?.decision && ["S3", "S4", "S5", "execution"].includes(stage.id) && h(
           "div",
           { className: "bfw-progress-footer", role: "status" },
-          h("span", null, t("decisionCertified") + " " +
-            (pipeline.decision.certified_coverage ?? pipeline.decision.recovery_work?.progress?.[0] ??
-              pipeline.decision.certified) + " / " + pipeline.decision.target),
+          h("span", null, t("decisionCertified") + " " + (pipeline.decision.certified_coverage ?? pipeline.decision.recovery_work?.progress?.[0] ?? pipeline.decision.certified) + " / " + pipeline.decision.target),
           h("span", null, t("decisionAuthored") + " " + pipeline.decision.authored + " / " + pipeline.decision.target),
           h("span", null, t("decisionReleased") + " " + pipeline.decision.delivered),
           pipeline.decision.workflow_state === "budget_exhausted" && h("span", null, t("productionBudgetExhausted")),

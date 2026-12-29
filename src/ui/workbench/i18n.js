@@ -1,7 +1,7 @@
 import {stageCopy, stageSummary} from '../../dsh/production/stages.mjs';
 
 const english = {
-    decisionCertified: 'Certified', decisionAuthored: 'Authored', decisionReleased: 'Released',
+    decisionCertified: 'Evidence coverage', decisionAuthored: 'Authored', decisionReleased: 'Released',
     partialDelivery: 'Partial delivery by agreement', productionBudgetExhausted: 'Production budget exhausted',
     diffusionReference: 'Original diffusion reference', referenceUnavailable: 'No archived diffusion reference',
     homeHeadline: 'Embodied Spatial Intelligence Evaluation',
