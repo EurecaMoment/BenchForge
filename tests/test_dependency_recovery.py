@@ -19,6 +19,27 @@ from pipelines.benchmark.execution.targeted_replay import prepare_replay
 from storage.file_versions import file_version
 
 
+def test_partial_recovery_lists_unbound_rows_and_ignores_stale_versions(tmp_path):
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    source, partial = tmp_path/'observations.jsonl', tmp_path/'authored.jsonl'
+    source.write_text(''.join(json.dumps({'row_id': key, 'template_id': 'motion'}) + '\n' for key in 'abc'))
+    partial.write_text(json.dumps({'evidence_row_id': 'b'}))
+    parent = {'evidence': str(source), 'evidence_version': file_version(source)}
+    result = {'state': 'needs_evidence', 'items': 1, 'submitted_rows': 1, 'required_items': 3,
+              'shortfall': {'motion': 2}, 'accepted_collection': str(source), 'evidence': str(partial),
+              'submitted_evidence': str(partial), 'evidence_version': file_version(partial)}
+    plan = {'steps': [{'id': 'collect', 'uses': 'collection.validate'},
+                      {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}}]}
+    state = {'steps': {'collect': {'state': 'completed', 'result': parent},
+                       'write': {'state': 'needs_evidence', 'result': result}}}
+    task, = readiness_tasks(plan, state)
+    assert task['scope']['evidence_rows'] == ['a', 'c']
+    partial.write_text('{}')
+    task, = readiness_tasks(plan, state)
+    assert task['scope']['evidence_rows'] == []
+
+
 def test_partial_questions_schedule_only_missing_bindings():
     plan = {
         'requirement_contract': {'quantity': {'mode': 'exact'}},

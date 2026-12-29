@@ -295,7 +295,10 @@ def _frozen_native_clearance(scene, plan, import_root, *, mount_offsets=None):
 def _preview_candidates(store, request, preview):
     """Find a draft through the single-scene authorization and geometry checks."""
     sources = request['candidates']
-    if (set(request) != {'candidates', 'template_id', 'discover'} or request['discover'] is not True
+    offset = request.get('offset', 0)
+    if type(offset) is not int or offset < 0:
+        raise ValueError('Candidate discovery offset must be a nonnegative integer')
+    if (set(request) - {'offset'} != {'candidates', 'template_id', 'discover'} or request['discover'] is not True
             or not isinstance(sources, list) or not 1 <= len(sources) <= 8
             or any(not isinstance(row, dict) or set(row) - {'exclude_targets'} != {'task_id', 'revision'}
                    or not isinstance(row['task_id'], str) or not row['task_id'].strip()
@@ -303,9 +306,15 @@ def _preview_candidates(store, request, preview):
         raise ValueError('Provide discover=true, template_id and one to eight candidate task_id/revision pairs')
     checked = []
     for index, source in enumerate(sources):
-        result = preview(store, {**source, 'template_id': request['template_id'], 'discover': True})
+        query = {**source, 'template_id': request['template_id'], 'discover': True}
+        if offset:
+            query['offset'] = offset
+        result = preview(store, query)
         if 'navigation_plan' in result:
             return {**result, 'checked_before_match': checked, 'remaining_candidates': sources[index+1:]}
+        # Exhaustion reports the number of eligible routes in this scene.
+        # Continue the cursor across the rest of the approved candidate list.
+        offset = max(0, offset - result.get('eligible', 0))
         checked.append({**source, 'code': result.get('code'), 'rejected': result.get('rejected', {})})
     return {'action': 'collect_trajectories', 'state': 'BLOCKED', 'preflight_only': True,
             'physical_route_certified': False, 'code': 'no_route_in_candidates', 'checked': checked,

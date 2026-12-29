@@ -978,6 +978,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     if repairs[item_id].get('navigation_public_projection'):
                         raise ValueError('Public navigation projection requires a completed native S4 item')
                     spec = repaired_question_spec(spec, repairs[item_id])
+                    bind_frozen_public_query(template, sample['parameters'], spec)
                 presentation = validate_spec(spec, sample['parameters'], len(sample['media']), sample.get('assets', ()))
                 from capabilities.dataset_authoring.assessment_input_contracts import bind_presentation, project_presentation
 

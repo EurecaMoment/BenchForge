@@ -168,6 +168,15 @@ class RegistrationEntryTests(unittest.TestCase):
                 {'validate_only': True, 'navigation_preview': query}, None)
             self.assertEqual(selected['checked_before_match'][0]['rejected']['already_covered'], 1)
             self.assertEqual(selected['navigation'], route['navigation'])
+            second = {**task, 'task_id': task['task_id'] + '-second'}
+            cursor = {**query, 'candidates': [task, second], 'offset': 1}
+            advanced = collection.collect_trajectories(self.store, self.config,
+                {'validate_only': True, 'navigation_preview': cursor}, None)
+            self.assertEqual(advanced['task_id'], second['task_id'])
+            self.assertEqual(len(advanced['checked_before_match']), 1)
+            with self.assertRaisesRegex(ValueError, 'offset'):
+                collection.collect_trajectories(self.store, self.config,
+                    {'validate_only': True, 'navigation_preview': {**cursor, 'offset': True}}, None)
             query['candidates'][0]['exclude_targets'] = ['malformed']
             with self.assertRaisesRegex(ValueError, 'exclude_targets'):
                 collection.collect_trajectories(self.store, self.config,

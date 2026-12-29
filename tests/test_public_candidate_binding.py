@@ -58,6 +58,25 @@ class CountingPopulationTest(unittest.TestCase):
             prepare_parameters(self.template, self.row, authored_options=True)
 
 
+class FrozenMetricTest(unittest.TestCase):
+    def test_bound_survives_rewording_and_equivalent_units(self):
+        from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query
+        from capabilities.dataset_authoring.production import repaired_question_spec
+
+        template = {'id': 'variant', 'base_template_id': 'C24-T03'}
+        parameters = {'relation': {'epsilon_m': .4, 'signed_axis': '+X', 'anchor': 'desk'}}
+        spec = {'stem': 'Which centres are more than {epsilon_m} m from the desk along +X?',
+                'conditions': ['The threshold is 40 cm. The chair is about 0.22 m away.']}
+        bind_frozen_public_query(template, parameters, spec)
+        self.assertIn('0.4 m', spec['stem'])
+        for patch in ({'stem': 'Which lie farther by more than 420 mm?'},
+                      {'conditions': ['Displacement exceeds 0.3 metres.']},
+                      {'context': ['Use epsilon_m (0.20 m).']}):
+            with self.assertRaisesRegex(ValueError, 'relation.epsilon_m'):
+                bind_frozen_public_query(template, parameters, repaired_question_spec(spec, patch))
+        self.assertEqual(parameters['relation']['epsilon_m'], .4)
+
+
 class PublicCandidateBindingTest(unittest.TestCase):
     def setUp(self):
         self.template = next(row for row in all_templates() if row['id'] == 'C24-T03')

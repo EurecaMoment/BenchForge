@@ -121,6 +121,29 @@ def _accepted_partial(result):
             and bool(result.get('evidence_version')))
 
 
+def unbound_observations(result, parent):
+    """Name exact missing S3 rows only for a one-to-one partial S4 submission."""
+    if (not _accepted_partial(result) or not parent.get('evidence_version')
+            or not result.get('submitted_evidence')
+            or result.get('accepted_collection') != parent.get('evidence')):
+        return []
+    try:
+        source = ledger_rows(parent['evidence'], parent['evidence_version'])
+        submitted = ledger_rows(result['evidence'], result['evidence_version'])
+    except (ValueError, OSError, RecursionError):
+        return []
+    tid, = result['shortfall']
+    available = [row.get('row_id') for row in source if isinstance(row, dict) and row.get('template_id') == tid]
+    used = [row.get('evidence_row_id') for row in submitted if isinstance(row, dict)]
+    if (len(available) != result['required_items'] or len(used) != result['items']
+            or not all(isinstance(key, str) and key for key in available + used)):
+        return []
+    selected = set(used)
+    if len(set(available)) != len(available) or len(selected) != len(used) or not selected.issubset(available):
+        return []
+    return [key for key in available if key not in selected]
+
+
 def draft_attempted(state, name, source, result):
     if state.get('native_draft_sources', {}).get(name) != source:
         return False

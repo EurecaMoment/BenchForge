@@ -397,7 +397,18 @@ def readiness_tasks(plan, state):
             if task['operation'] == 'collect_evidence':
                 _collection_preview(task, plan, state)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
-            from pipelines.benchmark.execution.native_draft import draft_source
+            from pipelines.benchmark.execution.native_draft import draft_source, unbound_observations
+
+            if not result.get('issues') and result.get('shortfall') and len(pending) == 1:
+                source = _collection_source(plan, step['id'])
+                parent = state['steps'].get(source, {})
+                if parent.get('state') == 'completed' and pending[0]['operation'] == 'repair_questions':
+                    missing = unbound_observations(result, parent.get('result') or {})
+                    if missing:
+                        pending[0]['scope']['evidence_rows'] = missing
+                        pending[0]['completion']['value'] = (
+                            'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
+                            'then submit the complete ledger in question_evidence_by_step.')
 
             if draft_source(step, plan, state):
                 for task in pending:

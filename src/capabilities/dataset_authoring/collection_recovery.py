@@ -35,12 +35,50 @@ def _bind_annotated_points(parameters, row):
         parameters['markers'] = {marker: positions[marker] for marker in markers}
 
 
-_RADIUS_STATEMENT = re.compile(
-    r'(?:\bradius(?:\s+(?:of|is))?|\bwithin|\bat\s+most|\bno\s+more\s+than|≤|<=)'
+_METRIC_VALUE = (
     r'\s*(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*'
-    r'(?P<unit>centimet(?:er|re)s?|cm|millimet(?:er|re)s?|mm|met(?:er|re)s?|m)\b',
+    r'(?P<unit>centimet(?:er|re)s?|cm|millimet(?:er|re)s?|mm|met(?:er|re)s?|m)\b'
+)
+_RADIUS_STATEMENT = re.compile(
+    r'(?:\bradius(?:\s+(?:of|is))?|\bwithin|\bat\s+most|\bno\s+more\s+than|≤|<=)' + _METRIC_VALUE,
     re.IGNORECASE,
 )
+_AXIS_THRESHOLD = re.compile(
+    r'(?:\b(?:epsilon(?:_m)?|threshold)\b\s*(?:of|is|=|:|\()?|'
+    r'\bby\s+(?:more\s+than|over)|\b(?:displacement|component|offset)\s+(?:strictly\s+)?exceeds?|'
+    r'\b(?:centers?|centres?)\s+(?:are\s+)?more\s+than)' + _METRIC_VALUE, re.IGNORECASE,
+)
+
+
+def _same_metres(declaration, bound):
+    unit = declaration['unit'].lower()
+    scale = .01 if unit.startswith('c') else .001 if unit.startswith(('mm', 'milli')) else 1
+    return math.isclose(float(declaration['value']) * scale, bound, rel_tol=1e-12)
+
+
+def _bind_axis_threshold(parameters, spec):
+    """Check explicit comparison bounds without treating measured examples as thresholds."""
+    relation = parameters.get('relation')
+    if not isinstance(relation, dict) or 'epsilon_m' not in relation:
+        return
+    bound = relation['epsilon_m']
+    if type(bound) not in (int, float) or not math.isfinite(bound) or bound < 0:
+        raise ValueError('Specify a finite nonnegative relation.epsilon_m')
+
+    def render(text):
+        if not isinstance(text, str):
+            return text
+        text = text.replace('{epsilon_m}', str(bound))
+        if any(not _same_metres(match, bound) for match in _AXIS_THRESHOLD.finditer(text)):
+            raise ValueError(f'The public threshold must match relation.epsilon_m ({bound} m). '
+                             'Use {epsilon_m} m for this bound. Changing the relation requires S4 evidence revision.')
+        return text
+
+    if 'stem' in spec:
+        spec['stem'] = render(spec['stem'])
+    for key in ('conditions', 'context'):
+        if isinstance(spec.get(key), list):
+            spec[key] = [render(line) for line in spec[key]]
 
 
 def _bind_count_radius(parameters, spec):
@@ -63,9 +101,7 @@ def _bind_count_radius(parameters, spec):
         spec['conditions'] = conditions
     for line in lines:
         for declaration in _RADIUS_STATEMENT.finditer(line):
-            unit = declaration['unit'].lower()
-            scale = .01 if unit.startswith('c') else .001 if unit.startswith(('mm', 'milli')) else 1
-            if not math.isclose(float(declaration['value']) * scale, radius, rel_tol=1e-12):
+            if not _same_metres(declaration, radius):
                 raise ValueError(f'The public counting radius must match parameters.radius ({radius} m). '
                                  'Use {radius} in the stem and conditions to render the single bound value.')
 
@@ -155,7 +191,9 @@ def bind_frozen_public_query(template, parameters, spec):
     if 'operator_program' in template:
         return
     template_id = execution_template_id(template)
-    if template_id == 'C11-T03':
+    if template_id == 'C24-T03':
+        _bind_axis_threshold(parameters, spec)
+    elif template_id == 'C11-T03':
         from capabilities.dataset_authoring.stock_object_views import bind_view_count_population
 
         bind_view_count_population(parameters, spec)
