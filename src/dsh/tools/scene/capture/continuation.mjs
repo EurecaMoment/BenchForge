@@ -92,6 +92,9 @@ If real external conditions prevent repair, use benchforge_scene_blocker to save
 
 /** Durable host-owned observations. Only the service decides task outcomes. */
 function trajectoryInstruction(state, result) {
+  if (state === 'observer_failed')
+    return 'Background observation stopped. Preserve the checkpoint and continue independent work. ' +
+      'Recheck this request_id after the reported condition changes. Do not resubmit the route or poll in a loop.';
   if (state !== 'SUCCEEDED')
     return 'Read and address specific missing items below. Resume along the original request_id, preserving completed samples.';
   if (result?.s3_collection?.state === 'BLOCKED')
@@ -353,7 +356,19 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
                 throw error;
               }
               if (raw.checkpoint_busy) throw new DOMException('Another caller owns this checkpoint','TimeoutError');
-              raw = trajectoryObservation(current.retained,raw);
+              const observed = trajectoryObservation(current.retained,raw);
+              const prior = current.observation?.tasks?.[0]?.result;
+              const next = observed.tasks[0].result;
+              // A transport failure can be returned as a resumable checkpoint.
+              // Only real advancement resets the consecutive-failure budget.
+              if (raw.transient_native_status && !observed.terminal &&
+                  !(next.samples_completed > (prior?.samples_completed ?? 0) ||
+                    next.episodes_completed > (prior?.episodes_completed ?? 0))) {
+                current = {...current, observation: observed};
+                throw new Error('Native trajectory stalled at ' + next.samples_completed + '/' +
+                  next.samples_total + ' samples: ' + raw.transient_native_status);
+              }
+              raw = observed;
             } else {
               raw = await observeRetained(current.retained,owner,requestSignal);
               if (raw.retry) throw new DOMException('Retained service temporarily unavailable','TimeoutError');
@@ -389,7 +404,8 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           await save({...current,state:'settled'});
           return;
         }
-        if (failures) current = {...current,observation_failures:0};
+        const recovered = failures > 0;
+        if (recovered) current = {...current,observation_failures:0};
         const sceneIds = raw.tasks.map(task => task.failure?.scene_review?.production_acceptance?.scene_id ||
           task.result?.scene_review?.production_acceptance?.scene_id || task.unit?.submitted_program?.program?.scene_id).filter(Boolean);
         current = {...current,observation:compactCaptureObservation(raw,{artifacts}),
@@ -407,7 +423,7 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
           if (current?.state==='terminal') await deliver(current,requestSignal);
           return;
         }
-        if (failures || !current.retained || JSON.stringify(stored.observation) !== JSON.stringify(current.observation)) await save(current);
+        if (recovered || !current.retained || JSON.stringify(stored.observation) !== JSON.stringify(current.observation)) await save(current);
         if (current.retained && !current.retained.request) await delay(5000,requestSignal);
         route = '/wait';
         backoff = 1000;

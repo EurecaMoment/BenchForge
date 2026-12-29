@@ -718,6 +718,35 @@ test('delegated checkpoints acquire one live watch before the worker stops, with
   await h.dispose();
 });
 
+test('a resumable transport failure cannot park the owner indefinitely or consume other routes', async () => {
+  const route = (request_id, samples_completed, state = 'RUNNING') => ({
+    action:'collect_trajectories', request_id, state, samples_completed, samples_total:5,
+    episodes:state === 'SUCCEEDED' ? [{id:'valid'}] : [],
+  });
+  let reads = 0;
+  const h = harness({advanceTrajectory: async ({request}) => {
+    if (request === 'healthy') return route(request, 5, 'SUCCEEDED');
+    reads++;
+    if (reads > 8) return route(request, 5, 'SUCCEEDED');
+    return {...route(request, reads <= 3 ? 1 : 2), transient_native_status:'RESOURCE_EXHAUSTED'};
+  }});
+  h.plan();
+  h.call('benchforge_isaac_sim', {action:'collect_trajectory_batch',state:'RUNNING',
+    routes:[route('stalled', 0),route('healthy', 0)]});
+  await h.stop();
+  await h.runtime.settled();
+  assert.equal(reads, 7);
+  assert.equal(h.runtime.hasPendingWait(h.agent), false);
+  assert.equal(h.sent.length, 2);
+  const warning = h.sent.find(message => message.content[0].text.includes('RESOURCE_EXHAUSTED'));
+  assert.match(warning.content[0].text, /observer_failed.*2\/5 samples/s);
+  assert.equal(h.sent.filter(message => message.source.capture.state === 'SUCCEEDED').length, 1);
+  await h.runtime.reconcileRetained(h.agent);
+  await h.runtime.settled();
+  assert.equal(reads, 7);
+  await h.dispose();
+});
+
 test('trajectory checkpoints advance in parallel and wake their original owner exactly once',async()=>{
   const first=Promise.withResolvers(), second=Promise.withResolvers();
   const reads=[];
