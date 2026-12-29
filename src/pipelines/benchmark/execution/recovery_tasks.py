@@ -356,8 +356,9 @@ def _collection_preview(task, plan, state):
             'Use registered native RGB pairs first. For missing tracks save approved camera plans, '
             'then invoke benchforge.prepare_trajectory_batch with request.routes containing up to eight '
             'independent {request_id, plan_path} entries. Reuse stable IDs when resuming. '
-            'Bind episode.id, episode.frames and two ordered frame_indices to the accepted scene revision. '
-            'Resume S3 with the combined evidence ledger.')
+            'Submit an array of {task_id, revision, native_episode_ids:[...]} groups or new JSONL paths '
+            'for this step in bindings.evidence_by_step. S3 finds ordered pairs from authorized recordings, '
+            'merges prior observations and verifies each source. Include split for mixed-split plans.')
         return
     if program not in ('c77-t01/v1', 'c77-t02/v1', 'c77-t03/v1'):
         return
@@ -388,7 +389,16 @@ def _collection_preview(task, plan, state):
                     'navigation_preview': {'template_id': program.split('/')[0].upper(),
                                            'discover': True, 'batch_size': min(4, missing[template]), 'candidates': batch}}}
 
-        task['completion']['preflight'] = preflight(candidates[:8])
+        completion = task['completion']
+        completion['preflight'] = preflight(candidates[:8])
+        completion['dispatch_batch'] = {
+            'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+            'request': {'navigation_preview': completion['preflight']['request']['navigation_preview']},
+        }
+        completion['value'] = (
+            'Use dispatch_batch to start compatible independent routes together. Resume the same batch '
+            'for unfinished routes. Submit the new s3_collection.evidence paths as an array for this '
+            'step in bindings.evidence_by_step. S3 merges earlier candidates and verifies every trajectory.')
         if len(candidates) > 8:
             task['completion']['additional_preflights'] = [
                 preflight(candidates[i:i+8]) for i in range(8, len(candidates), 8)]

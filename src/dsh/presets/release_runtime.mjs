@@ -31,6 +31,7 @@ function nativeWait(session, start) {
 export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = activeBackendProcesses} = {}) {
   const inherited = new AsyncLocalStorage();
   const admitting = new WeakSet();
+  const parked = new WeakSet();
   let active = 0, gate, nextSteps, pending = false;
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort(), 'benchforge-release-boundary');
@@ -41,7 +42,7 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     return agents.list().some(agent => {
       if (!benchForgeAgent(agent)) return false;
       // Idle agents may retain a step/start from an interrupted turn.
-      if (agent.status === 'idle') return false;
+      if (agent.status === 'idle' || parked.has(agent.session)) return false;
       if (admitting.has(agent.session)) return true;
       const {openTurnStartSeq, lastStepBoundary} = agents.turnBoundaryOf(agent.session);
       return openTurnStartSeq != null && lastStepBoundary?.kind === 'start' &&
@@ -64,22 +65,36 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     admitting.add(session);
     let entered = false;
     try {
-      // Finish the captured middleware chain before parking. Calling next() after
-      // adoption would invoke session hooks whose service context has been disposed.
+      // The native driver has already resolved this step's tools. Let it use
+      // those exact registrations before retiring the host generation.
       const decision = await next();
-      if (nextSteps && decision.kind === 'enter') {
-        // The first step of a new turn must also wait for a pending publication.
-        admitting.delete(session);
-        await nextSteps;
-        lifetime.signal.throwIfAborted();
-        signal.throwIfAborted();
-        admitting.add(session);
-      }
       entered = decision.kind === 'enter' && !signal.aborted;
       return decision;
     } finally {
       if (!entered) admitting.delete(session);
     }
+  }, {prepend: true});
+  // The harness commits post-execute results in model order. Hold only the
+  // last root result, after its body and policies have finished. Parking in
+  // pre-step would let tools.resolve() capture registrations we then retire.
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next();
+    if (!nextSteps || exec.parent || !benchForgeAgent(exec.agent)) return decision;
+    const {session} = exec.agent;
+    const {lastStepBoundary} = ctx.get('agents').turnBoundaryOf(session);
+    if (lastStepBoundary?.kind !== 'start' || !session.eventAt) return decision;
+    for (let seq = session.seq - 1; seq > lastStepBoundary.seq; seq--) {
+      const event = session.eventAt(seq);
+      if (event?.type !== 'assistant/message') continue;
+      const last = event.data.message.content.findLast(block => block.type === 'tool-call');
+      if (last?.id === exec.callId && last.name === exec.name) {
+        parked.add(session);
+        try { await nextSteps; }
+        finally { parked.delete(session); }
+      }
+      break;
+    }
+    return decision;
   }, {prepend: true});
   ctx.on('tools/execute', async (exec, next) => {
     if (!exec.name?.startsWith('benchforge_') || inherited.getStore()) return next();
@@ -99,12 +114,9 @@ export function createReleaseBoundary(ctx, {timeoutMs = 45000, backendActive = a
     };
     let resume, releaseSteps;
     try {
-      // Under continuous load independent turns rarely finish at the same instant.
-      // Keep in-flight tools admitted and bound the wait for the next step.
-      while (changesToolRoster && openSteps(sessionOnly)) {
-        if (sessionOnly && !nextSteps)
-          nextSteps = new Promise(resolve => { releaseSteps = resolve; });
-        await wait('model steps are still open');
+      if (changesToolRoster) {
+        nextSteps = new Promise(resolve => { releaseSteps = resolve; });
+        while (openSteps(sessionOnly)) await wait('model steps are still open');
       }
       gate = new Promise(resolve => { resume = resolve; });
       while (active || await backendActive()) await wait('tool calls have not drained');

@@ -31,7 +31,9 @@ from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.task_catalog.observation_contracts import minimum_public_views
 from capabilities.dataset_authoring.evidence_contract import static_view_indices
 from capabilities.dataset_authoring.ledger_input import ledger_text
-from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, additional_pairs, resolve_pair_media, unique_camera_tracks
+from pipelines.benchmark.execution.camera_pairs import (
+    CAMERA_TEMPLATES, additional_pairs, camera_pair_claim, resolve_pair_media, unique_camera_tracks,
+)
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
@@ -606,6 +608,31 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     and origins[index].get('native_episode_id')):
                 claims[index] = {**origins[index], 'discover_camera_recordings': True}
     _require_collection_receipts(receipts, arguments['scene_sources'], claims, rejected)
+    # Episode-only bindings have no caller-supplied frames. Select by measured motion
+    # first and authorize all selected tuples together before normal S3 verification.
+    pairs = {}
+    for index, raw in records:
+        if (index not in origins or index in rejected or raw.get('camera_pair_from_episode') is not True):
+            continue
+        try:
+            if (raw['template_id'] not in CAMERA_TEMPLATES
+                    or set(raw) - {'template_id', 'row_id', 'split', 'camera_pair_from_episode', 'provenance'}
+                    or set(origins[index]) != {'kind', 'task_id', 'revision', 'native_episode_id'}):
+                raise ValueError('Camera episode binding cannot override explicit frame or evidence fields')
+            receipt = receipts.for_record({'provenance': origins[index]})
+            pairs[index] = camera_pair_claim(raw['template_id'], origins[index], receipt)
+            if index in claims and claims[index].get('discover_camera_recordings'):
+                pairs[index]['discover_camera_recordings'] = True
+        except (ValueError, KeyError, OSError, TypeError, IndexError) as error:
+            rejected[index] = str(error)
+            rejection_checks[index] = 'native_episode'
+    if pairs:
+        _require_collection_receipts(receipts, arguments['scene_sources'], pairs, rejected)
+        for index, claim in pairs.items():
+            claim.pop('discover_camera_recordings', None)
+            origins[index] = claim
+        records = [(index, {key: value for key, value in raw.items() if key != 'camera_pair_from_episode'}
+                    if index in pairs else raw) for index, raw in records]
     annotations = (environment.get('_assessment') or {}).get('annotations', {})
     planned = all_planned if group_ids is None else [group for group in all_planned
                                                    if group['id'] in group_ids]

@@ -66,7 +66,10 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
                                'from the preview with the accepted observation. Physical evidence requires native execution.',
             },
             'navigation_batch': {
-                'description': 'Use the S3 preflight request. Set navigation_preview={template_id,discover:true,'
+                'description': 'Use S3 completion.dispatch_batch to discover and launch the remaining routes '
+                               'together via benchforge.prepare_trajectory_batch with request.navigation_preview. '
+                               'Use collect_all for a batch JSONL and bind [s3_collection.evidence] to its step. '
+                               'For inspection first set navigation_preview={template_id,discover:true,'
                                'candidates:[{task_id,revision}],batch_size:4} under validate_only=true. For parallel routes submit launch_all '
                                'then collect_all for incremental results. Keep each request_id. For C77-T03 HISTORY_REGISTERED '
                                'submit the returned second launch and collect for real independent return visits. '

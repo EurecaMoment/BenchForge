@@ -5,6 +5,7 @@ from contextvars import copy_context
 import json
 from pathlib import Path
 import re
+from uuid import NAMESPACE_URL, uuid5
 
 import grpc
 
@@ -58,13 +59,16 @@ def _actions(template, routes, directory):
                         'request': {'navigation_batch': {'template_id': template, 'routes': routes}}}}
 
 
-def preview_batch(store, config, directory, query):
+def preview_batch(store, config, directory, query, *, drafts=None):
     """Visit approved revisions first, then fill spare slots with distinct targets."""
+    if not isinstance(query, dict) or 'batch_size' not in query:
+        raise ValueError('Supply a navigation preview with batch_size=1..4')
     limit = query['batch_size']
     candidates = query.get('candidates')
     if (type(limit) is not int or not 1 <= limit <= LIMIT or query.get('template_id') not in TEMPLATES
             or not isinstance(candidates, list) or not 1 <= len(candidates) <= 8):
         raise ValueError('Use a C77 template with 1..8 candidates and batch_size=1..4')
+    access = current_access()
     routes, checked, seen = [], [], set()
     # Each additional pass consumes a new authorized target in a fresh world.
     # A duplicate or exhausted candidate cannot enqueue another pass.
@@ -85,8 +89,16 @@ def preview_batch(store, config, directory, query):
         pending.append((candidate, offset + 1))
         folder = Path(directory) / f'route-{len(routes)}'
         folder.mkdir(exist_ok=True)
+        plan = preview['navigation_plan']
         result = publish_navigation(store, folder, preview)
         route, = result['launch']['request']['routes']
+        if access is not None:
+            # Retry the same owned plan even when a new operation publishes it elsewhere.
+            key = json.dumps([access.scope.session_id, query['template_id'], plan],
+                             sort_keys=True, separators=(',', ':'))
+            route['request_id'] = 'navigation-' + uuid5(NAMESPACE_URL, key).hex
+        if drafts is not None:
+            drafts[route['request_id']] = plan
         routes.append(route)
         checked.append({'task_id': identity[0], 'revision': identity[1], 'request_id': route['request_id'],
                         'body_path': result['body_path'], 'navigation': result['navigation']})
@@ -103,10 +115,9 @@ def preview_batch(store, config, directory, query):
     return {**result, 'state': 'NATIVE_CLEARANCE_PENDING',
             'dispatch': {'worlds': count, 'launch': launch, 'resume': collect,
                          'independent_checkpoints': True, 'partial_results': True},
-            'next': (f'If the quota and resources allow {count} worlds, submit {launch} once. '
-                     'The host advances accepted routes concurrently. The shortest route can finish '
-                     'and enter S3 while the others run. Use launch.request.routes '
-                     'to select a smaller set. Repeat the same launch for PREPARING. '
+            'next': (f'Submit {launch} once for {count} concurrent worlds within the remaining quota. '
+                     'Use launch.request.routes for a smaller subset if needed. '
+                     'Repeat the same launch for PREPARING. '
                      f'Use {collect} for the full batch or collect only the selected request IDs. '
                      'For T03 use the return visit actions after history registration.'),
             **actions}
@@ -190,14 +201,16 @@ def collect_batch(store, config, directory, query):
     def resume(route):
         try:
             return _route(store, config, template, route, directory)
-        except (ValueError, OSError, PermissionError, RemoteJobFailed, grpc.RpcError) as error:
+        except (ValueError, KeyError, IndexError, TypeError, OSError, RemoteJobFailed, grpc.RpcError) as error:
             return {'state': 'BLOCKED', 'request_id': route.get('request_id'), 'issue': str(error)[:400]}, None
 
     with ThreadPoolExecutor(max_workers=len(routes), thread_name_prefix='navigation-replay') as workers:
         pending = [workers.submit(copy_context().run, resume, route) for route in routes]
         outcomes = [future.result() for future in pending]
     rows, identities, second, statuses = [], set(), [], []
-    for status, row in outcomes:
+    for route, (status, row) in zip(routes, outcomes):
+        if 'request_id' in route:
+            status = {**status, 'request_id': route['request_id']}
         if 'second' in status:
             second.append(status.pop('second'))
         if row:
@@ -219,7 +232,9 @@ def collect_batch(store, config, directory, query):
         path = Path(directory) / 'navigation-candidates.jsonl'
         write_jsonl(path, rows)
         result['s3_collection'] = {'state': 'candidate', 'template_id': template, 'candidates': len(rows),
-                                   'evidence': str(logical_path(path)), **observation_inputs(template)}
+                                   'evidence': str(logical_path(path)), **observation_inputs(template),
+                                   'next': 'Bind [s3_collection.evidence] to this step in evidence_by_step '
+                                           'to merge accepted evidence without rewriting the ledger.'}
         if result['state'] == 'RUNNING':
             result['next'] = ('The current candidates can enter S3 now. Resume collect for the other routes. '
                               'Later snapshots include the earlier candidates, so use the latest file once.')

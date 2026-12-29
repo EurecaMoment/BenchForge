@@ -231,6 +231,44 @@ class RegistrationEntryTests(unittest.TestCase):
             from capabilities.scene_library.prepared_trajectory_batch import prepare_trajectory_batch
             compact = actions['launch_all']
             self.assertEqual(actions['dispatch']['worlds'], 2)
+            self.assertEqual([r['task_id'] for r in actions['checked']], [task['task_id'], second['task_id']])
+            # One direct dispatch discovers, stages and starts both routes before
+            # the workspace can see the staged plans. Replanning reuses each key.
+            context = {'session_id': self.owner.scope.session_id}
+            ids = {row['request_id'] for row in routes}
+
+            def imported(args, directory, config, *, capture_store):
+                self.assertEqual(args['action'], 'open_scene')
+                return {'job': {'job_id': 'a' * 32, 'state': 'SUCCEEDED',
+                                'result': {'session_id': 'world', 'path': '/World/Scene'}}}
+
+            def launch(store, config, plan, request_id):
+                self.assertEqual(plan['import_job_id'], 'a' * 32)
+                self.assertTrue(plan['background'])
+                self.assertEqual(plan['navigation']['template_id'], batch['template_id'])
+                return {'state': 'RUNNING', 'action': 'collect_trajectories', 'request_id': request_id}
+
+            direct = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                      '_dsh_context': context, 'request': {'navigation_preview': batch}}
+            with (patch('pipelines.scene_production.service.create_store', return_value=self.store),
+                  patch('capabilities.scene_library.prepared_trajectory_batch.execute', side_effect=imported),
+                  patch('capabilities.scene_library.prepared_trajectory_batch.collect_trajectories',
+                        side_effect=launch) as submitted,
+                  operation_outputs(self.root, 'batch-dispatch', scoped=True) as stage):
+                launched = isaac_sim(direct, stage, self.config)
+                self.assertEqual(launched['state'], 'RUNNING')
+                self.assertEqual(submitted.call_count, 2)
+                self.assertEqual({row['request_id'] for row in launched['routes']}, ids)
+            selected = read_batch(launched['collect_all']['request']['navigation_batch_path'])
+            self.assertEqual({row['request_id'] for row in selected['routes']}, ids)
+            self.assertTrue(all('batch-dispatch' in row['plan_path'] for row in selected['routes']))
+            with (patch('capabilities.scene_library.prepared_trajectory_batch.execute') as native,
+                  operation_outputs(self.root, 'batch-empty', scoped=True) as stage):
+                excluded = {**batch, 'candidates': [{**task, 'exclude_targets': [covered]}]}
+                blocked = prepare_trajectory_batch(self.store, self.config, stage,
+                    {**direct, 'request': {'navigation_preview': excluded}})
+                native.assert_not_called()
+                self.assertEqual(blocked['state'], 'BLOCKED')
             self.assertEqual(actions['dispatch']['launch'], 'launch_all')
             self.assertEqual(actions['dispatch']['resume'], 'collect_all')
             with patch('capabilities.scene_library.navigation_batch._route',
@@ -246,6 +284,20 @@ class RegistrationEntryTests(unittest.TestCase):
                 prepared_batch = prepare_trajectory_batch(self.store, self.config, self.root, compact)
             self.assertEqual(prepared_batch['state'], 'RUNNING')
             self.assertCountEqual([call.args[-1] for call in prepare.call_args_list], routes)
+            from storage.execution_lock import RunBusyError
+
+            def competing(store, config, directory, root, context, route):
+                if route == routes[0]:
+                    raise RunBusyError(self.root)
+                return {'request_id': route['request_id'], 'state': 'RUNNING'}
+
+            with patch('capabilities.scene_library.prepared_trajectory_batch._prepare_route',
+                       side_effect=competing):
+                busy = prepare_trajectory_batch(self.store, self.config, self.root, compact)
+                self.assertEqual(busy['preparation_pending'], 1)
+                self.assertEqual(busy['launch_all'], actions['launch_all'])
+                self.assertEqual(busy['collect_all'], actions['collect_all'])
+                self.assertEqual(busy['routes'][1]['request_id'], routes[1]['request_id'])
             other = TrustedAccess(AccessScope('host', 'other', 'ws', 'owner', 1, 1), str(self.root))
             with access_context(other), self.assertRaises(PermissionError):
                 read_batch(compact['request']['navigation_batch_path'])

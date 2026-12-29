@@ -122,6 +122,35 @@ class CameraPairSupplyTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'excludes camera rotation'):
             draft_native_question(dict(request), templates['C15-T01'], base, receipt)
 
+    def test_incremental_episode_references_use_only_certified_pairs(self):
+        from pipelines.benchmark.execution.runner import step_evidence_bindings
+
+        fixture = self.fixture
+        plan = {'assessment': True, 'steps': [{'id': 'camera', 'uses': 'collection.validate',
+                                               'arguments': {'evidence_template': 'C15-T01'}}]}
+        group = {**fixture.scene_ref, 'native_episode_ids': [self.episode['id'], self.episode['id']]}
+        binding = {'evidence_by_step': {'camera': [group]}}
+        result = step_evidence_bindings(plan, {'steps': {}}, binding, {}, fixture.workspace, None, source_policy={})
+        candidates = list(rows(result['evidence_by_step']['camera']))
+        self.assertEqual(len(candidates), 1)
+        fixture.environment['_assessment'] = {'dataset': {'deduplication': 'Unique key: native_episode_id'}}
+        receipt = fixture.collect(candidates)
+        self.assertEqual(receipt['items'], 1, receipt.get('issues'))
+        self.assertEqual(receipt['shortfall'], {'C15-T01': 2})
+        fixture.environment.pop('_assessment')
+        verified = fixture.collect(candidates)
+        self.assertEqual(verified['state'], 'completed', verified.get('issues'))
+        frozen = list(rows(verified['evidence']))
+        self.assertEqual(len(frozen), 3)
+        self.assertNotIn('camera_pair_from_episode', frozen[0])
+        self.assertEqual(len(frozen[0]['provenance']['retained_frames']), 2)
+        self.lookup.side_effect = [[self.episode], PermissionError('revoked'), PermissionError('revoked')]
+        denied = fixture.collect(candidates)
+        self.assertEqual(denied['items'], 0)
+        group['retained_frames'] = self.episode['frames']
+        with self.assertRaisesRegex(ValueError, 'Camera collection'):
+            step_evidence_bindings(plan, {'steps': {}}, binding, {}, fixture.workspace, None, source_policy={})
+
     def test_trajectory_key_does_not_count_two_pairs_from_one_recording(self):
         from copy import deepcopy
 

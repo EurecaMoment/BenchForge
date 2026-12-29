@@ -1,4 +1,5 @@
 import {toolPairingBalancedAfter, toolPairingBalancedBefore} from '@deepseek-ai/dsh-compaction';
+import {productionCompactor, recoverCheckpoint} from './production_checkpoint.mjs';
 
 // Only the replayed conversation counts. System prompts and tool definitions are fixed overhead.
 const historyThreshold = 192 * 1024;
@@ -50,6 +51,13 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
         !Number.isSafeInteger(view.decision?.state_rev)) return decision;
     const {plan, run} = view;
     try {
+      const recovered = recoverCheckpoint(session, view, createMessage);
+      if (recovered) {
+        const {seq, message} = recovered;
+        logger.info({sessionId: agent.id, summarySeq: seq}, 'Recovered inline production checkpoint');
+        const reference = productionReference(view, seq, createMessage);
+        return {...decision, messages: [...decision.messages, message, reference]};
+      }
       // Compaction is isolated inside the agent's mounted preset. Its revision may
       // differ from the host generation after a rolling update.
       const presets = agent.ctx?.get('agentPresets') || ctx.get('agentPresets');
@@ -64,7 +72,12 @@ export function productionHistory({ctx, projection, logger, createMessage}) {
       if (!range) return decision;
       // Bound repeated summary attempts when the provider is unavailable or a single tool result dominates.
       retryAfter.set(session, Date.now() + 120_000);
-      const result = await engine.compactRegion(range.start, range.end, agent, signal);
+      const guarded = productionCompactor(engine, () => {
+        const owner = current();
+        return owner.active && owner.plan === plan && owner.run === run && owner.state !== 'completed'
+          && Number.isSafeInteger(owner.decision?.state_rev);
+      });
+      const result = await guarded.compactRegion(range.start, range.end, agent, signal);
       signal.throwIfAborted();
       const latest = current();
       if (!result || !latest.active || latest.state === 'completed' || latest.run !== run ||

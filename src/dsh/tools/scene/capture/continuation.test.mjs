@@ -722,6 +722,28 @@ test('trajectory checkpoints advance in parallel and wake their original owner e
   await h.dispose();
 });
 
+test('an in-flight trajectory poll cannot reopen the same completed batch route',async()=>{
+  const finished=Promise.withResolvers();
+  let advances=0;
+  const h=harness({advanceTrajectory:async()=>{advances++;return finished.promise;}});
+  const route={action:'collect_trajectories',request_id:'flight-6',state:'RUNNING',
+    samples_total:8,samples_completed:0,episodes:[]};
+  h.plan();
+  h.call('benchforge_isaac_sim',{action:'collect_trajectory_batch',routes:[route]});
+  await h.stop();
+  await nextTick();
+  h.call('benchforge_isaac_sim',{...route,checkpoint_busy:true,samples_completed:6});
+  finished.resolve({...route,state:'SUCCEEDED',samples_completed:8,episodes:[{id:'flight'}]});
+  await h.runtime.settled();
+  h.consume();
+  await h.runtime.reconcile(h.agent);
+  await h.runtime.settled();
+  assert.equal(advances,1);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.runtime.hasPendingWait(h.agent),false);
+  await h.dispose();
+});
+
 test('a reloaded host resumes the saved trajectory using the original request ID',async()=>{
   const finish=Promise.withResolvers(), first=harness({advanceTrajectory:(_capture,_owner,signal)=>
     new Promise(resolve=>signal.addEventListener('abort',()=>resolve(undefined),{once:true}))});

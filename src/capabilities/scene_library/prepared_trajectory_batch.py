@@ -13,13 +13,18 @@ from capabilities.scene_library.registered_trajectory import verified_mount_offs
 from capabilities.scene_library.trajectory_collection import _plan, collect_trajectories
 from service_access.access_scope import current_access
 from storage.confined_files import read_bytes
+from storage.execution_lock import RunBusyError
 from storage.files import safe_path, write_json
 
 
-def _prepare_route(store, config, directory, root, context, route):
+def _prepare_route(store, config, directory, root, context, route, *, draft=None):
     request_id = route['request_id']
-    plan_path = safe_path(root, route['plan_path'], must_exist=True)
-    plan = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+    if draft is None:
+        plan_path = safe_path(root, route['plan_path'], must_exist=True)
+        plan = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))
+    else:
+        # The trusted preview is still in this operation's private staging area.
+        plan = dict(draft)
     _plan({key:value for key,value in plan.items() if key not in ('import_job_id','mount_job_id')},
           validate_only=True)
     output = directory / request_id
@@ -89,6 +94,9 @@ def _prepare_route(store, config, directory, root, context, route):
             raise ValueError('Draft already references a different original mounting job')
         plan['mount_job_id'] = mount_id
     _plan(plan)
+    if draft is not None:
+        write_json(output / 'bound.plan.json', plan)
+        return collect_trajectories(store, config, {**plan, 'background': True}, request_id)
     prepared = plan_path.parent / 'bound' / (request_id+'.plan.json')
     relative = str(prepared.relative_to(root).as_posix())
     prepared = safe_path(root,relative)
@@ -109,9 +117,20 @@ def prepare_trajectory_batch(store, config, directory, args):
     if context.get('session_id') != access.scope.session_id:
         raise PermissionError('The trajectory batch must belong to this original conversation')
     value = args.get('request')
-    if isinstance(value, dict) and set(value) == {'navigation_batch_path'}:
+    drafts = {}
+    batch_request = None
+    if isinstance(value, dict) and set(value) == {'navigation_preview'}:
+        from capabilities.scene_library.navigation_batch import preview_batch
+
+        preview = preview_batch(store, config, directory, value['navigation_preview'], drafts=drafts)
+        if 'launch_all' not in preview:
+            return preview
+        batch_request = preview['launch_all']['request']
+        value = preview['launch']['request']
+    elif isinstance(value, dict) and set(value) == {'navigation_batch_path'}:
         from capabilities.scene_library.navigation_batch import read_batch
 
+        batch_request = value
         batch = read_batch(value['navigation_batch_path'])
         value = {'routes': [{key: row[key] for key in ('request_id', 'plan_path')} for row in batch['routes']]}
     if not isinstance(value,dict) or set(value) != {'routes'}:
@@ -133,7 +152,15 @@ def prepare_trajectory_batch(store, config, directory, args):
     root=Path(access.root_path).resolve()
     def prepare(route):
         try:
-            return _prepare_route(store,config,Path(directory),root,context,route)
+            if drafts:
+                return _prepare_route(store, config, Path(directory), root, context, route,
+                                      draft=drafts[route['request_id']])
+            return _prepare_route(store, config, Path(directory), root, context, route)
+        except RunBusyError:
+            # A concurrent retry already owns this import or mount. Keep its
+            # idempotent request and allow the rest of the batch to advance.
+            return {'action': 'prepare_trajectory', 'request_id': route['request_id'],
+                    'state': 'PREPARING', 'code': 'preparation_in_progress'}
         except grpc.RpcError as error:
             transient = error.code() in (grpc.StatusCode.RESOURCE_EXHAUSTED, grpc.StatusCode.UNAVAILABLE,
                                          grpc.StatusCode.DEADLINE_EXCEEDED)
@@ -146,6 +173,15 @@ def prepare_trajectory_batch(store, config, directory, args):
         pending=[workers.submit(copy_context().run,prepare,route) for route in routes]
         result=[work.result() for work in pending]
     waiting=sum(row['state']=='PREPARING' for row in result)
-    return {'action':'collect_trajectory_batch','routes':result,'preparation_pending':waiting,
-            'state':'RUNNING' if waiting or any(row['state']=='RUNNING' for row in result)
-            else 'SUCCEEDED' if all(row['state']=='SUCCEEDED' for row in result) else 'BLOCKED'}
+    receipt = {'action': 'collect_trajectory_batch', 'routes': result, 'preparation_pending': waiting,
+               'state': 'RUNNING' if waiting or any(row['state'] == 'RUNNING' for row in result)
+               else 'SUCCEEDED' if all(row['state'] == 'SUCCEEDED' for row in result) else 'BLOCKED'}
+    if batch_request:
+        receipt['collect_all'] = {'action': 'collect_trajectories', 'request': batch_request}
+        receipt['next'] = ('The host tracks each world independently. Use collect_all for the batch JSONL '
+                           'and submit [s3_collection.evidence] for this step. Preserve partial successes.')
+        if waiting:
+            receipt['launch_all'] = {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
+                                     'request': batch_request}
+            receipt['next'] = 'Repeat launch_all for PREPARING. ' + receipt['next']
+    return receipt

@@ -517,8 +517,11 @@ export function createCaptureContinuation({table, artifacts, read, observeRetain
         }
       } else {
         if (stored?.state==='watching' && stored.task_seq===context.taskSeq) start(stored);
+        // A poll can arrive while the host owns the checkpoint. Its newer event
+        // sequence does not reopen a successful route or retry a later failure.
         const retry=row.request && stored && ['delivered','settled','observer_failed'].includes(stored.state) &&
-          row.seq>(stored.retained.seq ?? 0);
+          stored.observation?.state!=='SUCCEEDED' && row.seq>(stored.retained.seq ?? 0) &&
+          (!stored.finished_at || !row.submitted_at || row.submitted_at>=stored.finished_at);
         if (!stored || retry || context.activeTurn && stored.state==='paused')
           await register(agent,{...row,retained:row,...(retry && {retry:true,call_id:String(row.seq)})},
             {resume:stored?.state==='paused'});

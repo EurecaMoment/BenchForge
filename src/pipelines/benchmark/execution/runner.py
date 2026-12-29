@@ -30,7 +30,7 @@ from storage.execution_lock import exclusive_run, RunBusyError
 from pipelines.benchmark.execution.bindings import MissingBinding
 from pipelines.benchmark.execution.bindings import bind
 from pipelines.benchmark.execution.candidate_pool import (
-    candidate_bindings, collection_attempt, record_candidate_attempt, retain_verified_progress,
+    candidate_bindings, collection_attempt, merge_candidate_ledgers, record_candidate_attempt, retain_verified_progress,
 )
 from pipelines.benchmark.execution.scene_handoff import compatible_scene_families, production_bindings
 from pipelines.benchmark.execution.review_steps import review_scope
@@ -87,7 +87,7 @@ SERVICE_ROUTES = {'benchforge.start': '/start', 'benchforge.capture': '/capture'
                   'benchforge.task_code': '/task-code'}
 
 
-def step_evidence_bindings(plan, state, submitted, saved, workspace, documents):
+def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, *, source_policy=None):
     """Apply isolated ledger updates to unfinished steps without replacing their siblings."""
     from service_access.access_scope import current_access, workspace_path
 
@@ -102,14 +102,35 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents):
                 or not batch.keys() <= eligible):
             raise ValueError(f'bindings.{field} must map production step IDs to workspace JSONL files')
         previous = dict(saved.get(field, {}))
-        for step, name in batch.items():
-            if not isinstance(name, str) or not name or Path(name).suffix.lower() != '.jsonl':
-                raise ValueError(f'{step}: use a workspace JSONL ledger')
-            root = Path(workspace).resolve()
-            file = workspace_path(name) if current_access() else (root / name).resolve()
-            if not file.is_relative_to(root) or not file.is_file():
-                raise ValueError(f'{step}: ledger must be an existing file in this workspace')
+        root = Path(workspace).resolve()
+        for step, value in batch.items():
             prior = state['steps'].get(step, {})
+            incremental = field == 'evidence_by_step' and isinstance(value, list)
+            files, episodes = [], []
+            for name in value if incremental else [value]:
+                if incremental and isinstance(name, dict):
+                    from pipelines.benchmark.execution.camera_pairs import camera_episode_candidates
+
+                    spec = next(row for row in plan['steps'] if row['id'] == step)
+                    template = spec.get('arguments', {}).get('evidence_template')
+                    episodes.extend(camera_episode_candidates(template, name))
+                    continue
+                if not isinstance(name, str) or not name or Path(name).suffix.lower() != '.jsonl':
+                    raise ValueError(f'{step}: use a workspace JSONL ledger')
+                file = workspace_path(name) if current_access() else (root / name).resolve()
+                if not file.is_relative_to(root) or not file.is_file():
+                    raise ValueError(f'{step}: ledger must be an existing file in this workspace')
+                files.append(file)
+            if incremental:
+                if prior.get('state') == 'completed':
+                    raise ValueError(f'{step}: the formal receipt is complete; submit evidence for deficient steps only')
+                if source_policy is None:
+                    config = submitted.get('service_config', saved.get('service_config', plan['inputs'].get('service_config')))
+                    source_policy = load_policy(root, config)
+                previous[step] = str(merge_candidate_ledgers(
+                    root, files, previous.get(step), prior.get('result') or {}, source_policy, episodes=episodes))
+                continue
+            file = files[0]
             if prior.get('state') == 'completed':
                 request = documents.load('steps/' + step + '/request.json') or {}
                 field_name = 'evidence' if field == 'evidence_by_step' else 'question_evidence'
@@ -719,7 +740,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 continue
             for key, value in updates.items():
                 bindings[key] = {**bindings.get(key, {}), **value}
-    candidate_steps = candidate_bindings(plan, bindings)
+    candidate_steps = candidate_bindings(plan, bindings, state.get('candidate_steps'))
     submitted_collection = bindings.get('evidence_by_step') if 'evidence' not in bindings else None
     if rebind == 'scene_supply_append':
         # Extend only the source ledger. Every already admitted scene remains
@@ -1907,7 +1928,7 @@ def pipeline_run(args, directory, config=None):
         state = documents.load('state.json') or {}
         if not plan or plan != read(Path(args['plan']).resolve()):
             raise ValueError('S3 preflight requires the frozen plan of the indicated run')
-        candidate_steps = candidate_bindings(plan, bindings)
+        candidate_steps = candidate_bindings(plan, bindings, state.get('candidate_steps'))
         persisted = production_bindings(state.get('bindings'), plan)
         inputs = {**plan['inputs'], **persisted}
         env = {'inputs': inputs, '_assessment': plan.get('assessment'), '_workspace': args['_workspace'],
@@ -1954,8 +1975,9 @@ def pipeline_run(args, directory, config=None):
         requested_steps = bindings.get('evidence_by_step') or {}
         scoped_only = bool(isinstance(requested_steps, dict) and requested_steps
                            and requested_steps.keys() <= group_steps and 'evidence' not in bindings)
-        scoped_evidence = step_evidence_bindings(plan, state, bindings, persisted, args['_workspace'], documents).get(
-            'evidence_by_step', persisted.get('evidence_by_step', {}))
+        scoped_evidence = step_evidence_bindings(
+            plan, state, bindings, persisted, args['_workspace'], documents,
+            source_policy=env['_source_policy']).get('evidence_by_step', persisted.get('evidence_by_step', {}))
         # Preview the same scoped ledger that authoring workers submit to a
         # shared collection, even though it has no individual template lane.
         if not grouped and len(collections) == 1 and plan.get('requirement_contract') and 'evidence' not in bindings:

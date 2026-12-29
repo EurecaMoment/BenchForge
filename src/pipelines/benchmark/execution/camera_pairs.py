@@ -19,6 +19,41 @@ def unique_camera_tracks(assessment):
                for clause in re.split(r'[.;\n]', rule))
 
 
+def camera_episode_candidates(template, batch):
+    """Accept grouped references only. Pixels and poses must come from authorized receipts."""
+    keys = {'task_id', 'revision', 'native_episode_ids'}
+    if (template not in CAMERA_TEMPLATES or not keys <= batch.keys() <= keys | {'split'}
+            or not isinstance(batch['task_id'], str) or not batch['task_id']
+            or type(batch['revision']) is not int or batch['revision'] < 0
+            or not isinstance(batch['native_episode_ids'], list) or not batch['native_episode_ids']):
+        raise ValueError('Camera collection needs task_id, revision and a nonempty list of native_episode_ids')
+    for identifier in batch['native_episode_ids']:
+        if not isinstance(identifier, str) or not re.fullmatch(r'trajectory-[0-9a-f]{32}', identifier):
+            raise ValueError('Use registered native trajectory IDs returned by the collector')
+        yield {'template_id': template, 'row_id': f'{template}-{identifier}',
+               **({'split': batch['split']} if 'split' in batch else {}),
+               'camera_pair_from_episode': True,
+               'provenance': {'task_id': batch['task_id'], 'revision': batch['revision'],
+                              'kind': 'simulation', 'native_episode_id': identifier}}
+
+
+def camera_pair_claim(template, origin, receipt):
+    """Select an ordered frame pair from a registered recording under this template's oracle."""
+    identifier = origin.get('native_episode_id')
+    episode = next((row for row in receipt.get('native_episodes', ()) if row['id'] == identifier), None)
+    if (not episode or episode.get('action') != 'record_trajectory' or not episode.get('succeeded')
+            or not episode.get('path') or not episode.get('version')):
+        raise ValueError('A registered successful camera trajectory is required for this episode')
+    refs = retained_references({'retained_frames': episode['frames']})
+    if any(not ref or ref['batch_id'] != identifier or not all(ref.values()) for ref in refs):
+        raise ValueError('The registered trajectory has incomplete camera frame references')
+    for first, last in combinations(range(len(refs)), 2):
+        claim = {**origin, 'retained_frames': [refs[first], refs[last]]}
+        if _compatible(template, claim, episode):
+            return claim
+    raise ValueError(f'No ordered pair matches {template} in this registered trajectory')
+
+
 def _unused_tracks(seeds):
     checked = set(seeds)
     for (tid, task, revision, _), (split, _, original, _) in seeds.items():

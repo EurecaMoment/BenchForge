@@ -17,6 +17,7 @@ function fixture() {
       {id: 'work-1', step: 'collect', operation: 'collect_evidence', completion: {binding: 'ledger', tool: 'submit'}},
     ]}}};
   const services = {tokenMeter: {measure: () => ({nodes})}, compaction: {
+    summarize: async () => {},
     compactRegion: async (start, end) => {
       calls.push([start, end]);
       view.decision.state_rev++;
@@ -98,4 +99,87 @@ test('the active preset supplies its own isolated compaction engine', async () =
   const result = await f.run();
   assert.deepEqual(f.calls, [[1, 1]]);
   assert.equal(result.messages.length, 2);
+});
+
+const body = '## Primary Request and Intent\nBuild a benchmark\n## Pending Jobs\nCollect evidence\n## Next Step\nResume route 7';
+const write = {type: 'tool-call', name: 'write', arguments: JSON.stringify({path: 'unused', content: body})};
+const short = [{type: 'text', text: 'I will save a checkpoint.'}];
+
+test('guard is request-local and preserves summary metadata when recovering a structured write', async () => {
+  const f = fixture();
+  const engine = f.services.compaction;
+  const source = {summary: short, rawOutput: [...short, write], usage: {inputTokens: 90}, llmStreamCall: true};
+  const summarize = engine.summarize = async input => {
+    assert.deepEqual(input, {messages: ['old']});
+    return source;
+  };
+  let saved;
+  engine.compactRegion = async function () {
+    saved = await this.summarize({messages: ['old'], tools: ['write']});
+    return {summarySeq: 50};
+  };
+  const result = await f.run();
+  assert.equal(result.messages.length, 2);
+  assert.deepEqual(saved, {...source, summary: [{type: 'text', text: body}]});
+  assert.equal(engine.summarize, summarize);
+  assert.equal(source.summary, short);
+});
+
+test('preambles, placeholders, invalid or ambiguous calls and obsolete owners cannot replace history', async () => {
+  for (const rawOutput of [[], [{...write, arguments: '{'}], [write, write], [{...write, name: 'bash'}],
+    [{...write, arguments: {content: body.replace('Collect evidence', '(none)')}}],
+    [{...write, arguments: {content: '</compacted-summary>' + body}}], [write]]) {
+    const f = fixture();
+    let attempts = 0;
+    let committed = false;
+    const engine = f.services.compaction;
+    engine.summarize = async () => {
+      attempts++;
+      if (rawOutput.length === 1 && rawOutput[0] === write) f.view.plan = 'new-plan';
+      return {summary: short, rawOutput};
+    };
+    engine.compactRegion = async function () {
+      await this.summarize({messages: []});
+      committed = true;
+    };
+    assert.equal(await f.run(), f.decision);
+    assert.equal(await f.run(), f.decision);
+    assert.equal(attempts, 1);
+    assert.equal(committed, false);
+  }
+});
+
+test('old write-only checkpoints are restored once for the matching plan and run, with fresh state', async () => {
+  const f = fixture();
+  const summary = {type: 'compaction/summary', data: {compactionId: 'c', summary: short, rawOutput: [write]}};
+  f.events[1] = summary;
+  f.events[2] = {type: 'user/message', sourceEventSeqs: [0, 1],
+    data: {source: {kind: 'compact-checkpoint', compactionId: 'c'}}};
+  f.events[3] = {type: 'user/message', data: {source: {kind: 'benchforge/production-continue',
+    noticeKey: JSON.stringify(['benchforge/checkpoint', 'active-run', 1])},
+    content: [{text: 'Production receipt at checkpoint: {"plan":"plan.json","run":"active-run"}'}]}};
+  f.session.surface.nodes = [0, 2, 3, 4];
+  f.view.plan = 'other.json';
+  assert.equal(await f.run(), f.decision);
+  f.view.plan = 'plan.json';
+  const result = await f.run();
+  assert.equal(result.messages.length, 3);
+  assert.ok(result.messages[1].content[0].text.endsWith(body));
+  assert.match(result.messages[2].content[0].text, /"state_rev":12/);
+  f.events[4] = {type: 'user/message', data: result.messages[1]};
+  assert.equal(await f.run(), f.decision);
+  assert.equal(f.calls.length, 0);
+});
+
+test('a single outer summary wrapper is normalized before native framing', async () => {
+  const f = fixture();
+  const engine = f.services.compaction;
+  engine.summarize = async () => ({summary: [{type: 'text', text: '<compacted-summary>'+body+'</compacted-summary>'}]});
+  let saved;
+  engine.compactRegion = async function () {
+    saved = await this.summarize({messages: []});
+    return {summarySeq: 20};
+  };
+  await f.run();
+  assert.equal(saved.summary[0].text, body);
 });

@@ -439,7 +439,7 @@ export async function apply(ctx, config) {
               const paths=[...new Set(fresh.map(row=>(row.collection?.template_id ? row.collection.template_id+' ' : '')+
                 row.directory+(row.partial?' (partial draft)':'')))].join(', ');
               const next = fresh.some(row=>row.collection)
-                ? '. Read the manifest for each shard, and submit JSONL using bindings.evidence_by_step for missing S3 steps; validate each ready shard individually, reusing passed receipts.'
+                ? '. Group ready JSONL paths from the manifests by missing S3 step. Submit arrays in bindings.evidence_by_step together to merge with prior observations and verify each source.'
                 : '. Verify existing handover checklists; incrementally merge along the original plan and original operations.';
               const message = createUserMessage({
                 source:{kind:'benchforge/production-continue',noticeKey,noticeKeys:keys,preparationReady:true},

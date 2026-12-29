@@ -36,11 +36,16 @@ export function recoveryInstruction(work, view, submitted) {
       (sample?.fix ? ' Repair: '+sample.fix.slice(0,280) : '') : '';
     const automatic = completion.automatic_bindings
       ? ' Available verified replay: bindings='+JSON.stringify(completion.automatic_bindings) : '';
-    const preview = completion.preflight
-      ? ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
-        '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.'
-      : '';
-    const instructions = typeof completion.value === 'string' && completion.value.trim()
+    const batch = completion.dispatch_batch;
+    let preview = '';
+    if (batch) {
+      preview = ' Start compatible routes together with benchforge_isaac_sim ' + JSON.stringify(batch) +
+        '. Resume by batch handle. Use collect_all and submit [s3_collection.evidence] while pending routes continue.';
+    } else if (completion.preflight) {
+      preview = ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
+        '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.';
+    }
+    const instructions = !batch && typeof completion.value === 'string' && completion.value.trim()
       ? ' Completion guidance: '+completion.value.trim().slice(0, 768) : '';
     const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
     return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+instructions+automatic+preview;
@@ -388,13 +393,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const work = actionableRecovery(view, authoritative || view.review);
     if (view.stage === 'S3' && work && !state.subagent &&
         messages.some(message => message.source?.kind === 'goal') &&
-        work.tasks.some(task => task.operation === 'collect_evidence' && !task.completion?.preflight)) {
-      const key = JSON.stringify(['benchforge/collection-capabilities/v2', view.run]);
+        work.tasks.some(task => task.operation === 'collect_evidence' && !task.completion?.dispatch_batch)) {
+      const key = JSON.stringify(['benchforge/collection-capabilities/v3', view.run]);
       if (!state.notices.includes(key)) {
         messages.push(notice('benchforge/production-continue', key,
           'Collection capabilities were updated. Read benchforge_pipeline_status for the current run ' +
           view.run + ' before relying on previous feasibility reports. Inspect decision.recovery_work.tasks ' +
-          'and use completion.preflight with benchforge_isaac_sim when available. For navigation, ' +
+          'and use completion.dispatch_batch for a group of routes with benchforge_isaac_sim when available. For inspection, ' +
           'collect_trajectories supports validate_only with navigation_preview containing template_id, ' +
           'discover=true and candidates (up to eight accepted task_id and revision pairs). Check other ' +
           'accepted sources if needed. Execute and register the route before submitting evidence. ' +

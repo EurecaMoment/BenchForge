@@ -35,6 +35,9 @@ class CandidateSupplyTests(TestCase):
         policy = candidate_bindings(plan, bindings)
         self.assertEqual(bindings, {'evidence_by_step': {'collection_1': 'primary.jsonl'}})
         self.assertEqual(policy['collection_1']['lane'], 'primary')
+        incremental = {'evidence_by_step': {'collection_1': ['second.jsonl']}}
+        prior = {'collection_1': {'lane': 'fallback'}}
+        self.assertEqual(candidate_bindings(plan, incremental, prior)['collection_1']['lane'], 'fallback')
 
     def test_candidate_batch_stops_when_the_same_receipt_is_retried(self):
         import tempfile
@@ -148,6 +151,58 @@ class CandidateAdmissionTests(TestCase):
         self.assertIs(retain_verified_progress(prior, rejected, Mock(side_effect=PermissionError)), rejected)
         retained.write_text('{}')
         self.assertIs(retain_verified_progress(prior, rejected, self.fail), rejected)
+
+    def test_incremental_shards_keep_previous_rows_and_validate_the_merged_candidates(self):
+        from unittest.mock import patch
+        from capabilities.scene_library.acceptance import accepted_scenes
+        from pipelines.benchmark.execution.runner import step_evidence_bindings, validate_collection_step
+        from service_access.access_scope import access_context
+        from storage.artifacts import jsonl, rows
+
+        fixture = self.case.fixture
+        step = {'id': 'collect', 'uses': 'collection.validate', 'arguments': {
+            'validation_contract': 'benchforge.observation-collection/v1', 'evidence_template': 'C43-T01'}}
+        plan = {'assessment': True, 'inputs': fixture.environment['inputs'], 'steps': [step]}
+        old = fixture.workspace / 'first.jsonl'
+        directory = fixture.workspace / 'worker'
+        directory.mkdir()
+        second, third = directory / 'second.jsonl', directory / 'third.jsonl'
+        bad = self.case.observation()
+        bad['provenance'].pop('revision')
+        good = self.case.observation()
+        jsonl(old, [bad])
+        (directory / fixture.copy.name).write_bytes(fixture.copy.read_bytes())
+        jsonl(second, [good])
+        jsonl(third, [good])
+        saved = {'evidence_by_step': {'collect': str(old), 'sibling': 'untouched.jsonl'}}
+        bindings = {'evidence_by_step': {'collect': ['worker/second.jsonl', str(third)]}}
+        policy = candidate_bindings(plan, bindings)['collect']
+        with access_context(fixture.owner), patch('capabilities.scene_library.acceptance.task_access',
+                                                 return_value=fixture.owner):
+            def bind(state, previous):
+                return step_evidence_bindings(plan, state, bindings, previous, fixture.workspace, None,
+                                              source_policy={})
+
+            merged = bind({'steps': {}}, saved)
+            self.assertEqual(merged['evidence_by_step']['sibling'], 'untouched.jsonl')
+            ledger = merged['evidence_by_step']['collect']
+            merged_rows = list(rows(ledger))
+            self.assertEqual(len(merged_rows), 2)
+            self.assertEqual(merged_rows[1]['media'], [str(directory / fixture.copy.name)])
+            self.assertEqual(bind({'steps': {}}, merged), merged)
+            result = validate_collection_step(step, {**step['arguments'], 'evidence': ledger,
+                'scene_sources': [fixture.scene_ref]}, fixture.root / 'run',
+                {**fixture.environment, '_candidate_pool': policy, '_workspace': fixture.workspace},
+                lambda route, args, config: accepted_scenes(fixture.store, args['scene_sources']))
+            self.assertEqual((result['state'], result['items'], result['candidate_pool']['rejected']),
+                             ('completed', 1, 1))
+            with self.assertRaisesRegex(ValueError, 'formal receipt is complete'):
+                bind({'steps': {'collect': {'state': 'completed'}}}, merged)
+            outside = fixture.root / 'outside.jsonl'
+            outside.write_text('{}')
+            bindings['evidence_by_step']['collect'] = [str(outside)]
+            with self.assertRaises((ValueError, PermissionError)):
+                bind({'steps': {}}, merged)
 
     def test_candidate_limit_prevents_unbounded_review(self):
         good = self.case.observation()

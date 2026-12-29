@@ -1,15 +1,19 @@
 """Track bounded candidate batches without changing the S3 admission contract."""
+import json
+import os
 from pathlib import Path
+from uuid import uuid4
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
 from storage.file_versions import changed_sources, file_version
 
 
-def candidate_bindings(plan, bindings):
+def candidate_bindings(plan, bindings, prior_policies=None):
     """Route candidate ledgers through the existing scoped evidence checks."""
     declared = {}
     by_step = dict(bindings.get('evidence_by_step', {})) if isinstance(bindings.get('evidence_by_step', {}), dict) else None
-    if not any(key in bindings for key in ('candidate_evidence_by_step', 'candidate_fallback_by_step')):
+    incremental = {step for step, value in (by_step or {}).items() if isinstance(value, list)}
+    if not incremental and not any(key in bindings for key in ('candidate_evidence_by_step', 'candidate_fallback_by_step')):
         return declared
     if 'evidence' in bindings:
         raise ValueError('Submit candidate pools independently of any shared S3 evidence ledger')
@@ -25,9 +29,95 @@ def candidate_bindings(plan, bindings):
         for step_id, filename in values.items():
             declared[step_id] = {**policies[step_id], 'lane': lane}
             by_step[step_id] = filename
+    for step_id in incremental:
+        if step_id in policies:
+            prior_lane = (prior_policies or {}).get(step_id, {}).get('lane')
+            lane = 'fallback' if prior_lane == 'fallback' else 'primary'
+            declared[step_id] = {**policies[step_id], 'lane': lane}
     if declared:
         bindings['evidence_by_step'] = by_step
     return declared
+
+
+def _candidate_line(line, base):
+    """Normalize only file references whose meaning depends on the shard directory."""
+    from capabilities.dataset_authoring.collection_recovery import _absolute_references
+
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        # The ordinary S3 reader reports syntax errors at their actual merged positions.
+        return line.strip()
+    if isinstance(record, dict):
+        for key in ('media', 'assets'):
+            paths = record.get(key)
+            if isinstance(paths, list):
+                record[key] = [str(base / path) if isinstance(path, str) and path.strip() else path for path in paths]
+        _absolute_references(record.get('provenance'), base)
+    return json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+
+
+def merge_candidate_ledgers(workspace, files, previous, receipt, policy, *, episodes=()):
+    """Snapshot incremental S3 shards. Only the ordinary S3 validator can admit a row."""
+    from capabilities.dataset_authoring.ledger_input import LEDGER_LIMIT, LEDGER_LINES, ledger_text
+    from capabilities.scene_library.source_policy import check_source
+    from storage.confined_files import open_write
+
+    if not files and not episodes:
+        raise ValueError('An incremental S3 binding needs JSONL files or registered camera episodes')
+    # A failed handoff can leave the attempted ledger in bindings and the better
+    # one in the formal receipt. Start from the latter when available.
+    baseline = receipt.get('submitted_evidence') or previous
+    retained = Path(baseline) if baseline else None
+    if retained:
+        retained = (workspace / retained).resolve()
+        if not retained.is_relative_to(workspace):
+            raise ValueError('The previous S3 ledger is outside the current workspace')
+    rejected = set()
+    expected = None
+    if retained and str(retained) == receipt.get('evidence'):
+        expected = receipt.get('evidence_version')
+        if expected:
+            rejected = {row.get('record') for row in (receipt.get('candidate_pool') or {}).get('diagnostics', [])}
+    paths = dict.fromkeys(([retained] if retained else []) + files)
+    lines = {}
+    original_count = 0
+    size = 0
+
+    def append(normalized):
+        nonlocal size
+        if normalized in lines:
+            return
+        size += len(normalized.encode('utf-8')) + 1
+        if size > LEDGER_LIMIT or len(lines) >= LEDGER_LINES:
+            raise ValueError('Merged S3 candidates exceed the workspace ledger limits')
+        lines[normalized] = None
+
+    for path in paths:
+        check_source(policy, source_path=path)
+        with ledger_text(path, expected=expected if path == retained else None) as (stream, _):
+            for index, line in enumerate(stream, 1):
+                if not line.strip() or path == retained and index in rejected:
+                    continue
+                append(_candidate_line(line, path.parent))
+        if path == retained:
+            original_count = len(lines)
+    for record in episodes:
+        append(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
+    if retained and len(lines) == original_count:
+        return retained
+    if not lines:
+        raise ValueError('The submitted S3 candidate files contain no records')
+    target = workspace / '.benchforge-collections' / uuid4().hex / 'candidates.jsonl'
+    if os.name == 'posix':
+        output = open_write(workspace, target)
+    else:
+        target.parent.mkdir(parents=True)
+        output = target.open('xb')
+    with output as stream:
+        for line in lines:
+            stream.write((line + '\n').encode('utf-8'))
+    return target
 
 
 def oversized_batch(result):

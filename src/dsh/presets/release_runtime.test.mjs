@@ -116,7 +116,8 @@ function liveStep(options = {}) {
     state.lastStepBoundary = {kind, seq: state.lastStepBoundary.seq + 1};
     handlers['session/event'](session, {type: 'step/' + kind});
   };
-  return {boundary, preStep, call, step, session, agent, state};
+  const post = (tool, next) => handlers['tools/post-execute']({agent, ...tool}, {}, next);
+  return {boundary, preStep, call, step, session, agent, state, post};
 }
 
 test('a model already generating when observer mounts executes its original tool before retirement',
@@ -216,18 +217,41 @@ test('a UI-only update waits for tools while the inference roster remains leased
 });
 
 
-test('continuous turns drain together while current tools can finish', async () => {
-  const {boundary, call, step, preStep} = liveStep({timeoutMs: 2000});
+test('a continuous turn resolves its next tool set after the last old result and publication', async () => {
+  const {boundary, session, call, step, preStep, post} = liveStep({timeoutMs: 1000});
   const order = [];
-  const released = boundary(() => order.push('publish'), {sessionOnly:true});
-  await call(() => order.push('existing tool'));
+  const content = ['first', 'last'].map(id => ({type: 'tool-call', name: 'benchforge_pipeline_run', id}));
+  session.seq = 6;
+  session.eventAt = seq => seq === 3 ? {type: 'assistant/message', data: {message: {content}}} : undefined;
+  let registration = {};
+  const released = boundary(() => {registration = {}; order.push('publish');}, {sessionOnly: true});
+  for (const block of content) {
+    await call(() => order.push('body ' + block.id));
+    const result = await post({callId: block.id, name: block.name}, () => {
+      order.push('result ' + block.id);
+      return {kind: 'accept'};
+    });
+    assert.equal(result.kind, 'accept');
+  }
   step('end');
-  const next = preStep(() => { order.push('old middleware'); return {kind:'enter'}; })
-    .then(() => order.push('next step'));
-  await Promise.all([released, next]);
-  assert.deepEqual(order, ['existing tool','old middleware','publish','next step']);
+  // Native DSH resolves registrations BEFORE invoking agent/pre-step.
+  const resolved = registration;
+  await preStep(() => ({kind:'enter'}));
+  await released;
+  assert.equal(registration, resolved);
+  assert.deepEqual(order, ['body first', 'result first', 'body last', 'result last', 'publish']);
 });
 
+test('rollback releases the last completed tool without losing the result', async () => {
+  const {boundary, session, post} = liveStep({timeoutMs: 1000});
+  const block = {type: 'tool-call', id: 'op', name: 'bash'};
+  session.seq = 5;
+  session.eventAt = seq => seq === 3 ? {type: 'assistant/message', data: {message: {content: [block]}}} : undefined;
+  const released = assert.rejects(boundary(() => {throw Error('rollback');}), /rollback/);
+  const decision = {kind: 'accept'};
+  assert.equal(await post({callId: 'op', name: 'bash'}, () => decision),decision);
+  await released;
+});
 
 test('only session operations may switch during an isolated native inbox wait', async () => {
   const {boundary, session} = liveStep({timeoutMs:0});
@@ -255,14 +279,17 @@ test('an idle interrupted turn cannot indefinitely defer new work', async () => 
   await assert.rejects(boundary(assert.fail, {sessionOnly: true}), /deferred/);
 });
 
-test('a new turn starting during session drain waits for publication', async () => {
-  const {boundary, state, preStep} = liveStep({timeoutMs: 1000});
+test('a turn that already resolved its tool set completes the step before publication', async () => {
+  const {boundary, state, preStep, step} = liveStep({timeoutMs: 1000});
   const order = [];
   const release = boundary(() => order.push('publish'), {sessionOnly: true});
   state.openTurnStartSeq = 3;
-  const turn = preStep(() => ({kind: 'enter'})).then(() => order.push('start'));
-  await Promise.all([release, turn]);
-  assert.deepEqual(order, ['publish', 'start']);
+  await preStep(() => ({kind: 'enter'}));
+  order.push('start');
+  step('start');
+  step('end');
+  await release;
+  assert.deepEqual(order, ['start', 'publish']);
 });
 
 test('a single registered harness shell job survives a session operations release', async () => {

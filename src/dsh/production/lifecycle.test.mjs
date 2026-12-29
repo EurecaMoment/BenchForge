@@ -1,7 +1,7 @@
 import {createOutputLimitRecovery, outputLimitProjection} from '../host/output_limit_recovery.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createProductionLifecycle, deferRecoveryQuestion} from './lifecycle.mjs';
+import {createProductionLifecycle, deferRecoveryQuestion, recoveryInstruction} from './lifecycle.mjs';
 import {productionProjection} from './projection.mjs';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
 
@@ -1788,4 +1788,16 @@ test('let the runner check an append once without changing the original selectio
       assert.equal((await enter()).messages.length, 0);
     }
   }
+});
+
+test('a ready batch is offered once instead of replaying its preview', () => {
+  const completion = {tool:'benchforge_pipeline_run', binding:'evidence_by_step', step:'collect',
+    preflight:{action:'preview'},dispatch_batch:{action:'invoke',feature_id:'benchforge.prepare_trajectory_batch'}};
+  const work = {tasks:[{operation:'collect_evidence',step:'collect',completion}]};
+  const instruction = recoveryInstruction(work, {}, false);
+  assert.match(instruction, /benchforge\.prepare_trajectory_batch/);
+  assert.match(instruction, /collect_all/);
+  assert.doesNotMatch(instruction, /"action":"preview"/);
+  delete completion.dispatch_batch;
+  assert.match(recoveryInstruction(work, {}, false), /"action":"preview"/);
 });

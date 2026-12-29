@@ -57,6 +57,11 @@ class NavigationCoverageTests(TestCase):
         _collection_preview(task, plan, state)
         work = task['completion']
         pages = [work['preflight'], *work['additional_preflights']]
+        self.assertEqual(work['dispatch_batch']['feature_id'], 'benchforge.prepare_trajectory_batch')
+        self.assertEqual(work['dispatch_batch']['request']['navigation_preview'],
+                         work['preflight']['request']['navigation_preview'])
+        self.assertEqual(work['dispatch_batch']['request']['navigation_preview']['batch_size'], 4)
+        self.assertIn('s3_collection.evidence', work['value'])
         sources = [page['request']['navigation_preview']['candidates'] for page in pages]
         self.assertEqual(list(map(len, sources)), [8, 8, 2])
         self.assertEqual(len({s['task_id'] for page in sources for s in page}), 18)
