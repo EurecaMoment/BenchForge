@@ -260,9 +260,14 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
     if 'program_worlds' in scenes and (not isinstance(worlds, list)
                                       or worlds and scenes.get('allow_new_scenes') is not True):
         issue('assessment.scenes.program_worlds', 'requires a list and permission to create new scenes')
-    if worlds or isinstance(selected, list) and selected and all(isinstance(row, dict) for row in selected):
-        if scenes.get('designs') == []:
-            outline['scenes']['designs'] = []
+    # An invalid reference needs a corrected selection, not a new scene brief.
+    # Validate the actual IDs and revisions against the saved selection below.
+    reuse_only = scenes.get('allow_new_scenes') is False
+    if reuse_only and 'designs' not in scenes:
+        scenes = {**scenes, 'designs': []}
+        value = {**value, 'scenes': scenes}
+    if scenes.get('designs') == [] and (reuse_only or worlds or isinstance(selected, list) and selected):
+        outline['scenes']['designs'] = []
     # An empty selection_path is valid when no scene catalog is attached.
     outline['scenes'].pop('selection_path')
     dataset = value.get('dataset')
@@ -437,8 +442,11 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
         resolved = list(selected)
         for index, row in enumerate(selected):
             path = f'assessment.scenes.selected_scenes[{index}]'
+            if isinstance(row, str) and len(versions.get(row, ())) == 1:
+                row = {'id': row}
             if not isinstance(row, dict):
-                issue(path, 'must be a scene reference object')
+                issue(path, 'must identify a saved scene. Copy its exact {"id":"<task_id>","revision":0} '
+                            'from the saved selection. For reuse only, keep designs empty.')
                 continue
             identifier, revision = row.get('task_id', row.get('id')), row.get('revision')
             if not isinstance(identifier, str) or not identifier.strip():

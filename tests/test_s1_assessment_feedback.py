@@ -44,6 +44,27 @@ class AssessmentFeedbackTests(TestCase):
                 with self.assertRaisesRegex(AssessmentValidationError, r'inputs.scene_selection.selected\[0\]'):
                     validate_assessment(self.draft, self.selections, {'scene_selection': {'selected': selected}})
 
+    def test_reuse_only_corrects_the_reference_without_requesting_new_designs(self):
+        scenes = self.draft['scenes']
+        scenes.update(selected_scenes=['room'], allow_new_scenes=False, selection_path='/selected')
+        scenes.pop('designs')
+        saved = [{'id': 'room', 'revision': 0}, {'id': 'other', 'revision': 4}]
+        inputs = {'scene_selection': {'selection_path': '/selected', 'allow_new_scenes': False,
+                                      'selected': saved}}
+        result = validate_assessment(self.draft, self.selections, inputs)
+        self.assertEqual(result['scenes']['selected_scenes'], [saved[0]])
+        self.assertEqual(result['scenes']['designs'], [])
+        self.assertNotIn('designs', scenes)
+        self.assertEqual(scenes['selected_scenes'], ['room'])
+        scenes['designs'] = []
+        saved.append({'id': 'room', 'revision': 1})
+        for identifier in ('room', 'out-of-scope', None):
+            scenes['selected_scenes'] = [identifier]
+            with self.assertRaises(AssessmentValidationError) as caught:
+                validate_assessment(self.draft, self.selections, inputs)
+            self.assertIn('selected_scenes[0]', str(caught.exception))
+            self.assertNotIn('designs must be a filled array', str(caught.exception))
+
     def test_scene_reference_resolves_only_a_single_selected_revision(self):
         scenes = self.draft['scenes']
         ref = {'id': 'room', 'name': 'Room'}
