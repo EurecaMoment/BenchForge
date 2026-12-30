@@ -62,7 +62,30 @@ def _require_certified_public_views(record, template, base):
                              'from the accepted capture, or select a compatible measurement.')
 
 
-def _preflight_declared_query(record, template, base, receipt):
+def _check_visible_targets(capture, record, targets):
+    """A scene-level witness must also be usable in the public observation."""
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+    from capabilities.dataset_authoring.native_primitives import visible
+
+    view = capture.view(0)
+    available = [name for name in targets if visible(view, name)]
+    if not available:
+        raise EvidenceDependencyError(
+            'No eligible target is visible in the first public view. Bind another approved view or capture '
+            'a view showing one of these source IDs: ' + ', '.join(targets[:6]),
+            'public_view_binding', target_ids=targets[:6])
+    parameters = record.get('parameters')
+    declared = [record.get('object_id')]
+    if isinstance(parameters, dict):
+        declared.extend([parameters.get('object'), parameters.get('object_id')])
+    chosen = [value for value in declared if value is not None]
+    if any(value not in available or value != chosen[0] for value in chosen):
+        raise ValueError('Bind one visible native target consistently in object_id and parameters.object. '
+                         'Available source IDs in this view: ' + ', '.join(available[:6]))
+    return available
+
+
+def _preflight_declared_query(record, template, base, receipt, *, admission=None):
     """Check complete requests for deterministic truth before spending on question writing."""
     dependencies = set()
     from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
@@ -137,9 +160,14 @@ def _preflight_declared_query(record, template, base, receipt):
             from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
 
             attribute = SEMANTIC_ATTRIBUTES[base_id]
-            if not semantic_target_ids(capture, attribute):
+            targets = semantic_target_ids(capture, attribute)
+            if not targets:
                 raise EvidenceDependencyError(
                     f'This capture has no {SEMANTIC_REQUIREMENTS[attribute]}.', 'native_scene_geometry')
+            if attribute == 'front_axis':
+                available = _check_visible_targets(capture, record, targets)
+                if admission is not None:
+                    admission['visible_target_ids'] = available
         if base_id in SEMANTIC_PART_TEMPLATES and not semantic_part_targets(capture):
             raise ValueError('This capture has no authored semantic part on an accepted object. '
                              'Use a compatible native asset or a template for whole-object matching.')
@@ -520,6 +548,14 @@ def _bind_observation_row(record, frozen, base):
         bound['question_spec'] = _bind_certified_views(spec, bound['assets'], media, base)
     if isinstance(spec, dict) and isinstance(spec.get('parameter_bindings'), dict):
         bound.setdefault('parameters', spec['parameter_bindings'])
+    targets = (frozen.get('_observation_admission') or {}).get('visible_target_ids')
+    if targets:
+        bindings = spec.get('parameter_bindings') if isinstance(spec, dict) else None
+        for fields in (bound.get('parameters'), bindings):
+            if isinstance(fields, dict) and 'object' in fields and fields['object'] not in targets:
+                raise ValueError('Set parameters.object and question_spec.parameter_bindings.object to the '
+                                 'same visible source ID for this evidence_row_id. Available IDs: '
+                                 + ', '.join(targets[:6]))
     for field in ('provided_information', 'reference_frame', 'history_access_mode'):
         if field in frozen:
             bound.setdefault(field, frozen[field])
@@ -885,7 +921,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             check = 'public_view_binding'
             _require_certified_public_views(record, template, source.parent)
             check = 'query_truth_feasibility'
-            dependencies = set(dependencies) | _preflight_declared_query(record, template, source.parent, receipt)
+            admission = {}
+            dependencies = set(dependencies) | _preflight_declared_query(
+                record, template, source.parent, receipt, admission=admission)
             check = 'collected_observation'
             if record.get('question_group') is not None and not any(
                     group['template_id'] == record['template_id'] for group in planned):
@@ -930,7 +968,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,
-                'question_validated': False}
+                'question_validated': False, **admission}
             candidate = (record, row_versions, tag, identity)
             coverage = None
             if template['id'] in quotas:

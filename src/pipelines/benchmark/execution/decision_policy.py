@@ -113,7 +113,12 @@ def track_repair_progress(state, step, result):
              'without_gain': 0 if improved else previous['without_gain'] + 1,
              'repeated': 1 if improved or not same else previous['repeated'] + 1}
     history[name] = entry
-    if entry['repeated'] >= 3 or entry['without_gain'] >= 6:
+    # A status read does not execute this transition. Offer one strategy
+    # change on the first stall, then close the path on another rejection.
+    # Rotating error codes or filenames cannot renew the offer.
+    already_stalled = not improved and 'reroute_available' in previous
+    if already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6:
+        entry['reroute_available'] = not already_stalled
         result.update(repair_stalled=entry.copy(), wait_for='input_revision',
                       next='Automatic retries stopped without verified progress. Change the reported solver '
                            'fields or supply independent evidence before resuming this shard.')

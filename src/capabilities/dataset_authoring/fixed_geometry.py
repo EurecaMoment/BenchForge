@@ -484,8 +484,10 @@ def _front_axis(stage, row):
 
 
 def world_facing(capture, p):
-    if p['frame'] != 'world XY' or not visible(capture.view(0), p['object']):
-        raise ValueError('Use the visible object and the world XY frame')
+    if p['frame'] != 'world XY':
+        raise ValueError('Set parameters.frame and its public binding to "world XY" for a world-axis question')
+    if not visible(capture.view(0), p['object']):
+        raise ValueError('Set parameters.object to the exact source ID of a visible target in the first public view')
     return dominant_direction(_world_front(capture, p), (('-X', '+X'), ('-Y', '+Y')))
 
 

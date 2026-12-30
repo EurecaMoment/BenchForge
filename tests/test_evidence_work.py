@@ -1,5 +1,6 @@
 import json
 import numpy as np
+import pytest
 
 from capabilities.dataset_authoring.semantic_geometry import seat_front
 from capabilities.scene_library.settled_export import settled_export
@@ -16,6 +17,24 @@ def test_native_direction_requires_a_unique_back_and_a_seat():
     assert seat_front(np.vstack([points, back])).tolist() == [1, 0, 0]
     assert seat_front(np.vstack([points, back, back + [1, 0, 0]])) is None
     assert seat_front(points) is None
+
+
+def test_native_targets_must_match_the_bound_view_and_object():
+    from unittest.mock import Mock
+
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+    from pipelines.benchmark.execution.source_collection import _check_visible_targets
+
+    capture = Mock()
+    capture.view.return_value = {'objects': [{'object_id': 'shown', 'mask': {'area_px': 5}},
+                                             {'object_id': 'hidden', 'mask': {'area_px': 0}}]}
+    assert _check_visible_targets(capture, {}, ['hidden', 'shown']) == ['shown']
+    with pytest.raises(EvidenceDependencyError, match='another approved view'):
+        _check_visible_targets(capture, {}, ['hidden'])
+    for bad in ({'object_id': 'hidden'}, {'parameters': {'object': 'Label A'}},
+                {'object_id': 'shown', 'parameters': {'object_id': 'hidden'}}):
+        with pytest.raises(ValueError, match='Available source IDs in this view: shown'):
+            _check_visible_targets(capture, bad, ['hidden', 'shown'])
 
 
 def test_settled_export_needs_the_same_capture_job_and_file(tmp_path):
@@ -70,3 +89,45 @@ def test_source_plan_obeys_permissions_and_only_admitted_revisions():
     attach_source_actions(task, plan, {'steps': {'scene': {'result': {'scene_sources': [source]}}}})
     assert task['completion']['source_actions'][0]['arguments'] == source
     assert task['completion']['capture_requirements'][0]['registered_trajectory'] is True
+
+
+def test_stalled_binding_has_one_replan_until_verified_gain():
+    from pipelines.benchmark.execution.decision_policy import track_repair_progress
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    step = {'id': 'write', 'uses': 'templates.produce', 'arguments': {}}
+    plan = {'steps': [{'id': 'source', 'uses': 'scene.acceptance'}, step],
+            'inputs': {'scene_selection': {'allow_new_scenes': False}},
+            'evidence_supply': {'custom': {'inputs': 'Use the frozen source.'}},
+            'item_supply': {'per_template': {'custom': {'source_parameter_options': {'sources': [
+                {'task_id': 'given', 'revision': 2, 'values': ['verified_target']},
+                {'task_id': 'given', 'revision': 1, 'values': ['stale_target']},
+                {'task_id': 'outside', 'revision': 0, 'values': ['foreign_target']},
+            ]}}}}}
+    state = {'contract_rev': 1, 'steps': {'source': {'state': 'completed', 'result': {
+        'scene_sources': [{'task_id': 'given', 'revision': 2}]}}}}
+
+    def submit(index, items=0):
+        issue = {'check': 'derived_annotation', 'field': f'field_{index}', 'issue': 'Unbound entity',
+                 'item_id': 'one', 'evidence_row_id': 'view'}
+        result = {'state': 'needs_input', 'items': items, 'accepted_collection': 'certified',
+                  'shortfall': {'custom': 2 - items}, 'issues': [issue]}
+        state['steps']['write'] = {'state': 'needs_input', 'result': result}
+        track_repair_progress(state, step, result)
+        return readiness_tasks(plan, state)
+
+    for index in range(6):
+        repair, = submit(index)
+        assert repair['operation'] == 'repair_questions'
+        assert 'verified_target' in repair['completion']['value']
+    change, = submit(6)
+    assert change['operation'] == 'revise_execution_plan'
+    assert change['completion']['tool'] == 'benchforge_pipeline_plan'
+    assert change['scope']['items'] == ['one']
+    assert 'question_evidence_by_step[write]' in change['completion']['value']
+    assert 'verified_target' in change['completion']['value']
+    assert all(text not in str(change) for text in ('foreign_target', 'stale_target', 'design_compatible_scene'))
+    assert readiness_tasks(plan, state) == [change]
+    assert submit(7) == []
+    assert submit(8) == []
+    assert submit(9, items=1)[0]['operation'] == 'repair_questions'

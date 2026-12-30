@@ -212,6 +212,9 @@ def pixel_depth(capture, p):
 
 
 def entity(entities, identifier):
+    if identifier not in entities:
+        raise ValueError(f'Unknown native entity {identifier!r}. Use an exact entity ID from the bound '
+                         'capture/evidence.json entities. Keep public labels in question_spec.')
     row = entities[identifier]
     if row['id'] != identifier:
         raise ValueError('Entity key and accepted identity differ')

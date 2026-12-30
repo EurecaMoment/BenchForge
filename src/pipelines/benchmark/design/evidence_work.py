@@ -96,24 +96,43 @@ def attach_source_actions(task, plan, state):
             actions.append(_action('design_compatible_scene', 'scene_catalog', section='scene_schema'))
         actions.append(_action('find_equivalent_measurement', 'pipeline_catalog',
                                section='template_inventory', executable_only=True))
-    elif task['operation'] in ('collect_evidence', 'replace_collection_evidence',
-                               'resolve_question_evidence', 'revise_question_evidence'):
+    if task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
+                             'repair_questions', 'resolve_question_evidence', 'revise_question_evidence',
+                             'revise_execution_plan'):
         accepted = next(((state['steps'].get(s['id'], {}).get('result') or {}).get('scene_sources', [])
                          for s in plan['steps'] if s.get('uses') == 'scene.acceptance'), [])
         inventory = (plan.get('item_supply') or {}).get('per_template', {})
-        incompatible = set()
+        domains = {}
+        minimum = 1
         if len(templates) == 1:
             options = inventory.get(templates[0], {}).get('source_parameter_options') or {}
-            incompatible = {(row['task_id'], row['revision']) for row in options.get('sources', [])
-                            if row.get('values') is not None
-                            and len(row['values']) < options.get('minimum_distinct_values', 1)}
+            domains = {(row['task_id'], row['revision']): row.get('values') for row in options.get('sources', [])}
+            minimum = options.get('minimum_distinct_values', 1)
+        if not domains and task['operation'] in ('author_questions', 'repair_questions', 'revise_execution_plan'):
+            if actions:
+                completion['source_actions'] = actions
+            return
+        examples = []
         for ref in accepted:
             if not ref.get('task_id') or type(ref.get('revision')) is not int:
                 continue
-            if (ref['task_id'], ref['revision']) in incompatible:
+            values = domains.get((ref['task_id'], ref['revision']))
+            if values is not None and len(values) < minimum:
                 continue
+            if values and len(examples) < 3:
+                examples.append(f"{ref['task_id']}@{ref['revision']}: " + ', '.join(map(str, values[:4])))
             actions.append(_action('inspect_source', 'scene_evidence',
                                    task_id=ref['task_id'], revision=ref['revision']))
+        if examples:
+            # Suggestions only. The native oracle must verify the actual target
+            # against the bound public view and the same frozen scene revision.
+            hint = ('Use exact source parameter values for the bound task_id@revision. Keep display labels '
+                    'in the public question. Verify visibility on the selected view. Examples: '
+                    + ' | '.join(examples)[:260])
+            completion['value'] = hint + '. ' + completion.get('value', '')
+            for sample in task.get('corrections', []):
+                if sample['check'] in ('derived_annotation', 'template_parameters', 'query_truth_feasibility'):
+                    sample['fix'] = hint
         if contracts:
             completion['capture_requirements'] = [
                 {key: contract[key] for key in ('inputs', 'minimum_views', 'channels', 'registered_trajectory',

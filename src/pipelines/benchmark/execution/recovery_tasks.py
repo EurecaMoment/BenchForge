@@ -688,15 +688,22 @@ def scoped_step_tasks(step, result, plan, state, documents):
         # A rejected draft can exhaust its own retries while another acquisition
         # route is still open. Escalate once per unchanged recovery scope.
         stalled = result['repair_stalled']
+        findings = list(_findings(result))
         if (plan.get('evidence_supply') and isinstance(stalled, dict)
-                and stalled.get('without_gain', 0) < 6 and result.get('issue')):
-            task = _task(step, 'revise_execution_plan', result, list(_findings(result)), binding='request_path')
+                and stalled.get('reroute_available', True) and (findings or result.get('issue') or _shortfalls(result))):
+            task = _task(step, 'revise_execution_plan', result, findings, binding='request_path')
+            reason = result.get('issue') or next((row.get('issue') for row in findings if row.get('issue')),
+                                                 'The current evidence does not fill the remaining quota.')
             task['completion'].update(
                 tool='benchforge_pipeline_plan',
-                value='Do not retry the rejected input. Preserve accepted work. Inspect the failed binding: '
-                      + str(result['issue'])[:320] +
-                      ' Change the source or measurement-preserving execution strategy and validate the revised '
-                      'request before resuming. Keep user constraints and all quality checks.')
+                value='Stop repeating the rejected input. Keep accepted work. Change the source or strategy '
+                      'within the same measurement contract. Validate with validate_only=true first. '
+                      'Preserve all user constraints and quality checks. Finding: ' + str(reason)[:240])
+            if step['uses'] == 'templates.produce' and result.get('accepted_collection'):
+                task['completion']['value'] = (
+                    f'If the frozen sources suffice, pilot a different binding on one rejected row, then '
+                    f'submit the corrected ledger via benchforge_pipeline_run bindings.question_evidence_by_step'
+                    f'[{step["id"]}]. Otherwise revise the execution plan. ' + task['completion']['value'])
             return [task]
         return []
     if step['uses'] in COLLECTION_OPERATIONS and result.get('state') in ('needs_evidence', 'needs_plan_revision'):
