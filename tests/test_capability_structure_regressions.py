@@ -198,7 +198,7 @@ def test_shortfall_spec_uses_the_frozen_sensor_requirements(tmp_path):
     _write_production_spec(specification, {'example': {'id': 'example'}},
                            {'example': 3}, {'example': 1},
                            observation_requirements={'example': {'channels': ['imu', 'rgb']}})
-    template = json.loads(specification.read_text())['templates'][0]
+    template = json.loads(specification.read_text(encoding='utf-8'))['templates'][0]
     assert template['missing_items'] == 2
     assert template['question_authoring']['required_observation_channels'] == ['imu']
     assert template['observation_requirements']['channels'] == ['imu', 'rgb']

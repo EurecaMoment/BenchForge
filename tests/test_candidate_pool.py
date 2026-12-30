@@ -93,7 +93,7 @@ class CandidateSupplyTests(TestCase):
             pair, single = bind([selection, {**source, 'view_index': 1}, {**selection, 'split': 'external'}])
             self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0]})
             self.assertEqual(single['view_indices'], [1])
-            for change in ({'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
+            for change in ({'unrecognized': 'value'}, {'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
                            {'view_indices': []}, {'view_indices': [False]}, {'task_id': ''}):
                 with self.assertRaises(ValueError):
                     bind([{**selection, **change}])

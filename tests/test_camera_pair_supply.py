@@ -58,7 +58,7 @@ class CameraPairSupplyTests(TestCase):
         self.assertEqual(self.fixture.collect([self.seed])['items'], 1)
         self.lookup.side_effect = None
         self.assertEqual(self.fixture.collect([self.seed])['items'], 3)
-        self.seed['provenance']['native_episode_id'] = 'trajectory-' + 'f' * 32
+        self.seed['provenance']['native_episode_id'] = 'trajectory-' + 'c' * 32
         self.assertEqual(self.fixture.collect([self.seed])['items'], 0)
 
     def test_candidate_budget_and_malformed_extra_rgb(self):

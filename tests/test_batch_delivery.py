@@ -268,6 +268,9 @@ class BatchDeliveryTests(TestCase):
         other = {**questions[1], 'split': 'external'}
         self.assertEqual(question_controls.question_controls(
             questions[:1], answers, {tid: template}, projections={}, candidate_questions=[other]), controls)
+        questions[1]['template_id'] = 'C74-T02'
+        self.assertEqual(question_controls.question_controls(
+            questions[:1], answers, {tid: template}, projections={}, candidate_questions=questions[1:]), {})
 
     def test_mixed_automatic_and_submitted_controls_keep_their_own_bases(self):
         with TemporaryDirectory() as folder:
