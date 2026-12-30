@@ -205,6 +205,7 @@ def test_concurrent_processes_share_the_global_admission_limit(tmp_path):
     program = r'''
 import json,sys,time
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock,patch
 from database.access import AccessScope
 from server.task_workspace import submit_task_code
@@ -218,7 +219,9 @@ def wait_for_marker(marker):
             raise TimeoutError(marker)
         time.sleep(.01)
 
+entered = Event()
 def execute(*args,**kwargs):
+    entered.set()
     wait_for_marker(release)
     return Mock(returncode=0)
 
@@ -228,7 +231,11 @@ with access_context(a),patch('shutil.which',return_value='/usr/bin/bwrap'),patch
         reply=submit_task_code(private,'sample','pass',request_key='stable')
     except ValueError as error:
         reply={'error':str(error)}
+    # Keep the launcher patched until the worker actually holds its slot.
+    if reply.get('state') == 'running' and not entered.wait(5):
+        raise TimeoutError('Worker did not enter the test executor')
     print(json.dumps(reply),flush=True)
+    wait_for_marker(release)
 '''
     clients = []
     starts = []
