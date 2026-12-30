@@ -10,6 +10,32 @@ from capabilities.dataset_authoring.replay_cache import cached_file, version
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import retained_references
 from storage.confined_files import open_read
+from storage.dataset_partitions import OBSERVATION_PREFIX
+
+
+def evidence_partition_keys(record, receipt):
+    """Pin each verified source independently of the template, row ID and file location."""
+    keys = {receipt['scene_group_id']}
+    if receipt.get('layout_id'):
+        keys.add(receipt['layout_id'])
+    origin = record.get('provenance') or record.get('s3_provenance') or {}
+    if not receipt.get('task_id') or type(receipt.get('revision')) is not int or receipt.get('world_program'):
+        return keys
+    identity = [receipt['task_id'], receipt['revision']]
+    observations = []
+    for frame in retained_references(origin):
+        if frame:
+            observations.append(['frame', frame['batch_id'], frame['job_id'], frame['view_id']])
+    episodes = list(origin.get('native_episode_ids') or [])
+    if origin.get('native_episode_id'):
+        episodes.append(origin['native_episode_id'])
+    observations.extend(['episode', episode] for episode in episodes)
+    if not observations:
+        observations.extend(['view', index] for index in static_view_indices(record, origin))
+    for observation in observations or [['capture']]:
+        keys.add(OBSERVATION_PREFIX + json.dumps(identity + observation, separators=(',', ':')))
+    return keys
+
 
 class ReplayMismatch(ValueError):
     """An authored answer needs correction before this record can be admitted."""

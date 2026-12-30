@@ -1,6 +1,6 @@
 """Instantiate exact document templates from program worlds or recorded evidence."""
 from storage.dataset_partitions import claim_partition, claim_partitions
-from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
+from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
 import json
@@ -55,6 +55,20 @@ from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
 
 PARTITIONS = ('train', 'dev', 'test', 'sealed')
+
+
+def collect_partition_claims(records, receipts, inputs):
+    """Claim only sources selected for the frozen output, excluding unused candidates."""
+    claims = {}
+    for record in records:
+        receipt = receipts.for_record(record)
+        if not receipt.get('layout_id'):
+            continue
+        partition = evidence_partition(record, inputs)
+        for key in evidence_partition_keys(record, receipt):
+            if claims.setdefault(key, partition) != partition:
+                raise ValueError('One evidence source cannot span multiple dataset partitions')
+    return claims
 
 
 def evidence_partition(row, inputs):
@@ -1099,7 +1113,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             # Batch immutable partition claims once and reject conflicting
             # assignments before publishing the dataset ledger.
             validate_publication_purpose(purpose, [item_split])
-            keys = {group, receipt_layout(receipt)} if receipt and receipt.get('layout_id') else {group}
+            keys = evidence_partition_keys(row, receipt) if receipt else {group}
             if any(key in partition_claims and partition_claims[key] != item_split for key in keys):
                 raise ValueError('One scene lineage cannot span multiple partitions')
             partition_claims.update({key: item_split for key in keys})

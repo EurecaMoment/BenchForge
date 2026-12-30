@@ -212,7 +212,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         inputs.update(request_context.get('production_request_settings', {}))
     from pipelines.benchmark.design.plan_input import complete_scene_selection
 
-    complete_scene_selection(inputs, workspace, session)
+    complete_scene_selection(inputs, workspace, session, assessment=args.get('assessment'))
     inputs.update({k: args[k] for k in ('evidence', 'seed', 'split', 'service_config') if k in args})
     if (type(inputs.get('measurement_pilot', False)) is not bool or inputs.get('measurement_pilot')
             and (inputs.get('split') != 'dev' or inputs.get('preserve_source_splits')
@@ -313,7 +313,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         if declared:
             raise ValueError('Declare the matching single-template selections for inputs.instance_quotas')
         purpose = inputs.get('purpose')
-        default_split = 'test' if purpose == 'evaluation' else 'train'
+        # A workbench assessment is an evaluation unless the request specifies
+        # a different purpose or an explicit dataset partition.
+        assessment_run = args.get('assessment') and inputs.get('execution_mode') == 'production'
+        default_split = 'test' if purpose == 'evaluation' or (purpose is None and assessment_run) else 'train'
         inputs.update(selections=selections, split=inputs.get('split', default_split), seed=inputs.get('seed', 20261013))
         from capabilities.dataset_authoring.dataset_bank import validate_publication_purpose
 

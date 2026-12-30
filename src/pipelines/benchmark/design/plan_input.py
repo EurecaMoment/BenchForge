@@ -46,10 +46,17 @@ def inherit_revision_inputs(args, previous):
     return value, inherited
 
 
-def complete_scene_selection(inputs, workspace, session):
+def complete_scene_selection(inputs, workspace, session, *, assessment=None):
     """Save workbench-provided selection identity even if the model omits its metadata."""
+    if not session:
+        return
+    canonical = Path(workspace) / 'scene-library' / 'selections' / (session + '.json')
     selection = inputs.get('scene_selection')
-    if not session or not isinstance(selection, dict):
+    if 'scene_selection' not in inputs and isinstance(assessment, dict):
+        scenes = assessment.get('scenes')
+        if isinstance(scenes, dict) and scenes.get('selection_path') == str(canonical):
+            selection = {'selection_path': str(canonical)}
+    if not isinstance(selection, dict):
         return
     fields = [key for key in ('selected', 'selected_scenes', 'sources') if key in selection]
     shorthand = [key for key in fields if isinstance(selection[key], list)
@@ -62,7 +69,6 @@ def complete_scene_selection(inputs, workspace, session):
     access = current_access()
     if access is None or access.scope.session_id != session:
         return
-    canonical = Path(workspace) / 'scene-library' / 'selections' / (session + '.json')
     reference = selection.get('selection_path', selection.get('path'))
     if 'path' in selection and selection['path'] != reference:
         raise ValueError('Conflicting scene selection paths. Use the saved selection_path.')
@@ -98,6 +104,7 @@ def complete_scene_selection(inputs, workspace, session):
         selection.update(resolved)
     for key in ('schema', 'version'):
         selection.setdefault(key, saved[key])
+    inputs['scene_selection'] = selection
 
 
 # Read bounded JSON request files from the workspace; require file existence and object body.

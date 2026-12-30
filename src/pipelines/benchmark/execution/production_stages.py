@@ -22,7 +22,7 @@ from pipelines.benchmark.execution.capture_index import (
 )
 from service_access.access_scope import current_access, workspace_path
 from capabilities.dataset_authoring.production import (
-    DERIVED_ANSWER_SELECTOR, bind_record, counts_for, evidence_partition, question_asset_paths,
+    DERIVED_ANSWER_SELECTOR, bind_record, counts_for, collect_partition_claims, evidence_partition, question_asset_paths,
     validate_public_media, validate_public_assets,
 )
 from capabilities.dataset_authoring.collection_recovery import (
@@ -592,7 +592,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         raise ValueError('S3 requires explicit per-template item counts')
     templates = {row['id']: row for row in all_templates()}
     totals, groups, versions, episodes, media_files = Counter(), {}, {}, {}, set()
-    partition_claims = {}
     admitted_rows, answers, repairs, asset_checks = [], {}, [], {}
     camera_labels = {}
     from pipelines.benchmark.design.measurement_feedback import candidate_priority, selection_guidance
@@ -739,11 +738,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         if group in groups and groups[group] != split:
             raise ValueError('One accepted layout cannot span multiple dataset partitions')
         groups[group] = split
-        if receipt.get('layout_id'):
-            for key in {group, receipt['scene_group_id']}:
-                if key in partition_claims and partition_claims[key] != split:
-                    raise ValueError('A scene lineage cannot span multiple dataset partitions')
-                partition_claims[key] = split
         if not isinstance(record.get('template_id'), str) or record['template_id'] not in counts:
             if collect_issues:
                 issues.append({**identity, 'check': 'allocation', 'issue': 'Template is absent from the saved S1 allocation'})
@@ -1261,6 +1255,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     quantity = shard_quantity(environment, counts, totals)
     complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
     if not preflight and complete:
+        partition_claims = collect_partition_claims(
+            (record for record, _ in admitted_rows), receipts, environment['inputs'])
         if partition_claims:
             claim_partitions(environment['_workspace'], partition_claims)
         workspace = environment.get('_workspace') or (current_access().root_path if current_access() else source.parent)

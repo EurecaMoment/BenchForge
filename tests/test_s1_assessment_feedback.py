@@ -22,6 +22,27 @@ class AssessmentFeedbackTests(TestCase):
                 with self.assertRaisesRegex(AssessmentValidationError, r'inputs.scene_selection.selected\[0\]'):
                     validate_assessment(self.draft, self.selections, {'scene_selection': {'selected': selected}})
 
+    def test_scene_reference_resolves_only_a_single_selected_revision(self):
+        scenes = self.draft['scenes']
+        ref = {'id': 'room', 'name': 'Room'}
+        scenes.update(selected_scenes=[ref], designs=[], allow_new_scenes=False, selection_path='/selected')
+        selection = {'selection_path': '/selected', 'allow_new_scenes': False,
+                     'selected': [{'id': 'room', 'revision': 0}]}
+        inputs = {'scene_selection': selection}
+        result = validate_assessment(self.draft, self.selections, inputs)
+        self.assertEqual(result['scenes']['selected_scenes'], [{**ref, 'revision': 0}])
+        self.assertNotIn('revision', ref)
+        for revision in (None, True, '0', -1, 3):
+            with self.subTest(revision=revision), self.assertRaisesRegex(
+                    AssessmentValidationError, r'assessment.scenes.selected_scenes\[0\]'):
+                scenes['selected_scenes'] = [{**ref, 'revision': revision}]
+                validate_assessment(self.draft, self.selections, inputs)
+        scenes['selected_scenes'] = [ref]
+        selection['selected'].append({'id': 'room', 'revision': 2})
+        for context in ({}, inputs):
+            with self.assertRaisesRegex(AssessmentValidationError, r'selected_scenes\[0\].revision'):
+                validate_assessment(self.draft, self.selections, context)
+
     def test_owned_selection_reference_preserves_revisions_policy_and_explicit_subsets(self):
         import json
         from types import SimpleNamespace
@@ -39,8 +60,14 @@ class AssessmentFeedbackTests(TestCase):
         with patch('service_access.access_scope.current_access', return_value=access), patch(
                 'service_access.resource_files.read_owned_resource', return_value=(json.dumps(saved).encode(), None)) as read:
             self.assertNotIn('selected', resolve(path='/other.json'))
+            inputs = {}
+            draft = {'scenes': {'selection_path': path}}
+            complete_scene_selection(inputs, '/work', 'other', assessment=draft)
+            self.assertEqual(inputs, {})
             read.assert_not_called()
             data = resolve(path=path, allow_new_scenes=False)
+            complete_scene_selection(inputs, '/work', 'owner', assessment=draft)
+            self.assertEqual(inputs['scene_selection'], data)
             self.assertEqual(data, resolve(selection_path=path, schema=saved['schema'], version=3))
             self.assertEqual(data['selected'], saved['selected'])
             self.assertEqual(data['selection_path'], path)

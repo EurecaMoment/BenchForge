@@ -78,6 +78,40 @@ class UnifiedDatasetPartitionTests(unittest.TestCase):
                 claim_partition(second, group, "train")
             self.assertEqual(assign_partitions(second, {group: "train"}), {group: "test"})
 
+    def test_evaluations_share_a_layout_but_cannot_relabel_its_evidence(self):
+        from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
+        from storage.dataset_partitions import claim_partitions
+
+        scene = {'task_id': 'sf_room.scene0', 'revision': 0, 'scene_group_id': 'scene-v1:sf_room.scene0',
+                 'layout_id': 'layout-v2:' + 'a' * 32}
+        def claims(origin, split):
+            keys = evidence_partition_keys({'provenance': origin}, scene)
+            return dict.fromkeys(keys, split)
+
+        first, original = self.workspace('pilot')
+        second, evaluation = self.workspace('benchmark')
+        third, training = self.workspace('training')
+        views = ({'view_index': 0}, {'native_episode_id': 'walk'},
+                 {'retained_frames': [{'batch_id': 'batch', 'job_id': 'job', 'view_id': 'camera'}]})
+        with access_context(original):
+            for origin in views:
+                claim_partitions(first, claims(origin, 'dev'))
+        with access_context(evaluation):
+            for origin in views:
+                with self.subTest(origin=origin), self.assertRaisesRegex(ValueError, 'already belongs'):
+                    claim_partitions(second, claims(origin, 'test'))
+            other = claims({'view_index': 1}, 'test')
+            claim_partitions(second, other)
+            self.assertEqual(read_partitions(second, other), other)
+            with self.assertRaisesRegex(ValueError, 'already belongs'):
+                claim_partitions(second, claims({'view_index': 2}, 'dev'))
+        with access_context(original):
+            self.assertEqual(read_partitions(first, [scene['layout_id']]), {scene['layout_id']: 'dev'})
+        with access_context(training):
+            for split in ('train', 'sealed'):
+                with self.subTest(split=split), self.assertRaises(ValueError):
+                    claim_partitions(third, claims({'view_index': 2}, split))
+
     def test_conflicting_historical_exposure_is_quarantined_without_rewriting_rows(self):
         conflict = "graph/ring/world_042018"
         clean = "graph/ring/world_042019"

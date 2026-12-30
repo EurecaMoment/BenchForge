@@ -19,6 +19,8 @@ LAYOUT_ID = re.compile(r"layout-v[12]:[0-9a-f]{32}")
 WORLD_ID = re.compile(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/world_-?[0-9]+")
 PROGRAM_ID = re.compile(r"program-v1:[a-zA-Z0-9_.-]+:-?[0-9]+")
 SCENE_ID = re.compile(r"scene-v1:sf_[A-Za-z0-9_-]+[.]scene[0-9]+")
+OBSERVATION_PREFIX = "capture-observation-v1:"
+EVALUATION_PARTITIONS = frozenset({"dev", "test"})
 PARTITIONS = frozenset({"train", "dev", "test", "sealed", "curriculum_dev", "selection_dev"})
 # Store a second record for a contaminated lineage. Its original partition
 # stays intact for replay and for older readers of the partition ledger.
@@ -172,7 +174,8 @@ def _scope(workspace):
 
 
 def _shared_group(group):
-    return any(pattern.fullmatch(group) for pattern in (LAYOUT_ID, WORLD_ID, PROGRAM_ID, SCENE_ID))
+    return group.startswith(OBSERVATION_PREFIX) or any(
+        pattern.fullmatch(group) for pattern in (LAYOUT_ID, WORLD_ID, PROGRAM_ID, SCENE_ID))
 
 
 def _locked_history(connection, namespace, owner, groups):
@@ -187,10 +190,10 @@ def _locked_history(connection, namespace, owner, groups):
         else:
             locks.append(("workspace-source-partition", namespace, group))
     lock_entities(connection, locks)
-    return _history(connection, namespace, owner, groups)
+    return _history(connection, namespace, owner, groups, proposed=groups)
 
 
-def _history(connection, namespace, owner, groups):
+def _history(connection, namespace, owner, groups, *, proposed=None):
     private_keys, shared_keys = set(), set()
     markers = {}
     for group in groups:
@@ -211,13 +214,31 @@ def _history(connection, namespace, owner, groups):
                               .where(scope)).all()
     history = {}
     local = set()
+    peer_evaluations = {}
     for workspace_id, group, split in rows:
         if group in markers:
             history.setdefault(markers[group], set()).add(None)
         else:
-            history.setdefault(group, set()).add(canonical_partition(split))
+            partition = canonical_partition(split)
+            # Physical layouts stay disjoint within a dataset. Across workspaces
+            # the actual observation carries the exact evaluation partition.
+            if (workspace_id != namespace and partition in EVALUATION_PARTITIONS
+                    and (LAYOUT_ID.fullmatch(group) or SCENE_ID.fullmatch(group))):
+                peer_evaluations.setdefault(group, set()).add(partition)
+                continue
+            history.setdefault(group, set()).add(partition)
             if workspace_id == namespace:
                 local.add(group)
+    for group, partitions in peer_evaluations.items():
+        claimed = history.get(group, set())
+        if claimed and claimed <= EVALUATION_PARTITIONS:
+            continue
+        # Never override a local assignment or an exposure to training, sealed,
+        # quarantined or non-benchmark data. Reconciliation passes sets here.
+        requested = proposed.get(group) if proposed else None
+        if not claimed and isinstance(requested, str) and requested in EVALUATION_PARTITIONS:
+            continue
+        history.setdefault(group, set()).update(partitions)
     return history, local
 
 

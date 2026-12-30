@@ -403,12 +403,12 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             type(scenes['target_scene_count']) is not int or scenes['target_scene_count'] <= 0):
         issue('assessment.scenes.target_scene_count', 'must be a positive integer or null')
     selection = inputs.get('scene_selection')
+    versions = {}
     if selection is not None and not isinstance(selection, dict):
         issue('inputs.scene_selection', 'must be a saved scene selection object')
-    elif selection and ready('assessment.scenes.selected_scenes') and ready('assessment.scenes.allow_new_scenes'):
+    elif selection:
         field = next((key for key in ('selected', 'selected_scenes', 'sources') if key in selection), 'selected')
         allowed = selection.get(field, [])
-        allowed_ids = set()
         if not isinstance(allowed, list):
             issue(f'inputs.scene_selection.{field}', 'must be a list of saved scene references')
             allowed = []
@@ -418,27 +418,35 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
                 issue(path, 'must include the saved scene id and revision, e.g. {"id":"<task_id>","revision":0}')
                 continue
             identifier, revision = row.get('task_id', row.get('id')), row.get('revision')
-            if (not isinstance(identifier, str) or not identifier.strip() or isinstance(revision, bool)
-                    or not isinstance(revision, (int, str, type(None)))):
-                issue(path, 'must identify a saved scene and revision')
+            if not isinstance(identifier, str) or not identifier.strip() or type(revision) is not int or revision < 0:
+                issue(path, 'must identify a saved scene and its nonnegative integer revision')
                 continue
-            allowed_ids.add((identifier, revision))
-        chosen_ids = set()
-        for index, row in enumerate(scenes['selected_scenes']):
+            versions.setdefault(identifier, set()).add(revision)
+        if scenes.get('allow_new_scenes') != selection.get('allow_new_scenes'):
+            issue('assessment.scenes.allow_new_scenes', 'must match the saved selection')
+        if scenes.get('selection_path') != selection.get('selection_path'):
+            issue('assessment.scenes.selection_path', 'must match the saved selection')
+    if isinstance(selected, list):
+        # Normalize a copy so a failed preflight never edits the author's draft.
+        resolved = list(selected)
+        for index, row in enumerate(selected):
             path = f'assessment.scenes.selected_scenes[{index}]'
             if not isinstance(row, dict):
                 issue(path, 'must be a scene reference object')
                 continue
             identifier, revision = row.get('task_id', row.get('id')), row.get('revision')
-            if (not isinstance(identifier, str) or not identifier.strip() or isinstance(revision, bool)
-                    or not isinstance(revision, (int, str, type(None)))):
-                issue(path, 'must identify a saved scene and revision')
+            if not isinstance(identifier, str) or not identifier.strip():
+                issue(path, 'must include the saved scene id or task_id')
                 continue
-            chosen_ids.add((identifier, revision))
-        if scenes['allow_new_scenes'] != selection.get('allow_new_scenes') or not chosen_ids <= allowed_ids:
-            issue('assessment.scenes', 'must honor the saved scene selection and revisions')
-        if scenes.get('selection_path') != selection.get('selection_path'):
-            issue('assessment.scenes.selection_path', 'must match the saved selection')
+            choices = versions.get(identifier, set())
+            if 'revision' not in row and len(choices) == 1:
+                revision, = choices
+                resolved[index] = {**row, 'revision': revision}
+            if type(revision) is not int or revision < 0:
+                issue(path + '.revision', 'must be a nonnegative integer. Copy the exact revision from the saved scene selection.')
+            elif selection and revision not in choices:
+                issue(path, 'must use an exact id and revision from the saved scene selection')
+        value = {**value, 'scenes': {**scenes, 'selected_scenes': resolved}}
     scoring = value.get('scoring') if isinstance(value.get('scoring'), dict) else {}
     if selections_ready and ready('assessment.scoring.metrics') and {row['template_id'] for row in scoring['metrics']} != set(expected_counts):
         issue('assessment.scoring.metrics', 'must cover exactly the selected templates')

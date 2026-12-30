@@ -10,7 +10,7 @@ from capabilities.dataset_authoring.collection_recovery import certified_instanc
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
-    evidence_partition, validate_observation_sensor_assets, validate_public_assets, validate_public_media,
+    collect_partition_claims, evidence_partition, validate_observation_sensor_assets, validate_public_assets, validate_public_media,
 )
 from capabilities.dataset_authoring.question_group_receipts import (
     in_question_group_scope, missing_question_group_members, validate_question_group_member,
@@ -782,7 +782,6 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     if candidate_pool:
         issues.clear()
     totals, groups, episodes, identities, tags = Counter(), {}, {}, set(), set()
-    partition_claims = {}
     cache, media_files, assets_checked = {}, set(), {}
     source_receipts = {}
     # Freeze the dataset assignment from evidence, including incomplete observations.
@@ -795,11 +794,6 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         if group in groups and groups[group] != split:
             raise ValueError('One accepted layout cannot span multiple dataset partitions')
         groups[group] = split
-        if receipt.get('layout_id'):
-            for lineage in (group, receipt['scene_group_id']):
-                if lineage in partition_claims and partition_claims[lineage] != split:
-                    raise ValueError('A scene lineage cannot span collected partitions')
-                partition_claims[lineage] = split
     # Consume explicit rows first, then fill remaining slots from verified recordings.
     from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
     from capabilities.dataset_authoring.fixed_native import has_native_geometry
@@ -1101,6 +1095,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             versions.update(dependencies)
     if complete and not preflight:
         workspace = environment.get('_workspace') or str(source.parent)
+        partition_claims = collect_partition_claims(
+            (record for record, _, _, _ in observations), receipts, environment['inputs'])
         if partition_claims:
             claim_partitions(workspace, partition_claims)
         indexed = addressable_observations([record for record, _, _, _ in observations])
