@@ -84,12 +84,12 @@ export function recoveryInstruction(work, view, submitted) {
     let preview = '';
     if (batch) {
       preview = ' Start compatible routes together with benchforge_isaac_sim ' + JSON.stringify(batch) +
-        '. Resume by batch handle. Batch the returned s3_collection.evidence paths for each shard while pending routes continue. Use collect_all for missing paths and return visits.';
+        '. Resume by batch handle. Use collect_all for missing paths and return visits.';
     } else if (completion.preflight) {
       preview = ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
         '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.';
     }
-    const instructions = !batch && typeof completion.value === 'string' && completion.value.trim()
+    const instructions = typeof completion.value === 'string' && completion.value.trim()
       ? ' Completion guidance: '+completion.value.trim().slice(0, 768) : '';
     const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
     return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+instructions+automatic+preview;

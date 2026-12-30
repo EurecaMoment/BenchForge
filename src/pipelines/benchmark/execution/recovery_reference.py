@@ -28,5 +28,7 @@ def work_reference(state, task):
         return None
     key = [state['run_path'], state.get('source_plan'), state.get('contract_rev'),
            task['id'], task['target_step'], task['scope'], task['checks'], completion.get('automatic_bindings')]
+    if completion.get('submission'):
+        key.append(completion['submission'])
     encoded = json.dumps(logical_value(key), sort_keys=True, separators=(',', ':')).encode()
     return 'work-' + blake2s(encoded, digest_size=10).hexdigest()

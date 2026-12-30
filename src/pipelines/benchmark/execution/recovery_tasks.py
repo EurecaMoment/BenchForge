@@ -693,6 +693,36 @@ def scoped_step_tasks(step, result, plan, state, documents):
     return pending
 
 
+def _collection_recovery(task, plan, state, result):
+    """Keep recovery in sync with the source set and the candidate lane enforced on submit."""
+    _collection_preview(task, plan, state)
+    completion = task['completion']
+    pool = result.get('candidate_pool') or {}
+    progress = (state.get('candidate_progress') or {}).get(task['target_step']) or pool
+    notes = []
+    if progress.get('stopped') and progress.get('lane') == 'fallback':
+        completion['submission'] = 'complete_ledger'
+        notes.append('Incremental attempts paused. Preflight one complete corrected JSONL ledger for this '
+                     'step including prior certified rows. Submit its path as a string, not an array.')
+    findings = [*_findings(result), *(pool.get('diagnostics') or ())]
+    if any(isinstance(row, dict) and row.get('issue') == 'Observation references a scene outside the accepted S2 revisions'
+           for row in findings):
+        sources = [dict(task_id=row['task_id'], revision=row['revision'])
+                   for spec in plan['steps'] if spec.get('uses') == 'scene.acceptance'
+                   for row in (state['steps'].get(spec['id'], {}).get('result') or {}).get('scene_sources', [])
+                   if isinstance(row.get('task_id'), str) and type(row.get('revision')) is int]
+        if sources:
+            completion['accepted_sources'] = sources
+        notes.append('Check the S2 accepted task_id and revision before capture. A library selection alone '
+                     'does not admit a source. Keep each episode bound to its original revision. '
+                     'Use an admitted source or obtain a compatible plan repair and S2 acceptance first.')
+    if notes:
+        if completion.get('submission') == 'complete_ledger':
+            # Preview requests remain useful, but their ordinary incremental submission text is invalid.
+            completion.pop('value', None)
+        completion['value'] = ' '.join(notes + [completion.get('value', '')]).strip()
+
+
 def readiness_tasks(plan, state, *, documents=None):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
     if (state.get('release') or state.get('state') in
@@ -710,7 +740,7 @@ def readiness_tasks(plan, state, *, documents=None):
         pending = scoped_step_tasks(step, result, plan, state, documents)
         for task in pending:
             if task['operation'] == 'collect_evidence':
-                _collection_preview(task, plan, state)
+                _collection_recovery(task, plan, state, result)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source
 

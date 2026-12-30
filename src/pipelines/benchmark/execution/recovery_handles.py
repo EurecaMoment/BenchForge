@@ -20,6 +20,10 @@ def _expand(task, request):
         raise ValueError('This recovery task requires a value. See its completion binding in pipeline_status.')
     value = request['value']
     if binding == 'evidence_by_step':
+        if completion.get('submission') == 'complete_ledger':
+            if not isinstance(value, str) or Path(value).suffix.lower() != '.jsonl':
+                raise ValueError('Incremental attempts paused. Supply the complete corrected JSONL path as a string')
+            return binding, {target: value}
         if not isinstance(value, list) or not value:
             raise ValueError('Recovery requires an array of incremental S3 JSONL paths or camera episode groups')
         return binding, {target: value}

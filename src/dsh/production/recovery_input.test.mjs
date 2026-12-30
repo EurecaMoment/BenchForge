@@ -21,6 +21,17 @@ const check = (bindings, args = {}) => recoveryCorrection({plan:'plan.json', run
 const handle = id => ({task_id:id, state_rev:13});
 const pair = {changed:{item_id:'item-b'}, invariant:{path:'trial.json'}};
 
+test('paused reserve requires one corrected full ledger and keeps other recoveries incremental', () => {
+  const paused = structuredClone(view);
+  paused.decision.recovery_work.tasks.find(row => row.task_id === 's').completion.submission = 'complete_ledger';
+  const args = {plan:'plan.json',run:'run',bindings:{recovery:{...handle('s'),value:'full.jsonl'}}};
+  assert.equal(recoveryCorrection(args, paused), undefined);
+  assert.match(check(args.bindings), /array/);
+  args.bindings.recovery.value = ['more.jsonl'];
+  assert.match(recoveryCorrection(args, paused), /complete corrected/);
+  assert.equal(check(args.bindings), undefined);
+});
+
 test('recovery input matches runner envelopes and leaves decisions with the runner', () => {
   const recovery = {...handle('c'),value:{'item-a':pair}};
   assert.equal(check({recovery}),undefined);

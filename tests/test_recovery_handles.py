@@ -92,6 +92,39 @@ def test_legacy_receipt_refresh_and_batch_resolution(tmp_path):
         resolve_recovery(plan, state, requests[0])
 
 
+def test_paused_reserve_changes_recovery_shape_and_rejects_old_handle(tmp_path):
+    plan, state = production(tmp_path)
+    task = state['decision']['recovery_work']['tasks'][0]
+    old = task['task_id']
+    state['candidate_progress'] = {'collect': {'lane': 'fallback', 'stopped': True}}
+    plan['evidence_supply'] = {'C15-T01': {'answer_program': 'c15-t01/v1'}}
+    transition(plan, state)
+    task = state['decision']['recovery_work']['tasks'][0]
+    assert task['task_id'] != old
+    assert task['completion']['submission'] == 'complete_ledger'
+    assert 'Submit an array' not in task['completion']['value']
+    ref = {'task_id': task['task_id'], 'state_rev': state['state_rev'], 'value': 'corrected.jsonl'}
+    assert resolve_recovery(plan, state, ref) == {'evidence_by_step': {'collect': 'corrected.jsonl'}}
+    with pytest.raises(ValueError, match='complete corrected'):
+        resolve_recovery(plan, state, {**ref, 'value': ['new.jsonl']})
+    with pytest.raises(ValueError, match='Unknown or ambiguous'):
+        resolve_recovery(plan, state, {**ref, 'task_id': old})
+
+
+def test_wrong_scene_recovery_only_lists_accepted_revisions(tmp_path):
+    plan, state = production(tmp_path)
+    plan['steps'].insert(0, {'id': 'scenes', 'uses': 'scene.acceptance'})
+    plan['inputs']['scene_selection'] = {'selected': [{'id': 'other', 'revision': 0}]}
+    accepted = [{'task_id': 'scene', 'revision': 1}]
+    state['steps']['scenes'] = {'state': 'completed', 'result': {'scene_sources': accepted}}
+    state['steps']['collect']['result']['issues'] = [
+        {'record': 1, 'issue': 'Observation references a scene outside the accepted S2 revisions'}]
+    transition(plan, state)
+    completion = state['decision']['recovery_work']['tasks'][0]['completion']
+    assert completion['accepted_sources'] == accepted
+    assert 'S2 acceptance' in completion['value']
+
+
 def test_replay_and_affected_items_are_constrained_by_the_receipt(tmp_path):
     plan, state = production(tmp_path)
     plan['steps'].extend([{'id': 'draft', 'uses': 'templates.produce'},

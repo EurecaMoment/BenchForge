@@ -19,6 +19,10 @@ export function recoveryInput(task) {
   const input = automatic ? {automatic:true} : {};
   switch (completion.binding) {
     case 'evidence_by_step':
+      if (completion.submission === 'complete_ledger') {
+        input.value_shape = 'one complete corrected JSONL ledger path as a string, retaining accepted rows';
+        break;
+      }
       input.value_shape = 'array of new JSONL paths or registered camera groups. Single-template static steps also accept {task_id,revision,view_index} entries when supported. For one multi-view row use ordered view_indices';
       break;
     case 'question_quality_controls':
@@ -152,7 +156,9 @@ export function recoveryCorrection(args, view) {
         if (reason) return reason;
       }
     } else if (binding === 'evidence_by_step') {
-      if (!Array.isArray(value) || !value.length) return hint + 'Pass the array directly as value.';
+      if (task.completion.submission === 'complete_ledger') {
+        if (typeof value !== 'string' || !/\.jsonl$/i.test(value)) return hint + 'Incremental attempts paused.';
+      } else if (!Array.isArray(value) || !value.length) return hint + 'Pass the array directly as value.';
     } else if (task.operation === 'replay_questions' || typeof value !== 'string' || !/\.jsonl$/i.test(value)) {
       return hint + (automatic ? 'For automatic replay omit value entirely.' : 'Set value directly, without a step key.');
     }
