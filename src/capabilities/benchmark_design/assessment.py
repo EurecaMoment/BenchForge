@@ -265,6 +265,9 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
             outline['scenes']['designs'] = []
     # An empty selection_path is valid when no scene catalog is attached.
     outline['scenes'].pop('selection_path')
+    dataset = value.get('dataset')
+    if isinstance(dataset, dict) and 'seed' not in dataset and 'seed' in inputs:
+        value = {**value, 'dataset': {**dataset, 'seed': inputs['seed']}}
     check(value, outline, 'assessment')
     if value.get('schema') != 'benchforge.assessment/v1':
         issue('assessment.schema', 'must be benchforge.assessment/v1')
@@ -371,8 +374,11 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
     if ready('assessment.dataset.seed'):
         if type(dataset.get('seed')) is not int:
             issue('assessment.dataset.seed', 'must be an integer')
-        if 'seed' in inputs and inputs['seed'] != dataset.get('seed'):
-            issue('assessment.dataset.seed', 'conflicts with pipeline inputs')
+        if 'seed' in inputs:
+            if type(inputs['seed']) is not int:
+                issue('inputs.seed', 'must be an integer')
+            elif inputs['seed'] != dataset.get('seed'):
+                issue('assessment.dataset.seed', f"conflicts with pipeline inputs.seed ({inputs['seed']})")
     from capabilities.scene_library.source_policy import scene_design_parser
     parser = scene_design_parser()
     if ready('assessment.scenes.designs') and ready('assessment.scenes.geometry_exceptions'):

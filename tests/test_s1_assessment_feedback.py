@@ -16,6 +16,28 @@ class AssessmentFeedbackTests(TestCase):
         self.draft = assessment('C12-T01', 3)
         self.selections = [{'template_ids': ['C12-T01'], 'count': 3}]
 
+    def test_plan_uses_assessment_seed_unless_explicitly_constrained(self):
+        from storage.artifacts import read
+
+        self.draft['dataset']['seed'] = 0
+        request = {'objective': 'Compare the two views', 'assessment': self.draft,
+                   'selections': [{**self.selections[0], 'reason': 'Compare relative positions'}]}
+        with TemporaryDirectory() as root:
+            directory = Path(root) / 'operations' / 'draft'
+            directory.mkdir(parents=True)
+            result = plan(request, directory)
+            self.assertEqual(result['state'], 'planned', result.get('issues'))
+            self.assertEqual(read(result['plan'])['inputs']['seed'], 0)
+            for seed, message in [(27, 'conflicts with pipeline inputs.seed (27)'), (False, 'must be an integer')]:
+                with self.subTest(seed=seed):
+                    result = plan({**request, 'inputs': {'seed': seed}, 'validate_only': True}, directory)
+                    self.assertEqual(result['state'], 'needs_plan_revision')
+                    self.assertIn(message, ' '.join(result['issues']))
+            del self.draft['dataset']['seed']
+            result = plan({**request, 'seed': 19}, directory)
+            self.assertEqual(read(result['plan'])['assessment']['dataset']['seed'], 19)
+            self.assertNotIn('seed', self.draft['dataset'])
+
     def test_bad_scene_reference_returns_indexed_feedback(self):
         for selected in (['sceneA'], [None], [{'id': [], 'revision': 1}], [{'id': 'sceneA', 'revision': True}]):
             with self.subTest(selected=selected):

@@ -214,6 +214,11 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
 
     complete_scene_selection(inputs, workspace, session, assessment=args.get('assessment'))
     inputs.update({k: args[k] for k in ('evidence', 'seed', 'split', 'service_config') if k in args})
+    # Bind a declared seed before applying defaults. Preserve conflicting declarations for validation.
+    assessment = args.get('assessment')
+    dataset = assessment.get('dataset') if isinstance(assessment, dict) else None
+    if isinstance(dataset, dict) and 'seed' in dataset:
+        inputs.setdefault('seed', dataset['seed'])
     if (type(inputs.get('measurement_pilot', False)) is not bool or inputs.get('measurement_pilot')
             and (inputs.get('split') != 'dev' or inputs.get('preserve_source_splits')
                  or inputs.get('purpose') == 'training' or not args.get('assessment'))):
