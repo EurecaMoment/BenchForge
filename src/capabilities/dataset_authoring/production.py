@@ -1,6 +1,7 @@
 """Instantiate exact document templates from program worlds or recorded evidence."""
-from storage.dataset_partitions import claim_partition, claim_partitions
+from storage.dataset_partitions import PartitionConflict, claim_partitions
 from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
+from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
 import json
@@ -62,10 +63,8 @@ def collect_partition_claims(records, receipts, inputs):
     claims = {}
     for record in records:
         receipt = receipts.for_record(record)
-        if not receipt.get('layout_id'):
-            continue
         partition = evidence_partition(record, inputs)
-        for key in evidence_partition_keys(record, receipt):
+        for key in evidence_partition_keys(record, receipt, inputs.get('partition_isolation')):
             if claims.setdefault(key, partition) != partition:
                 raise ValueError('One evidence source cannot span multiple dataset partitions')
     return claims
@@ -305,8 +304,7 @@ def project_assessment_packet(question, template_id, resolve):
     question = {**source_question, 'question_presentation': presentation,
                 'question': question_text(presentation)}
     if input_contract and not input_contract['passed']:
-        raise ValueError('Assessment input contract is missing required target evidence: '
-                         + ', '.join(sorted(set(input_contract['missing_roles']) | set(input_contract['missing_target_roles']))))
+        raise PublicInputGap(input_contract['missing_roles'] + input_contract['missing_target_roles'])
 
     leakage_audit = None
     if input_contract:
@@ -322,9 +320,7 @@ def project_assessment_packet(question, template_id, resolve):
         if not wire_audit or not wire_audit['passed']:
             missing = sorted(set((wire_audit or {}).get('missing_roles', ()))
                              | set((wire_audit or {}).get('missing_target_roles', ())))
-            raise ValueError(
-                'The model packet is missing contracted target inputs: '
-                + ', '.join(missing))
+            raise PublicInputGap(missing, 'The model packet is missing contracted target inputs')
         bundles = list(observation_bundles(
             question, resolve,
             lambda file, **_kwargs: file.read_bytes()))
@@ -1115,9 +1111,9 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             # Batch immutable partition claims once and reject conflicting
             # assignments before publishing the dataset ledger.
             validate_publication_purpose(purpose, [item_split])
-            keys = evidence_partition_keys(row, receipt) if receipt else {group}
+            keys = evidence_partition_keys(row, receipt, args.get('_partition_isolation')) if receipt else {group}
             if any(key in partition_claims and partition_claims[key] != item_split for key in keys):
-                raise ValueError('One scene lineage cannot span multiple partitions')
+                raise ValueError('One observation or protected source cannot span multiple partitions')
             partition_claims.update({key: item_split for key in keys})
             for version, target in pending_media.items():
                 source_media = Path(version[0])
@@ -1167,6 +1163,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                            'history_access_mode': sample.get('history_access_mode'),
                            **({'interaction': interaction} if interaction is not None else {})})
             authority.append({'item_id': item_id, 'template_id': tid, 'answer': sample['oracle'],
+                              'source_keys': sorted(keys),
                               'protocol_id': template['protocol_id'], 'output_kind': template['output_kind'],
                               'output_schema': template['output_schema'],
                               'scorer_id': answer_contracts[tid]['scorer'],
@@ -1200,11 +1197,8 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                          + ', '.join(sorted(set(repairs) - addressed_repairs)))
     if collection is not None:
         validated_collection(args, evidence_path)
-    if len(partition_claims) == 1:
-        group, item_split = next(iter(partition_claims.items()))
-        claim_partition(args['_workspace'], group, item_split)
-    elif partition_claims:
-        claim_partitions(args['_workspace'], partition_claims)
+    if partition_claims:
+        claim_partitions(args['_workspace'], partition_claims, preview=True)
     write_indexed(root/'questions.jsonl', public)
     write_indexed(root/'authority.jsonl', authority)
     truth = {r['item_id']: r['answer'] for r in authority}
@@ -1532,6 +1526,20 @@ def prepare_item_repair(root, directory, args, repairs):
     return candidate, changed
 
 
+def partition_repair(dataset, directory, error):
+    """Use the ordinary targeted S3 replay when another release wins an exposure race."""
+    issues = [{'check': 'source_receipt', 'issue': str(error), 'template_id': gold['template_id'],
+               'item_id': gold['item_id']} for gold in rows(Path(dataset) / 'authority.jsonl')
+              if error.source in gold.get('source_keys', ())]
+    if not issues:
+        return None
+    report = Path(directory) / f'partition-conflict-{uuid4().hex}.json'
+    write(report, {'issues': issues})
+    return {'state': 'needs_input', 'stage': 'S5', 'dataset': str(dataset), 'item_quality': str(report),
+            'failed_items': len(issues), 'quality_findings': issues, 'issues_by_check': {'source_receipt': len(issues)},
+            'next': 'Use replay_deficient_step to replace the affected observations with independent sources.'}
+
+
 @with_replay_cache
 def package(args, directory, config=None, *, audit=None):
     source_root = Path(args['dataset']).resolve()
@@ -1671,14 +1679,23 @@ def package(args, directory, config=None, *, audit=None):
         raise ValueError('Delivery purpose must match the frozen production purpose')
     validate_publication_purpose(purpose, partitions)
     if quality_result and current_access() is not None:
-        access = current_access()
-        from storage.dataset_partitions import read_partitions
-
-        groups = {key: question['split'] for question in questions
-                  for key in (question['scene_group_id'], question.get('layout_id')) if key}
-        actual = read_partitions(access.root_path, groups)
-        if any(actual.get(key) != split for key, split in groups.items()):
-            raise ValueError('Delivery contains a source with conflicting or unverified partition history')
+        claims = {}
+        for question in questions:
+            gold = answers[question['item_id']]
+            record = gold['quality_input']['record']
+            keys = evidence_partition_keys(record, receipts.for_record(record), args.get('_partition_isolation'))
+            if gold.get('source_keys') != sorted(keys):
+                raise ValueError('Delivery observation lineage differs from the verified source')
+            for key in keys:
+                if claims.setdefault(key, question['split']) != question['split']:
+                    raise ValueError('One observation cannot span multiple dataset partitions')
+        try:
+            claim_partitions(current_access().root_path, claims, preview=True)
+        except PartitionConflict as error:
+            repair = partition_repair(root, directory, error)
+            if not repair:
+                raise
+            return repair
     dataset_split = 'mixed' if len(partitions) > 1 else next(iter(partitions), report['split'])
     if len(partitions) > 1 and report.get('preserve_source_splits') is not True:
         raise ValueError('Mixed evidence requires explicit preserve_source_splits in production')

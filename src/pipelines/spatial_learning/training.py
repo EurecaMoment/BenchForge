@@ -152,7 +152,7 @@ def _dataset_examples(bank, root, partition, template_ids):
 
 def _lineages(bank, partition):
     return {identity for row in bank['items'] if row['partition'] == canonical_partition(partition)
-            for name in ('scene_group', 'layout_id') if (identity := row.get(name))}
+            for identity in row.get('source_keys', [row['scene_group']])}
 
 
 def _training_question_id(row):
@@ -283,7 +283,7 @@ def run(config,run_directory,solver=None):
         raise ValueError('Training needs nonempty train, curriculum_dev and selection_dev in the selected task pool')
     if (any(bank is not None for bank, _ in (source, curriculum_source, selection_source))
             and (train_groups & (dev_groups | selection_groups) or dev_groups & selection_groups)):
-        raise ValueError('Training and development bank sources must have disjoint scene and layout groups')
+        raise ValueError('Training and development banks must have disjoint evidence sources')
     root = Path(run_directory).resolve()
     frozen_resume = _resume_contract(config, (source, curriculum_source, selection_source))
     saved = None

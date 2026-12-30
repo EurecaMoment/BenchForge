@@ -13,7 +13,7 @@ CONTROL_FIELDS = {'validate_only'}
 PLAN_DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 REVISION_INPUTS = ('execution_mode', 'quantity_contract', 'scene_selection',
-                   'preserve_source_splits', 'purpose', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
+                   'preserve_source_splits', 'partition_isolation', 'purpose', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
                    'observation_requirements', 'measurement_pilot')
 
 

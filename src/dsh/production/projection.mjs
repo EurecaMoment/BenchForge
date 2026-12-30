@@ -27,6 +27,7 @@ export const ProductionView = z.object({
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
     certified_coverage:z.number().optional(),validated_coverage:z.number().optional(),packaged:z.number().optional(),
+    measurement_feasibility:z.record(z.string(),z.number()).optional(),retained_items:z.number().optional(),
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
     release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
@@ -72,6 +73,7 @@ export function recoveryAttemptKey(task) {
   const templates = Object.keys(scope?.missing || {}).sort();
   const replay = completion.automatic_bindings?.replay_deficient_step?.question_evidence;
   return JSON.stringify([step, target_step, operation, templates, codes, completion.tool, completion.binding,
+    scope?.measurement_slots, scope?.items?.slice().sort(), scope?.groups?.slice().sort(),
     completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null]);
 }
 

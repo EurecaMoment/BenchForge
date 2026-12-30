@@ -67,16 +67,37 @@ class UnifiedDatasetPartitionTests(unittest.TestCase):
             with access_context(access):
                 self.assertEqual(assign_partitions(root, {group: "train"}), {group: "train"})
 
-    def test_verified_layouts_share_same_immutable_ledger(self):
-        group = "layout-v1:" + "a" * 32
-        first, first_access = self.workspace("capture")
-        second, second_access = self.workspace("release")
-        with access_context(first_access):
-            self.assertEqual(claim_partition(first, group, "test"), "test")
-        with access_context(second_access):
-            with self.assertRaisesRegex(ValueError, "already belongs to test"):
-                claim_partition(second, group, "train")
-            self.assertEqual(assign_partitions(second, {group: "train"}), {group: "test"})
+    def test_resource_ids_are_never_partitioned(self):
+        root, access = self.workspace("observations")
+        with access_context(access):
+            for key in ("layout-v1:" + "a" * 32, "layout-v2:" + "b" * 32, "scene-v1:sf_room.scene0"):
+                with self.assertRaisesRegex(ValueError, "Invalid source"):
+                    claim_partition(root, key, "test")
+
+    def test_batch_exposure_is_atomic_and_drafts_reserve_nothing(self):
+        from storage.access_documents import read_document, run_document_key, write_document
+        from storage.dataset_partitions import claim_partitions, PartitionConflict
+
+        root, access = self.workspace("batch")
+        authority = access.scope
+        run = str(root / "run")
+        key = run_document_key(run)
+        bank_path = str(root / "release" / "question-bank.json")
+        first, second = ("capture-observation-v1:" + name for name in ("first", "second"))
+        claims = {first: "test", second: "test"}
+        batch = {"batch": {"bank": bank_path, "run": run}, "acceptance": "s5_audited",
+                 "layout": "dataset", "items": [{"partition": "test", "source_keys": list(claims)}]}
+        done = {"state": "completed", "release": {"banks": [bank_path]}}
+        with access_context(access):
+            claim_partitions(root, claims, preview=True)
+            write_document(self.engine, authority, run_document_key(bank_path), "question-bank.json",
+                           batch, expected_revision=0)
+            self.assertEqual(read_partitions(root, claims), {})
+            claim_partition(root, second, "sealed")
+            with self.assertRaises(PartitionConflict):
+                write_document(self.engine, authority, key, "state.json", done, expected_revision=0)
+            self.assertIsNone(read_document(self.engine, authority, key, "state.json"))
+            self.assertEqual(read_partitions(root, claims), {second: "sealed"})
 
     def test_evaluations_share_a_layout_but_cannot_relabel_its_evidence(self):
         from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
@@ -103,14 +124,23 @@ class UnifiedDatasetPartitionTests(unittest.TestCase):
             other = claims({'view_index': 1}, 'test')
             claim_partitions(second, other)
             self.assertEqual(read_partitions(second, other), other)
-            with self.assertRaisesRegex(ValueError, 'already belongs'):
-                claim_partitions(second, claims({'view_index': 2}, 'dev'))
-        with access_context(original):
-            self.assertEqual(read_partitions(first, [scene['layout_id']]), {scene['layout_id']: 'dev'})
+            claim_partitions(second, claims({'view_index': 2}, 'dev'))
         with access_context(training):
-            for split in ('train', 'sealed'):
-                with self.subTest(split=split), self.assertRaises(ValueError):
-                    claim_partitions(third, claims({'view_index': 2}, split))
+            for index, split in enumerate(('train', 'sealed'), start=3):
+                claim_partitions(third, claims({'view_index': index}, split))
+                with self.subTest(split=split), self.assertRaisesRegex(ValueError, 'already belongs'):
+                    claim_partitions(third, claims({'view_index': 0}, split))
+            for name in ('capture/view_0.png', 'capture/view0.png'):
+                with self.assertRaisesRegex(ValueError, 'already belongs'):
+                    keys = evidence_partition_keys({'media': [name]}, scene)
+                    claim_partitions(third, dict.fromkeys(keys, 'train'))
+            explicit = {'protocol': 'study', 'units': ['layout']}
+            one = evidence_partition_keys({'view_index': 5}, scene, explicit)
+            two = evidence_partition_keys({'view_index': 6}, scene, explicit)
+            claim_partitions(third, dict.fromkeys(one, 'train'))
+            with self.assertRaisesRegex(ValueError, 'already belongs'):
+                claim_partitions(third, dict.fromkeys(two, 'test'))
+            claim_partitions(third, claims({'view_index': 6}, 'test'))
 
     def test_conflicting_historical_exposure_is_quarantined_without_rewriting_rows(self):
         conflict = "graph/ring/world_042018"
@@ -220,8 +250,8 @@ class UnifiedDatasetPartitionTests(unittest.TestCase):
                              {"operations": 0, "imported_groups": 0, "conflicts": [], "unavailable": 2})
 
 
-    def test_legacy_scene_receipt_is_shared_and_bulk_claims_are_batched(self):
-        group = "scene-v1:sf_legacy.scene0"
+    def test_observation_receipt_is_shared_and_bulk_claims_are_batched(self):
+        group = 'capture-observation-v1:["sf_room.scene0",0,"view",0]'
         first, publisher = self.workspace("legacy-scene")
         peer, consumer = self.workspace("second-scene")
         with access_context(publisher):

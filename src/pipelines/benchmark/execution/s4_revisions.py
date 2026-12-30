@@ -1,10 +1,16 @@
-"""Stage whole question-ledger revisions separately from frozen presentation edits."""
+"""Stage question-ledger revisions against immutable, identity-addressed S4 rows."""
+from collections import Counter
+import json
+import os
 from pathlib import Path
+from uuid import uuid4
 
 from capabilities.dataset_authoring.production import COLLECTION_VALIDATION
 from capabilities.dataset_authoring.ledger_input import ledger_rows, ledger_text
 from service_access.access_scope import current_access, workspace_path
-from storage.file_versions import changed_sources, matches_version
+from storage.artifacts import rows
+from storage.file_versions import changed_sources, file_version, matches_version
+from storage.operation_outputs import physical_path
 
 
 def checked_collection(documents, reference, original):
@@ -86,40 +92,107 @@ def verify_revision(candidate, result, documents):
         raise ValueError('A full S4 revision must retain the ordered observations, templates, splits and oracle versions')
 
 
-def presentation_delta(state, step, dataset, replacement, findings):
-    """Route a provably wording-only resubmission through normal per-item repair."""
-    from storage.artifacts import rows
-    from storage.operation_outputs import physical_path
-
+def _original_input(state, step):
     queue = state.get('ready_queue', {}).get('items', {}).get(step, {})
-    version = queue.get('input_version') or {}
-    if not dataset or not isinstance(version, dict) or state.get('bindings', {}).get('item_repairs', {}).get(step):
+    # Queue refreshes can see a newly edited workspace path even when the
+    # accepted receipt still belongs to an earlier version of that file.
+    version = queue.get('last_attempt_input_version') or queue.get('input_version') or {}
+    if not isinstance(version, dict):
         return None
     bindings = version.get('bindings', {})
     original = bindings.get('question_evidence_by_step') or bindings.get('question_evidence')
-    if not isinstance(original, str) or Path(original).parent != Path(replacement).parent:
+    if not isinstance(original, str):
         return None
     stamp = next((stamp for path, stamp in version.get('sources', ()) if path == original), None)
     if not isinstance(stamp, list) or len(stamp) != 6 or stamp[0] != 'file':
+        return None
+    return {'path': original, 'version': stamp[1:]}
+
+
+def question_key(record):
+    """A single observation can support multiple templates or named questions."""
+    if not isinstance(record, dict):
+        return None
+    if 'question_id' in record:
+        identifier = record['question_id']
+        if isinstance(identifier, str) and identifier.strip():
+            return ('question', identifier)
+        return None
+    template, evidence = record.get('template_id'), record.get('evidence_row_id')
+    if all(isinstance(value, str) and value.strip() for value in (template, evidence)):
+        return ('observation', template, evidence)
+    return None
+
+
+def _question_index(records, selected):
+    # Annotation ledgers may inherit a template from their frozen observation.
+    # Resolve it only when that observation identifies exactly one template.
+    inferred = {}
+    for key in selected:
+        if key[0] == 'observation':
+            _, template, evidence = key
+            inferred[evidence] = template if evidence not in inferred else None
+    indexed = {}
+    for record in records:
+        identity = question_key(record)
+        if (not identity and isinstance(record, dict) and 'template_id' not in record
+                and 'question_id' not in record and isinstance(record.get('evidence_row_id'), str)):
+            evidence = record['evidence_row_id']
+            if template := inferred.get(evidence):
+                identity = ('observation', template, evidence)
+        if not identity or identity in indexed:
+            return None
+        indexed[identity] = record
+    return indexed
+
+
+def _authority(dataset):
+    """Resolve item IDs from the selected records, independent of ledger order."""
+    selected = {}
+    items = set()
+    for entry in rows(physical_path(dataset) / 'authority.jsonl'):
+        record = entry.get('quality_input', {}).get('record', {})
+        identity = question_key(record)
+        item = entry.get('item_id')
+        if not identity or identity in selected or not item or item in items:
+            return None
+        if entry.get('template_id', record.get('template_id')) != record.get('template_id'):
+            return None
+        items.add(item)
+        selected[identity] = (item, record)
+    return selected
+
+
+def presentation_delta(state, step, dataset, replacement, findings):
+    """Route provably wording-only rows through normal per-item repair."""
+    source = _original_input(state, step)
+    if (not source or not dataset or Path(source['path']).parent != Path(replacement).parent
+            or state.get('bindings', {}).get('item_repairs', {}).get(step)):
         return None
     eligible = {row.get('item_id') for row in findings if row.get('check') in
                 ('review_finding', 'blind_answer_disagreement', 'evidence_necessity_review')}
     if not eligible:
         return None
-    before = ledger_rows(original, stamp[1:])
-    after = ledger_rows(replacement, None)
-    if len(before) != len(after):
+    authority = _authority(dataset)
+    if not authority:
         return None
-    edits = {}
-    seen = set()
-    for old, new in zip(before, after):
-        if isinstance(old, dict) and old.get('question_id'):
-            if old['question_id'] in seen:
-                return None
-            seen.add(old['question_id'])
+    before = _question_index(ledger_rows(source['path'], source['version']), authority)
+    after = _question_index(ledger_rows(replacement, None), authority)
+    if not before or not after or not after.keys() <= before.keys():
+        return None
+    # Reordering a full candidate ledger can change selection or difficulty slots.
+    if len(before) == len(after) and list(before) != list(after):
+        return None
+    repairs = {}
+    for identity, new in after.items():
+        old = before[identity]
         if old == new:
             continue
-        if not isinstance(old, dict) or not isinstance(new, dict):
+        if identity not in authority:
+            return None
+        item_id, frozen = authority[identity]
+        if item_id not in eligible or any(old.get(k) != frozen.get(k) for k in
+                                         ('template_id', 'evidence_row_id') if k in old):
             return None
         fields = ('question', 'question_spec')
         if {k: v for k, v in old.items() if k not in fields} != {k: v for k, v in new.items() if k not in fields}:
@@ -128,24 +201,126 @@ def presentation_delta(state, step, dataset, replacement, findings):
         if not isinstance(prior, dict) or not isinstance(proposed, dict) or prior.keys() != proposed.keys():
             return None
         delta = {k: v for k, v in proposed.items() if v != prior[k]}
-        identity = old.get('question_id')
-        if (not delta or delta.keys() - {'stem', 'context', 'conditions', 'response'}
-                or not isinstance(identity, str) or not identity or identity in edits):
+        if not delta or delta.keys() - {'stem', 'context', 'conditions', 'response'}:
             return None
-        edits[identity] = delta
-    if not edits:
-        return None
-    # Input and output orders can differ after selection. Resolve by the frozen record.
-    repairs = {}
-    matched = set()
-    for entry in rows(physical_path(dataset) / 'authority.jsonl'):
-        record = entry.get('quality_input', {}).get('record', {})
-        identity = record.get('question_id')
-        if identity in edits:
-            if entry['item_id'] not in eligible or identity in matched:
-                return None
-            matched.add(identity)
-            repairs[entry['item_id']] = edits[identity]
-    if len(matched) == len(edits) and len(repairs) == len(edits):
-        return repairs
-    return None
+        repairs[item_id] = delta
+    return repairs or None
+
+
+def _merge_rows(before, after, path, workspace):
+    """Expand explicit row replacements without changing relative asset resolution."""
+    from storage.confined_files import open_write
+
+    destination = path.with_name('question-revision-' + uuid4().hex + '.jsonl')
+    output = open_write(workspace, destination) if os.name == 'posix' else destination.open('xb')
+    with output as stream:
+        for key, row in before.items():
+            stream.write((json.dumps(after.get(key, row), ensure_ascii=False, allow_nan=False) + '\n').encode())
+    return destination
+
+
+def stage_replay_rows(state, step, documents, workspace, replacement, issues=None):
+    """Bind a revision to an archived, completed question collection.
+
+    A retained row counts only toward work in progress. Completion still
+    requires the normal S4 checks on the merged ledger and S5 package checks.
+    """
+    prior = state.get('s4_replay_baselines', {}).get(step)
+    if prior:
+        receipt = documents.load(f"replays/{prior['revision']}/{step}.json") or {}
+        product = receipt.get('step_receipt', {}).get('result') or {}
+        source = prior['source']
+        flagged = set(prior['flagged'])
+    else:
+        product = state['steps'][step].get('result') or {}
+        source = _original_input(state, step)
+        flagged = {row.get('item_id') for row in issues or ()}
+    reference = product.get('question_collection')
+    path = Path(replacement)
+    if (not source or not reference or not product.get('dataset')
+            or Path(source['path']).parent != path.parent
+            or state.get('bindings', {}).get('item_repairs', {}).get(step)):
+        return replacement, None
+    try:
+        receipt = checked_collection(documents, reference, source['path'])
+        selected = _authority(product['dataset'])
+        if not selected:
+            return replacement, None
+        before = _question_index(ledger_rows(source['path'], source['version']), selected)
+    except (OSError, KeyError, TypeError, ValueError):
+        # Missing or stale baselines must go through full admission.
+        return replacement, None
+    if not before or not selected.keys() <= before.keys():
+        return replacement, None
+    with ledger_text(path) as (stream, version):
+        after = _question_index((json.loads(line) for line in stream if line.strip()), selected)
+    if not after:
+        return replacement, None
+    submitted = {'path': str(path), 'version': version}
+    if after.keys() < before.keys() and len(after) < receipt['items']:
+        if not after.keys() <= selected.keys():
+            raise ValueError('Partial repair must identify selected S4 rows by question_id or template_id and evidence_row_id')
+        base = before
+        if prior:
+            base = _question_index(ledger_rows(prior['path'], prior['version']), selected)
+            if not base or list(base) != list(before):
+                raise ValueError('The previous S4 candidate changed. Submit a complete ledger.')
+        path = _merge_rows(base, after, path, workspace)
+        version = file_version(path)
+        after = {**base, **after}
+    if list(before) != list(after):
+        return str(path), None
+    affected = set(flagged)
+    if not affected or not affected <= {item for item, _ in selected.values()}:
+        # A shard-wide finding lacks the necessary proof of independence.
+        return str(path), None
+    groups = {}
+    for key, (item, record) in selected.items():
+        if before[key] != after[key]:
+            affected.add(item)
+        group = (record.get('question_group') or {}).get('id')
+        if group:
+            groups.setdefault(group, set()).add(item)
+    for members in groups.values():
+        if members & affected:
+            affected.update(members)
+    retained = {item: record['template_id'] for item, record in selected.values() if item not in affected}
+    reusable = [list(key) for key, (item, _) in selected.items() if item in retained]
+    return str(path), {
+        'question_collection': reference, 'source': source, 'submitted': submitted,
+        'path': str(path), 'version': version,
+        'flagged': sorted(flagged), 'retained': retained, 'affected': sorted(affected), 'reusable': reusable,
+    }
+
+
+def revise_candidate(state, step, documents, workspace, path):
+    """Keep earlier edits when a failed candidate receives another local patch."""
+    baselines = state.get('s4_replay_baselines', {})
+    previous = baselines.get(step)
+    if not previous or previous['path'] == str(path) and matches_version(path, previous['version']):
+        return str(path)
+    revised, baseline = stage_replay_rows(state, step, documents, workspace, str(path))
+    if baseline:
+        baselines[step] = {**baseline, 'revision': previous['revision']}
+    else:
+        with ledger_text(path) as (stream, _):
+            if sum(1 for line in stream if line.strip()) < len(previous['retained']) + len(previous['affected']):
+                raise ValueError('Partial repair needs unambiguous frozen S4 identities. Submit the complete ledger.')
+        baselines.pop(step)
+    return revised
+
+
+def retained_counts(state, step, documents):
+    """Return verified counts for display only, never a release receipt."""
+    baseline = state.get('s4_replay_baselines', {}).get(step)
+    if not baseline or documents is None or not baseline['retained']:
+        return Counter()
+    if (baseline['revision'] != state.get('replay_step_revisions', {}).get(step)
+            or baseline['path'] != state.get('bindings', {}).get('question_evidence_by_step', {}).get(step)
+            or not matches_version(baseline['path'], baseline['version'])):
+        return Counter()
+    try:
+        checked_collection(documents, baseline['question_collection'], baseline['source']['path'])
+    except (OSError, TypeError, ValueError):
+        return Counter()
+    return Counter(baseline['retained'].values())

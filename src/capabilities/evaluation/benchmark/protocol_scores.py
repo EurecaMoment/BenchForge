@@ -172,7 +172,9 @@ def _development_items(dataset, partition):
         raise ValueError('Managed evaluation requires an accepted publication or an explicit dev partition')
     public = rows(safe_path(dataset, 'questions.jsonl', must_exist=True))
     questions = _index_records(public, kind='Development', required_fields=('split', 'scene_group_id'))
-    groups = {group for row in questions.values() for group in (row['scene_group_id'], row.get('layout_id')) if group}
+    authority = rows(safe_path(dataset, 'authority.jsonl', must_exist=True))
+    sources = {row['item_id']: row.get('source_keys') for row in authority}
+    groups = {key for item, row in questions.items() for key in (sources.get(item) or [row['scene_group_id']])}
     actual = read_partitions(access.root_path, groups)
     if not groups or any(row['split'] != 'dev' for row in questions.values()) or any(
             actual.get(group) != 'dev' for group in groups):

@@ -21,7 +21,8 @@ from pipelines.benchmark.execution.repair import create_plan
 from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks, recovery_guidance, scoped_step_tasks
 from capabilities.dataset_authoring.item_bindings import collection_ref, record_binding
 from capabilities.dataset_authoring.production import produce
-from capabilities.dataset_authoring.production import normalize_item_repair, package
+from capabilities.dataset_authoring.production import normalize_item_repair, package, partition_repair
+from storage.dataset_partitions import PartitionConflict
 from pipelines.reviews.service import gate, review
 from pipelines.benchmark.design.plan_versions import current as active_plan
 from capabilities.scene_library.source_policy import check_source
@@ -151,7 +152,12 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
                 if frozen is None or (root / logical_value(frozen)).resolve() != file:
                     raise ValueError(f'{step}: the formal receipt is complete; submit evidence for deficient steps only')
                 continue
-            previous[step] = str(file)
+            if field == 'question_evidence_by_step' and step in state.get('s4_replay_baselines', {}):
+                from pipelines.benchmark.execution.s4_revisions import revise_candidate
+
+                previous[step] = revise_candidate(state, step, documents, root, file)
+            else:
+                previous[step] = str(file)
         bindings[field] = previous
     return bindings
 
@@ -372,6 +378,7 @@ def execute_step(step, arguments, directory, environment, client):
             # independent evidence ledger a second time.
             shard['_template_offsets'] = {}
         product = produce({**arguments, **shard, 'purpose': environment['inputs'].get('purpose'),
+                        '_partition_isolation': environment['inputs'].get('partition_isolation'),
                         '_measurement_pilot_run': (environment.get('_batch_run')
                                                    if environment['inputs'].get('measurement_pilot') else None),
                         '_quantity': environment.get('_requirement_contract', {}).get('quantity', {}),
@@ -429,6 +436,14 @@ def execute_step(step, arguments, directory, environment, client):
             }
             refs = {'observations': collection_ref(observation_collection or collection),
                     'question_evidence': collection_ref(collection)}
+            assignment = environment.get('_measurement_slots', {}).get(step['id'])
+            if assignment:
+                from pipelines.benchmark.design.measurement_slots import bind_items
+                from storage.artifacts import rows as load_rows
+                from storage.operation_outputs import physical_path as resolve_dataset
+
+                authority = load_rows(resolve_dataset(product['dataset']) / 'authority.jsonl')
+                scope['slots'] = bind_items(assignment, authority, observation_collection or collection)
             product['production_binding'] = record_binding(product['dataset'], scope, refs)
         return product
     if operation == 'data.package':
@@ -450,6 +465,7 @@ def execute_step(step, arguments, directory, environment, client):
                 raise ValueError('S5 requires the committed production binding for its S4 shard')
         result = package({**arguments, 'purpose': environment['inputs'].get('purpose'),
                         '_production_binding': production_binding,
+                        '_partition_isolation': environment['inputs'].get('partition_isolation'),
                         '_batch_run': environment.get('_batch_run'),
                         '_review_fraction': environment.get('_requirement_contract', {}).get('blind_review_fraction', 0),
                         '_batch_work': environment.get('_batch_work', {}),
@@ -910,7 +926,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                    '_compatible_scene_families': compatible_scene_families(plan, args['_workspace']),
                    '_replayed_collections': state.get('replay_step_revisions', {})}
     if execution_mode == 'production' and plan.get('assessment'):
+        from pipelines.benchmark.design.measurement_slots import shard_slots
+
         environment['_allocations'] = step_allocations(plan['steps'], plan['inputs']['selections'])
+        environment['_measurement_slots'] = shard_slots(plan, environment['_allocations'])
     # Verify active plans and pending user edits before advancement, halting execution if the plan is superseded or pending update.
     item_repairs = state['bindings'].get('item_repairs', {})
     # Once an S4 repair has passed S4, its presentation is already in the reviewed
@@ -953,7 +972,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         if (active and (not same_plan or active['pending'] or revised)) or (expected_plan and not active):
             return stop_for_plan(active)
         if active and not args.get('_review_nested'):
-            for key in ('seed','split','target_items','selections','scene_selection','target_scene_count','preserve_source_splits'):
+            for key in ('seed','split','target_items','selections','scene_selection','target_scene_count','preserve_source_splits','partition_isolation'):
                 expected = plan['inputs'].get(key, False) if key == 'preserve_source_splits' else plan['inputs'].get(key)
                 if key in args.get('bindings',{}) and args['bindings'][key]!=expected:
                     raise ValueError('Run bindings must honor the active edited '+key)
@@ -1485,6 +1504,11 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             environment.pop('_repair_question_collection', None)
             environment.pop('_s4_item_repairs', None)
             environment.pop('_question_revision_version', None)
+            environment.pop('_s4_reusable_rows', None)
+            baseline = state.get('s4_replay_baselines', {}).get(step['id'])
+            if baseline and baseline['path'] == arguments.get('question_evidence'):
+                environment['_question_revision_version'] = baseline['version']
+                environment['_s4_reusable_rows'] = {tuple(key) for key in baseline['reusable']}
             if question_revision:
                 if operation != 'templates.produce' or question_revision['original'] != arguments:
                     raise ValueError('Revised S4 ledger requires the original frozen input selection')
@@ -1727,6 +1751,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 # A later S4 commit expands the quality population for the next package.
                 # In-flight workers keep their own snapshot.
                 environment.pop('_scene_quota_issues', None)
+                state.get('s4_replay_baselines', {}).pop(step['id'], None)
             if not question_revision and operation == 'templates.produce' and step['id'] in item_repairs:
                 s4_applied_repairs[step['id']] = item_repairs[step['id']]
             remember_collection(step)
@@ -2012,16 +2037,51 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     state.pop('missing_binding', None)
     state.pop('step', None)
     state.pop('stage_review', None)
-    if state.get('release') and expected_plan:
-        from storage.plan_versions import ActivePlanChanged as ReleasePlanChanged, guard_release
+    from storage.plan_versions import ActivePlanChanged as ReleasePlanChanged, guard_release
 
-        try:
-            with guard_release(args['_workspace'], session, expected_plan):
-                documents.save('state.json', state)
-        except ReleasePlanChanged as error:
-            return stop_for_plan(error.active)
-    else:
+    def save_release():
+        if state.get('release') and documents.access is None:
+            from storage.dataset_partitions import claim_partitions, publication_claims
+
+            members = []
+            for path in state['release']['banks']:
+                bank = read(physical_path(path))
+                if (bank.get('acceptance') != 's5_audited'
+                        or (bank.get('batch') or {}).get('bank') != path):
+                    raise ValueError('Batch release and audited question bank disagree')
+                members.extend(bank['items'])
+            if members:
+                claim_partitions(args['_workspace'], publication_claims(members))
         documents.save('state.json', state)
+
+    try:
+        if state.get('release') and expected_plan:
+            with guard_release(args['_workspace'], session, expected_plan):
+                save_release()
+        else:
+            save_release()
+    except ReleasePlanChanged as error:
+        return stop_for_plan(error.active)
+    except PartitionConflict as error:
+        # The batch was rolled back. Reopen only packages using the contested source.
+        affected = []
+        for step in plan['steps']:
+            if step['uses'] != 'data.package':
+                continue
+            name = step['id']
+            prior = state['steps'][name]
+            folder = run_root / 'steps' / name
+            repair = partition_repair(physical_path(prior['result']['dataset']), folder, error)
+            if repair:
+                quarantine_package(prior['result'], folder)
+                state['steps'][name] = {**prior, 'state': 'needs_input', 'result': repair}
+                affected.append(name)
+        if not affected:
+            raise
+        state.pop('release', None)
+        state.update(state='needs_input', step=affected[0], stage='S5', next=str(error))
+        documents.save('state.json', state)
+        return {'run': str(run_root.resolve()), **state}
     return {'run': str(run_root.resolve()), 'outputs': {k: v['result'] for k, v in state['steps'].items()}, **state}
 
 

@@ -216,6 +216,9 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
 
     complete_scene_selection(inputs, workspace, session, assessment=args.get('assessment'))
     inputs.update({k: args[k] for k in ('evidence', 'seed', 'split', 'service_config') if k in args})
+    from storage.dataset_partitions import validate_isolation
+
+    validate_isolation(inputs.get('partition_isolation'))
     # Bind a declared seed before applying defaults. Preserve conflicting declarations for validation.
     assessment = args.get('assessment')
     dataset = assessment.get('dataset') if isinstance(assessment, dict) else None
@@ -449,6 +452,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                     if requirements['registered_trajectory']:
                         raise ValueError(f'{tid} requires native evidence. A program world cannot certify it.')
             value['requirement_contract'] = compile_request(value['assessment'], inputs, catalog)
+            from pipelines.benchmark.design.measurement_slots import assign_slots
+
+            prior_slots = None if new_user_round else (previous or {}).get('measurement_slots')
+            value['measurement_slots'] = assign_slots(value['requirement_contract'], prior_slots)
             if not previous or new_user_round:
                 _validate_instance_supply(coverage, value['assessment']['scenes'],
                                           value['template_contracts'], catalog)

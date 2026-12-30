@@ -234,6 +234,15 @@ class CollectionStageSeparationTests(TestCase):
         self.assertEqual(issue['certified_observation']['observation_id'],
                          accepted['collected_observations'][0])
 
+    def test_s3_exposure_rejects_only_occupied_observations_before_candidate_selection(self):
+        self.fixture.partition_history.side_effect = lambda _, keys: dict.fromkeys(keys, 'sealed')
+        with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query') as probe:
+            result = self.fixture.collect([self.observation()])
+        probe.assert_not_called()
+        self.assertEqual(result['items'], 0)
+        self.assertIn('already belongs to sealed', result['issues'][0]['issue'])
+        self.assertEqual(result['issues'][0]['recovery'], 'select_source_in_plan_partition')
+
     def test_s3_partition_conflict_is_a_source_repair_before_query_execution(self):
         row = {**self.observation(), 'split': 'test'}
         with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query') as probe:

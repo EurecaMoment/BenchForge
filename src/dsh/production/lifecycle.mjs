@@ -98,7 +98,13 @@ export function recoveryInstruction(work, view, submitted) {
     const instructions = typeof completion.value === 'string' && completion.value.trim()
       ? ' Completion guidance: '+completion.value.trim().slice(0, 768) : '';
     const required = completion.requires?.length ? ' Include '+completion.requires.join(', ')+'.' : '';
-    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+instructions+automatic+preview;
+    const work = completion.measurement_work;
+    const example = work?.examples?.[0];
+    const measurement = example ? ' Pending on '+work.count+' observation(s). Example: '+
+      JSON.stringify({row:example.evidence_row_id, template:example.template_id, actions:example.pending,
+        public_roles:example.missing_roles, parameters:example.missing_parameters})+
+      '. Inspect the frozen rows for the complete set. Choose supported bindings or replan within the user contract.' : '';
+    return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+measurement+instructions+automatic+preview;
   });
   if (work.tasks.length > actions.length) actions.push('More tasks in decision.recovery_work');
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
@@ -109,7 +115,7 @@ export function recoveryInstruction(work, view, submitted) {
     'Use the formal findings as diagnostic data. Choose a feasible task. Test a representative row before regenerating a whole shard. '+
     'When reusing observations, follow the registered evidence contract. If the available source cannot support the query, '+
     'use an authorized alternative or propose a compatible execution repair preserving the original objectives. '+
-    'For a rejected question, repair only affected rows. Keep accepted rows, split, quota and permissions. '+
+    'Repair only affected rows using question_id or template_id with evidence_row_id. Keep accepted rows, data-use rules, quotas and permissions. '+
     'Submit the revised evidence through the indicated binding. Status checks alone cannot fill a gap. '+
     'If one path is blocked, try another authorized task. If all are blocked, report the concrete unmet prerequisite for each.';
 }

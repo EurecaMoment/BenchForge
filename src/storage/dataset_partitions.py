@@ -15,17 +15,23 @@ from service_access.access_scope import current_access
 from storage.access_identity import workspace_namespace
 
 
-LAYOUT_ID = re.compile(r"layout-v[12]:[0-9a-f]{32}")
 WORLD_ID = re.compile(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/world_-?[0-9]+")
 PROGRAM_ID = re.compile(r"program-v1:[a-zA-Z0-9_.-]+:-?[0-9]+")
-SCENE_ID = re.compile(r"scene-v1:sf_[A-Za-z0-9_-]+[.]scene[0-9]+")
 OBSERVATION_PREFIX = "capture-observation-v1:"
-EVALUATION_PARTITIONS = frozenset({"dev", "test"})
+ISOLATION_PREFIX = "protocol-isolation-v1:"
 PARTITIONS = frozenset({"train", "dev", "test", "sealed", "curriculum_dev", "selection_dev"})
 # Store a second record for a contaminated lineage. Its original partition
 # stays intact for replay and for older readers of the partition ledger.
 _CONFLICT_PREFIX = "partition-conflict-v1:"
 HISTORY_CHECKPOINT_PREFIX = "spatial-partition-history-v1:"
+
+
+class PartitionConflict(ValueError):
+    def __init__(self, source, assigned):
+        self.source = source
+        reason = (f"already belongs to {assigned}" if assigned else "has conflicting historical partitions")
+        super().__init__(f"Evidence source {source} {reason}. Select an independent observation or episode "
+                         "permitted by the plan. Derivatives cannot cross splits.")
 
 
 def canonical_partition(split):
@@ -36,13 +42,41 @@ def canonical_partition(split):
     return split
 
 
-def claim_partition(workspace, group, split):
-    return claim_partitions(workspace, {group: split})[group]
+def validate_isolation(value):
+    if value is None:
+        return
+    if (not isinstance(value, dict) or set(value) != {"protocol", "units"}
+            or not isinstance(value["protocol"], str) or not value["protocol"].strip()
+            or not isinstance(value["units"], list) or not value["units"]
+            or any(unit not in ("scene", "layout") for unit in value["units"])):
+        raise ValueError("partition_isolation requires a protocol ID and units from scene, layout")
 
 
-def claim_partitions(workspace, groups):
-    """Claim the requested partition; formal production never reassigns an item."""
-    _assign(workspace, groups, strict=True)
+def publication_claims(items):
+    claims = {}
+    for item in items:
+        keys = item.get("source_keys") or [item["scene_group"]]
+        for key in keys:
+            _validate_group(key)
+            split = canonical_partition(item["partition"])
+            if claims.setdefault(key, split) != split:
+                raise PartitionConflict(key, claims[key])
+    return claims
+
+
+def claim_partition(workspace, group, split, *, preview=False):
+    return claim_partitions(workspace, {group: split}, preview=preview)[group]
+
+
+def claim_partitions(workspace, groups, *, preview=False):
+    """A candidate is checked without exposing it. Publication rechecks under locks."""
+    if preview:
+        history = read_partitions(workspace, groups)
+        for key, split in groups.items():
+            if key in history and history[key] != canonical_partition(split):
+                raise PartitionConflict(key, history[key])
+    else:
+        _assign(workspace, groups, strict=True)
     return groups
 
 
@@ -115,42 +149,58 @@ def _assign(workspace, groups, *, strict):
     if not proposed:
         return {}
     with _scope(workspace) as (connection, namespace, owner):
-        history, local = _locked_history(connection, namespace, owner, proposed)
-        claims = {}
-        result = {}
-        for group, split in proposed.items():
-            seen = history.get(group, set())
-            if len(seen) > 1 or None in seen:
-                if strict:
-                    raise ValueError(f"Scene group {group} has conflicting historical partitions")
-                result[group] = None
-                continue
-            actual = next(iter(seen), split)
-            if strict and actual != split:
-                raise ValueError(f"Scene group {group} already belongs to {actual}; derivatives cannot cross splits")
-            if group not in local:
-                claims[group] = actual
-            result[group] = actual
-        stored = _insert_claims(connection, namespace, claims)
-        conflicts = {}
-        for group, split in stored.items():
-            actual = canonical_partition(split)
-            if actual == result[group]:
-                continue
+        return _apply(connection, namespace, owner, proposed, strict)
+
+
+def claim_publication(connection, scope, groups):
+    """Commit a complete publication in the same transaction as its formal receipt."""
+    if not groups:
+        return
+    for group in groups:
+        _validate_group(group)
+    owner = connection.execute(select(workspaces.c.host_id, workspaces.c.owner_id).where(
+        workspaces.c.workspace_id == scope.workspace_id)).one()
+    _apply(connection, scope.workspace_id, owner,
+           {key: canonical_partition(split) for key, split in groups.items()}, strict=True)
+
+
+def _apply(connection, namespace, owner, proposed, strict):
+    history, local = _locked_history(connection, namespace, owner, proposed)
+    claims = {}
+    result = {}
+    for group, split in proposed.items():
+        seen = history.get(group, set())
+        if len(seen) > 1 or None in seen:
             if strict:
-                raise ValueError(f"Scene group {group} already belongs to {actual}; derivatives cannot cross splits")
-            if history.get(group):
-                conflicts[_conflict_key(group)] = "quarantined"
-                result[group] = None
-            else:
-                result[group] = actual
-        _insert_claims(connection, namespace, conflicts)
+                raise PartitionConflict(group, None)
+            result[group] = None
+            continue
+        actual = next(iter(seen), split)
+        if strict and actual != split:
+            raise PartitionConflict(group, actual)
+        if group not in local:
+            claims[group] = actual
+        result[group] = actual
+    stored = _insert_claims(connection, namespace, claims)
+    conflicts = {}
+    for group, split in stored.items():
+        actual = canonical_partition(split)
+        if actual == result[group]:
+            continue
+        if strict:
+            raise PartitionConflict(group, actual)
+        if history.get(group):
+            conflicts[_conflict_key(group)] = "quarantined"
+            result[group] = None
+        else:
+            result[group] = actual
+    _insert_claims(connection, namespace, conflicts)
     return result
 
 
 def _validate_group(group):
     if (not isinstance(group, str) or not group
-            or group.startswith((_CONFLICT_PREFIX, HISTORY_CHECKPOINT_PREFIX))):
+            or group.startswith((_CONFLICT_PREFIX, HISTORY_CHECKPOINT_PREFIX, "layout-v1:", "layout-v2:", "scene-v1:"))):
         raise ValueError("Invalid source group identity")
 
 
@@ -174,26 +224,22 @@ def _scope(workspace):
 
 
 def _shared_group(group):
-    return group.startswith(OBSERVATION_PREFIX) or any(
-        pattern.fullmatch(group) for pattern in (LAYOUT_ID, WORLD_ID, PROGRAM_ID, SCENE_ID))
+    return group.startswith((OBSERVATION_PREFIX, ISOLATION_PREFIX)) or WORLD_ID.fullmatch(group) or PROGRAM_ID.fullmatch(group)
 
 
 def _locked_history(connection, namespace, owner, groups):
     locks = []
     for group in sorted(groups):
         shared = owner is not None and _shared_group(group)
-        if shared and LAYOUT_ID.fullmatch(group):
-            # Keep the lock identity used by existing benchmark processes.
-            locks.append(("owner-layout-partition", *owner, group))
-        elif shared:
+        if shared:
             locks.append(("owner-source-partition", *owner, group))
         else:
             locks.append(("workspace-source-partition", namespace, group))
     lock_entities(connection, locks)
-    return _history(connection, namespace, owner, groups, proposed=groups)
+    return _history(connection, namespace, owner, groups)
 
 
-def _history(connection, namespace, owner, groups, *, proposed=None):
+def _history(connection, namespace, owner, groups):
     private_keys, shared_keys = set(), set()
     markers = {}
     for group in groups:
@@ -214,31 +260,14 @@ def _history(connection, namespace, owner, groups, *, proposed=None):
                               .where(scope)).all()
     history = {}
     local = set()
-    peer_evaluations = {}
     for workspace_id, group, split in rows:
         if group in markers:
             history.setdefault(markers[group], set()).add(None)
         else:
             partition = canonical_partition(split)
-            # Physical layouts stay disjoint within a dataset. Across workspaces
-            # the actual observation carries the exact evaluation partition.
-            if (workspace_id != namespace and partition in EVALUATION_PARTITIONS
-                    and (LAYOUT_ID.fullmatch(group) or SCENE_ID.fullmatch(group))):
-                peer_evaluations.setdefault(group, set()).add(partition)
-                continue
             history.setdefault(group, set()).add(partition)
             if workspace_id == namespace:
                 local.add(group)
-    for group, partitions in peer_evaluations.items():
-        claimed = history.get(group, set())
-        if claimed and claimed <= EVALUATION_PARTITIONS:
-            continue
-        # Never override a local assignment or an exposure to training, sealed,
-        # quarantined or non-benchmark data. Reconciliation passes sets here.
-        requested = proposed.get(group) if proposed else None
-        if not claimed and isinstance(requested, str) and requested in EVALUATION_PARTITIONS:
-            continue
-        history.setdefault(group, set()).update(partitions)
     return history, local
 
 

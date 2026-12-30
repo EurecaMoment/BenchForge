@@ -7,6 +7,7 @@ import re
 from urllib.error import HTTPError
 
 from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection, navigation_instance
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, PublicInputGap
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
@@ -39,9 +40,13 @@ from pipelines.benchmark.execution.camera_pairs import (
     CAMERA_TEMPLATES, additional_pairs, body_frame_claim, camera_pair_claim, resolve_pair_media, unique_camera_tracks,
 )
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
+from pipelines.benchmark.execution.measurement_feasibility import (
+    evidence_id, measurement_feasibility, measurement_requirements, measurement_summary,
+)
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
-from storage.dataset_partitions import claim_partitions
+from storage.dataset_partitions import PartitionConflict, claim_partitions
+from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
 from storage.file_versions import file_version, matches_version
 
 
@@ -56,15 +61,16 @@ def _require_certified_public_views(record, template, base):
         identities = {((frames[index] if frames else None) or Path(base, name).resolve())
                       for index, name in enumerate(media)}
         if len(identities) < required_views:
-            raise ValueError(f'This item requires {required_views} distinct certified public views, '
-                             f'but this evidence row provides {len(identities)}. '
-                             'Bind the views together using ordered view_indices or retained_frames '
-                             'from the accepted capture, or select a compatible measurement.')
+            raise EvidenceDependencyError(
+                f'This item requires {required_views} distinct certified public views, '
+                f'but this evidence row provides {len(identities)}. '
+                'Bind the views together using ordered view_indices or retained_frames '
+                'from the accepted capture, or select a compatible measurement.',
+                'public_view_binding', required=required_views, available=len(identities))
 
 
 def _check_visible_targets(capture, record, targets):
     """A scene-level witness must also be usable in the public observation."""
-    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
     from capabilities.dataset_authoring.native_primitives import visible
 
     view = capture.view(0)
@@ -156,7 +162,6 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         capture.native_stage_file()
         capture.file('evidence.json')
         if base_id in SEMANTIC_ATTRIBUTES:
-            from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
             from capabilities.dataset_authoring.fixed_geometry import semantic_target_ids
 
             attribute = SEMANTIC_ATTRIBUTES[base_id]
@@ -237,7 +242,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         # inputs, a complete declared native recipe already defines an S3
         # feasibility probe. Captures without such a query remain reusable.
         binding = template_program_binding(template)
-        if binding != f'{base_id.lower()}/v1' or 'operator_program' in template:
+        if not binding:
             return dependencies
         if recipe is None:
             recipe = record.get('derivation')
@@ -249,7 +254,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         if not (declared_recipe or history_query):
             return dependencies
         public_roles = {parameter['name'] for parameter in template['parameters']}
-        if parameters is None and declared_recipe:
+        if parameters is None and declared_recipe and binding == f'{base_id.lower()}/v1':
             parameters = recipe.get('inputs')
         if not isinstance(parameters, dict) or not public_roles <= parameters.keys():
             return dependencies
@@ -262,6 +267,9 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         return dependencies
     try:
         _, files = derive_source_answer(template, query, base, receipt)
+    except PublicInputGap:
+        # A typed program may consume overlays authored only after collection.
+        return dependencies
     except KeyError as error:
         # A collection may name only some of the eventual public roles. The
         # complete question supplies the remaining measurement parameters.
@@ -269,6 +277,8 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         if error.args[0] in public_roles and error.args[0] not in query['parameters']:
             return dependencies
         raise
+    if admission is not None:
+        admission['oracle_replayed'] = True
     return dependencies | files
 
 
@@ -363,7 +373,7 @@ def addressable_observations(rows):
         yield {**row, 'row_id': identifier}
 
 
-def _observation_rows(collection, accepted):
+def _observation_rows(collection, accepted, by_identity=None):
     """Index only rows in the unchanged, sealed S3 ledger."""
     if not collection.get('evidence') or not collection.get('evidence_version'):
         raise ValueError('evidence_row_id needs a frozen S3 ledger with a versioned receipt')
@@ -381,8 +391,13 @@ def _observation_rows(collection, accepted):
             if not line.strip():
                 continue
             frozen = json.loads(line)
-            if observation_identity(frozen, path.parent) not in accepted:
+            identity = observation_identity(frozen, path.parent)
+            if identity not in accepted:
                 raise ValueError('The frozen S3 ledger includes an uncertified observation')
+            if by_identity is not None:
+                if identity in by_identity:
+                    raise ValueError('The frozen S3 ledger repeats an observation identity')
+                by_identity[identity] = frozen
             rows.append(frozen)
             # Older ledgers may have separate row and item IDs. Both refer to
             # this exact certified record; conflicting aliases stay ambiguous.
@@ -466,6 +481,15 @@ def _bind_certified_views(spec, assets, media, base):
     return bound
 
 
+def _inherit_evidence_id(record, frozen):
+    proof = frozen.get('_observation_admission') or {}
+    if proof.get('evidence_id'):
+        if 'evidence_id' in record and record['evidence_id'] != proof['evidence_id']:
+            raise ValueError('evidence_id conflicts with the current certified observation. '
+                             'Use evidence_row_id from the active S3 ledger and inherit its identity.')
+        record.update(evidence_row_id=frozen['row_id'], evidence_id=proof['evidence_id'])
+
+
 def _bind_observation_row(record, frozen, base):
     """Inherit source identity and attachments while retaining the authored query."""
     # A nullable optional selector is absent in automatic mode. The empty
@@ -540,6 +564,7 @@ def _bind_observation_row(record, frozen, base):
         record.setdefault('oracle_version', reference.get('oracle'))
     bound = {**record, 'template_id': frozen['template_id'], 'split': frozen['split'],
              'provenance': {**source, **recipe}, 'media': media}
+    _inherit_evidence_id(bound, frozen)
     bound.setdefault('assets', frozen.get('assets', []))
     if 'question_group' in frozen:
         bound['question_group'] = frozen['question_group']
@@ -570,14 +595,17 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
     identities = set(collection['collected_observations'])
     for identity in identities:
         template, task, revision, media, episode, assets = json.loads(identity)
-        accepted[_observation_key([template, task, revision, media, episode])].append((assets, None))
-        views = [re.search(r'/capture/view_([0-9]+)[.]png$', name) for name in media
+        accepted[_observation_key([template, task, revision, media, episode])].append((assets, None, identity))
+        views = [re.search(r'/capture/view_?([0-9]+)[.]png$', Path(name).as_posix()) for name in media
                  if isinstance(name, str)]
         if not episode and views and len(views) == len(media) and all(views):
             alias = [template, task, revision, [{'view_index': int(view[1])} for view in views], episode]
-            accepted[_observation_key(alias)].append((assets, tuple(media)))
+            accepted[_observation_key(alias)].append((assets, tuple(media), identity))
     records = []
     by_id = None
+    by_identity = {} if collection.get('measurement_feasibility') else None
+    if by_identity is not None:
+        by_id = _observation_rows(collection, identities, by_identity)
     with ledger_text(source, expected=expected_version) as (stream, _):
         for index, line in enumerate(stream, 1):
             if not line.strip():
@@ -615,8 +643,11 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                 if (template_ids is None or record.get('template_id') in template_ids) and in_question_group_scope(
                         planned, record, group_ids):
                     *binding, assets = _observation_parts(record, Path(source).parent)
-                    matches = {media for frozen, media in accepted.get(_observation_key(binding), ())
-                               if (assets[:len(frozen)] if allow_question_assets else assets) == frozen}
+                    matches = {(media, key if by_identity is not None else None)
+                               for frozen, media, key in accepted.get(_observation_key(binding), ())
+                               if (assets[:len(frozen)] if allow_question_assets else assets) == frozen
+                               and (not explicit_reference or by_identity is None
+                                    or by_identity[key]['row_id'] == record['evidence_row_id'])}
                     if len(matches) != 1:
                         message = 'references observations outside its accepted S3 collection'
                         if not explicit_reference and collection.get('evidence_version'):
@@ -631,7 +662,9 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                             'with evidence_row_id. For an oracle over accepted inputs omit answer_selector '
                             'and the ledger path and use derive_answer=true. For a measured answer provide '
                             'a separate JSON source with its answer_selector.')
-                    media, = matches
+                    (media, key), = matches
+                    if by_identity is not None:
+                        _inherit_evidence_id(record, by_identity[key])
                     if media is not None:
                         record['media'] = list(media)
             except (OSError, ValueError) as error:
@@ -810,6 +843,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                             if key not in ('camera_pair_from_episode', 'body_frames_from_episode')}
                     if index in pairs else raw) for index, raw in records]
     annotations = (environment.get('_assessment') or {}).get('annotations', {})
+    contracts = {}
     planned = all_planned if group_ids is None else [group for group in all_planned
                                                    if group['id'] in group_ids]
     admitted, issues, versions, instances = [], list(syntax), {}, defaultdict(list)
@@ -818,21 +852,35 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     navigation_instances = set()
     if candidate_pool:
         issues.clear()
-    totals, groups, episodes, identities, tags = Counter(), {}, {}, set(), set()
+    totals, layouts, episodes, identities, tags = Counter(), set(), {}, set(), set()
     cache, media_files, assets_checked = {}, set(), {}
     source_receipts = {}
-    # Freeze the dataset assignment from evidence, including incomplete observations.
+    candidate_sources = {}
+    # Layouts count toward coverage. Only published observations determine exposure.
     for index, raw in records:
         if index not in origins or index in rejected:
             continue
         receipt = source_receipts[index] = receipts.for_record({'provenance': origins[index]})
-        split = partitions[index]
-        group = receipt_layout(receipt)
-        if group in groups and groups[group] != split:
-            raise ValueError('One accepted layout cannot span multiple dataset partitions')
-        groups[group] = split
+        layouts.add(receipt_layout(receipt))
+        if current_access() is not None:
+            try:
+                candidate_sources[index] = evidence_partition_keys(
+                    {**raw, 'provenance': origins[index]}, receipt, environment['inputs'].get('partition_isolation'))
+            except (ValueError, TypeError, KeyError):
+                # The normal source validator reports malformed or incomplete bindings.
+                continue
+    if candidate_sources:
+        from storage.dataset_partitions import read_partitions
+
+        keys = {key for sources in candidate_sources.values() for key in sources}
+        history = read_partitions(current_access().root_path, keys)
+        for index, sources in candidate_sources.items():
+            for key in sorted(sources):
+                if key in history and history[key] != partitions[index]:
+                    rejected[index] = str(PartitionConflict(key, history[key]))
+                    rejection_checks[index] = 'evidence_partition'
+                    break
     # Consume explicit rows first, then fill remaining slots from verified recordings.
-    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
     from capabilities.dataset_authoring.fixed_native import has_native_geometry
 
     geometry_sources = {}
@@ -890,7 +938,9 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             media_files.update(files)
             assets = _file_paths(record, 'assets', source.parent)
             record['assets'] = assets
-            required = episode_requirements(template, annotations)
+            if template['id'] not in contracts:
+                contracts[template['id']] = measurement_requirements(template, annotations)
+            required = contracts[template['id']]
             interactive = template['protocol']['interaction_required']
             check = 'native_episode'
             episode = episode_validator(record, receipt,
@@ -917,6 +967,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             reusable_observation = {
                 'task_id': origin['task_id'], 'revision': origin['revision'],
                 'observation_id': identity, 'split': record['split'],
+                'evidence_id': evidence_id(identity, receipt, record),
             }
             check = 'public_view_binding'
             _require_certified_public_views(record, template, source.parent)
@@ -966,8 +1017,10 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if episode and episode.get('path'):
                 dependencies.add(episode['path'])
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
+            proof = measurement_feasibility(record, required, replayed=admission.get('oracle_replayed', False))
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,
+                'evidence_id': reusable_observation['evidence_id'], 'measurement_feasibility': proof,
                 'question_validated': False, **admission}
             candidate = (record, row_versions, tag, identity)
             coverage = None
@@ -1013,7 +1066,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 continue
             diagnostics = rejected_candidates if candidate_pool else issues
             issue = {'record': index, 'template_id': raw.get('template_id') if isinstance(raw, dict) else None,
-                     'check': check, 'issue': str(error)}
+                     'check': check, 'issue': str(error), 'status': 'rejected'}
             recovery = {
                 'evidence_partition': 'select_source_in_plan_partition',
                 'native_episode': 'bind_or_collect_native_episode',
@@ -1025,7 +1078,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 issue.update(owner_stage='S3', recovery=recovery)
             if reusable_observation is not None and check in ('public_view_binding', 'query_truth_feasibility'):
                 issue['certified_observation'] = reusable_observation
-            if check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError):
+            if isinstance(error, EvidenceDependencyError):
                 issue['dependency'] = error.dependency
             if (check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError)
                     and error.dependency.get('kind') in ('native_scene_geometry', 'native_container_geometry')):
@@ -1132,13 +1185,20 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                             if index not in picked and slots[index]['template'] in contract['label_counts'])
         for _, dependencies, _, _ in observations[len(admitted):]:
             versions.update(dependencies)
+    indexed = list(addressable_observations([record for record, _, _, _ in observations]))
+    feasibility = measurement_summary(indexed, contracts, chain(issues, rejected_candidates))
+    if complete:
+        try:
+            partition_claims = collect_partition_claims(
+                (record for record, _, _, _ in admitted), receipts, environment['inputs'])
+            if partition_claims and current_access() is not None:
+                claim_partitions(current_access().root_path, partition_claims, preview=True)
+        except ValueError as error:
+            issues.append({'check': 'evidence_partition', 'issue': str(error),
+                           'recovery': 'select_source_in_plan_partition'})
+            complete = False
     if complete and not preflight:
         workspace = environment.get('_workspace') or str(source.parent)
-        partition_claims = collect_partition_claims(
-            (record for record, _, _, _ in observations), receipts, environment['inputs'])
-        if partition_claims:
-            claim_partitions(workspace, partition_claims)
-        indexed = addressable_observations([record for record, _, _, _ in observations])
         frozen, versions = freeze_collection(workspace, source,
             [(record, index) for index, record in enumerate(indexed)], {}, versions)
         from capabilities.dataset_authoring.question_group_receipts import register_collection_evidence
@@ -1177,9 +1237,10 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         'used_scene_sources': [{'task_id': tid, 'revision': revision} for tid, revision in sorted({
             (record['provenance']['task_id'], record['provenance']['revision']) for record, _, _, _ in observations})],
         'collected_observations': [identity for _, _, _, identity in observations],
+        'measurement_feasibility': feasibility,
         **({'navigation_targets': sorted(occupied)} if occupied else {}),
         **({'evidence_index': evidence_index} if evidence_index else {}),
-        'collection': {'records': len(observations), 'scenes': len(groups), 'media_files': len(media_files),
+        'collection': {'records': len(observations), 'scenes': len(layouts), 'media_files': len(media_files),
                        'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
         **({'additional_camera_pairs': added} if added else {}),
         'annotations': {'items': 0}, 'question_authoring_required': True,

@@ -250,8 +250,10 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
     }
     if operation == 'revise_question_evidence':
         task['completion']['value'] = (
-            'Use the original S4 step and a new complete question_evidence JSONL. Keep accepted S3 rows, '
-            'update candidate bindings and public facts together, then rerun the oracle and independent review.')
+            'Use the original S4 step and a new question_evidence JSONL beside the original ledger. '
+            'Submit changed rows by unique question_id or (template_id, evidence_row_id). '
+            'Use the complete ledger if identity or the original version is unavailable. Keep accepted S3 '
+            'rows, update bindings and public facts together, then rerun the oracle and independent review.')
     if operation in ('repair_questions', 'revise_question_evidence', 'repair_item_presentation'):
         from pipelines.benchmark.execution.choice_revision import choice_revision_available
 
@@ -263,6 +265,19 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
                 'choice or ordered-sequence draft from frozen observations. Use the manual ledger if automatic checks fail.')
     if samples := correction_samples(issues):
         task['corrections'] = samples
+    public_gaps = [row for row in issues if row.get('recovery') == 'bind_public_inputs']
+    if public_gaps:
+        task['completion']['measurement_work'] = {
+            'count': len(public_gaps),
+            'examples': [{key: row[key] for key in (
+                'template_id', 'record', 'evidence_row_id', 'evidence_id', 'missing_roles') if key in row}
+                for row in public_gaps[:8]],
+            'actions': ['bind_public_inputs'],
+        }
+        task['completion']['value'] = (
+            'Repair the missing public roles on the named rows in question_spec.observation_inputs. '
+            'Keep the certified frames. Add grounded overlays in question_assets or bind supported '
+            'automatic publication parameters. ' + task['completion'].get('value', ''))
     if operation == 'collect_evidence':
         task['dispatch'] = {'tool': 'benchforge_prepare', 'action': 'deficits'}
     if operation == 'supply_counterfactuals':
@@ -820,6 +835,43 @@ def _collection_recovery(task, plan, state, result):
         completion['value'] = ' '.join(notes + [completion.get('value', '')]).strip()
 
 
+def _measurement_work(task, step, state):
+    """Carry pending S3 obligations to the first S4 author, scoped to the current shard."""
+    if task['operation'] != 'author_questions':
+        return
+    sources = binding_roots(step.get('arguments', {}).get('evidence'))
+    if len(sources) != 1:
+        return
+    source = state.get('steps', {}).get(sources[0], {})
+    if source.get('state') != 'completed':
+        return
+    result = source.get('result') or {}
+    proof = result.get('measurement_feasibility') or {}
+    templates = task['scope']['missing']
+    groups = step.get('question_group_ids')
+    pending = [row for row in proof.get('rows', ()) if row['status'] == 'pending'
+               and (not templates or row['template_id'] in templates)
+               and (groups is None or row.get('group_id') in groups)]
+    if not pending:
+        return
+    completion = task['completion']
+    actions = sorted({action for row in pending for action in row['pending']})
+    completion['measurement_work'] = {
+        'count': len(pending), 'examples': pending[:8], 'actions': actions,
+        'evidence': result.get('evidence'), 'collection_revision': result.get('collection_revision'),
+    }
+    notes = ['Read _observation_admission.measurement_feasibility on each frozen row. '
+             'Use its row_id as evidence_row_id. Choose observations within the planned quotas.']
+    if 'bind_parameters' in actions:
+        notes.append('Complete missing_parameters using the certified targets and public parameter bindings.')
+    if 'bind_public_inputs' in actions:
+        notes.append('Bind missing_roles in question_spec.observation_inputs. Use verified automatic '
+                     'publication or attach source-grounded evidence in question_assets.')
+    if 'verify_oracle' in actions:
+        notes.append('Use derive_answer=true with the certified oracle or bind an independently replayable answer.')
+    completion['value'] = ' '.join(notes + [completion.get('value', '')]).strip()
+
+
 def _question_requirements(task, plan):
     """Keep the frozen input recipe visible when a repair becomes a plan revision."""
     from capabilities.dataset_authoring.observation_inputs import REPRESENTATIONS
@@ -884,6 +936,7 @@ def readiness_tasks(plan, state, *, documents=None):
                 _collection_recovery(task, plan, state, result)
             elif step['uses'] == 'templates.produce' and task['operation'] in (
                     'repair_questions', 'author_questions', 'resolve_question_evidence', 'revise_execution_plan'):
+                _measurement_work(task, step, state)
                 _question_requirements(task, plan)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source

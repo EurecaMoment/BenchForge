@@ -215,7 +215,7 @@ def test_audited_training_consumes_s5_bank_and_dev_receipts_without_reusing_scen
     assert measured['steps'] == 1
     assert solver.trained == [train_item['item_id']]
     assert measured['sealed_test_used'] is False
-    with pytest.raises(ValueError, match='disjoint scene and layout groups'):
+    with pytest.raises(ValueError, match='disjoint evidence sources'):
         run({**settings, 'selection_dataset': dev}, tmp_path / 'conflict', Solver())
 
 

@@ -149,7 +149,7 @@ class SceneLayoutIdentityTests(unittest.TestCase):
             self.assertEqual(complete['state'], 'completed')
             self.assertEqual((complete['layout_count'], complete['state_count']), (1, 2))
 
-    def test_s3_rejects_cross_partition_layout_states_with_distinct_task_ids(self):
+    def test_s3_checks_independent_sources_sharing_one_layout(self):
         sources = [{'task_id': f'sf_room.scene{index}', 'revision': 0} for index in range(2)]
         records = [{'provenance': source, 'split': split, 'template_id': 'C43-T01'}
                    for source, split in zip(sources, ('train', 'dev'))]
@@ -164,5 +164,7 @@ class SceneLayoutIdentityTests(unittest.TestCase):
                 {'scene_group_id': row['task_id'], 'layout_id': 'layout-v1:a'} for row in sources]
             file = Path(directory) / 'evidence.jsonl'
             file.write_text(''.join(json.dumps(record) + '\n' for record in records))
-            with self.assertRaisesRegex(ValueError, 'layout cannot span'):
-                validate_collection({'scene_sources': sources, 'evidence': str(file)}, directory, environment, None)
+            result = validate_collection({'scene_sources': sources, 'evidence': str(file)}, directory, environment, None)
+            self.assertEqual(result['state'], 'needs_evidence')
+            self.assertEqual(result['collection']['scenes'], 1)
+            self.assertFalse(any(issue['check'] == 'partition' for issue in result['issues']))

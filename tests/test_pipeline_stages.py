@@ -249,6 +249,9 @@ class PipelineStageTests(unittest.TestCase):
     def test_requirement_batch_releases_only_after_all_reviews(self):
         self.requirement_batch('exact', 1)
 
+    def test_final_exposure_race_reopens_the_affected_package(self):
+        self.requirement_batch('exact', 1, conflict_during_signing=True)
+
     def test_best_effort_can_deliver_a_reviewed_partial_batch(self):
         self.requirement_batch('best_effort', 2)
 
@@ -363,7 +366,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(resumed['steps']['accepted_scenes']['artifact']['artifact_id'], accepted)
         self.assertEqual([call.args[0]['uses'] for call in executed.call_args_list], ['collection.validate'])
 
-    def requirement_batch(self, mode, target, *, replace_during_signing=False):
+    def requirement_batch(self, mode, target, *, replace_during_signing=False, conflict_during_signing=False):
         from capabilities.dataset_authoring.dataset_bank import open_bank
 
         plan = json.loads(self.plan.read_text())
@@ -383,6 +386,22 @@ class PipelineStageTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
             open_bank(bank_path)
         self.continue_review()
+        if conflict_during_signing:
+            from storage.dataset_partitions import claim_partition
+            from storage.artifacts import rows
+
+            dataset = pending['steps']['package']['result']['dataset']
+            gold, = rows(Path(dataset) / 'authority.jsonl')
+            claim_partition(self.root, gold['source_keys'][0], 'sealed')
+            blocked = self.advance()
+            self.assertEqual(blocked['state'], 'needs_input')
+            self.assertNotIn('release', blocked)
+            result = blocked['steps']['package']['result']
+            self.assertEqual(result['quality_findings'][0]['item_id'], gold['item_id'])
+            self.assertEqual(result['quality_findings'][0]['check'], 'source_receipt')
+            with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
+                open_bank(bank_path)
+            return
         if replace_during_signing:
             from storage.plan_versions import guard_release
 

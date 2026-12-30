@@ -10,30 +10,50 @@ from capabilities.dataset_authoring.replay_cache import cached_file, version
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import retained_references
 from storage.confined_files import open_read
-from storage.dataset_partitions import OBSERVATION_PREFIX
+from storage.dataset_partitions import ISOLATION_PREFIX, OBSERVATION_PREFIX
 
 
-def evidence_partition_keys(record, receipt):
-    """Pin each verified source independently of the template, row ID and file location."""
-    keys = {receipt['scene_group_id']}
-    if receipt.get('layout_id'):
-        keys.add(receipt['layout_id'])
-    origin = record.get('provenance') or record.get('s3_provenance') or {}
-    if not receipt.get('task_id') or type(receipt.get('revision')) is not int or receipt.get('world_program'):
+def evidence_partition_keys(record, receipt, isolation=None):
+    """Bind verified original observations independently of template, row ID and copies."""
+    keys = set()
+    if isolation:
+        from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
+
+        for unit in isolation['units']:
+            target = receipt_layout(receipt) if unit == 'layout' else physical_scene(receipt)
+            keys.add(ISOLATION_PREFIX + json.dumps([isolation['protocol'], unit, target], separators=(',', ':')))
+    if receipt.get('world_program'):
+        # All conditions derived from a single seeded world share the source.
+        keys.add(receipt['scene_group_id'])
         return keys
-    identity = [receipt['task_id'], receipt['revision']]
+    origin = record.get('provenance') or record.get('s3_provenance') or {}
+    task = receipt.get('task_id', origin.get('task_id'))
+    revision = receipt.get('revision', origin.get('revision'))
+    if not task or type(revision) is not int or revision < 0:
+        raise ValueError('Observation lineage requires an accepted task_id and revision')
+    frames = retained_references(origin)
     observations = []
-    for frame in retained_references(origin):
+    episodes = set(origin.get('native_episode_ids') or [])
+    if origin.get('native_episode_id'):
+        episodes.add(origin['native_episode_id'])
+    for frame in frames:
         if frame:
             observations.append(['frame', frame['batch_id'], frame['job_id'], frame['view_id']])
-    episodes = list(origin.get('native_episode_ids') or [])
-    if origin.get('native_episode_id'):
-        episodes.append(origin['native_episode_id'])
+            if re.fullmatch(r'trajectory-[0-9a-f]{32}', str(frame['batch_id'])):
+                episodes.add(frame['batch_id'])
     observations.extend(['episode', episode] for episode in episodes)
-    if not observations:
-        observations.extend(['view', index] for index in static_view_indices(record, origin))
+    # The same native view can be bound by an index or an accepted file path.
+    # Include static media even when an episode supplies additional frames.
+    indices = set(static_view_indices(record, origin))
+    for i, name in enumerate(record.get('media') or ()):
+        if i < len(frames) and frames[i]:
+            continue
+        match = re.fullmatch(r'view_?([0-9]+)\.png', Path(name).name)
+        if match:
+            indices.add(int(match[1]))
+    observations.extend(['view', index] for index in indices)
     for observation in observations or [['capture']]:
-        keys.add(OBSERVATION_PREFIX + json.dumps(identity + observation, separators=(',', ':')))
+        keys.add(OBSERVATION_PREFIX + json.dumps([task, revision, *observation], separators=(',', ':')))
     return keys
 
 

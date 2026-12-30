@@ -407,9 +407,9 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
             gold = by_id[item]
             tid = question['template_id']
             layout = question.get('layout_id') or question.get('scene_group_id')
-            for lineage in (layout, question.get('scene_group_id')):
-                if lineage and partitions.setdefault(lineage, question.get('split')) != question.get('split'):
-                    raise ValueError(f'{item}: scene lineage crosses partitions')
+            for lineage in gold.get('source_keys', ()):
+                if partitions.setdefault(lineage, question.get('split')) != question.get('split'):
+                    raise ValueError(f'{item}: observation lineage crosses partitions')
             if constrained(distribution):
                 slots.append(supply_slot(tid, gold.get('source_provenance', {}), layout,
                                          label=(gold.get('answer') or {}).get('label')))
@@ -598,8 +598,10 @@ def verify_difficulty(root, authority, expected):
 
 def verify_batch_bindings(plan, steps, run, *, documents):
     from capabilities.dataset_authoring.item_bindings import collection_ref, verify_binding
+    from pipelines.benchmark.design.measurement_slots import bind_items, shard_slots
     from pipelines.benchmark.execution.bindings import binding_roots
 
+    assignments = shard_slots(plan)
     authoring_steps = {step['id'] for step in plan['steps'] if step['uses'] == 'templates.produce'}
     failures = {}
     for step in plan['steps']:
@@ -625,6 +627,12 @@ def verify_batch_bindings(plan, steps, run, *, documents):
                     raise ValueError('S4 input does not inherit the committed question evidence receipt')
             shipped = verify_binding(delivered['dataset'], delivered['production_binding'],
                                      run=run, step=source_step)
+            if assignments:
+                evidence = steps[scene_step]['result'] if scene_step else {}
+                truth = rows(physical_path(delivered['dataset']) / 'authority.jsonl')
+                expected = bind_items(assignments[source_step], truth, evidence)
+                if expected != shipped['scope'].get('slots'):
+                    raise ValueError('Delivery differs from the S4 measurement slot and evidence bindings')
             if original != shipped and (not delivered.get('repaired_items')
                     or shipped['derived_from'] != original['revision']
                     or shipped['scope'] != original['scope']

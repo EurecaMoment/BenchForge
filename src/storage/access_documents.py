@@ -190,6 +190,33 @@ def read_document(engine, scope, run_id, name, *, enforce_role=False):
         return row
 
 
+def _publish_sources(connection, scope, run_id, name, document):
+    """Only an exposed pilot, independent bank or final batch binds observation use."""
+    from storage.dataset_partitions import claim_publication, publication_claims
+
+    if name == 'question-bank.json':
+        if (document.get('layout') == 'dataset' and not document.get('batch')
+                and document.get('acceptance') in ('s5_audited', 's4_pilot')):
+            claim_publication(connection, scope, publication_claims(document['items']))
+        return
+    release = document.get('release')
+    if name != 'state.json' or not release or document.get('state') != 'completed':
+        return
+    items = []
+    for path in release.get('banks', ()):
+        key = _identity(scope, run_document_key(path), 'question-bank.json')
+        row = connection.execute(_query(key)).mappings().first()
+        if not row:
+            raise DocumentConflict('Batch release is missing a committed question bank')
+        bank = hydrate_document(connection, key, row['document'])
+        batch = bank.get('batch') or {}
+        if (bank.get('acceptance') != 's5_audited' or batch.get('bank') != path
+                or run_document_key(batch['run']) != run_id):
+            raise DocumentConflict('Batch release and audited question bank disagree')
+        items.extend(bank['items'])
+    claim_publication(connection, scope, publication_claims(items))
+
+
 # Perform compare-and-swap writes with expected versions; version zero allows only creation, rejecting overwrites on conflict.
 def write_document(engine, scope, run_id, name, document, *, expected_revision, split_large=False,
                    prepared=None, transition=None):
@@ -227,6 +254,8 @@ def write_document(engine, scope, run_id, name, document, *, expected_revision, 
         if current != expected_revision:
             raise DocumentConflict("Pipeline document changed; reload the committed revision")
         revision = current + 1
+        if name == 'question-bank.json' or name == 'state.json' and document.get('release'):
+            _publish_sources(connection, scope, run_id, name, document)
         if transition is not None:
             if name != 'state.json' or transition['decision'] != document.get('decision'):
                 raise DocumentConflict('Transition must describe the committed pipeline state')

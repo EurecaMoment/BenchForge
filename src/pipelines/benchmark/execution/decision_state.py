@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
+from pipelines.benchmark.design.measurement_slots import covered_counts, shard_slots
 from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
 from pipelines.benchmark.execution.recovery_reference import work_reference
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
@@ -44,6 +45,8 @@ def transition(plan, state, *, documents=None):
     receipts, issues, retry_times = {}, {}, []
     delivered = 0
     certified = 0
+    readiness = Counter()
+    retained_items = 0
     streamed = streaming_template_ids(plan)
     observations = set()
     queue = state.get('ready_queue', {}).get('items', {})
@@ -57,6 +60,9 @@ def transition(plan, state, *, documents=None):
         if op == 'collection.validate':
             counts = Counter(result.get('per_template', {}))
             certified += counts.total()
+            proof = result.get('measurement_feasibility') or {}
+            readiness.update({key: proof.get(key, 0) for key in ('ready', 'pending', 'rejected')})
+            counts = covered_counts(result, counts)
             tid = step.get('arguments', {}).get('evidence_template')
             if tid in streamed and result.get('collected_observations'):
                 keys = set(result['collected_observations'])
@@ -64,9 +70,17 @@ def transition(plan, state, *, documents=None):
                 observations.update(keys)
             accepted.update(counts)
         if op == 'templates.produce':
+            current = Counter(result.get('per_template', {}))
             if row.get('state') == 'completed':
-                authored.update(result.get('per_template', {}))
-            validated.update(result.get('per_template', {}))
+                authored.update(current)
+            elif name in state.get('s4_replay_baselines', {}):
+                from pipelines.benchmark.execution.s4_revisions import retained_counts
+
+                retained = retained_counts(state, name, documents)
+                authored.update(retained)
+                retained_items += retained.total()
+                current |= retained
+            validated.update(current)
         if op == 'data.package' and row.get('state') == 'completed':
             delivered += result.get('accepted', 0)
         if row.get('state') != 'completed':
@@ -92,7 +106,11 @@ def transition(plan, state, *, documents=None):
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
+    assignments = shard_slots(plan) if recovery_tasks else {}
     for task in recovery_tasks:
+        assignment = assignments.get(task['target_step']) or assignments.get(task['step'])
+        if assignment:
+            task['scope']['measurement_slots'] = assignment
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
             defects = {(dep['template_id'], dep['evidence_row_id']) for dep in task.get('dependencies', ())
@@ -142,6 +160,7 @@ def transition(plan, state, *, documents=None):
     view = {'schema': 'benchforge.decision/v2', 'contract_rev': state['contract_rev'],
             'state_rev': revision, 'workflow_state': state.get('state'),
             'certified': certified, 'certified_coverage': certified_coverage.total(),
+            'measurement_feasibility': dict(readiness), 'retained_items': retained_items,
             'evidence_shortfall': dict(expected - accepted), 'authored': sum(authored.values()),
             'validated_coverage': validated_coverage.total(),
              'validated_questions': validated_questions,
@@ -182,7 +201,8 @@ def refresh_recovery_view(plan, state, *, documents=None):
     view = {**previous, 'recovery_tasks': snapshot['recovery_tasks'],
             'recovery_revision': snapshot['recovery_revision']}
     for key in ('next_action', 'ready', 'in_flight', 'due_at', 'certified', 'certified_coverage',
-                'validated_coverage', 'validated_questions',
+                'validated_coverage', 'validated_questions', 'measurement_feasibility',
+                'retained_items', 'authored', 'remaining', 'quantity_status',
                 'evidence_shortfall', 'question_shortfall', 'issues'):
         view[key] = snapshot[key]
     if 'recovery_work' in snapshot:

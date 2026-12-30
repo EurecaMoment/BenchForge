@@ -25,6 +25,9 @@ from storage.artifacts import jsonl, write
 
 class RetainedCollectionTests(unittest.TestCase):
     def setUp(self):
+        history = patch('storage.dataset_partitions.read_partitions', return_value={})
+        self.partition_history = history.start()
+        self.addCleanup(history.stop)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()

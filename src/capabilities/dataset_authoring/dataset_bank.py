@@ -16,7 +16,7 @@ from database.engine import engine_for
 from service_access.access_scope import current_access, workspace_path
 from storage.access_documents import hydrate_document, run_document_key, read_document, write_document
 from storage.artifacts import read_jsonl
-from storage.dataset_partitions import canonical_partition
+from storage.dataset_partitions import canonical_partition, publication_claims
 from storage.json_io import write_json
 from storage.operation_outputs import is_projected_text, logical_path, projected_text
 from storage.files import safe_path
@@ -146,6 +146,12 @@ def publish_bank(directory, dataset, questions, *, layout, templates=None, audit
     else:
         acceptance = 'development'
     items = [_entry(question, layout, templates, acceptance) for question in questions]
+    if layout == 'dataset' and (dataset / 'authority.jsonl').is_file():
+        source_keys = {row['item_id']: row['source_keys'] for row in read_jsonl(
+            safe_path(dataset, 'authority.jsonl', must_exist=True)) if 'source_keys' in row}
+        for item in items:
+            if item['id'] in source_keys:
+                item['source_keys'] = source_keys[item['id']]
     if calibration_stage and (not items or any(row['partition'] != 'dev' for row in items)):
         raise ValueError('A production pilot requires a managed S4 development dataset')
     if len({row['id'] for row in items}) != len(items):
@@ -262,13 +268,9 @@ def _validate_bank(bank, dataset, scope):
     if scope is not None and bank['layout'] == 'dataset':
         from storage.dataset_partitions import read_partitions
 
-        groups = {}
-        for row in bank['items']:
-            for group in (row['scene_group'], row.get('layout_id')):
-                if group:
-                    groups.setdefault(group, set()).add(row['partition'])
+        groups = publication_claims(bank['items'])
         assigned = read_partitions(current_access().root_path, groups)
-        if any(splits != {assigned.get(group)} for group, splits in groups.items()):
+        if any(split != assigned.get(group) for group, split in groups.items()):
             raise ValueError('Question bank has conflicting or unverified source partitions')
     return bank, dataset
 

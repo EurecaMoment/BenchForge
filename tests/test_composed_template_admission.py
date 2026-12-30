@@ -219,7 +219,7 @@ class ComposedAdmission(TestCase):
                         '_template_observation_requirements': frozen_observations}, self.client)
         self.assertEqual(collected['state'], 'completed', collected.get('issues'))
         with (
-            patch('capabilities.dataset_authoring.production.claim_partition'),
+            patch('capabilities.dataset_authoring.production.claim_partitions'),
             patch('capabilities.dataset_authoring.production.load_policy', return_value=self.policy),
             patch('capabilities.dataset_authoring.production.SceneReceipts', return_value=self.receipts),
         ):

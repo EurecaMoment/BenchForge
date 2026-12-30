@@ -29,7 +29,7 @@ from capabilities.dataset_authoring.collection_recovery import (
     candidate_identity, freeze_collection, prepare_parameters, record_identity, snapshot_question_assets,
 )
 from capabilities.dataset_authoring.replay_cache import CollectionReplay, with_replay_cache
-from capabilities.dataset_authoring.evidence_dependency import evidence_finding
+from capabilities.dataset_authoring.evidence_dependency import PublicInputGap, evidence_finding
 from capabilities.dataset_authoring.question_group_receipts import (
     missing_question_group_members, validate_question_group_member,
 )
@@ -337,25 +337,32 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
 
 
 def _replay_inputs(template, record, base, receipt, dependencies, *, require_episode,
-                   require_locomotion, derive_answer, generated_assets=False):
-    """Pin every input of static replay before it runs; complex paths validate fresh."""
-    if (record.get('assets') and not generated_assets or 'retained_interaction' in record
-            or derive_answer and 'operator_program' in template
-            or template.get('reasoning_contract') or template['protocol']['interaction_required']
-            or record['provenance'].get('native_episode_id')
+                   require_locomotion, derive_answer, generated_assets=False, episode=None):
+    """Pin row dependencies. Recheck the active episode and aggregate constraints separately."""
+    if ('retained_interaction' in record or template.get('reasoning_contract')
+            or generated_assets and 'operator_program' in template):
+        return None
+    episode_path = (episode or {}).get('path')
+    if not episode_path and (
+            template['protocol']['interaction_required'] or record['provenance'].get('native_episode_id')
             or episode_requirements(template, {'require_robot_locomotion': require_locomotion,
                                                'require_native_episode': require_episode})['registered_trajectory']):
         return None
     try:
         answer = base / record['provenance']['path']
-        if str(answer) not in receipt.get('artifacts', ()):
+        if str(answer) not in receipt.get('artifacts', ()) and str(answer) != episode_path:
             if derive_answer:
                 return None
             answer = workspace_path(answer)
-        media = [base / name for name in record.get('media', ())]
-        return {str(path): file_version(path) for path in
-                {Path(name).resolve() for name in [answer, *dependencies, *media]}}
-    except (OSError, ValueError, TypeError, PermissionError):
+        files = [answer, *dependencies, *(base / name for name in record.get('media', ()))]
+        if not generated_assets:
+            files.extend(base / name for name in record.get('assets', ()))
+        if episode_path:
+            files.append(episode_path)
+            if episode.get('event'):
+                files.append(episode['event']['evidence']['path'])
+        return {str(path): file_version(path) for path in {Path(name).resolve() for name in files}}
+    except (OSError, ValueError, TypeError, KeyError):
         return None
 
 
@@ -602,7 +609,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     if not counts:
         raise ValueError('S3 requires explicit per-template item counts')
     templates = {row['id']: row for row in all_templates()}
-    totals, groups, versions, episodes, media_files = Counter(), {}, {}, {}, set()
+    totals, layouts, versions, episodes, media_files = Counter(), set(), {}, {}, set()
     admitted_rows, answers, repairs, asset_checks = [], {}, [], {}
     camera_labels = {}
     from pipelines.benchmark.design.measurement_feedback import candidate_priority, selection_guidance
@@ -670,6 +677,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         identity = {'record': index, 'template_id': record.get('template_id'), 'item_id': record.get('item_id')}
         if isinstance(record.get('evidence_row_id'), str):
             identity['evidence_row_id'] = record['evidence_row_id']
+            if isinstance(record.get('evidence_id'), str):
+                identity['evidence_id'] = record['evidence_id']
         from_index = index in capture_index_rows
         auto_static = False
         joined = set()
@@ -740,10 +749,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 raise
             issues.append({**identity, 'check': 'partition', 'issue': str(error)})
             continue
-        group = receipt_layout(receipt)
-        if group in groups and groups[group] != split:
-            raise ValueError('One accepted layout cannot span multiple dataset partitions')
-        groups[group] = split
+        layouts.add(receipt_layout(receipt))
         if not isinstance(record.get('template_id'), str) or record['template_id'] not in counts:
             if collect_issues:
                 issues.append({**identity, 'check': 'allocation', 'issue': 'Template is absent from the saved S1 allocation'})
@@ -892,13 +898,45 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                                **evidence_finding(error)})
                 continue
         assets = record.get('assets', ())
+        # Screen against accepted rows before opening native episode receipts.
+        # A replay hit still requires the current ledger's uniqueness checks.
+        try:
+            candidate_keys = candidate_identity(template, record, source.parent)
+            if candidate_keys[0] in task_identities or candidate_keys[1] in public_identities:
+                raise ValueError('Duplicate question/evidence binding within the collection')
+        except ValueError as error:
+            if auto_static:
+                index_checks[index] = str(error)
+            else:
+                issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error),
+                               **evidence_finding(error)})
+            continue
+        retained_interaction = 'retained_interaction' in record
+        try:
+            requirements = template.get('observation_requirements') or {}
+            if (requirements.get('long_horizon_controller') or requirements.get('retained_sensor_channels')) and not retained_interaction:
+                raise ValueError('This template requires native retained control receipts')
+            episode_options = item_episode_options(template, retained=retained_interaction,
+                                                  require_registered=require_episode,
+                                                  robot_locomotion=require_locomotion)
+            episode = validate_native_episode(record, receipt, **episode_options) if episode_options is not None else None
+        except (ValueError, KeyError, TypeError) as error:
+            issues.append({**identity, 'check': 'native_episode', 'issue': str(error)})
+            continue
         generated_assets = bool(replay.key is not None and derive_answer and assets and calibration_output
                                 and all(Path(path).is_absolute() and Path(path).is_relative_to(calibration_output.parent)
                                         for path in assets))
         replay_versions = (_replay_inputs(template, record, source.parent, receipt, media_dependencies,
                                          require_episode=require_episode, require_locomotion=require_locomotion,
-                                          derive_answer=derive_answer, generated_assets=generated_assets)
+                                          derive_answer=derive_answer, generated_assets=generated_assets, episode=episode)
                            if replay.key is not None else None)
+        reusable = environment.get('_s4_reusable_rows')
+        if reusable is not None:
+            from pipelines.benchmark.execution.s4_revisions import question_key
+
+            if question_key(record) not in reusable:
+                row_replay['invalidated'] += 1
+                replay_versions = None
         replay_key = replay.key_for(template, record, source.parent, receipt, seed) if replay_versions and not generated_assets else None
         # Validate newly published attachments against this packet, while reusing
         # deterministic native truth from exactly the same accepted inputs.
@@ -907,28 +945,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         cached = replay.get(replay_key, replay_versions)
         if cached is None:
             certified = replay.certified_files(receipt) if derive_answer and replay_key is not None else None
-            try:
-                candidate_keys = candidate_identity(template, record, source.parent)
-                if candidate_keys[0] in task_identities or candidate_keys[1] in public_identities:
-                    raise ValueError('Duplicate question/evidence binding within the collection')
-            except ValueError as error:
-                if auto_static:
-                    index_checks[index] = str(error)
-                else:
-                    issues.append({**identity, 'check': 'question_and_answer', 'issue': str(error)})
-                continue
-            retained_interaction = 'retained_interaction' in record
-            try:
-                requirements = template.get('observation_requirements') or {}
-                if (requirements.get('long_horizon_controller') or requirements.get('retained_sensor_channels')) and not retained_interaction:
-                    raise ValueError('This template requires native retained control receipts')
-                episode_options = item_episode_options(template, retained=retained_interaction,
-                                                      require_registered=require_episode,
-                                                      robot_locomotion=require_locomotion)
-                episode = validate_native_episode(record, receipt, **episode_options) if episode_options is not None else None
-            except (ValueError, KeyError, TypeError) as error:
-                issues.append({**identity, 'check': 'native_episode', 'issue': str(error)})
-                continue
             try:
                 row_replay['executed'] += 1
                 if derive_answer:
@@ -974,7 +990,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                     else:
                         dependencies = validate_source_binding(template, record, source.parent, receipt, sample['oracle'])
                 except (ValueError, KeyError, IndexError, TypeError, PermissionError) as error:
-                    issues.append({**identity, 'check': 'oracle_replay', 'issue': str(error)})
+                    issues.append({**identity, 'check': 'oracle_replay', 'issue': str(error),
+                                   **evidence_finding(error)})
                     continue
             try:
                 presentation = validate_spec(sample.get('question_spec'), sample['parameters'], len(sample['media']), sample['assets'])
@@ -1016,14 +1033,14 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                     raise ValueError('Duplicate question/evidence binding within the collection')
             except (ValueError, OSError) as error:
                 issue = str(error)
-                if ('missing required target evidence: marker_image' in issue
-                        and execution_template_id(template) == 'C01-T01' and 'operator_program' not in template):
-                    issue += (' For automatic markers, bind marker_labels to both entities and select a view '
-                              'where each projected center hits its own depth-valid visible instance with room for labels.')
+                if isinstance(error, PublicInputGap) and 'marker_image' in error.missing_roles:
+                    issue += (' For automatic markers, bind the supported target labels to visible entities '
+                              'or supply a grounded overlay in question_assets.')
                 if auto_static:
                     index_checks[index] = issue
                 else:
-                    issues.append({**identity, 'check': 'question_and_answer', 'issue': issue})
+                    check = 'public_observation' if isinstance(error, PublicInputGap) else 'question_and_answer'
+                    issues.append({**identity, 'check': check, 'issue': issue, **evidence_finding(error)})
                 continue
             row_versions = {}
             try:
@@ -1045,7 +1062,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                     'slot': slot, 'row_versions': row_versions, 'sample': {
                         'source_provenance': {'path': answer_path},
                         'source': sample['source'] if answer_path not in receipt.get('artifacts', ()) else None,
-                        **({'oracle': sample['oracle']} if derive_answer else {}),
+                        'oracle': sample['oracle'],
                     },
                 }, certified=certified)
         else:
@@ -1071,8 +1088,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 continue
             row_versions = cached['row_versions']
             sample = cached['sample']
-            episode = None
-            retained_interaction = False
         if template['id'] in quotas:
             from capabilities.dataset_authoring.collection_recovery import certified_instance
 
@@ -1260,11 +1275,17 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     submitted = source
     quantity = shard_quantity(environment, counts, totals)
     complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
+    if complete:
+        try:
+            partition_claims = collect_partition_claims(
+                (record for record, _ in admitted_rows), receipts, environment['inputs'])
+            if partition_claims and current_access() is not None:
+                claim_partitions(current_access().root_path, partition_claims, preview=True)
+        except ValueError as error:
+            issues.append({'check': 'partition', 'issue': str(error),
+                           'recovery': 'select_source_in_plan_partition'})
+            complete = False
     if not preflight and complete:
-        partition_claims = collect_partition_claims(
-            (record for record, _ in admitted_rows), receipts, environment['inputs'])
-        if partition_claims:
-            claim_partitions(environment['_workspace'], partition_claims)
         workspace = environment.get('_workspace') or (current_access().root_path if current_access() else source.parent)
         source, versions = freeze_collection(workspace, source, admitted_rows, answers, versions)
         # Newly frozen answer copies use the same exact identity as native files.
@@ -1291,7 +1312,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
              'row_replay': dict(row_replay),
              **({'validation_pilots': pilots} if pilots else {}),
              'repair_progress': repair_progress,
-             'collection': {'records': admitted, 'scenes': len(groups), 'media_files': len(media_files),
+             'collection': {'records': admitted, 'scenes': len(layouts), 'media_files': len(media_files),
                             'native_episodes': len(episodes), 'native_samples': sum(episodes.values())},
              'annotations': {'items': admitted, 'per_template': dict(totals)},
              'submitted_rows': submitted_rows, 'accepted_scene_rows': len(candidates),

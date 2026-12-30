@@ -173,7 +173,7 @@ def route_question_ledgers(bindings, state):
     requests = []
     for step, path in batch.items():
         if not isinstance(path, str) or Path(path).suffix.lower() != '.jsonl':
-            raise ValueError(f'{step}: submit a complete workspace JSONL ledger for the reviewed shard')
+            raise ValueError(f'{step}: submit a workspace JSONL ledger with identified changed rows or the reviewed shard')
         requests.append({'step': step, 'question_evidence': path})
     return {'replay_deficient_steps': requests}
 
@@ -291,7 +291,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
     previous = state.get('targeted_replays', [])
     if any(entry['request'] == request and state.get('replay_step_revisions', {}).get(target) == entry['revision']
            for entry in previous):
-        return {}
+        from storage.file_versions import matches_version
+
+        baseline = state.get('s4_replay_baselines', {}).get(target)
+        submitted = (baseline or {}).get('submitted')
+        if not submitted or matches_version(submitted['path'], submitted['version']):
+            return {}
     current = state['steps'].get(target, {})
     if current.get('state') != 'completed':
         if (operation == 'templates.produce' and current.get('state') in {'needs_input', 'needs_evidence'}
@@ -401,6 +406,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
             raise ValueError('Provide an existing workspace JSONL ledger')
         return str(path)
     changes = {}
+    baseline = None
     if request.get('evidence'):
         replacement = validate_path(request['evidence'])
         if occupied is not None:
@@ -434,9 +440,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 return {'item_repairs': {question: delta}}
         if operation == 'templates.produce':
             from capabilities.dataset_authoring.ledger_input import ledger_text
+            from pipelines.benchmark.execution.s4_revisions import stage_replay_rows
 
-            # A full replacement must cover the allocation before invalidating
-            # a completed shard. Deltas above have a separate identity check.
+            replacement, baseline = stage_replay_rows(state, question, documents, root, replacement, issues)
+            # An unambiguous patch has already been expanded in frozen row order.
+            # All other submissions must cover the entire allocation.
             result = current.get('result', {})
             required = result.get('requested')
             if type(required) is int and type(result.get('accepted')) is int:
@@ -461,6 +469,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 'step_receipt': prior, 'request': documents.load(f'steps/{name}/request.json')})
     history = {'revision': revision, 'request': request, 'affected_steps': sorted(affected),
                'findings': findings, **({'automatic': True} if automatic else {})}
+    if baseline:
+        state.setdefault('s4_replay_baselines', {})[question] = {**baseline, 'revision': revision}
+        history['retained_items'] = sorted(baseline['retained'])
+        history['affected_items'] = baseline['affected']
+    else:
+        state.get('s4_replay_baselines', {}).pop(question, None)
     state.setdefault('targeted_replays', []).append(history)
     revisions = state.setdefault('replay_step_revisions', {})
     for name in affected:

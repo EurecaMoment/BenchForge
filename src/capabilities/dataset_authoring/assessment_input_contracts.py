@@ -1,6 +1,7 @@
 """Frozen capability contracts and deterministic projection for candidate exam inputs."""
 
 from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.task_catalog.observation_contracts import DETECTION_VOCABULARY
 
 import copy
@@ -147,12 +148,12 @@ def contract_required(template_id):
         return False
     if template_id in _POLICIES:
         return True
-    if template_id.split('-', 1)[0] not in _CONTRACT_REQUIRED_TASKS:
-        return False
     version = _registered_version(template_id)
+    if not version:
+        return template_id.split('-', 1)[0] in _CONTRACT_REQUIRED_TASKS
     # Composed programs without a fixed file policy still undergo their own
     # registered evidence, program and public-observation checks.
-    return not version or 'operator_program' not in version or _version_policy(version) is not None
+    return _version_policy(version) is not None
 
 
 INTERACTION_FEEDBACK_FIELDS = {
@@ -176,7 +177,7 @@ _MULTIVIEW_EXTRINSIC_FIELDS = {
 }
 
 
-_CERTIFIED_VIEW_NAME = re.compile(r'^view_\d+\.png$', re.I)
+_CERTIFIED_VIEW_NAME = re.compile(r'^view_?\d+\.png$', re.I)
 
 _ROLE_PATTERNS = {
     'rgb': re.compile(r'^observation(?:_\d+)?\.(?:png|jpe?g|webp|bmp|gif)$', re.I),
@@ -264,8 +265,6 @@ def contract_for_template(template_id):
     policy_template = _SHARED_VISUAL_INPUT_POLICIES.get(template_id, template_id)
     policy = _POLICIES.get(policy_template)
     if policy is None:
-        if not isinstance(template_id, str) or template_id.split('-', 1)[0] not in _CONTRACT_REQUIRED_TASKS:
-            return None
         version = _registered_version(template_id)
         return _version_policy(version) if version else None
     target, allowed, required, target_roles, forbidden = policy
@@ -512,12 +511,7 @@ def project_references(row, references):
     roles = {entry['role'] for entry in projected}
     missing = sorted(set(contract['required_roles']) - roles)
     if missing:
-        missing_roles = ', '.join(missing)
-        raise ValueError(
-            f'Assessment input contract is missing required target evidence: {missing_roles}. '
-            'Attach the required public file and set its role in question_spec.observation_inputs. '
-            'Use the zero-based index within media or assets. Put new overlays in question_assets '
-            'after existing assets. Reuse the accepted frame and leave the original media intact.')
+        raise PublicInputGap(missing)
     if contract['template_id'] == 'C21-T01' and len({
             (entry['source'], entry['index']) for entry in projected if entry['role'] == 'calibration'}) < 2:
         raise ValueError('Supply a distinct calibration for each of the two viewing directions')

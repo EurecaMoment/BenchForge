@@ -25,6 +25,10 @@ def execution_template_id(template):
 
 def minimum_public_views(template):
     if 'operator_program' in template:
+        # A baseline operator rejects equal source frames, even when its two
+        # view roles have different names. Other operators may share a view.
+        if any(step['op'] == 'view_camera_baseline_m' for step in template['operator_program']['steps']):
+            return 2
         return 1
     return _FIXED_PUBLIC_VIEWS.get(execution_template_id(template), 1)
 
