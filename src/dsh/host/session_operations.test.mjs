@@ -58,6 +58,17 @@ test('production recovery distinguishes external evidence from explicit suspensi
   assert.equal(operations.permitsProductionRecovery({suspended:false},{state:'completed'}),false);
 });
 
+test('host restoration and review polling honor a terminal decision without discarding live dependencies',()=>{
+  const view={active:true,state:'failed',stage:'S4',plan:'plan',run:'run',decision:{next_action:'failed'}};
+  assert.equal(operations.permitsProductionRecovery({suspended:false},view),false);
+  assert.equal(operations.qualityRunTarget(view),null);
+  for (const patch of [{in_flight:['work']},{ready:['step']},{due_at:'later'},{recovery_work:{tasks:[{}]}}]) {
+    const pending={...view,decision:{...view.decision,...patch}};
+    assert.equal(operations.permitsProductionRecovery({suspended:false},pending),true);
+    assert.deepEqual(operations.qualityRunTarget(pending),{plan:'plan',run:'run'});
+  }
+});
+
 test('S5 review work stays eligible while streaming production awaits other shards',()=>{
   const view={active:true,stage:'S3',state:'needs_evidence',plan:'plan.json',run:'streaming-run'};
   for(const stage of ['S2','S3','S4','S5'])

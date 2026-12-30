@@ -133,7 +133,17 @@ export function deferRecoveryQuestion(view) {
   };
 }
 
+// A failed tool call can be retried. A committed terminal decision has already
+// exhausted its authorized paths. Re-reading it cannot create new work.
+export function exhaustedProductionRun(view, review=view?.review) {
+  const decision=view?.decision;
+  return view?.state==='failed' && decision?.next_action==='failed' &&
+    !decision.ready?.length && !decision.recovery_work?.tasks?.length && !awaitingReceipt(view) &&
+    !view.pendingCaptures?.length && !decision.due_at && review?.state!=='check_failed';
+}
+
 export const recoverableStageWork = (view, review) => Boolean(view?.plan && view.run &&
+  !exhaustedProductionRun(view, review) &&
   !view.serviceBlock && !['paused','needs_input','waiting_user','superseded'].includes(review?.state) &&
   (actionableRecovery(view,review) || ['S3','S4','S5'].includes(review?.stage) && review.state==='check_failed' ||
    ['S3','S4'].includes(view.stage) && ['needs_evidence','needs_repair','failed'].includes(view.state) ||
@@ -615,7 +625,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const retainedProgress=Object.entries(state.retainedProgress || {}).map(([run,status])=>run+'='+status).sort().join(',');
     // Files created for diagnostics are not evidence of new work in a formal run.
     const progress=view.run ? state.receiptProgressSeq : state.progressSeq;
-    const key=work ? recoveryKey(agent.id,view,work) :
+    const key=exhaustedProductionRun(view,review)
+      ? JSON.stringify(['benchforge/terminal',agent.id,turn,view.run,view.decision.contract_rev])
+      : work ? recoveryKey(agent.id,view,work) :
       `${agent.id}:${turn}:${progress || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
     const last=reminders.get(agent.id);
     if(last?.stop===key && last.response===state.lastResponse?.seq)return;

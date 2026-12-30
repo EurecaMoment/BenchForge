@@ -11,7 +11,7 @@ import {z} from 'zod';
 import {historicalReplacement, sameWorkspacePath} from '../production/receipts.mjs';
 import {recoveryCorrection} from '../production/recovery_input.mjs';
 import {productionProjection} from '../production/projection.mjs';
-import {actionableRecovery, createProductionLifecycle, deferRecoveryQuestion, recoverableStageWork} from '../production/lifecycle.mjs';
+import {actionableRecovery, createProductionLifecycle, deferRecoveryQuestion, exhaustedProductionRun, recoverableStageWork} from '../production/lifecycle.mjs';
 import {autonomousSessions, autonomousToolDecision, dispatchIsPaused, isQuestionTool} from './production_autonomy.mjs';
 import {createStageReviewReader,reviewReadConfig} from '../production/reviews.mjs';
 import {createStageReviewClient} from './stage_reviews.mjs';
@@ -64,6 +64,7 @@ const notices = defineDomain({name:'benchforge_production',version:1,tables:{ses
 const stageTools = new Set(['benchforge_pipeline_plan', 'benchforge_pipeline_run', 'benchforge_stage_review',
   'benchforge_scene', 'benchforge_isaac_sim']);
 export function permitsProductionRecovery(saved,view,reason) {
+  if (exhaustedProductionRun(view, saved?.review ?? view?.review)) return false;
   if (view?.serviceBlock) return false;
   if (['paused','waiting_user','needs_input','superseded'].includes(saved?.review?.state)) return false;
   if (['paused','interrupted','completed'].includes(view?.state)) return false;
@@ -80,7 +81,8 @@ export function permitsProductionRecovery(saved,view,reason) {
 export function qualityRunTarget(view, review) {
   // A streaming run may report S2/S3/S4 as its earliest unfinished stage
   // while completed shards already have formal S5 review work.
-  if (!view.active || !['S2', 'S3', 'S4', 'S5'].includes(view.stage) || !view.plan || !view.run || view.serviceBlock ||
+  if (!view.active || exhaustedProductionRun(view, review) ||
+      !['S2', 'S3', 'S4', 'S5'].includes(view.stage) || !view.plan || !view.run || view.serviceBlock ||
       ['completed', 'paused', 'waiting_user', 'interrupted', 'needs_plan_revision'].includes(view.state) ||
       review?.stage === 'S5' && ['waiting_user', 'paused', 'superseded'].includes(review.state)) return null;
   return {plan: view.plan, run: view.run};

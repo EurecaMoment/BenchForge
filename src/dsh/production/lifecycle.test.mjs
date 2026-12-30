@@ -90,6 +90,25 @@ test('S1 evidence gap is actionable once per alternative and clears on revised v
   assert.equal(h.view().evidenceWork,undefined);
 });
 
+test('terminal failures cannot restart production on a status read, but new work can resume it',async t=>{
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  const decision={schema:'benchforge.decision/v2',contract_rev:1,next_action:'failed',due_at:null,
+    certified:4,authored:0,delivered:0,target:10,issues:{},quantity_status:'unsatisfied',in_flight:[],ready:[]};
+  for (const stage of ['S3','S4','S5']) {
+    h.receipt('benchforge_pipeline_run',{state:'failed',stage,run:'/workspace/run',
+      decision:{...decision,state_rev:h.view().revision+1}});
+    h.event('assistant/message',{message:{content:[{type:'text',text:'No further authorized work.'}]}});
+    await runtime.stopping({agent:h.agent,turn:1});
+    assert.equal(h.sent.length,0);
+  }
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{...decision,state_rev:20,next_action:'dispatch_recovery'}});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,1);
+});
+
 test('S3 waits for active preparation without injecting another recovery',async()=>{
   let pending=true;
   const h=harness(undefined,()=>pending),runtime=h.create();
