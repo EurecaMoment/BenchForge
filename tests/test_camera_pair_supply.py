@@ -175,6 +175,25 @@ class CameraPairSupplyTests(TestCase):
         with self.assertRaises(ValueError):
             body_frame_claim(candidate['provenance'], receipt)
 
+    def test_body_tracks_must_remain_distinct_and_identifiable_across_all_ticks(self):
+        from capabilities.dataset_authoring.fixed_temporal import _tracked_positions, measured_body_paths
+
+        def measured(path):
+            return {'prim_path': path, 'position_world_m': [1, 0, 0]}
+
+        rows = [{'bodies': [measured('/A/block'), measured('/B/cup')]} for _ in range(2)]
+        self.assertEqual(measured_body_paths(rows), ['/A/block', '/B/cup'])
+        self.assertEqual(len(_tracked_positions(rows, {'a': 'block', 'b': '/B/cup'})), 2)
+        with self.assertRaises(ValueError):
+            _tracked_positions(rows, {'a': 'block', 'b': '/A/block'})
+        rows[1]['bodies'].append(measured('/B/block'))
+        with self.assertRaises(ValueError):
+            _tracked_positions(rows, {'a': 'block', 'b': 'cup'})
+        rows[1]['bodies'].pop(0)
+        self.assertEqual(measured_body_paths(rows), ['/B/cup'])
+        with self.assertRaises(ValueError):
+            _tracked_positions(rows, {'a': 'block', 'b': 'cup'})
+
     def test_trajectory_key_does_not_count_two_pairs_from_one_recording(self):
         from copy import deepcopy
 

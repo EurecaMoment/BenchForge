@@ -462,6 +462,25 @@ class ObservationGroupScopeTests(TestCase):
             item = {'evidence_row_id': 'slot', 'media': ['a.png', 'b.png']}
             result = _bind_observation_row(item, frozen, draft)
             self.assertEqual(result['media'], media)
+            view = {'source': 'assets', 'index': 0, 'label': 'Figure 1'}
+            spec = {'observation_inputs': [{**view, 'role': 'view', 'representation': 'image'}],
+                    'image_display': {'evaluation': [view]}}
+            attached = {'evidence_row_id': 'slot', 'assets': ['b.png'], 'question_spec': spec}
+            resolved = _bind_observation_row(attached, frozen, draft)['question_spec']
+            self.assertEqual(resolved['observation_inputs'][0]['role'], 'rgb')
+            self.assertEqual(resolved['image_display']['evaluation'][0], {**view, 'source': 'media', 'index': 1})
+            self.assertEqual(spec['observation_inputs'][0]['role'], 'view')
+            direct = dict(spec['observation_inputs'][0], source='media')
+            item_view = {'evidence_row_id': 'slot', 'question_spec': {'observation_inputs': [direct]}}
+            visible = _bind_observation_row(item_view, frozen, draft)['question_spec']
+            self.assertEqual(visible['observation_inputs'][0]['role'], 'rgb')
+            direct['label'] = 'Depth image'
+            self.assertEqual(_bind_observation_row(item_view, frozen, draft)['question_spec'],
+                             item_view['question_spec'])
+            duplicate = dict(frozen, media=[media[1], media[1]])
+            self.assertEqual(_bind_observation_row(attached, duplicate, draft)['question_spec'], spec)
+            spec['observation_inputs'][0]['role'] = 'depth'
+            self.assertEqual(_bind_observation_row(attached, frozen, draft)['question_spec'], spec)
             for supplied in (['b.png', 'a.png'], ['a.png'], ['a.png', 'a.png']):
                 with self.assertRaisesRegex(ValueError, 'media must retain'):
                     _bind_observation_row({**item, 'media': supplied}, frozen, draft)

@@ -41,6 +41,8 @@ PUBLIC_PROGRAM_IDS = frozenset({
     'C18-T03', 'C35-T02', 'C35-T03', 'C53-T02', 'C53-T03', 'C61-T02', 'C64-T02', 'C64-T03',
 })
 PUBLIC_VARIANT_INPUTS = {
+    'C40-T01': ('views is an array of occupied [x,y,z] integer cells. direction is the collapsed '
+                'axis x, y or z. options maps each ID to an array of projected [u,v] cells in remaining axis order.'),
     'C71-T02': 'Binary grid, start/goal and ordered waypoints as [row,col]. rules={ordered:true,allow_repeats:true,shortest:bool}. Four-neighbor moves.',
     'C71-T03': 'Binary grid, start/goal as [row,col], nonnegative budget. costs={nodes:matrix,include_start:bool}. Four-neighbor moves.',
     'P004-T02': 'State, goal and forbidden predicate ID lists. Named actions map to require/add/remove lists. Forbidden at every step.',
@@ -185,6 +187,14 @@ NATIVE_PROGRAM_INPUTS = {
                'Include the vertical alternatives unless the public scene fixes both targets at the same height.',
     'C25-T01': 'Accepted entity IDs A/B/C, world +Z up. Use left, right, in front or behind.',
     'C60-T01': 'Accepted entity IDs A/B, expressed in world XYZ metres.',
+}
+
+
+# Requirements of the registered motion solvers. Other trajectory programs
+# (events, physical actions, navigation) need their own acquisition strategies.
+BODY_TRACK_MINIMUM = {
+    'C16-T01': 1, 'C16-T02': 2, 'C16-T03': 2,
+    'C33-T01': 1, 'C33-T02': 1, 'C33-T03': 1, 'C43-T02': 1,
 }
 
 
@@ -624,8 +634,10 @@ def episode_requirements(template, annotations):
     from capabilities.task_catalog.observation_contracts import sensor_channels
 
     sensors = sensor_channels(channels)
+    tracks = BODY_TRACK_MINIMUM.get(base) if 'operator_program' not in template else None
     kinds = {role['kind'] for role in template.get('evidence_roles', {}).values()}
     return {
+        **({'minimum_body_tracks': tracks} if tracks else {}),
         **({'sensor_channels': sorted(sensors)} if sensors else {}),
         'motion_source': ('body' if base in {'C48-T02', 'C48-T03', 'C49-T01', 'C49-T02', 'C56-T02', 'C56-T03', 'C16-T01', 'C16-T02', 'C16-T03', 'C33-T01', 'C33-T02', 'C33-T03', 'C43-T02', 'C47-T01', 'C73-T01', 'C73-T02', 'C73-T03'}
                           or robot or event or physical_interaction else 'camera'),

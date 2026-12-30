@@ -365,6 +365,43 @@ def test_committed_observation_dependency_authorizes_evidence_only_repair(tmp_pa
     assert state['steps'] == {'sibling': {'state': 'completed'}}
 
 
+def test_frozen_measurements_override_stalled_question_retry_only_with_pinned_proof(tmp_path):
+    from pipelines.benchmark.execution.recovery_tasks import scoped_step_tasks
+    from storage.file_versions import file_version
+
+    source = tmp_path / 'episode'
+    source.mkdir()
+    episode = source / 'episode.json'
+    episode.write_text(json.dumps({
+        'schema': 'benchforge.registered-native-trajectory/v2', 'id': 'episode', 'succeeded': True,
+        'source_task_id': 'scene', 'source_revision': 0,
+        'trajectory': [{'step': i, 'jobs': {'sensor_capture': f'job{i}'},
+                        'bodies': [{'prim_path': '/a'}]} for i in (1, 2)]}))
+    ledger = tmp_path / 'verified.jsonl'
+    row = {'row_id': 'one', 'template_id': 'C16-T03', 'provenance': {
+        'native_episode_id': 'episode', 'task_id': 'scene', 'revision': 0,
+        'retained_frames': [{'batch_id': 'episode', 'job_id': f'job{i}'} for i in (1, 2)]}}
+    ledger.write_text(json.dumps(row) + '\n')
+    parent = {'state': 'completed', 'evidence': str(ledger), 'evidence_version': file_version(ledger),
+              'source_versions': {str(episode): file_version(episode)}}
+    step = {'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}}
+    plan = {'steps': [{'id': 'collect', 'uses': 'collection.validate'}, step],
+            'evidence_supply': {'C16-T03': {'answer_program': 'c16-t03/v1'}}}
+    state = {'steps': {'collect': {'state': 'completed', 'result': parent}}}
+    result = {'state': 'needs_input', 'stage': 'S4', 'repair_stalled': True,
+              'accepted_collection': str(ledger), 'shortfall': {'C16-T03': 1}}
+    task, = scoped_step_tasks(step, result, plan, state, None)
+    assert task['target_step'] == 'collect' and task['operation'] == 'replace_collection_evidence'
+    assert task['scope']['evidence_rows'] == ['one']
+    episode.write_text('{}')
+    assert not scoped_step_tasks(step, result, plan, state, None)
+    result['issues'] = [{'check': 'derived_annotation', 'template_id': 'C68-T02',
+                         'dependency': {'kind': 'native_container_geometry'}, 'evidence_row_id': 'slot'}]
+    result['shortfall'] = {'C68-T02': 1}
+    task, = scoped_step_tasks(step, result, plan, state, None)
+    assert task['target_step'] == 'collect' and task['scope']['evidence_rows'] == ['slot']
+
+
 def test_illegal_presentation_revision_returns_a_scoped_s5_task(tmp_path, monkeypatch):
     from capabilities.dataset_authoring import production
 

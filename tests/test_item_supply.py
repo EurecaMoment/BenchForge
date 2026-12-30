@@ -47,6 +47,34 @@ class ItemSupplyTests(unittest.TestCase):
                         self.assertNotIn('infeasible_templates', estimate_item_supply(
                             self.plan, self.catalog, [source], 1))
 
+    def test_motion_preflight_and_dispatch_agree_on_source_revision_and_track_count(self):
+        from pipelines.benchmark.execution.recovery_tasks import _collection_preview
+
+        tid = 'C16-T03'
+        self.plan['template_contracts'] = [{'id': tid}]
+        self.plan['selections'][0]['template_ids'] = [tid]
+        sources = [dict(scene([1]), revision=i) for i in range(3)]
+        probes = [{'state': state} for state in ('no_draft', 'unverified', 'draft_available')]
+        with patch('capabilities.scene_library.body_preview.motion_inventory', side_effect=probes) as inspect:
+            inventory = estimate_item_supply(self.plan, self.catalog, sources, 0)
+        self.assertTrue(all(call.args[1] for call in inspect.call_args_list))
+        supply = inventory['per_template'][tid]
+        self.assertEqual(supply['capture_requests'][0]['scene_sources'], [{'task_id': 'scene', 'revision': 2}])
+        self.assertEqual(supply['certified_items'], 0)
+        self.plan.update(item_supply=inventory, steps=[{'id': 's', 'uses': 'scene.acceptance'}],
+                         evidence_supply={tid: {'motion_source': 'body', 'registered_trajectory': True}})
+        state = {'steps': {'s': {'result': {'scenes': [dict(row, state='accepted') for row in sources]}}}}
+        task = {'scope': {'missing': {tid: 4}}, 'completion': {}}
+        _collection_preview(task, self.plan, state)
+        preview = task['completion']['preflight']['request']['body_preview']
+        self.assertTrue(preview['references'])
+        self.assertEqual([row['revision'] for row in preview['candidates']], [2, 1])
+        state['steps']['s']['result']['scenes'] = [dict(sources[0], state='accepted')]
+        task['completion'] = {}
+        _collection_preview(task, self.plan, state)
+        self.assertNotIn('preflight', task['completion'])
+        self.assertIn('revise the plan', task['completion']['value'])
+
     def test_front_axis_inventory_shares_truth_requirements(self):
         from unittest.mock import Mock
 

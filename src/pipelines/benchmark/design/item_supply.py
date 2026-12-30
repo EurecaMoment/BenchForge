@@ -12,6 +12,7 @@ from capabilities.dataset_authoring.stock_object_views import (
     semantic_part_targets,
 )
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
+from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, container_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.task_catalog.allocation import counts_for, instance_quotas
 from capabilities.task_catalog.execution_support import (
@@ -57,6 +58,8 @@ def _target_values(receipt, attribute):
                 return []
             return [f'{identifier}.{part}' for identifier, part in semantic_part_targets(capture)]
         entities = capture.entities()
+        if attribute in CONTAINER_PROGRAMS:
+            return container_targets(attribute, entities)
         if attribute in SPAN_SOURCE_DOMAINS:
             return span_source_targets(attribute, entities)
         if attribute == 'certified_surface_box':
@@ -173,6 +176,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
     per_template = {}
     infeasible_templates = []
     parameter_inventories = {}
+    motion_probes = {}
     from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
     from capabilities.dataset_authoring.fixed_native import has_native_geometry
 
@@ -196,6 +200,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
             domain = (SEMANTIC_REQUIREMENTS[attribute], attribute)
         elif base in SEMANTIC_PART_TEMPLATES and 'operator_program' not in template:
             domain = ('authored semantic part', 'authored_semantic_part')
+        elif base in CONTAINER_PROGRAMS and 'operator_program' not in template:
+            domain = ('five-panel container with compatible solids', base)
         elif base in SPAN_SOURCE_DOMAINS and 'operator_program' not in template:
             description, minimum = SPAN_SOURCE_DOMAINS[base]
             domain = (description, base)
@@ -224,6 +230,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
         layouts, inventory, captures, preparations = set(), [], [], []
         requires_geometry = base in NATIVE_SEMANTIC_USD and 'operator_program' not in template
         geometry_missing = []
+        motion_sources = []
         unavailable = {(row['task_id'], row['revision']) for row in parameter_options['sources']
                        if row['values'] == []} if requires_geometry and parameter_options else set()
         missing_inventory = 0
@@ -251,7 +258,19 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
                                   'same_tick_views': max(map(len, poses_by_tick.values()), default=0),
                                   'accepted_native_episodes': sum(ep.get('succeeded') is True
                                       for ep in scene.get('native_episodes', ()))})
-            if required['registered_trajectory'] or required['interactive_episode']:
+            if (required.get('minimum_body_tracks') and not required['interactive_episode']
+                    and not required['robot_locomotion'] and not required.get('require_physical_interaction')):
+                from capabilities.scene_library.body_preview import motion_inventory
+
+                references = required['minimum_body_tracks'] > 1
+                key = (task_id, revision, references)
+                if key not in motion_probes:
+                    motion_probes[key] = motion_inventory(scene, references)
+                probe = motion_probes[key]
+                motion_sources.append({**reference, **probe})
+                if probe['state'] == 'draft_available':
+                    preparations.append(reference)
+            elif required['registered_trajectory'] or required['interactive_episode']:
                 preparations.append(reference)
             elif len(slots) < views_needed:
                 captures.append(reference)
@@ -259,6 +278,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
         requests = []
         if required['registered_trajectory'] or required['interactive_episode']:
             missing.append('registered_template_episode')
+            if motion_sources and not preparations:
+                missing.append('automatic_motion_route')
             if preparations:
                 requests.append({'action': 'collect_trajectories' if required['registered_trajectory']
                                  else 'replay_template_controller', 'scene_sources': preparations,
@@ -310,9 +331,13 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
                 and not (required['registered_trajectory'] or required['interactive_episode']) else None),
             'instance_quota': quotas.get(tid), 'missing_evidence': missing,
             'capture_requests': requests,
+            **({'motion_sources': motion_sources} if motion_sources else {}),
             **({'sources_without_native_geometry': geometry_missing} if geometry_missing else {}),
             **({'source_parameter_options': parameter_options} if parameter_options is not None else {}),
-            'next': 'Validate a small template batch against the frozen sources and the formal answer program, then expand.',
+            'next': ('Reuse registered episodes, validate an authored route, or revise the approved roster '
+                     'before automatic capture. The automatic search found no compatible draft.'
+                     if motion_sources and not preparations else
+                     'Validate a small template batch against the frozen sources and the formal answer program, then expand.'),
         }
     return {'schema': 'benchforge.item-supply/v1', 'per_template': per_template,
             'scope': 'Accepted native capture inventory and provisional formal identities. '

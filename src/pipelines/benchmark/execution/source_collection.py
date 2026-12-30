@@ -19,12 +19,12 @@ from capabilities.dataset_authoring.source_binding import (
     derive_source_answer, observation_sources, prepare_certified_answer,
 )
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
-from capabilities.dataset_authoring.fixed_geometry import semantic_inventory
 from capabilities.dataset_authoring.stock_object_views import (
     NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
     semantic_part_targets,
 )
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
+from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, require_container_source
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.scene_library.source_policy import check_source
 from capabilities.task_catalog.allocation import (
@@ -101,6 +101,15 @@ def _preflight_declared_query(record, template, base, receipt):
                              'Select a compatible revision or capture the missing geometry on an authorized scene.')
         dependencies.update((evidence, geometry))
     base_id = execution_template_id(template)
+    from capabilities.task_catalog.execution_support import BODY_TRACK_MINIMUM
+
+    if (base_id in BODY_TRACK_MINIMUM and 'operator_program' not in template
+            and record['provenance'].get('native_episode_id')):
+        from capabilities.dataset_authoring.fixed_temporal import Trajectory, require_body_tracks
+
+        episode = Trajectory(record, receipt)
+        require_body_tracks(episode.public(), BODY_TRACK_MINIMUM[base_id])
+        dependencies.add(episode.path)
     if (base_id in ('C15-T01', 'C15-T02', 'C15-T03') and 'operator_program' not in template
             and len(record.get('media', ())) == 2 and record['provenance'].get('native_episode_id')):
         from capabilities.dataset_authoring.fixed_temporal import (
@@ -134,6 +143,12 @@ def _preflight_declared_query(record, template, base, receipt):
         if base_id in SEMANTIC_PART_TEMPLATES and not semantic_part_targets(capture):
             raise ValueError('This capture has no authored semantic part on an accepted object. '
                              'Use a compatible native asset or a template for whole-object matching.')
+        dependencies.update(capture.dependencies)
+    if base_id in CONTAINER_PROGRAMS and 'operator_program' not in template and receipt.get('source_directory'):
+        from capabilities.dataset_authoring.fixed_native import Capture
+
+        capture = Capture(record, base, receipt)
+        require_container_source(base_id, capture.entities())
         dependencies.update(capture.dependencies)
     if (base_id in SPAN_SOURCE_DOMAINS and 'operator_program' not in template
             and receipt.get('source_directory')):
@@ -379,6 +394,49 @@ def _same_observation_media(base, submitted, certified):
     return True
 
 
+def _bind_certified_views(spec, assets, media, base):
+    """Canonicalize a direct view or its unique exact local copy against S3 RGB."""
+    from capabilities.dataset_authoring.observation_inputs import RGBD_ROLES
+
+    entries = spec.get('observation_inputs')
+    if not isinstance(entries, list) or not isinstance(assets, list) or not media:
+        return spec
+    rgb = {i for i, name in enumerate(media) if re.fullmatch(r'view_[0-9]+[.]png', Path(name).name)}
+    remap = {}
+    for ref in entries:
+        if not isinstance(ref, dict) or ref.get('representation') != 'image' or ref.get('source') != 'assets':
+            continue
+        index = ref.get('index')
+        if (ref.get('role') not in (None, 'view') or type(index) is not int or not 0 <= index < len(assets)
+                or not isinstance(assets[index], str) or not isinstance(ref.get('label'), str)):
+            continue
+        if any(pattern.search(text) for pattern in RGBD_ROLES.values()
+               for text in (ref['label'], Path(assets[index]).name)):
+            continue
+        matches = [i for i in rgb if _same_observation_media(base, [assets[index]], [media[i]])]
+        if len(matches) == 1:
+            remap[index] = matches[0]
+
+    def canonical(ref, *, declare_role=False):
+        if (not isinstance(ref, dict) or type(ref.get('index')) is not int
+                or ref.get('representation', 'image') != 'image' or ref.get('role') not in (None, 'view')
+                or not isinstance(ref.get('label'), str)
+                or any(pattern.search(ref['label']) for pattern in RGBD_ROLES.values())):
+            return ref
+        if declare_role and ref.get('source') == 'media' and ref['index'] in rgb and ref.get('role') == 'view':
+            return {**ref, 'role': 'rgb'}
+        if ref.get('source') == 'assets' and ref['index'] in remap:
+            return {**ref, 'source': 'media', 'index': remap[ref['index']],
+                    **({'role': 'rgb'} if declare_role else {})}
+        return ref
+
+    bound = {**spec, 'observation_inputs': [canonical(ref, declare_role=True) for ref in entries]}
+    display = spec.get('image_display')
+    if isinstance(display, dict) and isinstance(display.get('evaluation'), list):
+        bound['image_display'] = {**display, 'evaluation': [canonical(ref) for ref in display['evaluation']]}
+    return bound
+
+
 def _bind_observation_row(record, frozen, base):
     """Inherit source identity and attachments while retaining the authored query."""
     # A nullable optional selector is absent in automatic mode. The empty
@@ -456,6 +514,8 @@ def _bind_observation_row(record, frozen, base):
     if 'question_group' in frozen:
         bound['question_group'] = frozen['question_group']
     spec = bound.get('question_spec')
+    if isinstance(spec, dict) and not source.get('native_episode_id') and not retained_references(source):
+        bound['question_spec'] = _bind_certified_views(spec, bound['assets'], media, base)
     if isinstance(spec, dict) and isinstance(spec.get('parameter_bindings'), dict):
         bound.setdefault('parameters', spec['parameter_bindings'])
     for field in ('provided_information', 'reference_frame', 'history_access_mode'):
@@ -586,7 +646,7 @@ def closed_attribute_shortage(environment, findings, shortfall):
     for issue in findings:
         dep = issue.get('dependency') or {}
         tid = issue.get('template_id')
-        if (shortfall.get(tid) and dep.get('kind') == 'native_scene_geometry'
+        if (shortfall.get(tid) and dep.get('kind') in ('native_scene_geometry', 'native_container_geometry')
                 and dep.get('attribute') and dep.get('source_count') == 0 and dep.get('unverified') == 0):
             missing[tid] = dep['attribute']
     return missing
@@ -926,26 +986,32 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 issue.update(owner_stage='S3', recovery=recovery)
             if reusable_observation is not None and check in ('public_view_binding', 'query_truth_feasibility'):
                 issue['certified_observation'] = reusable_observation
+            if check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError):
+                issue['dependency'] = error.dependency
             if (check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError)
-                    and error.dependency.get('kind') == 'native_scene_geometry'):
+                    and error.dependency.get('kind') in ('native_scene_geometry', 'native_container_geometry')):
                 from capabilities.task_catalog.execution_support import execution_template_id
+                from pipelines.benchmark.design.item_supply import _target_values
 
-                attribute = SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
-                key = split, attribute
+                kind = error.dependency['kind']
+                attribute = error.dependency.get('attribute') or SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
+                key = split, kind, attribute
                 if key not in geometry_sources:
                     examples = []
                     unknown = 0
                     for scene in receipts.require(arguments['scene_sources']):
-                        if (scene.get('split') and scene['split'] != split) or not has_native_geometry(scene):
+                        if scene.get('split') and scene['split'] != split:
+                            continue
+                        if kind == 'native_scene_geometry' and not has_native_geometry(scene):
                             continue
                         if attribute:
-                            targets = semantic_inventory(scene, attribute)
+                            targets = _target_values(scene, attribute)
                             if targets is None:
                                 unknown += 1
                             if not targets:
                                 continue
                         examples.append({'task_id': scene['task_id'], 'revision': scene['revision']})
-                    geometry_sources[key] = {'kind': 'native_scene_geometry', 'source_count': len(examples),
+                    geometry_sources[key] = {'kind': kind, 'source_count': len(examples),
                                              'examples': examples[:3]}
                     if attribute:
                         geometry_sources[key].update(attribute=attribute, unverified=unknown)

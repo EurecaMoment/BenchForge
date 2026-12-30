@@ -27,6 +27,13 @@ class Trajectory:
         if [stat.st_size, stat.st_mtime_ns] != episode['version']:
             raise ValueError('The accepted episode changed after registration')
         document = cached_file(self.path, "registered_episode", lambda: read(self.path), capacity=32)
+        self.rows = self.public_samples(record, document)
+        self.dt = episode['dt']
+
+    @staticmethod
+    def public_samples(record, document):
+        provenance = record['provenance']
+        identifier = provenance['native_episode_id']
         minimum_public_frames = 2
         if document.get('camera_observation_sequence'):
             from capabilities.scene_library.camera_observation_sequence import MIN_PUBLIC_FRAMES
@@ -40,17 +47,17 @@ class Trajectory:
         source = {row['jobs']['sensor_capture']: row for row in document['trajectory']
                   if 'sensor_capture' in row['jobs']}
         refs = retained_references(provenance)
-        self.rows = {}
+        rows = {}
         for index, ref in enumerate(refs):
             if ref is not None and ref['batch_id'] == identifier:
                 if ref['job_id'] not in source:
                     raise ValueError('Retained capture job is missing from the registered native samples')
-                self.rows[index] = source[ref['job_id']]
-        if len(self.rows) < 2:
+                rows[index] = source[ref['job_id']]
+        if len(rows) < 2:
             raise ValueError('At least two public frames must belong to this episode')
-        if len(self.rows) < minimum_public_frames:
+        if len(rows) < minimum_public_frames:
             raise ValueError(f'At least {minimum_public_frames} public frames must belong to this observation sequence')
-        self.dt = episode['dt']
+        return rows
 
     def public(self, ordered=True):
         rows = list(self.rows.values())
@@ -141,12 +148,39 @@ def combined_camera_motion(episode, p):
     return unique_choice(options, lambda value: value == measured)
 
 
+def measured_body_paths(rows):
+    """Only native paths with a unique measurement at every retained tick can be bound."""
+    from collections import Counter
+
+    common = None
+    for row in rows:
+        counts = Counter(entry['prim_path'] for entry in row['bodies'])
+        paths = {path for path, count in counts.items() if count == 1}
+        common = paths if common is None else common & paths
+    return sorted(common or ())
+
+
+def require_body_tracks(rows, minimum):
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+
+    available = len(measured_body_paths(rows))
+    if available < minimum:
+        raise EvidenceDependencyError(
+            f'This measurement needs {minimum} distinct native bodies across all public frames, '
+            f'found {available}. Register the missing reference bodies and their synchronized samples '
+            'before authoring.', 'native_body_tracks', minimum=minimum, available=available)
+
+
 def _tracked_positions(rows, objects):
+    require_body_tracks(rows, 2)
     if not isinstance(objects, dict) or len(objects) < 2 or not all(
             isinstance(key, str) and key.strip() and isinstance(path, str) and path.strip()
             for key, path in objects.items()) or len(set(objects.values())) != len(objects):
         raise ValueError('Bind distinct public object IDs to distinct native body paths')
-    return {key: [body(row, path) for row in rows] for key, path in objects.items()}
+    resolved = {key: _body_identity(rows, path) for key, path in objects.items()}
+    if len(set(resolved.values())) != len(resolved):
+        raise ValueError('Each public object must identify a different native track')
+    return {key: [body(row, path) for row in rows] for key, path in resolved.items()}
 
 
 def moving_objects(episode, p):
@@ -186,9 +220,10 @@ def body_motion(episode, p):
         raise ValueError('The object-motion template requires a fixed camera')
     if p['frame'] not in (f'{historic.world}XYZ', 'world XYZ'):
         raise ValueError('The motion direction must use the declared world frame')
-    delta = body(rows[-1], p['object']) - body(rows[0], p['object'])
+    target = _body_identity(rows, p['object'])
+    delta = body(rows[-1], target) - body(rows[0], target)
     if np.linalg.norm(delta) <= 1e-4:
-        if any(np.linalg.norm(body(row, p['object']) - body(rows[0], p['object'])) > 1e-4 for row in rows[1:]):
+        if any(np.linalg.norm(body(row, target) - body(rows[0], target)) > 1e-4 for row in rows[1:]):
             raise ValueError('A round trip cannot be classified as stationary')
         return {'label': 'stationary'}
     return dominant_direction(delta, (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z')))
@@ -367,6 +402,12 @@ def _destination_identity(rows, identifier):
         raise ValueError('Provide a registered body path or a unique public body identifier')
     if all(row.get('camera') == identifier for row in rows):
         return identifier, True
+    return _body_identity(rows, identifier), False
+
+
+def _body_identity(rows, identifier):
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError('Provide a registered body path or a unique public body identifier')
     paths = set()
     for row in rows:
         names = [entry['prim_path'] for entry in row['bodies']]
@@ -377,7 +418,7 @@ def _destination_identity(rows, identifier):
         paths.add(matches[0])
     if len(paths) != 1:
         raise ValueError(f'Body {identifier!r} must retain the same native identity in every public frame')
-    return paths.pop(), False
+    return paths.pop()
 
 
 def destination_frames(episode, p):

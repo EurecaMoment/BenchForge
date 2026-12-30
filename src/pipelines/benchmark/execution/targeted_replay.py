@@ -61,6 +61,55 @@ def _episode_rows(path, origin_field):
             yield origin.get('native_episode_id'), row.get('item_id')
 
 
+def frozen_track_deficits(plan, collection, question):
+    """Prove a missing measurement on preflight-era ledgers using only pinned S3 files."""
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+    from capabilities.dataset_authoring.fixed_temporal import Trajectory, require_body_tracks
+    from capabilities.dataset_authoring.ledger_input import ledger_rows
+    from capabilities.dataset_authoring.replay_cache import cached_file
+    from capabilities.task_catalog.execution_support import BODY_TRACK_MINIMUM
+    from storage.file_versions import matches_version
+
+    gaps = question.get('shortfall')
+    if (question.get('stage') != 'S4' or question.get('state') not in ('needs_input', 'needs_evidence')
+            or not isinstance(gaps, dict) or not gaps or not collection.get('evidence_version')
+            or question.get('accepted_collection') != collection.get('evidence')
+            or collection.get('state') != 'completed'):
+        return []
+    contracts = plan.get('evidence_supply') or {}
+    minima = {tid: BODY_TRACK_MINIMUM[tid] for tid in gaps if tid in BODY_TRACK_MINIMUM
+              and contracts.get(tid, {}).get('answer_program') == f'{tid.lower()}/v1'}
+    if not minima:
+        return []
+    versions = collection.get('source_versions') or {}
+    episodes = {Path(path).parent.name: Path(path) for path in versions if Path(path).name == 'episode.json'}
+    findings = []
+    try:
+        for row in ledger_rows(collection['evidence'], collection['evidence_version']):
+            tid = row['template_id']
+            if tid not in minima:
+                continue
+            origin = row['provenance']
+            identifier = origin['native_episode_id']
+            path = episodes.get(identifier)
+            if not path or not matches_version(path, versions.get(str(path))):
+                continue
+            document = cached_file(path, 'registered_episode', lambda: read(path), capacity=32)
+            if (document.get('id') != identifier or not document.get('succeeded')
+                    or document.get('source_task_id') != origin['task_id']
+                    or document.get('source_revision') != origin['revision']):
+                continue
+            samples = Trajectory.public_samples(row, document)
+            try:
+                require_body_tracks(samples.values(), minima[tid])
+            except EvidenceDependencyError as error:
+                findings.append({'check': 'native_episode', 'issue': str(error), 'template_id': tid,
+                                 'evidence_row_id': row['row_id'], 'dependency': error.dependency})
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
+    return findings
+
+
 def _source_collision_findings(plan, state, members, target, question):
     # The exception is limited to an explicitly frozen unique-episode batch,
     # and an unfinished question shard with a demonstrable S3 collision.
@@ -305,8 +354,10 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 result = question_result
                 witness = result.get('selection_witness') or {}
                 if result.get('stage') == 'S4' and result.get('state') in ('needs_input', 'needs_evidence'):
-                    findings = [row for row in result.get('issues', ())
-                                if isinstance(row.get('dependency'), dict)]
+                    findings = frozen_track_deficits(plan, current.get('result') or {}, result)
+                    if not findings:
+                        findings = [row for row in result.get('issues', ())
+                                    if isinstance(row.get('dependency'), dict)]
                     if not findings and result.get('shortfall'):
                         from pipelines.benchmark.execution.native_draft import partial_bindings, unbound_findings
 
@@ -416,7 +467,9 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         state['steps'].pop(name, None)
         revisions[name] = revision
     if (operation in COLLECTION_OPERATIONS and not request.get('question_evidence')
-            and any(row.get('check') == 'duplicate_observation' for row in findings)):
+            and any(row.get('check') == 'duplicate_observation'
+                    or (row.get('dependency') or {}).get('kind') in ('native_body_tracks', 'native_container_geometry')
+                    for row in findings)):
         # The old annotations refer to the invalidated S3 ledger.
         state.get('bindings', {}).get('question_evidence_by_step', {}).pop(question, None)
         for key in ('native_draft_sources', 'native_draft_outcomes'):

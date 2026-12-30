@@ -117,7 +117,16 @@ def orthographic_range(p):
 
 def silhouette(p):
     voxel_views = p['views']
-    axis = {'x': 0, 'y': 1, 'z': 2}[p['direction']]
+    def cells_of_dimension(cells, dimension):
+        return (isinstance(cells, (list, tuple)) and bool(cells)
+                and all(isinstance(cell, (list, tuple)) and len(cell) == dimension
+                        and all(type(value) is int for value in cell) for cell in cells))
+
+    if p['direction'] not in ('x', 'y', 'z') or not cells_of_dimension(voxel_views, 3):
+        raise ValueError('Use occupied integer [x,y,z] cells in views and the collapsed axis x, y or z in direction')
+    if not all(cells_of_dimension(option, 2) for _, option in labeled_values(p['options'], 'Options')):
+        raise ValueError('Map each option ID to a list of projected integer [u,v] cells in remaining axis order')
+    axis = ('x', 'y', 'z').index(p['direction'])
     plane = tuple(i for i in range(3) if i != axis)
     # Each public view provides occupied unit cells on a labelled depth slice.
     cells = {(cell[plane[0]], cell[plane[1]]) for cell in voxel_views}

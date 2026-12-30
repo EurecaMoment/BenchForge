@@ -599,19 +599,39 @@ def _collection_preview(task, plan, state):
     candidates = sorted(sources.values(), key=lambda row: len(row.get('exclude_targets', ())))
     if body_motion:
         completion = task['completion']
+        from capabilities.task_catalog.execution_support import BODY_TRACK_MINIMUM
+
+        minimum = supply.get('minimum_body_tracks') or BODY_TRACK_MINIMUM.get(template)
+        inventory = (plan.get('item_supply') or {}).get('per_template', {}).get(template, {})
+        probes = {(row['task_id'], row['revision']): row['state']
+                  for row in inventory.get('motion_sources', ())}
+        candidates = [row for row in candidates
+                      if probes.get((row['task_id'], row['revision'])) != 'no_draft']
+        candidates.sort(key=lambda row: probes.get((row['task_id'], row['revision'])) != 'draft_available')
         previews = [
             {'action': 'invoke', 'feature_id': 'benchforge.prepare_trajectory_batch',
              'request': {'body_preview': {'candidates': candidates[i:i+8],
+                                          **({'references': minimum > 1} if minimum else {}),
                                           'batch_size': min(8, missing[template])}}}
             for i in range(0, len(candidates), 8)]
         if previews:
             completion['preflight'] = previews[0]
             if len(previews) > 1:
                 completion['additional_preflights'] = previews[1:]
+        if not previews and probes:
+            completion['motion_route_required'] = True
+            completion['value'] = (
+                'The approved roster has no automatic motion draft. Reuse compatible registered recordings, '
+                'validate a different authored route, or revise the plan within the contract and obtain S2 '
+                'acceptance before launching a replacement source.')
+            return
+        track_rule = (f'Keep at least {minimum} distinct measured bodies across every public frame. '
+                      if minimum else '')
         completion['value'] = (
             f"Collect {missing[template]} independent native body recordings. {supply.get('inputs', '')} "
+            f'{track_rule}'
             'Reuse registered episodes first. For fixed-camera motion try preflight, then launch compatible '
-            'routes and resume with the same request IDs. For single-body motion references:false is available. '
+            'routes and resume with the same request IDs. '
             'Use next_offset for more drafts. Author different routes as needed. If no drafts fit, check other '
             'approved scenes and revise the execution plan within the user contract. Static views cannot '
             'prove motion. Submit body_collection groups [{task_id, revision, native_episode_ids:[...]}] '
@@ -641,7 +661,26 @@ def _collection_preview(task, plan, state):
 def scoped_step_tasks(step, result, plan, state, documents):
     """Use the same verified work scope on the step receipt and the decision."""
     from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
+    from pipelines.benchmark.execution.targeted_replay import frozen_track_deficits
 
+    if (step['uses'] == 'templates.produce' and result.get('state') in ('needs_input', 'needs_evidence')
+            and (source := _collection_source(plan, step['id']))):
+        parent = state['steps'].get(source, {})
+        defects = frozen_track_deficits(plan, parent.get('result') or {}, result)
+        if not defects:
+            defects = [row for row in result.get('issues') or () if isinstance(row, dict)
+                       and (row.get('dependency') or {}).get('kind') in ('native_container_geometry', 'native_body_tracks')]
+        if defects:
+            task = _task(step, 'replace_collection_evidence', result, defects,
+                         source_step=source, binding='replay_deficient_step')
+            _collection_preview(task, plan, state)
+            motion = any(row['dependency']['kind'] == 'native_body_tracks' for row in defects)
+            need = ('Use reference_body_paths for synchronized measurements of the missing bodies. '
+                    if motion else 'Select an approved source containing the required cavity and solids. ')
+            task['completion'].update(
+                requires=['evidence'], value=need + 'Replace only the affected observations. Submit the complete '
+                'corrected S3 JSONL through replay_deficient_step.evidence before authoring again.')
+            return [task]
     if result.get('repair_stalled'):
         return []
     if step['uses'] in COLLECTION_OPERATIONS and result.get('state') in ('needs_evidence', 'needs_plan_revision'):
@@ -652,7 +691,8 @@ def scoped_step_tasks(step, result, plan, state, documents):
         environment = {'inputs': plan.get('inputs', {}), 'accepted_scenes': scenes}
         findings = list(_findings(result))
         for row in (result.get('candidate_pool') or {}).get('diagnostics') or ():
-            if isinstance(row, dict) and (row.get('dependency') or {}).get('kind') == 'native_scene_geometry':
+            if isinstance(row, dict) and (row.get('dependency') or {}).get('kind') in (
+                    'native_scene_geometry', 'native_container_geometry'):
                 findings.append({k: row[k] for k in ('template_id', 'check', 'record', 'dependency') if k in row})
         shortage = closed_attribute_shortage(environment, findings, _shortfalls(result))
         if shortage:
@@ -717,7 +757,7 @@ def _collection_recovery(task, plan, state, result):
                      'does not admit a source. Keep each episode bound to its original revision. '
                      'Use an admitted source or obtain a compatible plan repair and S2 acceptance first.')
     if notes:
-        if completion.get('submission') == 'complete_ledger':
+        if completion.get('submission') == 'complete_ledger' and not completion.get('motion_route_required'):
             # Preview requests remain useful, but their ordinary incremental submission text is invalid.
             completion.pop('value', None)
         completion['value'] = ' '.join(notes + [completion.get('value', '')]).strip()
@@ -741,6 +781,15 @@ def readiness_tasks(plan, state, *, documents=None):
         for task in pending:
             if task['operation'] == 'collect_evidence':
                 _collection_recovery(task, plan, state, result)
+            elif task['operation'] in ('repair_questions', 'author_questions', 'resolve_question_evidence'):
+                contracts = plan.get('evidence_supply') or {}
+                missing = task['scope']['missing']
+                if len(missing) == 1:
+                    template = next(iter(missing))
+                    inputs = contracts.get(template, {}).get('inputs')
+                    if isinstance(inputs, str) and inputs:
+                        completion = task['completion']
+                        completion['value'] = f"{template}: {inputs} " + completion.get('value', '')
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source
 

@@ -87,13 +87,18 @@ def transition(plan, state, *, documents=None):
                               'artifact': (row.get('artifact') or {}).get('artifact_id')}
     # Spare observations remain available for replacement but cannot fill
     # another template's open slots or renew its recovery budget.
-    certified_coverage = accepted & expected
     validated_questions = validated.total()
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
     for task in recovery_tasks:
+        if task['operation'] == 'replace_collection_evidence':
+            # Older ledgers counted rows which a later replay proved unusable.
+            defects = {(dep['template_id'], dep['evidence_row_id']) for dep in task.get('dependencies', ())
+                       if dep.get('kind') in ('native_body_tracks', 'native_container_geometry')
+                       and dep.get('template_id') and dep.get('evidence_row_id')}
+            accepted.subtract(Counter(tid for tid, row_id in defects))
         if task['operation'] == 'replace_collection_evidence' and 'duplicate_observation' in task['checks']:
             name = task['step']
             issue = issues.setdefault(name, {'issue': 'Cross-shard observation conflict', 'coverage': {}})
@@ -101,6 +106,8 @@ def transition(plan, state, *, documents=None):
             # Individually valid questions still need replacement at conflicting positions.
             product = state['steps'][name]['result'].get('per_template') or {}
             validated.subtract(Counter(product) & Counter(task['scope']['missing']))
+    accepted = +accepted
+    certified_coverage = accepted & expected
     validated_coverage = validated & expected
     last_decision = state.get('decision') or {}
     previous = last_decision.get('recovery_work') or {'revision': last_decision.get('recovery_revision', 0)}
@@ -174,7 +181,8 @@ def refresh_recovery_view(plan, state, *, documents=None):
     snapshot = transition(plan, dict(state), documents=documents)['decision']
     view = {**previous, 'recovery_tasks': snapshot['recovery_tasks'],
             'recovery_revision': snapshot['recovery_revision']}
-    for key in ('certified', 'certified_coverage', 'validated_coverage', 'validated_questions',
+    for key in ('next_action', 'ready', 'in_flight', 'due_at', 'certified', 'certified_coverage',
+                'validated_coverage', 'validated_questions',
                 'evidence_shortfall', 'question_shortfall', 'issues'):
         view[key] = snapshot[key]
     if 'recovery_work' in snapshot:

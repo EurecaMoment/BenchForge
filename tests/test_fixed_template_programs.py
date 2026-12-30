@@ -887,6 +887,14 @@ class FixedTemplatePrograms(unittest.TestCase):
             'C68-T03': ({'views': [0, 1], 'container': 'bin'}, {'ids': ['A']}),
         }
         self.assertEqual(set(cases), set(visibility_programs))
+        from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, container_targets
+
+        for template_id in CONTAINER_PROGRAMS:
+            self.assertEqual(container_targets(template_id, entities), ['bin'])
+            self.assertEqual(container_targets(template_id, {'A': entities['A']}), [])
+        mixed = dict(entities, other={'geometry_parts': {'parts': []}})
+        self.assertEqual(container_targets('C68-T02', mixed), ['bin'])
+        self.assertEqual(container_targets('C68-T03', mixed), [])
         for tid, (parameters, answer) in cases.items():
             with self.subTest(template=tid):
                 self.verify(tid, parameters, answer, media=images)

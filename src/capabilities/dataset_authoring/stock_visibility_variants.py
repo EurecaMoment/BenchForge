@@ -121,6 +121,40 @@ def _interior(container):
     return inner
 
 
+CONTAINER_PROGRAMS = {'C10-T02', 'C68-T02', 'C68-T03'}
+
+
+def container_targets(template_id, entities):
+    """Use the solver's cavity and solid tests before committing a source."""
+    containers, solids = set(), set()
+    for key, row in entities.items():
+        try:
+            _interior(row)
+            containers.add(key)
+        except (KeyError, ValueError, TypeError, IndexError):
+            pass
+        try:
+            axis_aligned_solid_box(row)
+            solids.add(key)
+        except (KeyError, ValueError, TypeError, IndexError):
+            pass
+    if template_id == 'C68-T02':
+        return sorted(containers) if solids else []
+    # Insertion and exhaustive membership replay visit every other entity.
+    return sorted(key for key in containers if entities.keys() - {key} <= solids
+                  and (solids or template_id == 'C68-T03'))
+
+
+def require_container_source(template_id, entities):
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+
+    if not container_targets(template_id, entities):
+        raise EvidenceDependencyError(
+            'No compatible five-panel container and solid box inventory on this revision. '
+            'Change the accepted source before authoring.', 'native_container_geometry',
+            attribute=template_id)
+
+
 def _contained(row, inner):
     low, high = axis_aligned_solid_box(row)
     return bool(np.all(low >= inner[0]-1e-7) and np.all(high <= inner[1]+1e-7))
@@ -128,12 +162,14 @@ def _contained(row, inner):
 
 def full_containment(capture, p):
     entities = capture.entities()
+    require_container_source('C68-T02', entities)
     inner = _interior(entity(entities, p['container']))
     return {'value': _contained(entity(entities, p['object']), inner)}
 
 
 def container_members(capture, p):
     entities = capture.entities()
+    require_container_source('C68-T03', entities)
     inner = _interior(entity(entities, p['container']))
     indices = p['views']
     if not isinstance(indices, list) or len(set(indices)) < 2:
@@ -148,6 +184,7 @@ def container_members(capture, p):
 def insertion(capture, p):
     """A fixed-pose box follows the stated vertical path through an open top."""
     entities = capture.entities()
+    require_container_source('C10-T02', entities)
     cavity = _interior(entity(entities, p['container']))
     bounds = axis_aligned_solid_box(entity(entities, p['object']))
     margin = p['clearance']

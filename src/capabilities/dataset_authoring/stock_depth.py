@@ -197,8 +197,10 @@ def nearer_centre(capture, p):
 
 
 def centre_order(capture, p):
-    if not isinstance(p['objects'], list) or not 3 <= len(p['objects']) <= 6:
-        raise ValueError('Select three to six visible targets')
+    if (not isinstance(p['objects'], list) or not 3 <= len(p['objects']) <= 6
+            or not all(isinstance(key, str) for key in p['objects'])):
+        raise ValueError('parameters.objects requires 3 to 6 visible entity ID strings from the first public '
+                         'frame. Keep region coordinates and descriptions in the presentation.')
     positions = _camera_centres(capture, p['objects'])
     return {'sequence': _ordered({key: -xyz[2] for key, xyz in positions.items()})}
 
