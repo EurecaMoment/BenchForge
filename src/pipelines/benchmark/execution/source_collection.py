@@ -837,7 +837,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 template['id'], template.get('observation_requirements', {}))
             template = {**template, 'observation_requirements': requirements}
             raw = resolve_pair_media(raw, origin)
-            if receipt.get('world_program'):
+            if template.get('world_program') or receipt.get('world_program'):
                 from capabilities.dataset_authoring.world_program import verify_world_observation, world_observation
 
                 defaults = world_observation(template, receipt)

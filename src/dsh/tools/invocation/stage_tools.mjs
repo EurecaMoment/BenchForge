@@ -41,8 +41,9 @@ export function stageFocus(agent, view, assignment) {
   const key = JSON.stringify([stage, view?.run, view?.plan, view?.decision?.contract_rev, assignment]);
   const prior = scopes.get(agent);
   const requested = prior?.key === key ? prior.requested : new Set();
-  const suggested = new Set();
+  const suggested = new Set((view?.evidenceWork?.actions || []).map(action => action.tool));
   for (const task of view?.decision?.recovery_work?.tasks || []) {
+    for (const action of task.completion?.source_actions || []) suggested.add(action.tool);
     if (typeof task.completion?.tool === 'string') {
       const tool = task.completion.tool;
       suggested.add(tool.startsWith('benchforge_') ? tool : 'benchforge_' + tool);

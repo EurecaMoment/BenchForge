@@ -17,6 +17,12 @@ export const ProductionView = z.object({
   workspace:z.string(), plan:z.string(), run:z.string(), state:z.string(), stage:z.string(),
   sceneProgress:z.object({accepted:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).optional(),
   repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
+  evidenceWork:z.object({
+    target_items:z.number().int().positive(), allow_new_scenes:z.boolean(),
+    selection_version:z.number().nullable().optional(),
+    tasks:z.array(z.record(z.string(),z.unknown())),
+    actions:z.array(z.object({tool:z.string(),operation:z.string(),arguments:z.record(z.string(),z.unknown())})),
+  }).optional(),
   productionStartedAt:z.number().optional(),
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
@@ -42,7 +48,7 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   trajectoryCheckpoints:z.record(z.string(), z.object({samples:z.number(),episodes:z.number()})),
   captureRun:z.string().optional(), requestSeq:z.number().int().optional(), requestAction:z.enum(['new','append']).optional(), roundStartSeq:z.number().int().optional(),
   requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
-    quantity_contract:z.enum(['exact','minimum','best_effort'])}).optional(),
+    quantity_contract:z.enum(['exact','minimum','best_effort']), target_items:z.number().int().positive().optional()}).optional(),
   completedSeq:z.number().int().optional(),
   recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number(),
     attempts:z.record(z.string(),z.number()).optional(),seen:z.array(z.string()).optional()}).optional(),
@@ -165,7 +171,7 @@ export const productionProjection = {
       const {requestAction: _priorAction, requestSeq: _priorSeq, requestSettings: _priorSettings, ...rest} = state;
       const requestAction = isNewProductionRequest(event.data) ? 'new' : isAppendProductionRequest(event.data) ? 'append' : undefined;
       const requestSettings = productionRequestSettings(event.data);
-      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
+      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,evidenceWork:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
     }
     if(event.type === 'user/message' && event.data.source?.kind==='user') {
       const text=(event.data.content || []).filter(block=>block.type==='text').map(block=>block.text).join('\n').trim();

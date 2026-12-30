@@ -520,7 +520,9 @@ def question_asset_paths(record):
         for asset in added
     ]
     if any(not isinstance(path, str) or not path for path in original + paths):
-        raise ValueError('Each question asset must contain a nonempty public file path')
+        raise ValueError('Each question asset must contain a nonempty public file path. '
+                         'Use media as a list of paths and question_assets as paths or {path, label}. '
+                         'Put roles and representations in observation_inputs.')
     return list(dict.fromkeys(original + paths))
 
 

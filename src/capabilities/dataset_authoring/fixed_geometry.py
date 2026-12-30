@@ -468,7 +468,11 @@ def _front_axis(stage, row):
         raise ValueError('The accepted USD does not contain the target prim')
     forward = prim.GetAttribute('benchforge:frontAxis').Get()
     if forward is None:
-        raise ValueError('The accepted asset needs an authored semantic front axis')
+        from capabilities.dataset_authoring.semantic_geometry import verified_front
+
+        forward = verified_front(prim, row)
+    if forward is None:
+        raise ValueError('The accepted asset needs an authored or geometrically verified semantic front axis')
     forward = np.asarray(forward, dtype=float)
     if forward.shape != (3,) or not np.isfinite(forward).all() or not np.linalg.norm(forward[:2]):
         raise ValueError('The target front axis must be a finite horizontal vector')
@@ -511,7 +515,7 @@ def _pull_handle(stage, row):
     return str(handles[0]), width
 
 
-def semantic_target_ids(capture, attribute):
+def semantic_target_ids(capture, attribute, *, directions=None):
     checks = {'front_axis': _front_axis, 'pull_handle': _pull_handle}
     check = checks[attribute]
     stage = capture.native_stage()
@@ -519,14 +523,17 @@ def semantic_target_ids(capture, attribute):
     targets = []
     for identifier in sorted(entities):
         try:
-            check(stage, entity(entities, identifier))
+            value = check(stage, entity(entities, identifier))
+            if directions is not None and attribute == 'front_axis':
+                axis = int(np.argmax(np.abs(value)))
+                directions.add((axis, int(np.sign(value[axis]))))
         except (ValueError, TypeError, KeyError, IndexError):
             continue
         targets.append(identifier)
     return targets
 
 
-def semantic_inventory(receipt, attribute):
+def semantic_inventory(receipt, attribute, *, directions=None):
     from pathlib import Path
 
     from capabilities.dataset_authoring.fixed_native import Capture, has_native_geometry
@@ -534,7 +541,7 @@ def semantic_inventory(receipt, attribute):
     if not has_native_geometry(receipt):
         return []
     try:
-        return semantic_target_ids(Capture({}, Path('.'), receipt), attribute)
+        return semantic_target_ids(Capture({}, Path('.'), receipt), attribute, directions=directions)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
         # An unreadable layer is not proof that the scene lacks a target.
         return None

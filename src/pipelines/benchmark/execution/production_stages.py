@@ -225,6 +225,15 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
                 'scenes': progress, 'scene_sources': reference, 'accepted': scene_count, 'required': expected,
                 'rejected_scene_sources': rejected, **identity_summary, 'next': next_step,
                 **({'issue': issue} if missing_groups else {})}
+    from pipelines.benchmark.design.evidence_work import unmet_source_domains
+
+    deficits = unmet_source_domains(environment.get('_item_supply'), accepted)
+    if deficits:
+        return {'schema': 'benchforge.scene-stage/v1', 'state': 'needs_plan_revision', 'stage': 'S2',
+                'scenes': progress, 'scene_sources': reference, 'accepted': scene_count, 'required': expected,
+                'evidence_deficits': deficits, 'wait_for': 'input_revision',
+                'issue': 'Accepted scene roster lacks verified native targets: ' + str(deficits),
+                'next': 'Use an authorized source or repair the execution plan. Retain the measurement and quantity.'}
     receipt = {'schema': 'benchforge.scene-stage/v1', 'state': 'completed', 'stage': 'S2',
                'scenes': accepted, 'scene_sources': reference, 'scene_count': scene_count,
                'required_scene_count': expected, **identity_summary,

@@ -55,6 +55,12 @@ class Capture:
         for name in NATIVE_LAYERS:
             path = self.root / name
             if path in self.approved:
+                export = self.receipt.get('verified_export')
+                if export:
+                    info = path.stat()
+                    if (str(path) != export['file'] or path.resolve() != path
+                            or export['version'] != [info.st_size, info.st_mtime_ns]):
+                        raise ValueError('The verified native export changed since scene admission')
                 return self.file(name)
         raise EvidenceDependencyError(
             'This query needs the accepted native USD from the same capture revision '

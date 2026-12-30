@@ -678,7 +678,25 @@ def scoped_step_tasks(step, result, plan, state, documents):
                 requires=['evidence'], value=need + 'Replace only the affected observations. Submit the complete '
                 'corrected S3 JSONL through replay_deficient_step.evidence before authoring again.')
             return [task]
+    if result.get('state') == 'needs_plan_revision' and result.get('evidence_deficits'):
+        task = _task(step, 'revise_execution_plan', result, binding='request_path')
+        task['scope']['missing'] = {tid: 1 for tid in result['evidence_deficits']}
+        task['completion'].update(tool='benchforge_pipeline_plan', value=result['issue'] + '. ' + result['next'])
+        return [task]
     if result.get('repair_stalled'):
+        # A rejected draft can exhaust its own retries while another acquisition
+        # route is still open. Escalate once per unchanged recovery scope.
+        stalled = result['repair_stalled']
+        if (plan.get('evidence_supply') and isinstance(stalled, dict)
+                and stalled.get('without_gain', 0) < 6 and result.get('issue')):
+            task = _task(step, 'revise_execution_plan', result, list(_findings(result)), binding='request_path')
+            task['completion'].update(
+                tool='benchforge_pipeline_plan',
+                value='Do not retry the rejected input. Preserve accepted work. Inspect the failed binding: '
+                      + str(result['issue'])[:320] +
+                      ' Change the source or measurement-preserving execution strategy and validate the revised '
+                      'request before resuming. Keep user constraints and all quality checks.')
+            return [task]
         return []
     if step['uses'] in COLLECTION_OPERATIONS and result.get('state') in ('needs_evidence', 'needs_plan_revision'):
         from pipelines.benchmark.execution.source_collection import closed_attribute_shortage
@@ -762,6 +780,7 @@ def _collection_recovery(task, plan, state, result):
 
 def readiness_tasks(plan, state, *, documents=None):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
+    from pipelines.benchmark.design.evidence_work import attach_source_actions
     if (state.get('release') or state.get('state') in
             ('paused', 'waiting_user', 'cancelled', 'plan_superseded', 'budget_exhausted', 'failed')
             or (state.get('stage_review') or {}).get('can_continue') is False):
@@ -776,6 +795,7 @@ def readiness_tasks(plan, state, *, documents=None):
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = scoped_step_tasks(step, result, plan, state, documents)
         for task in pending:
+            attach_source_actions(task, plan, state)
             if task['operation'] == 'collect_evidence':
                 _collection_recovery(task, plan, state, result)
             elif task['operation'] in ('repair_questions', 'author_questions', 'resolve_question_evidence'):

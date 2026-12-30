@@ -36,13 +36,13 @@ _VIEW_REQUIREMENTS = {
 }
 
 
-def _target_values(receipt, attribute):
+def _target_values(receipt, attribute, *, directions=None):
     from capabilities.dataset_authoring.fixed_geometry import axis_aligned_solid_box, unique_entity_targets
     from capabilities.dataset_authoring.fixed_native import Capture, entity
 
     try:
         if attribute in SEMANTIC_REQUIREMENTS:
-            return semantic_inventory(receipt, attribute)
+            return semantic_inventory(receipt, attribute, directions=directions)
         if attribute == 'certified_local_axis_geometry':
             from capabilities.dataset_authoring.native_axis import certified_extent_sources
 
@@ -175,6 +175,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
     per_template = {}
     infeasible_templates = []
     parameter_inventories = {}
+    directions = set()
     motion_probes = {}
     program_counts = Counter((program_sources or {}).values())
     from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
@@ -195,6 +196,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                 missing.append('planned_scene_acceptance')
             if available < count:
                 missing.append('program_observations')
+            if not available and source_index and not planned_new:
+                infeasible_templates.append({'template_id': tid, 'parameter': 'world program ' + str(program)})
             per_template[tid] = {
                 'production_route': {'world_program': program, 'authoring_required': False,
                                      'pilot_items': min(count, 3)},
@@ -230,9 +233,14 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
             parameter, attribute = domain
             if attribute not in parameter_inventories:
                 parameter_inventories[attribute] = [
-                    {'task_id': task, 'revision': revision, 'values': _target_values(scene, attribute)}
+                    {'task_id': task, 'revision': revision,
+                     'values': _target_values(scene, attribute, directions=directions)}
                     for (task, revision), scene in source_index.items()]
-            parameter_options = {'parameter': parameter, 'sources': parameter_inventories[attribute]}
+            parameter_options = {'parameter': parameter, 'attribute': attribute, 'sources': parameter_inventories[attribute]}
+            if attribute == 'front_axis' and len(directions) == 1 and count > 1:
+                parameter_options['diversity_warning'] = (
+                    'Verified fronts occupy one dominant world direction. Vary the authorized source or use '
+                    'view-relative measurements only if the request permits. Check answer diversity in the pilot.')
             if minimum > 1:
                 parameter_options['minimum_distinct_values'] = minimum
             if (not planned_new and parameter_options['sources']

@@ -69,6 +69,27 @@ function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false, o
     cold:()=>live=false,/** Return the Agent recovery count to assert whether background coordination performs duplicate recoveries. */ restores:()=>restored};
 }
 
+test('S1 evidence gap is actionable once per alternative and clears on revised validation',async t=>{
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.event('turn/start',{turn:1});
+  const draft={state:'needs_plan_revision',production_contract:'benchforge.production-stages/v1',
+    issues:['No certified targets'],evidence_work:{schema:'benchforge.evidence-work/v1',stage:'S1',
+      target_items:10,allow_new_scenes:false,selection_version:2,tasks:[{template_id:'sample',required:10}],
+      actions:[{operation:'find_equivalent_measurement',tool:'benchforge_pipeline_catalog',
+        arguments:{section:'template_inventory',executable_only:true}}]}};
+  for (let i=0;i<2;i++) {
+    h.receipt('benchforge_pipeline_plan',draft);
+    h.event('assistant/message',{message:{content:[{type:'text',text:'Supply blocked.'}]}});
+    await runtime.stopping({agent:h.agent,turn:1});
+  }
+  assert.equal(h.sent.length,1);
+  assert.match(JSON.stringify(h.sent),/target_items=10/);
+  assert.match(JSON.stringify(h.sent),/saved revisions/);
+  h.receipt('benchforge_pipeline_plan',{state:'validated'});
+  assert.equal(h.view().evidenceWork,undefined);
+});
+
 test('S3 waits for active preparation without injecting another recovery',async()=>{
   let pending=true;
   const h=harness(undefined,()=>pending),runtime=h.create();

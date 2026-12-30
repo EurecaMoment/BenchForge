@@ -99,6 +99,8 @@ function compactReceipt(value) {
       resume:scalars(start.resume), stage_review:scalars(start.stage_review)};
   }
   if (Array.isArray(value?.issues)) receipt.issues = value.issues.slice(0, 20).map(String);
+  if (value?.evidence_work?.schema === 'benchforge.evidence-work/v1')
+    receipt.evidence_work = value.evidence_work;
   if (value?.action === 'collect_trajectory_batch' && Array.isArray(value.routes))
     receipt.routes = value.routes.map(scalars);
   if (value?.steps && typeof value.steps === 'object')

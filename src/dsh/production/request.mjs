@@ -21,7 +21,15 @@ export function productionRequestSettings(message) {
   // The composer puts the settings immediately after the action. Other
   // matching lines can come from free-text requirements or attachments.
   const match = modeLine.exec(text.split(/\r?\n/, 3)[2] || '');
-  return match && {execution_mode:match[1], quantity_contract:match[2]} || undefined;
+  if (!match) return undefined;
+  const settings = {execution_mode:match[1], quantity_contract:match[2]};
+  if (newAction.test(text)) {
+    // Bind the composer's final target line, never a number in the objective.
+    const targets = text.matchAll(/^target_items=(\d+) This is the request target; handle shortages according to the quantity contract,/gm);
+    const count = Number(Array.from(targets).at(-1)?.[1]);
+    if (Number.isSafeInteger(count) && count > 0) settings.target_items = count;
+  }
+  return settings;
 }
 
 export function isProductionRequest(message) {

@@ -166,6 +166,14 @@ export function projectToolResult(state, event) {
     sameWorkspacePath(call.workspace,planReview.artifact,view.plan) &&
     boundRunStatus(call.workspace,receipt,view.run,view.plan);
   const changes = {workspace:call.workspace,active:activated || view.active};
+  if (call.name==='benchforge_pipeline_plan') {
+    changes.evidenceWork=receipt.state==='needs_plan_revision' &&
+      receipt.evidence_work?.schema==='benchforge.evidence-work/v1' ? receipt.evidence_work : undefined;
+    if (changes.evidenceWork) {
+      changes.stage='S1';
+      changes.error=(receipt.issues || []).join('\n').slice(0,700);
+    }
+  }
   if (view.serviceBlock && !receipt.error && receipt.state &&
       (runCompleted || call.name===view.serviceBlock.tool &&
        (call.name!=='benchforge_pipeline_run' || !view.run ||

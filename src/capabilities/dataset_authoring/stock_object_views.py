@@ -86,7 +86,7 @@ SEMANTIC_ATTRIBUTES = {
     'C19-T01': 'front_axis', 'C19-T03': 'front_axis', 'C30-T01': 'pull_handle',
 }
 SEMANTIC_REQUIREMENTS = {
-    'front_axis': 'object with a valid authored benchforge:frontAxis',
+    'front_axis': 'object with an authored benchforge:frontAxis or a verified native seat and backrest',
     'pull_handle': 'object with a valid benchforge:pullHandle and positive benchforge:pullHandleWidthM',
 }
 NATIVE_SEMANTIC_USD = SEMANTIC_PART_TEMPLATES | frozenset(SEMANTIC_ATTRIBUTES)

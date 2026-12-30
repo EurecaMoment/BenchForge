@@ -40,6 +40,12 @@ def verified_scene(root, task, *, declaration_owner=None):
     from capabilities.scene_authoring.validation.evidence_versions import verify_published_artifacts
 
     verify_published_artifacts(directory, receipt.get('evidence_versions'), receipt.get('artifact_integrity'))
+    from capabilities.scene_library.settled_export import settled_export
+
+    export = settled_export(directory, receipt)
+    artifacts = [str(directory / name) for name in receipt['evidence_versions']]
+    if export:
+        artifacts.append(export['file'])
     # The service acceptance contains the frozen brief, geometry declarations
     # and native measurements. Original authoring workspaces are mutable.
     brief = receipt.get('scene_brief') or {}
@@ -80,7 +86,8 @@ def verified_scene(root, task, *, declaration_owner=None):
            if receipt.get('review_amendment') and source_receipt.get('status') == 'verified'
            and source_receipt.get('capture_plan_family') else {}),
         'native_episodes': native_episodes(directory, receipt),
-        'artifacts': [str(directory / name) for name in receipt['evidence_versions']],
+        'artifacts': artifacts,
+        **({'verified_export': export} if export else {}),
         'authority': 'production-service-task-record',
     }
 

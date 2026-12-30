@@ -11,7 +11,7 @@ import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 export function actionableRecovery(view, review=view?.review) {
   const work=view?.decision?.recovery_work;
   if (!view?.active || !view.plan || !view.run || view.serviceBlock || awaitingReceipt(view) ||
-      !['needs_evidence','needs_input','needs_repair','check_failed'].includes(view.state) ||
+      !['needs_evidence','needs_input','needs_repair','check_failed','needs_plan_revision'].includes(view.state) ||
       ['paused','waiting_user','needs_input','superseded'].includes(review?.state) ||
       !Number.isSafeInteger(work?.revision) || work.revision<1 || !work.tasks?.length) return null;
   return work;
@@ -88,6 +88,12 @@ export function recoveryInstruction(work, view, submitted) {
     } else if (completion.preflight) {
       preview = ' Inspect authorized routes with benchforge_isaac_sim ' + JSON.stringify(completion.preflight) +
         '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.';
+    }
+    const sources = completion.source_actions || [];
+    if (sources.length) {
+      const source = sources[(submitted || 0) % sources.length];
+      preview += ' Candidate ' + source.operation + ' via ' + source.tool + ' ' + JSON.stringify(source.arguments) +
+        '. Choose among the authorized alternatives in completion.source_actions. Reuse accepted rows.';
     }
     const instructions = typeof completion.value === 'string' && completion.value.trim()
       ? ' Completion guidance: '+completion.value.trim().slice(0, 768) : '';
@@ -572,6 +578,27 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     view={...view,...changes};
     const review=view.review;
+    if (!review && view.stage==='S1' && view.state==='needs_plan_revision' && view.evidenceWork?.actions.length) {
+      const work=view.evidenceWork;
+      const gaps=work.tasks.map(t=>[t.template_id,t.parameter,t.required,t.checked_sources,t.missing_geometry]);
+      const key=agent.id+':evidence:'+JSON.stringify([state.requestSeq,work.selection_version,gaps,work.allow_new_scenes]);
+      const alternatives=work.actions.filter(action=>action.operation!=='validate_revised_plan');
+      const action=alternatives.find(row=>!state.notices.includes(key+':'+row.operation));
+      if (!action) return;
+      const attempt=key+':'+action.operation;
+      if (pendingNotice(agent,attempt) || reminders.get(agent.id)?.evidence===attempt) return;
+      reminders.set(agent.id,{...reminders.get(agent.id),evidence:attempt});
+      agent.steer(notice('benchforge/production-continue',attempt,
+        'S1 supply check failed. '+view.error+' Keep target_items='+work.target_items+
+        ' and the requested measurement, quality and scene permissions. '+
+        (work.allow_new_scenes ? 'Use the authorized scene budget only. ' : 'Use only the saved revisions. ')+
+        'Inspect '+action.tool+' '+JSON.stringify(action.arguments)+
+        '. Choose a compatible source or a measurement-equivalent discretionary template. '+
+        'Revise the saved draft and validate with benchforge_pipeline_plan before submission. '+
+        'Use the same plan if validated. Do not repeat an unchanged rejected route. '+
+        'If all authorized routes are exhausted, report the unmet evidence and stop.'));
+      return;
+    }
     if (!review && scheduleRetry(agent, view)) return;
     if (view.state !== 'completed' && !review && awaitingReceipt(view)) return;
     const waiting=['waiting_user','paused','needs_input','check_failed','superseded'].includes(review?.state);

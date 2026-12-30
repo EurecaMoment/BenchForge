@@ -901,6 +901,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                    '_template_generator_dependencies': {
                        row['id']: row['generator_dependencies'] for row in plan.get('template_contracts', [])
                        if 'generator_dependencies' in row},
+                   '_item_supply': plan.get('item_supply'),
                    '_plan_family': plan.get('stage_review_key') or str(logical_path(plan_path)),
                    '_compatible_scene_families': compatible_scene_families(plan, args['_workspace']),
                    '_replayed_collections': state.get('replay_step_revisions', {})}
@@ -1681,7 +1682,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 finish_queue_step(step['id'], 'waiting', result_state=result.get('state'),
                                   retryable=result.get('state') == 'waiting',
                                   consume_budget=not (requirement and (reused_candidate or empty_collection)))
-                if result.get('repair_stalled') and not grouped:
+                if (result.get('repair_stalled') and not grouped
+                        and not readiness_tasks(plan, state, documents=documents)):
                     state.update(state='failed', failure_code='no_repair_progress',
                                  step=step['id'], stage=stage_of(step),
                                  error=result.get('issue') or 'Repeated revisions made no verified progress.')

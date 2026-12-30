@@ -162,6 +162,7 @@ def _plan(args, directory, config, authoring_sources):
 def _plan_with_templates(args, directory, config, authoring_sources, session, active):
     workspace = operation_workspace(directory)
     previous = read(active['plan']) if active else None
+    from pipelines.benchmark.design.evidence_work import evidence_requirements, planning_work
     request_context = args.get('_dsh_context', {})
     request_seq = request_context.get('production_request_seq')
     request_action = request_context.get('production_request_action')
@@ -208,7 +209,8 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     if recipe not in definitions:
         raise ValueError(f'Unknown pipeline {recipe}')
     inputs = deepcopy(args.get('inputs', {}))
-    if new_user_round or append_request:
+    if new_user_round or append_request or (request_action == 'new' and request_seq == prior_seq
+                                            and not args.get('_plan_edit') and not args.get('applies_edit')):
         inputs.update(request_context.get('production_request_settings', {}))
     from pipelines.benchmark.design.plan_input import complete_scene_selection
 
@@ -477,7 +479,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                         'inputs': derivation['inputs'],
                         'source_scope': execution.get('scope', 'approved template evidence'),
                         **({'evidence_roles': entry['evidence_roles']} if 'evidence_roles' in entry else {}),
-                        **episode_requirements(template, value['assessment']['annotations']),
+                        **evidence_requirements(template, value['assessment']['annotations']),
                     }
                 if unavailable:
                     raise ValueError('S1 cannot allocate templates with incomplete production bindings: '
@@ -620,12 +622,14 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                                                  question_groups=inputs.get('question_groups', ()))
         if supply.get('question_group_plan_gaps'):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
+                    'evidence_work': planning_work(value, authoring_sources, scene_supply=supply),
                     'scene_supply': supply, 'authoring_sources': authoring_sources,
                     'next': 'Bind each planned question-group state to an allowed accepted source, or set '
                             'assessment.scenes.designs[].state_key for its planned capture. Group members must '
                             'share a layout and partition. Retain the requested measurement and question count.'}
         if supply['issues'] and (not supply['can_add_scenes'] or not scene_plan.get('designs')):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
+                    'evidence_work': planning_work(value, authoring_sources, scene_supply=supply),
                     'scene_supply': supply, 'authoring_sources': authoring_sources,
                     'next': 'Preserve the requested quota. Repair the listed scene references or add planned supply before S1 review.'}
     if session and not edit and scene_plan and selections:
@@ -639,6 +643,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             issues = [f"{row['template_id']} has no admissible {row['parameter']} value in the selected scenes."
                       for row in item_supply['infeasible_templates']]
             return {'state': 'needs_plan_revision', 'issues': issues, 'item_supply': item_supply,
+                    'evidence_work': planning_work(value, authoring_sources, supply=item_supply),
                     'scene_supply': supply, 'authoring_sources': authoring_sources,
                     'next': 'Preserve the user requirements and quantity. Where the template is discretionary, '
                             'choose an executable template for the intended capability. Otherwise use an '

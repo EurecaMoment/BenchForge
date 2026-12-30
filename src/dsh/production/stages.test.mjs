@@ -104,6 +104,7 @@ test('the workbench emits recognized English production contracts and replays pr
     assert.equal(isNewProductionRequest(message(historical)), mode === 'new');
     assert.equal(isAppendProductionRequest(message(historical)), mode === 'append');
     const expected = {execution_mode: 'production', quantity_contract: 'minimum'};
+    if (mode === 'new') expected.target_items = 12;
     assert.deepEqual(productionRequestSettings(message(text)), expected);
     assert.deepEqual(productionRequestSettings(message(historical)), expected);
     assert.deepEqual(productionRequestSettings(message(text + '\nexecution_mode=exploration;quantity_contract=exact')), expected);
