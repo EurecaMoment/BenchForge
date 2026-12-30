@@ -570,6 +570,8 @@ def _package_tasks(step, result, findings, plan):
 
 def _collection_preview(task, plan, state):
     """Build a preflight request from approved scene versions in the active collection."""
+    from capabilities.scene_library.operation_access import TRAJECTORY_OPERATIONS, missing_operations
+
     missing = task['scope']['missing']
     if len(missing) != 1:
         return
@@ -610,6 +612,8 @@ def _collection_preview(task, plan, state):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         for source in result.get('scenes') or ():
+            if missing_operations(source, TRAJECTORY_OPERATIONS):
+                continue
             if source.get('state') == 'accepted' and isinstance(source.get('task_id'), str) and type(source.get('revision')) is int:
                 key = source['task_id'], source['revision']
                 entry = {'task_id': key[0], 'revision': key[1]}
@@ -861,8 +865,16 @@ def _measurement_work(task, step, state):
     }
     notes = ['Read _observation_admission.measurement_feasibility on each frozen row. '
              'Use its row_id as evidence_row_id. Choose observations within the planned quotas.']
+    if all('native_question' not in row.get('authoring_modes', ()) for row in pending):
+        notes.append('Use authored mode. Omit native_question and provide question_spec for each row.')
+    else:
+        notes.append('Use native_question=true only on rows listing that authoring mode. '
+                     'Authored mode remains available on every row.')
     if 'bind_parameters' in actions:
         notes.append('Complete missing_parameters using the certified targets and public parameter bindings.')
+    if 'revise_query' in actions:
+        notes.append('Use query_revision.next to replace the failed draft parameters. '
+                     'Replay the corrected measurement on the accepted row or select another allowed source.')
     if 'bind_public_inputs' in actions:
         notes.append('Bind missing_roles in question_spec.observation_inputs. Use verified automatic '
                      'publication or attach source-grounded evidence in question_assets.')
@@ -910,6 +922,38 @@ def _question_requirements(task, plan):
         completion['value'] = f"{template}: {' '.join(hints)} " + completion.get('value', '')
 
 
+def _control_preflight(step, result, state):
+    """Offer work on a frozen shard while siblings and blind review are in flight.
+
+    The first real package decision supersedes these local findings. A supplied
+    intervention belongs to S5 for verification, never to a preflight approval.
+    """
+    if result and not result.get('review_preflight'):
+        return []
+    roots = binding_roots(step.get('arguments', {}).get('dataset'))
+    if len(roots) != 1:
+        return []
+    source = roots[0]
+    receipt = state.get('steps', {}).get(source, {})
+    if receipt.get('state') != 'completed':
+        return []
+    product = receipt.get('result') or {}
+    supplied = state.get('bindings', {}).get('question_quality_controls') or {}
+    issues = []
+    for row in (product.get('counterfactual_preflight') or {}).get('issues', ()):
+        item = row.get('item_id')
+        if item and item in product.get('item_ids', ()) and item not in supplied:
+            issues.append(row)
+    if not issues:
+        return []
+    task = _task(step, 'supply_counterfactuals', product, issues, source_step=source,
+                 binding='question_quality_controls')
+    task['completion']['value'] = (
+        'S4 preliminary gap. Reuse compatible sibling evidence or propose independent interventions. '
+        'Keep blind review running. S5 verifies the final pair. ' + task['completion']['value'])
+    return [task]
+
+
 def readiness_tasks(plan, state, *, documents=None):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
     from pipelines.benchmark.design.evidence_work import attach_source_actions
@@ -926,6 +970,8 @@ def readiness_tasks(plan, state, *, documents=None):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = scoped_step_tasks(step, result, plan, state, documents)
+        if step['uses'] == 'data.package' and not pending:
+            pending = _control_preflight(step, result, state)
         for task in pending:
             if task.get('source_replacement'):
                 # The DSH projection preserves the completion envelope on resume.

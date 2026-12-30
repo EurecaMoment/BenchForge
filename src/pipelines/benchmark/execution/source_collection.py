@@ -94,6 +94,19 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     """Check complete requests for deterministic truth before spending on question writing."""
     dependencies = set()
     from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
+    from capabilities.task_catalog.measurement_roles import measurement_roles
+    from capabilities.dataset_authoring.measurement_roles import solid_box_targets, validate_parameters
+
+    roles = measurement_roles(template)
+    validate_parameters(template, record.get('parameters', record.get('params')))
+    if roles.get('solid_boxes') and receipt.get('source_directory'):
+        from capabilities.dataset_authoring.fixed_native import Capture
+
+        capture = Capture(record, base, receipt)
+        available = solid_box_targets(capture, roles['solid_boxes'], record.get('parameters') or {})
+        dependencies.update(capture.dependencies)
+        if admission is not None:
+            admission['eligible_target_ids'] = available
 
     family = STATIC_INSTANCE_FAMILIES.get(template['id'])
     if (family and not record.get('parameters') and len(record.get('media', ())) == 1
@@ -239,6 +252,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
             record, base, receipt, recipe, requirements=requirements,
             require_initial_goal=bool(requirements.get('require_physical_interaction')))
         return dependencies | measured
+    tentative = False
     if record.get('derive_answer') is not True:
         if record.get('derive_answer') is False or template['protocol']['interaction_required']:
             return dependencies
@@ -257,7 +271,11 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
             and recipe.get('oracle') == binding
         )
         history_query = base_id in {'C73-T03', 'C74-T03', 'C76-T01', 'C76-T02', 'C76-T03'}
-        if not (declared_recipe or history_query):
+        supplied_query = (isinstance(parameters, dict) and receipt.get('source_directory')
+                          and not template.get('world_program')
+                          and ('operator_program' in template or binding == f'{base_id.lower()}/v1'))
+        tentative = supplied_query and not (declared_recipe or history_query)
+        if not (declared_recipe or history_query or supplied_query):
             return dependencies
         public_roles = {parameter['name'] for parameter in template['parameters']}
         if parameters is None and declared_recipe and binding == f'{base_id.lower()}/v1':
@@ -267,7 +285,20 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     if not isinstance(parameters, dict) or not parameters:
         return dependencies
     query = {**record, 'parameters': parameters, 'provenance': dict(origin)}
-    if isinstance(recipe, dict):
+    # Explicit answer ledgers are authored separately. Probe the same program
+    # independently on the current operands without trusting or editing them.
+    query.pop('answer_selector', None)
+    query['derive_answer'] = True
+    if tentative:
+        # The selected source and a draft question have different lifetimes.
+        # Only a matching certified recipe is evidence of a prior binding.
+        query['provenance'].pop('derivation', None)
+        query['provenance'].pop('path', None)
+        query['oracle_version'] = binding
+        if 'operator_program' in template:
+            query['provenance']['derivation'] = {'schema': 'benchforge.native-derivation/v1',
+                                                 'oracle': binding, 'program': template['operator_program']}
+    elif isinstance(recipe, dict):
         query['provenance']['derivation'] = dict(recipe)
     if not prepare_certified_answer(query, template, base, receipt) or not query['provenance'].get('derivation'):
         return dependencies
@@ -276,11 +307,17 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     except PublicInputGap:
         # A typed program may consume overlays authored only after collection.
         return dependencies
-    except KeyError as error:
+    except (KeyError, ValueError, TypeError, IndexError) as error:
+        if tentative and admission is not None and not isinstance(error, EvidenceDependencyError):
+            # An invalid draft cannot certify an answer. Preserve the reusable
+            # observation and route its exact parameter deficiency to the author.
+            admission['query_revision'] = {'field': getattr(error, 'field', 'parameters'),
+                                          'next': str(error)[:512]}
+            return dependencies
         # A collection may name only some of the eventual public roles. The
         # complete question supplies the remaining measurement parameters.
         public_roles = {parameter['name'] for parameter in template['parameters']}
-        if error.args[0] in public_roles and error.args[0] not in query['parameters']:
+        if isinstance(error, KeyError) and error.args[0] in public_roles and error.args[0] not in query['parameters']:
             return dependencies
         raise
     if admission is not None:
@@ -646,7 +683,11 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                         record = _bind_observation_row(record, matches[0], Path(source).parent)
                     elif explicit_reference or matches:
                         field = 'evidence_row_id' if explicit_reference else 'item_id'
-                        raise ValueError(f'{field} must select exactly one observation in this accepted S3 shard')
+                        choices = [key for key, rows in by_id.items() if len(rows) == 1 and (
+                            not record.get('template_id') or rows[0]['template_id'] == record['template_id'])]
+                        raise ValueError(
+                            f'{field} must select exactly one observation in this accepted S3 shard. '
+                            f'Use frozen row_id values from the collection. Available examples: {choices[:8]}')
                 if (template_ids is None or record.get('template_id') in template_ids) and in_question_group_scope(
                         planned, record, group_ids):
                     *binding, assets = _observation_parts(record, Path(source).parent)
@@ -992,7 +1033,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if episode and episode.get('path'):
                 dependencies.add(episode['path'])
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
-            proof = measurement_feasibility(record, required, replayed=admission.get('oracle_replayed', False))
+            proof = measurement_feasibility(record, required, replayed=admission.get('oracle_replayed', False),
+                                            query_revision=admission.pop('query_revision', None))
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,
                 'evidence_id': reusable_observation['evidence_id'], 'measurement_feasibility': proof,

@@ -7,14 +7,20 @@ from pathlib import Path
 from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.dataset_authoring.evidence_contract import observation_source_keys
 from capabilities.dataset_authoring.observation_inputs import references
-from capabilities.task_catalog.execution_support import template_program_binding
+from capabilities.task_catalog.execution_support import (
+    NATIVE_QUESTION_TEMPLATES, execution_template_id, template_program_binding,
+)
 from pipelines.benchmark.design.evidence_work import evidence_requirements
 
 
 def measurement_requirements(template, annotations):
     """Compile the same source and public-input contract used by planning and S4."""
+    modes = ['authored']
+    if 'operator_program' not in template and execution_template_id(template) in NATIVE_QUESTION_TEMPLATES:
+        modes.append('native_question')
     return {
         **evidence_requirements(template, annotations),
+        'authoring_modes': modes,
         'oracle': template_program_binding(template),
         'parameters': [entry['name'] for entry in template.get('parameters', ())],
         'evidence_roles': {name: entry['kind'] for name, entry in template.get('evidence_roles', {}).items()},
@@ -53,7 +59,7 @@ def _missing_roles(record, required):
     return sorted(required - {reference.get('role') for reference in projected})
 
 
-def measurement_feasibility(record, requirements, *, replayed):
+def measurement_feasibility(record, requirements, *, replayed, query_revision=None):
     """Pending author choices do not invalidate an accepted physical observation."""
     parameters = record.get('parameters')
     if not isinstance(parameters, dict):
@@ -62,6 +68,8 @@ def measurement_feasibility(record, requirements, *, replayed):
     required_roles = set(requirements.get('public_inputs', {}).get('required_roles', ()))
     missing_roles = _missing_roles(record, required_roles) if required_roles else []
     pending = []
+    if query_revision:
+        pending.append('revise_query')
     if missing_parameters:
         pending.append('bind_parameters')
     if missing_roles:
@@ -69,6 +77,9 @@ def measurement_feasibility(record, requirements, *, replayed):
     if not replayed:
         pending.append('verify_oracle')
     return {'status': 'pending' if pending else 'ready', 'pending': pending,
+            'authoring_modes': requirements.get('authoring_modes', ['authored']),
+            'oracle_replayed': replayed,
+            **({'query_revision': query_revision} if query_revision else {}),
             'missing_parameters': missing_parameters, 'missing_roles': missing_roles}
 
 

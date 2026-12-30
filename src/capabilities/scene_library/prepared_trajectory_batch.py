@@ -10,6 +10,7 @@ import grpc
 
 from capabilities.isaac_sim.grpc.transport import RemoteJobFailed
 from capabilities.isaac_sim.tool_api import execute
+from capabilities.scene_library.operation_access import SceneOperationDenied
 from capabilities.scene_library.registered_trajectory import verified_mount_offsets
 from capabilities.scene_library.trajectory_collection import _plan, collect_trajectories
 from capabilities.scene_library.trajectory_inventory import camera_alternatives, inventory_check
@@ -251,6 +252,9 @@ def prepare_trajectory_batch(store, config, directory, args):
             return {'action':'prepare_trajectory','request_id':route['request_id'],
                     'state':'PREPARING' if transient else 'BLOCKED',
                     'issue':str(error.details() or error)[:500], 'code':error.code().name}
+        except SceneOperationDenied as error:
+            return {'action': 'prepare_trajectory', 'request_id': route['request_id'],
+                    'state': 'BLOCKED', 'issue': str(error), **error.diagnostic()}
         except (OSError,ValueError,PermissionError,RemoteJobFailed) as error:
             return {'action':'prepare_trajectory','request_id':route['request_id'],'state':'BLOCKED','issue':str(error)[:500]}
     with ThreadPoolExecutor(max_workers=min(4,len(routes)),thread_name_prefix='native-world-preparation') as workers:
@@ -259,7 +263,8 @@ def prepare_trajectory_batch(store, config, directory, args):
     retry = {}
     failed = {}
     for route, status in zip(routes, result):
-        if (status['state'] != 'BLOCKED' or status.get('code') or drafts or 'mount_path' in route):
+        if (status['state'] != 'BLOCKED' or status.get('code') not in (None, SceneOperationDenied.code)
+                or drafts or 'mount_path' in route):
             continue
         try:
             failed[route['request_id']] = json.loads(read_bytes(root, route['plan_path'], limit=2 * 1024 * 1024))

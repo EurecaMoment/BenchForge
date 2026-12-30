@@ -128,7 +128,9 @@ def _center_labels(template_id, parameters, presentation, aliases=None):
     if template_id in ('C01-T01', 'C01-T02'):
         names = [parameters['A'], parameters['B']]
     elif template_id in ('C04-T01', 'C04-T02') and isinstance(parameters.get('objects'), list):
-        names = [parameters['anchor'], *parameters['objects']]
+        from capabilities.dataset_authoring.measurement_roles import distance_targets
+
+        names = distance_targets(parameters)
     elif template_id == 'C11-T01' and isinstance(parameters.get('counting_set'), list):
         names = [parameters['anchor'], *parameters['counting_set']]
     elif template_id == 'C24-T03' and isinstance(parameters.get('candidates'), list):

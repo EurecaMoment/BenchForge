@@ -200,7 +200,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     progress = [
         {key: row[key] for key in ('state', 'authority', 'task_id', 'revision', 'run_id', 'scene_id',
                                   'scene_group_id', 'scene_version_id', 'theme_ids',
-                                  'layout_id', 'state_id', 'state_key') if key in row}
+                                  'layout_id', 'state_id', 'state_key', 'operation_access') if key in row}
         | {'scene_design': {'id': (row.get('scene_design') or {}).get('id')}}
         | ({'physical_id': row['inventory']['physical_id']} if (row.get('inventory') or {}).get('physical_id') else {})
         for row in accepted
@@ -384,13 +384,14 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
 
 
 def resolve_question_attachment(name, base, workspace):
-    """Prefer ledger-relative inputs. Recover explicit workspace references only for public datasets."""
+    """Resolve task assets and published media without shadowing a ledger-relative file."""
     path = Path(name)
-    if (path.is_absolute() or '..' in path.parts or path.parts[:1] != ('operations',)
-            or 'steps' not in path.parts or (base / path).exists()):
+    if path.is_absolute() or '..' in path.parts or (base / path).exists():
         return name
-    if not any(parent.name in ('assets', 'media') and parent.parent.name in ('dataset', 'repaired-dataset')
-               for parent in path.parents):
+    public = (path.parts[:1] == ('operations',) and 'steps' in path.parts
+              and any(parent.name in ('assets', 'media') and parent.parent.name in ('dataset', 'repaired-dataset')
+                      for parent in path.parents))
+    if not public and path.parts[:1] != ('tasks',):
         return name
     candidate = workspace / path
     if not candidate.is_file() or candidate.resolve() != candidate or not candidate.is_relative_to(workspace):

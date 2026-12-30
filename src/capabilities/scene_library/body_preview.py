@@ -94,7 +94,8 @@ def _alternative(store, access, candidates, references):
     for task, revision in sorted(set(selected_scene_pins(access)) - excluded)[:32]:
         source = {'task_id': task, 'revision': revision}
         try:
-            scene, _, _ = accepted_scene_source(store, task, revision)
+            scene, _, _ = accepted_scene_source(store, task, revision,
+                                               required_operations=('execute', 'register', 'replay'))
             if next(_scene_drafts(scene, references, {}), None):
                 return source
         except (PermissionError, OSError, ValueError, KeyError, IndexError, TypeError):
@@ -120,7 +121,14 @@ def preview_body_batch(store, directory, query):
             raise ValueError('Each candidate requires only task_id and revision')
         diagnostics = {}
         count = 0
-        scene, _, _ = accepted_scene_source(store, source['task_id'], source['revision'])
+        try:
+            scene, _, _ = accepted_scene_source(store, source['task_id'], source['revision'],
+                                               required_operations=('execute', 'register', 'replay'))
+        except PermissionError as error:
+            from capabilities.scene_library.operation_access import SceneOperationDenied
+            checked.append(error.diagnostic() if isinstance(error, SceneOperationDenied)
+                           else {**source, 'code': 'scene_not_authorized', 'retryable': False})
+            continue
         for plan in _scene_drafts(scene, references, diagnostics):
             key = json.dumps([access.scope.session_id, plan], sort_keys=True, separators=(',', ':'))
             request_id = 'body-' + uuid5(NAMESPACE_URL, key).hex

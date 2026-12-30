@@ -48,6 +48,10 @@ function nativeIdleProbe(agent) {
 
 /** Inspect native ownership, idle state and model capabilities without mutating a batch. */
 export function createPreparationNative(get, prompts) {
+  // A terminal turn can still own a native operation or an enqueued followup.
+  // Keep the same lease until both are drained, including after a Host restart.
+  const pendingOperation = id => get('benchforgeCapture')?.continuation?.pendingOwner?.(id);
+
   /** Read child activity and idle acknowledgments with a bounded wait. */
   async function nativeActivity(agentId) {
     let agent;
@@ -57,6 +61,8 @@ export function createPreparationNative(get, prompts) {
       const probe = typeof agent.whenIdle === 'function' ? nativeIdleProbe(agent) : undefined;
       if (probe) await probe.readReady;
       const agentStatus = typeof agent.status === 'string' ? agent.status : null;
+      if (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length || pendingOperation(agentId))
+        return {available:true, agentStatus, idleConfirmed:false, activityPending:true};
       if (!probe || probe.state === 'unknown') return {available: true, agentStatus,
         idleConfirmed: false, activityPending: agentStatus === 'running' ? true : null,
         reason: probe?.reason || 'Agent.whenIdle() is unavailable; agentStatus alone cannot confirm idle'};
@@ -112,11 +118,11 @@ export function createPreparationNative(get, prompts) {
         if (!assignment || !acceptedInput) return {...unknown, reason: 'The accepted preparation input is absent from the native log'};
         const boundary = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
         const step = events.findLast(event => event.type === 'step/start');
-        const pending = boundary?.type === 'turn/start' || events.some(event => event.seq > (boundary?.seq ?? -1) &&
+        const pending = Boolean(pendingOperation(task.childId)) || boundary?.type === 'turn/start' || events.some(event => event.seq > (boundary?.seq ?? -1) &&
           event.type === 'agent/inbox/spliced' && (event.data.inserted?.length || event.data.outcome === 'canceled'));
         const stop = boundary?.data?.reason?.kind;
         const idleConfirmed = boundary?.type === 'turn/end' &&
-          ['completed','error','max-tokens','timeout','aborted'].includes(stop) &&
+          ['completed','error','max-tokens','timeout','aborted','blocked'].includes(stop) &&
           assignment.seq < boundary.seq && step?.data.turn === boundary.data.turn && !pending;
         return {available: true, agentStatus: idleConfirmed ? stop : null, idleConfirmed,
           activityPending: pending, source: 'session_log', partial: idleConfirmed && stop !== 'completed',

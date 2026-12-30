@@ -378,7 +378,7 @@ def _registration(store, config, value):
         raise PermissionError('Registration requires service-owned scene artifacts')
     client = A100Client(config)
     try:
-        scene, = accepted_scenes(store, [source])['scenes']
+        scene, = accepted_scenes(store, [source], required_operations=('register', 'replay'))['scenes']
         attempt, _, identity = _source(store, source['task_id'], source['revision'], client.endpoint)
         if identity['capture_token'] != scene['capture_token']:
             raise ValueError('Source native attempt differs from the accepted capture')

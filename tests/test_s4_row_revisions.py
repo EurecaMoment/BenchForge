@@ -86,6 +86,27 @@ def test_replay_tracks_all_edits_and_rejects_changed_input_versions(revision):
     assert not retained_counts(state, 'q', docs)
 
 
+def test_patch_may_use_separate_workspace_and_frozen_item_id(revision, tmp_path):
+    original, state, docs, submit = revision
+    other = tmp_path / 'repair'
+    other.mkdir()
+    (other / 'public.json').write_text('{}')
+    edit = {'item_id': '0', 'question_assets': [{'path': 'public.json'}], 'parameters': {'point': 1}}
+    state['bindings'] = submit([edit], 'repair/one.jsonl')
+    merged = rows(state['bindings']['question_evidence_by_step']['q'])
+    assert merged[:3] == original[:3]
+    assert merged[3]['evidence_row_id'] == 'b'
+    assert merged[3]['question_assets'][0]['path'] == str(other / 'public.json')
+    assert retained_counts(state, 'q', docs) == {'other': 1}
+
+
+def test_reordered_full_draft_resets_only_changed_and_flagged_groups(revision):
+    original, state, docs, submit = revision
+    state['bindings'] = submit(list(reversed(original)))
+    assert rows(state['bindings']['question_evidence_by_step']['q']) == original
+    assert retained_counts(state, 'q', docs) == {'other': 2}
+
+
 def test_rejected_replay_can_receive_further_patches_against_its_pinned_rows(revision, tmp_path):
     from pipelines.benchmark.execution.runner import step_evidence_bindings
 

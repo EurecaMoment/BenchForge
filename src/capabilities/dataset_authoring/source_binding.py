@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 
 from capabilities.dataset_authoring.legacy_answers import canonical_answer
+from capabilities.dataset_authoring.measurement_roles import (
+    camera_index, distance_targets, public_distance_answer, validate_parameters,
+)
+from capabilities.task_catalog.measurement_roles import DISTANCE_PROGRAMS
 from capabilities.dataset_authoring.adapters import PARAMETER_GENERATORS, oracle
 from capabilities.dataset_authoring.evidence_contract import (
     ReplayMismatch, NativeInputError, MissingNativeDerivation, MissingObservation,
@@ -23,7 +27,7 @@ from storage.artifacts import read, select
 
 
 CERTIFIED_CENTER_PROGRAMS = frozenset({'C01-T01', 'C04-T01', 'C04-T02', 'C11-T01'})
-CERTIFIED_CENTER_BINDING_REVISION = 'certified-center-bindings/v1'
+CERTIFIED_CENTER_BINDING_REVISION = 'certified-center-bindings/v2'
 
 
 def executable_replay(template, derivation):
@@ -67,8 +71,8 @@ def _center_bindings(tid, parameters, capture):
         identifiers = list(dict.fromkeys([parameters['anchor'], *candidates]))
     elif tid == 'C01-T01':
         identifiers = [parameters['A'], parameters['B']]
-    elif tid in {'C04-T01', 'C04-T02'} and isinstance(parameters.get('objects'), list):
-        identifiers = [parameters['anchor'], *parameters['objects']]
+    elif tid in DISTANCE_PROGRAMS and {'anchor', 'objects'} <= parameters.keys():
+        identifiers = distance_targets(parameters)
     else:
         return None
     if len(identifiers) < 2 or len(set(identifiers)) != len(identifiers):
@@ -78,6 +82,8 @@ def _center_bindings(tid, parameters, capture):
         return None
     entities = capture.entities()
     if any(identifier not in entities or entities[identifier].get('id') != identifier for identifier in identifiers):
+        if tid in DISTANCE_PROGRAMS:
+            raise NativeInputError('Bind every candidate and the separate anchor to accepted IDs or a camera_view.')
         return None  # Preserve explicit bindings for templates with legacy display names.
     return {'objects': center_inputs(path, identifiers)}
 
@@ -362,6 +368,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     The template selects the answer program. The submitted declaration binds its
     inputs to the public problem or to evidence accepted by the scene service.
     """
+    validate_parameters(template, record.get('parameters'))
     provenance = record.get('provenance') or {}
     source = Path(provenance['path'])
     source = source.resolve() if source.is_absolute() else (Path(base) / source).resolve()
@@ -700,10 +707,10 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
                 possible = {native_camera, scene_view} - {None}
                 program = Path(receipt['source_directory']).resolve() / 'program.json'
                 if scene_view and program in approved:
-                    camera_index = int(scene_view.removeprefix('view_'))
+                    position = int(scene_view.removeprefix('view_'))
                     cameras = cached_file(program, 'accepted_camera_program', lambda: read(program)).get('cameras') or []
-                    if camera_index < len(cameras):
-                        camera_id = cameras[camera_index].get('id')
+                    if position < len(cameras):
+                        camera_id = cameras[position].get('id')
                         if isinstance(camera_id, str) and camera_id:
                             possible.add(camera_id)
                             dependencies.add(program)
@@ -758,11 +765,31 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             if native_count:
                 replayed = _radius_count(native_inputs, record['parameters'])
             else:
+                anchored = template['id'] in DISTANCE_PROGRAMS and {'anchor', 'objects'} <= record['parameters'].keys()
+                if anchored:
+                    from capabilities.dataset_authoring.fixed_native import Capture, transform
+
+                    parameters = record['parameters']
+                    targets = distance_targets(parameters)
+                    if [item['id'] for item in native_inputs['objects']] != targets:
+                        raise NativeInputError('Bind the exact ordered entity IDs from the measurement roles.')
+                    index = camera_index(parameters['anchor'])
+                    if index is not None:
+                        capture = Capture(record, base, receipt)
+                        view = capture.view(index, camera_only=True)
+                        native_inputs['anchor'] = {'center': transform(view['camera'])[3, :3].tolist()}
+                        dependencies.update(capture.dependencies)
+                    elif 'anchor' in native_inputs:
+                        raise NativeInputError('Conflicting separate and entity anchors. Supply one reference.')
+                    if 'epsilon' in parameters:
+                        native_inputs['epsilon'] = parameters['epsilon']
                 if analytic_fields:
                     public_inputs = {key: record['parameters'][key] for key in analytic_fields}
                     if native_inputs != public_inputs:
                         raise NativeInputError('Resolved analytic inputs must match the public quantities')
                 replayed = oracle(template['id'], native_inputs)
+                if anchored:
+                    replayed = public_distance_answer(replayed, record)
     except (KeyError, IndexError, TypeError, ZeroDivisionError) as error:
         raise NativeInputError(f"{template['id']} cannot replay provenance.derivation.inputs with "
                                f"record.parameters: {type(error).__name__} {error}") from error

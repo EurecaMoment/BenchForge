@@ -206,12 +206,14 @@ class RetainedEpisode:
         self.declaration = self.binding['declaration']
         self.config = config
         if capture_store is None:
+            from capabilities.scene_library.acceptance import bind_scene_access
             from storage.scene_jobs.store import Store
 
             def capture_store():
                 # Certified package lookup only reads accepted scene snapshots.
-                return Store(config['artifacts'], config.get('harness'),
-                             config.get('database_url'), lifecycle=None)
+                store = Store(config['artifacts'], config.get('harness'),
+                              config.get('database_url'), lifecycle=None)
+                return bind_scene_access(store, config)
 
         self.capture_store = capture_store
         with exclusive_run(self.root):

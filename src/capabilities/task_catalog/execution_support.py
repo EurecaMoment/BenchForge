@@ -43,6 +43,9 @@ PUBLIC_PROGRAM_IDS = frozenset({
     'C18-T03', 'C35-T02', 'C35-T03', 'C53-T02', 'C53-T03', 'C61-T02', 'C64-T02', 'C64-T03',
 })
 PUBLIC_VARIANT_INPUTS = {
+    'C54-T01': 'bearing and target are numerical angles in degrees clockwise. Derive the target bearing from accepted cues.',
+    'C47-T02': 'Use object=beam and support from scene.supports_x_m. Centered beam size_m=[0.4,0.14,0.12], '
+               'mass_kg=0.2, support_height_m=0.36. Specify physics model ovphysx_cpu, version, seed, hz=240, ticks=1440.',
     'C40-T01': ('views is an array of occupied [x,y,z] integer cells. direction is the collapsed '
                 'axis x, y or z. options maps each ID to an array of projected [u,v] cells in remaining axis order.'),
     'C71-T02': 'Binary grid, start/goal and ordered waypoints as [row,col]. rules={ordered:true,allow_repeats:true,shortest:bool}. Four-neighbor moves.',
@@ -184,7 +187,7 @@ NATIVE_PROGRAM_INPUTS = {
     'C17-T01': 'First public image at zero pitch; convention=right-hand rule about the camera back axis.',
     'C20-T01': 'parameters.A/B are zero-based public image indices; axes=right, up, back. Use left, right, up, down, in front or behind.',
     'C21-T01': 'parameters.A/B are zero-based public image indices.',
-    'C24-T01': 'Accepted entity IDs A/B; frame=world XYZ. The output is the dominant signed axis of B to A. '
+    'C24-T01': 'Accepted entity IDs A/B; frame=world XYZ. Ask A relative to B, the dominant signed axis of A minus B. '
                'Public labels use +X, -X, +Y, -Y, +Z, -Z or their exact positive_x/negative_x style aliases. '
                'Include the vertical alternatives unless the public scene fixes both targets at the same height.',
     'C25-T01': 'Accepted entity IDs A/B/C, world +Z up. Use left, right, in front or behind.',
@@ -599,7 +602,9 @@ def supports(template_id, *, observation_requirements=None):
                 "Sort candidates by (math.dist(anchor.center, candidate.center), candidate.id). "
                 "C04-T01 returns {'choice_id': first_id}; C04-T02 returns {'sequence': ordered_ids}.")
             result["native_derivation"]["object_order"] = (
-                "Anchor first, then all candidate objects in the displayed order." if template_id.startswith("C04")
+                "Use parameters.objects as the distinct candidate IDs only. Bind parameters.anchor to a "
+                "separate entity ID or {camera_view: 0} using a calibrated public media index. "
+                "BenchForge resolves centers and scores candidate marker_labels when declared." if template_id.startswith("C04")
                 else "Two measured points in order. Replace each placeholder with the corresponding certified field.")
     return result
 

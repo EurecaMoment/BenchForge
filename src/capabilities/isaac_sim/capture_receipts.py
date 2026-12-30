@@ -6,7 +6,7 @@ import re
 
 from sqlalchemy import select
 
-from capabilities.isaac_sim.recovery import published_export_directory
+from capabilities.isaac_sim.frozen_source import frozen_package
 from capabilities.isaac_sim.retained_views import _source
 from capabilities.scene_library.acceptance import accepted_scenes
 from database.access import read_transaction
@@ -43,28 +43,9 @@ def _accepted_package(store, source, endpoint):
     if (not isinstance(task_id, str) or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.scene\d+', task_id)
             or type(revision) is not int or revision < 0):
         raise ValueError('An accepted scene task_id and nonnegative revision are required')
+    scene, = accepted_scenes(store, [source], required_operations=('execute',))['scenes']
     attempt, _, identity = _source(store, task_id, revision, endpoint)
-    published = safe_path(store.root, f'{task_id}/revision_{revision}/capture/scene.usdz', must_exist=True)
-    scene, = accepted_scenes(store, [source])['scenes']
-    if scene['capture_token'] != identity['capture_token']:
-        raise ValueError('The export does not belong to the accepted capture')
-    export = published_export_directory(attempt)
-    request, receipt, manifest = [json.loads(safe_path(export, name, must_exist=True).read_bytes())
-                                  for name in ('request.json', 'receipt.json', 'artifacts/files.json')]
-    extension = request['payload']['extension']
-    if (request['endpoint'] != endpoint or request['request_id'] != receipt['request_id']
-            or extension != {'operation': 'scene.export', 'arguments': {
-                'format': 'usdz', 'session_id': identity['session_id']}}
-            or receipt['state'] != 'SUCCEEDED' or receipt['operation'] != 'extension.scene.export'
-            or receipt['result']['session_id'] != identity['session_id']
-            or manifest['job_id'] != receipt['job_id']):
-        raise ValueError('The revision has no successful native export receipt')
-    for item in manifest['files']:
-        if (item['name'] == 'scene.usdz' and item['size_bytes'] == published.stat().st_size
-                and receipt['result']['package'] == 'artifact://' + item['artifact_id']
-                and re.fullmatch(r'[0-9a-f]{64}', item['sha256'])):
-            return published, item['sha256']
-    raise ValueError('The accepted revision has no matching native USDZ package')
+    return frozen_package(store.root, task_id, revision, endpoint, attempt, identity, scene)
 
 
 def accepted_package(source, store_factory, endpoint):

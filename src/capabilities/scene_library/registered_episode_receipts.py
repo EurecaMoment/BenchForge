@@ -69,7 +69,8 @@ def _direct_child_episode_owners(engine):
                 for session, workspace, legacy in rows for namespace in (workspace, legacy) if namespace}
 
 
-def registered_native_episodes(scene, episode_ids, *, reader_owner=None, allowed_owners=None, handoff_engine=None):
+def registered_native_episodes(scene, episode_ids, *, reader_owner=None, allowed_owners=None, handoff_engine=None,
+                               allow_reader=False):
     if not isinstance(episode_ids, list) or len(episode_ids) > 1000:
         raise ValueError('Expected a bounded list of registered episode IDs')
     result = []
@@ -80,7 +81,7 @@ def registered_native_episodes(scene, episode_ids, *, reader_owner=None, allowed
             raise ValueError('No registered trajectory for this accepted revision: ' + identifier)
         doc = json.loads(path.read_bytes())
         owner = doc['owner']
-        if allowed_owners is None:
+        if allowed_owners is None or allow_reader and identifier not in allowed_owners:
             authorized = permits_evidence_owner(owner, reader_owner)
             if not authorized and handoff_engine is not None and isinstance(owner, list) and len(owner) in (4, 6):
                 if child_owners is None:

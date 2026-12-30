@@ -71,8 +71,17 @@ def oracle(template_id, source):
             value *= 100
         return {'value': value, 'unit': source.get('requested_unit', 'm')}
     if task == 'C04':
-        anchor, *objects = source['objects']
+        if 'anchor' in source:
+            anchor, objects = source['anchor'], source['objects']
+        else:
+            anchor, *objects = source['objects']
         distances = sorted((math.dist(anchor['center'], o['center']), o['id']) for o in objects)
+        if not distances or any(not math.isfinite(distance) for distance, _ in distances):
+            raise ValueError('Anchor comparison requires finite distances for all candidates')
+        if variant in (1, 2):
+            ranked = distances[:2] if variant == 1 else distances
+            if any(math.isclose(a[0], b[0], abs_tol=1e-9) for a, b in zip(ranked, ranked[1:])):
+                raise ValueError('A strict anchor comparison needs an unambiguous answer. Change the candidates.')
         if variant == 1:
             return {'choice_id': distances[0][1]}
         if variant == 2:

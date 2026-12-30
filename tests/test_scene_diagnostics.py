@@ -710,14 +710,14 @@ class SceneDiagnosticsTests(unittest.TestCase):
         (manifest.parent / 'private.json').write_text('{}')
         scene = {'task_id': task['id'], 'revision': 0, 'source_directory': str(folder)}
         caller = SimpleNamespace(scene_assignment=None)
+        scene['native_episodes'] = [{'id': episode, 'public_sensors': [{'assets': [str(manifest)]}]}]
         with patch('service_access.access_scope.current_access', return_value=caller), \
-                patch('capabilities.scene_library.acceptance.accepted_scene_source',
-                      return_value=(scene, task, None)), \
-                patch('capabilities.scene_library.registered_episode_receipts.registered_native_episodes',
-                      return_value=[{'public_sensors': [{'assets': [str(manifest)]}]}]) as authorized:
+                patch('capabilities.scene_library.acceptance.accepted_scenes',
+                      return_value={'scenes': [scene]}) as authorized:
             result = evidence(store, task['id'], 0, f'{prefix}/imu.json', approved_artifacts=[])
             self.assertEqual(result['data'], {'sensor': 'imu'})
-            authorized.assert_called_once_with(scene, [episode], handoff_engine=None)
+            authorized.assert_called_once_with(store, [{'task_id': task['id'], 'revision': 0,
+                                                        'native_episode_ids': [episode]}])
             with self.assertRaisesRegex(PermissionError, 'public sensor assets'):
                 evidence(store, task['id'], 0, f'{prefix}/private.json', approved_artifacts=[])
             authorized.side_effect = PermissionError('belongs to another conversation')

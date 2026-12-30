@@ -27,7 +27,8 @@ const active = agent=> Boolean(agent && (agent.status==='running' || agent.inbox
   agent.inbox?.nextStep?.length));
 
 const queueStateSchema='benchforge.s5-supervisor-queue/v1';
-const queueFields=['state','reportRevision','child_id','retryAt','startedAt','finishedAt','durationMs'];
+const queueFields=['state','reportRevision','child_id','retryAt','startedAt','finishedAt','durationMs',
+  'activationAt','acceptedAt','submittedAt','sealedAt','reason','stop','attempts','exhausted'];
 
 export function reviewQueueSnapshot(states, {sessionId,plan,run,seals,nextAdvance,advancePending}) {
   const jobs=[...states].map(([key,job])=>[key,Object.fromEntries(queueFields
@@ -154,7 +155,6 @@ export function apply(ctx,config) {
         const key=keyOf(job),prior=states.get(key);
         if(inFlight.has(key))return false;
         if(!prior)return true;
-        if(prior.state==='review_retry_exhausted')return false;
         if(terminal.has(prior.state))return prior.reportRevision!==job.reportRevision;
         if(prior.child_id&&currentIds.has(prior.child_id))return false;
         return Date.now()>=prior.retryAt;

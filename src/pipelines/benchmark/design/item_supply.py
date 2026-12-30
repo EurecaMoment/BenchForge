@@ -14,7 +14,11 @@ from capabilities.dataset_authoring.stock_object_views import (
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, container_targets
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
+from capabilities.scene_library.operation_access import (
+    TRAJECTORY_OPERATIONS, can_supply_episode, missing_operations,
+)
 from capabilities.task_catalog.allocation import counts_for, instance_quotas
+from capabilities.task_catalog.measurement_roles import measurement_roles
 from capabilities.task_catalog.execution_support import (
     NATIVE_QUESTION_TEMPLATES, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES,
     episode_requirements, execution_template_id,
@@ -213,8 +217,10 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
         parameter_options = None
         domain = UNIQUE_TARGET_PARAMETERS.get(base)
         minimum = 1
-        if base == 'C69-T01':
-            domain, minimum = ('A and B', 'axis_aligned_solid_box'), 2
+        roles = measurement_roles(template)
+        if 'solid_boxes' in roles:
+            minimum = roles['solid_boxes']
+            domain = ('A and B' if minimum == 2 else 'target', 'axis_aligned_solid_box')
         elif base == 'C01-T02':
             domain, minimum = ('A and B', 'certified_surface_box'), 2
         elif base == 'C07-T01':
@@ -260,6 +266,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
         requires_geometry = base in NATIVE_SEMANTIC_USD and 'operator_program' not in template
         geometry_missing = []
         motion_sources = []
+        operation_gaps = []
+        needs_native = required['registered_trajectory'] or required['interactive_episode']
         unavailable = {(row['task_id'], row['revision']) for row in parameter_options['sources']
                        if row['values'] == []} if requires_geometry and parameter_options else set()
         missing_inventory = 0
@@ -287,6 +295,13 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                                   'same_tick_views': max(map(len, poses_by_tick.values()), default=0),
                                   'accepted_native_episodes': sum(ep.get('succeeded') is True
                                       for ep in scene.get('native_episodes', ()))})
+            if needs_native or len(slots) < views_needed:
+                operations = TRAJECTORY_OPERATIONS if needs_native else ('capture', 'replay')
+                unavailable_ops = missing_operations(scene, operations)
+                if unavailable_ops:
+                    operation_gaps.append({**reference, 'missing_operations': unavailable_ops,
+                                           'dependencies': scene['operation_access'].get('missing', {})})
+                    continue
             if (required.get('minimum_body_tracks') and not required['interactive_episode']
                     and not required['robot_locomotion'] and not required.get('require_physical_interaction')):
                 from capabilities.scene_library.body_preview import motion_inventory
@@ -305,6 +320,9 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                 captures.append(reference)
         missing = []
         requests = []
+        if (needs_native and source_index and not planned_new
+                and not any(can_supply_episode(scene) for scene in accepted)):
+            infeasible_templates.append({'template_id': tid, 'parameter': 'authorized native trajectory or replay'})
         if required['registered_trajectory'] or required['interactive_episode']:
             missing.append('registered_template_episode')
             if motion_sources and not preparations:
@@ -332,7 +350,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
         missing.append('formal_question_admission')
         stats = candidates.get(tid, {})
         provisional = stats.get('unique_slots', 0)
-        automatic = (tid in NATIVE_QUESTION_TEMPLATES and 'operator_program' not in template
+        automatic = (base in NATIVE_QUESTION_TEMPLATES and 'operator_program' not in template
                      and not plan['inputs'].get('question_groups'))
         auto_capture = (tid in STATIC_RGB_SOURCES and not planned_new and views_needed == 1
                         and not any(plan['inputs'].get(key) for key in
@@ -360,6 +378,8 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                 and not (required['registered_trajectory'] or required['interactive_episode']) else None),
             'instance_quota': quotas.get(tid), 'missing_evidence': missing,
             'capture_requests': requests,
+            **({'operation_gaps': operation_gaps} if operation_gaps else {}),
+            **({'requires_episode_source': True} if needs_native else {}),
             **({'motion_sources': motion_sources} if motion_sources else {}),
             **({'sources_without_native_geometry': geometry_missing} if geometry_missing else {}),
             **({'source_parameter_options': parameter_options} if parameter_options is not None else {}),

@@ -206,7 +206,8 @@ class RegistrationEntryTests(unittest.TestCase):
               patch('capabilities.scene_library.acceptance.accepted_scene_source',
                     return_value=(scene, None, None)) as source):
             preview = collection.collect_trajectories(self.store, self.config, request, None)
-            source.assert_called_once_with(self.store, task['task_id'], 0)
+            source.assert_called_once_with(self.store, task['task_id'], 0,
+                                           required_operations=('execute', 'register', 'replay'))
             self.assertFalse(preview['physical_route_certified'])
             self.assertEqual(preview['navigation']['actions'], ['east'] * 8 + ['STOP'])
             self.assertEqual(preview['samples_total'], 10)
@@ -544,7 +545,8 @@ class RegistrationEntryTests(unittest.TestCase):
         program = folder / 'program.json'
         program.write_text('{"objects":[],"cameras":[{}]}')
         pins = {('sf_denied.scene0', 2), ('sf_ok.scene0', 1)}
-        def authorized(store, task, revision):
+        def authorized(store, task, revision, *, required_operations):
+            self.assertEqual(set(required_operations), {'execute', 'register', 'replay'})
             if task != 'sf_ok.scene0':
                 raise PermissionError('unauthorized')
             return {'source_directory': str(folder)}, None, None
@@ -617,7 +619,8 @@ class RegistrationEntryTests(unittest.TestCase):
                 patch.object(batch, 'execute') as native:
             args['request'] = {'routes': routes[:2]}
             blocked = batch.prepare_trajectory_batch(self.store, self.config, self.root, args)
-            source.assert_called_once_with(self.store, plan['task_id'], plan['revision'])
+            source.assert_called_once_with(self.store, plan['task_id'], plan['revision'],
+                                           required_operations=('execute', 'register', 'replay'))
             native.assert_not_called()
             for row in blocked['routes']:
                 self.assertEqual(row['state'], 'BLOCKED')

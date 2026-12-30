@@ -133,6 +133,7 @@ def _question_index(records, selected):
             _, template, evidence = key
             inferred[evidence] = template if evidence not in inferred else None
     indexed = {}
+    by_item = {item: key for key, (item, _) in selected.items()}
     for record in records:
         identity = question_key(record)
         if (not identity and isinstance(record, dict) and 'template_id' not in record
@@ -140,6 +141,12 @@ def _question_index(records, selected):
             evidence = record['evidence_row_id']
             if template := inferred.get(evidence):
                 identity = ('observation', template, evidence)
+        if (not identity and isinstance(record, dict) and 'question_id' not in record
+                and 'evidence_row_id' not in record and isinstance(record.get('item_id'), str)):
+            key = by_item.get(record['item_id'])
+            if key and key[0] == 'observation' and record.get('template_id', key[1]) == key[1]:
+                identity = key
+                record = {**record, 'evidence_row_id': key[2]}
         if not identity or identity in indexed:
             return None
         indexed[identity] = record
@@ -207,6 +214,33 @@ def presentation_delta(state, step, dataset, replacement, findings):
     return repairs or None
 
 
+def _pin_relative_files(record, base, workspace):
+    """Keep each row's original file base when a patch comes from another directory."""
+    from copy import deepcopy
+    from capabilities.dataset_authoring.collection_recovery import _absolute_references
+
+    def absolute(name):
+        if not isinstance(name, str) or Path(name).is_absolute():
+            return name
+        location = base / name
+        if Path(name).parts[:1] == ('tasks',) and not location.exists():
+            location = workspace / name
+        return str(location.absolute())
+
+    row = deepcopy(record)
+    for field in ('media', 'assets', 'question_assets'):
+        if not isinstance(row.get(field), list):
+            continue
+        for index, value in enumerate(row[field]):
+            if isinstance(value, dict) and 'path' in value:
+                value['path'] = absolute(value['path'])
+            else:
+                row[field][index] = absolute(value)
+    if isinstance(row.get('provenance'), dict):
+        _absolute_references(row['provenance'], base)
+    return row
+
+
 def _merge_rows(before, after, path, workspace):
     """Expand explicit row replacements without changing relative asset resolution."""
     from storage.confined_files import open_write
@@ -238,7 +272,6 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
     reference = product.get('question_collection')
     path = Path(replacement)
     if (not source or not reference or not product.get('dataset')
-            or Path(source['path']).parent != path.parent
             or state.get('bindings', {}).get('item_repairs', {}).get(step)):
         return replacement, None
     try:
@@ -257,7 +290,9 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
     if not after:
         return replacement, None
     submitted = {'path': str(path), 'version': version}
-    if after.keys() < before.keys() and len(after) < receipt['items']:
+    partial = after.keys() < before.keys() and len(after) < receipt['items']
+    reordered = after.keys() == before.keys() and list(before) != list(after)
+    if partial or reordered:
         if not after.keys() <= selected.keys():
             raise ValueError('Partial repair must identify selected S4 rows by question_id or template_id and evidence_row_id')
         base = before
@@ -265,12 +300,18 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
             base = _question_index(ledger_rows(prior['path'], prior['version']), selected)
             if not base or list(base) != list(before):
                 raise ValueError('The previous S4 candidate changed. Submit a complete ledger.')
-        path = _merge_rows(base, after, path, workspace)
+        destination = Path(source['path'])
+        if path.parent != destination.parent:
+            after = {key: _pin_relative_files(row, path.parent, workspace) for key, row in after.items()}
+        path = _merge_rows(base, after, destination, workspace)
         version = file_version(path)
         after = {**base, **after}
     if list(before) != list(after):
         return str(path), None
     affected = set(flagged)
+    if path.parent != Path(source['path']).parent:
+        # Identical relative names in two full ledgers can denote different assets.
+        return str(path), None
     if not affected or not affected <= {item for item, _ in selected.values()}:
         # A shard-wide finding lacks the necessary proof of independence.
         return str(path), None

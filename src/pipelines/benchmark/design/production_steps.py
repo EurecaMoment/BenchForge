@@ -140,7 +140,7 @@ def _require_output(step, field, sources, stage, upstream):
 
 
 # Validate production stage order and dependencies by operation semantics, prohibiting bypassing real artifact requirements via display stage labels.
-def validate_production_steps(steps, selections=None):
+def validate_production_steps(steps, selections=None, *, budget=None):
     """Only semantic operations establish stages; review_stage cannot relabel them."""
     if selections is not None:
         from pipelines.benchmark.design.production_allocation import step_allocations
@@ -172,6 +172,15 @@ def validate_production_steps(steps, selections=None):
                 raise ValueError('Expand nested dataset stages so their S2/S3 dependencies are explicit')
     if not (accepted and collected and datasets and packaged):
         raise ValueError('Production needs S2 scene.acceptance, S3 collection.validate, S4 templates.produce and S5 data.package')
+    # Every step in the compiled graph must settle once. Parallelism changes
+    # the number of simultaneous reservations, never their cumulative cost.
+    attempts = (budget or {}).get('attempts')
+    if attempts is not None and attempts < len(seen):
+        raise ValueError(
+            f'production_budget.attempts={attempts} cannot cover {len(seen)} required dispatches '
+            'before any repairs. This is a global limit. Preserve explicit user limits and fit the '
+            'execution graph to them or report infeasibility. Omit an optional planning estimate. '
+            'For simultaneous workers use production_budget.concurrency.')
 
 
 # Return the public execution contract for production stages, scene sources, and default recipes.

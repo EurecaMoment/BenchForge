@@ -361,10 +361,14 @@ def camera_roll(capture, p):
 
 
 def world_direction(capture, p):
-    if p['frame'] not in (f'{historic.world}XYZ', 'world XYZ'):
+    from capabilities.task_catalog.measurement_roles import WORLD_DIRECTION
+
+    if p['frame'] not in (f'{historic.world}XYZ', WORLD_DIRECTION['frame']):
         raise ValueError('This binding uses the scene world XYZ axes')
     entities = capture.entities()
-    return dominant_direction(center(entities, p['A']) - center(entities, p['B']),
+    subject = center(entities, p[WORLD_DIRECTION['subject']])
+    reference = center(entities, p[WORLD_DIRECTION['reference']])
+    return dominant_direction(subject - reference,
                               (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z')))
 
 

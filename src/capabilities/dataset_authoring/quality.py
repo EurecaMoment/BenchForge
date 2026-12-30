@@ -65,6 +65,12 @@ class DuplicateOrderedChoice(AnswerInstructionError):
 
 
 def validate_choice(template, answer, presentation, *, parameters=None):
+    from capabilities.dataset_authoring.measurement_roles import validate_public_roles
+
+    try:
+        validate_public_roles(template, parameters, presentation, answer)
+    except ValueError as error:
+        raise AnswerInstructionError(str(error)) from error
     output = template.get('output_kind')
     instructions = [presentation.get('stem', ''), *presentation.get('context', ()),
                     *presentation.get('conditions', ()), presentation.get('response', '')]

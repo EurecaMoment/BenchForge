@@ -24,6 +24,7 @@ from capabilities.scene_library.registered_trajectory import (
     _owned_job, _register_episode, _registration, _requests, _validate, verified_mount_offsets,
 )
 from capabilities.scene_library.trajectory_events import event_measurement, event_needs_capture
+from capabilities.scene_library.operation_access import SceneOperationDenied
 from capabilities.scene_library.trajectory_lineage import verify_import
 from capabilities.scene_library.trajectory_samples import ROLES, _vector
 from service_access.access_scope import current_access
@@ -60,7 +61,14 @@ def _preview_candidates(store, request, preview):
         query = {**source, 'template_id': request['template_id'], 'discover': True}
         if offset:
             query['offset'] = offset
-        result = preview(store, query)
+        try:
+            result = preview(store, query)
+        except SceneOperationDenied as error:
+            checked.append(error.diagnostic())
+            continue
+        except PermissionError:
+            checked.append({**source, 'code': 'scene_not_authorized', 'retryable': False})
+            continue
         if 'navigation_plan' in result:
             return {**result, 'checked_before_match': checked, 'remaining_candidates': sources[index+1:]}
         # Exhaustion reports the number of eligible routes in this scene.
@@ -111,7 +119,8 @@ def collect_trajectories(store, config, value, key, *, check_inventory=None):
             from capabilities.scene_library.acceptance import accepted_scene_source
             from capabilities.scene_library.navigation_collection import certified_clearance
 
-            scene, _, _ = accepted_scene_source(store, plan['task_id'], plan['revision'])
+            scene, _, _ = accepted_scene_source(store, plan['task_id'], plan['revision'],
+                                                required_operations=('execute', 'register', 'replay'))
             route = certified_clearance(scene, plan)
             preview.update(clearance_authority='accepted_navigation_geometry', physical_route_certified=False,
                            navigation_shortest_path=route['shortest_path'])
@@ -154,7 +163,7 @@ def collect_trajectories(store, config, value, key, *, check_inventory=None):
                 episodes = ledger['episodes']
                 if any('frames' not in row or any('native_camera' not in frame for frame in row['frames']) for row in episodes):
                     source = {field: value[field] for field in ('task_id', 'revision')}
-                    scene, = accepted_scenes(store, [source])['scenes']
+                    scene, = accepted_scenes(store, [source], required_operations=('replay',))['scenes']
                     by_id = {row['id']: row for row in registered_native_episodes(
                         scene, [row['id'] for row in episodes])}
                     ledger['episodes'] = [
@@ -176,7 +185,7 @@ def collect_trajectories(store, config, value, key, *, check_inventory=None):
             owners, resources = NativeJobs(workspace), NativeResources(client.endpoint)
             if ledger is None:
                 source = {field: value[field] for field in ('task_id', 'revision')}
-                scene, = accepted_scenes(store, [source])['scenes']
+                scene, = accepted_scenes(store, [source], required_operations=('execute', 'register', 'replay'))['scenes']
                 attempt, _, identity = _source(store, source['task_id'], source['revision'], client.endpoint)
                 if identity['capture_token'] != scene['capture_token']:
                     raise ValueError('Accepted scene and native source revision disagree')

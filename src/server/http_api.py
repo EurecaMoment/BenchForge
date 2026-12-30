@@ -175,6 +175,9 @@ def request_error_payload(exc, status):
     from capabilities.scene_authoring.validation.contract_diagnostics import ProgramValidationError
     from storage.scene_jobs.capture_budget import CaptureBudgetExhausted
     from capabilities.scene_library.registered_episode_receipts import EpisodeHandoffDenied
+    from capabilities.scene_library.operation_access import SceneOperationDenied
+    if isinstance(exc, SceneOperationDenied):
+        return {'error': type(exc).__name__, 'detail': str(exc), **exc.diagnostic()}
     if isinstance(exc, EpisodeHandoffDenied):
         return {'error': type(exc).__name__, 'code': exc.code, 'detail': str(exc)}
     payload = {'error': type(exc).__name__,
@@ -284,13 +287,13 @@ def main():
 
     from storage.scene_jobs.storage_capacity import artifact_reserve
     from service_access.configuration import isaac_config
-    from capabilities.scene_library.acceptance import accepted_scenes, scene_acceptance_read_grants
-    acceptance_read_grants = scene_acceptance_read_grants(config.get('scene_acceptance_read_grants', []))
+    from capabilities.scene_library.acceptance import accepted_scenes, bind_scene_access
     capture_settings = isaac_config(config)
     apply_runtime_environment(config)
     store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'),
                          default_view_render_mode=capture_settings.get('default_view_render_mode'),
                          capture_settings=capture_settings, artifact_free_reserve=artifact_reserve(config))
+    acceptance_read_grants = bind_scene_access(store, config).scene_grants
     from capabilities.isaac_sim.retained_views import RetainedViewService
     retained_views = None if review_only else RetainedViewService(store, config)
     stop=threading.Event()

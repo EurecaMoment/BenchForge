@@ -232,10 +232,49 @@ test('delivery review starts new independent packets when a child produces no ha
   assert.equal((await recoverDeliveryReview(['packet'], submit, start, 'packet')).state, 'reviewed');
   states.set('packet-retry-1', {state:'review_missing'});
   states.set('packet-retry-2', {state:'review_missing'});
-  assert.equal((await recoverDeliveryReview(['packet'], submit, start, 'packet')).state, 'review_missing');
+  const result = await recoverDeliveryReview(['packet'], submit, start, 'packet');
+  assert.equal(result.state, 'review_missing');
+  assert.equal(result.exhausted,true);
+  assert.equal(result.attempts,3);
   assert.deepEqual(launched, ['packet-retry-1']);
 });
 
+
+test('a blocked reviewer retains pending work, then relinquishes an empty handoff to a single successor', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'benchforge-blocked-review-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const original = {childId:'worker-one', nativeActivity:{idleConfirmed:false, activityPending:true}};
+  const fresh = {childId:'worker-two', startAttemptAt:100, acceptedAt:101};
+  const started = [];
+  const preparation = () => ({
+    read:async ({batchKey})=>{
+      if (batchKey.endsWith('-format')) return {state:'not_started'};
+      if (batchKey.endsWith('-retry-1')) return started.length ? {state:'accepted',tasks:[fresh]} : {state:'not_started'};
+      return {state:'accepted', tasks:[original]};
+    },
+    start:async request=>{
+      started.push(request);
+      return {state:'accepted',tasks:[fresh]};
+    },
+  });
+  const review = createTemplateReview(preparation,async action=>{
+    assert.equal(action,'quality_item');
+    return {item:{attachments:[],question:'What changes?'}};
+  });
+  const invoke = () => runWithAccessScope({session_id:'parent',root_path:root},
+    ()=>review({action:'quality_auto',dataset:'dataset',item_id:'item_1'},
+      {agent:{id:'parent',session:{header:{id:'parent'}}}}));
+  assert.equal((await invoke()).child_id,'worker-one');
+  assert.equal(started.length,0);
+  original.nativeActivity = {idleConfirmed:true, activityPending:false, agentStatus:'blocked'};
+  assert.equal((await invoke()).child_id,'worker-two');
+  const reclaimed = await invoke();
+  assert.equal(reclaimed.child_id,'worker-two');
+  assert.equal(reclaimed.activationAt,100);
+  assert.equal(reclaimed.acceptedAt,101);
+  assert.equal(started.length,1);
+  assert.match(started[0].batchKey,/-retry-1$/);
+});
 
 test('delivery review reclaims the current versioned native handoff without changing history', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-versioned-review-'));

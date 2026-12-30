@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from capabilities.scene_library.registered_episode_receipts import permits_evidence_owner
+from capabilities.scene_library.registered_episode_receipts import _direct_child_episode_owners, permits_evidence_owner
 from service_access.access_scope import current_access
 from storage.artifacts import read
 from storage.files import safe_path
@@ -23,7 +23,7 @@ def _artifact(group, native, output, name, reference):
     return {'path': str(path), 'size': size, 'sha256': digest}
 
 
-def certified_frames(scene, requests, *, reader_owner=None):
+def certified_frames(scene, requests, *, reader_owner=None, handoff_engine=None):
     access = current_access()
     if access is None:
         raise PermissionError('Retained observations require the original conversation scope')
@@ -43,6 +43,7 @@ def certified_frames(scene, requests, *, reader_owner=None):
             or jobs.resolve() != jobs):
         return []
     groups, results = {}, []
+    children = None
     for claim in requests:
         batch, job, view = (claim[key] for key in ('batch_id', 'job_id', 'view_id'))
         if (not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}', batch)
@@ -56,8 +57,12 @@ def certified_frames(scene, requests, *, reader_owner=None):
             if group not in groups:
                 groups[group] = read(roster)['identity']
             identity = groups[group]
-            if not permits_evidence_owner(identity.get('owner'), reader_owner):
-                raise PermissionError('Retained observations belong to another conversation scope')
+            owner = identity.get('owner')
+            if not permits_evidence_owner(owner, reader_owner):
+                if children is None and handoff_engine is not None:
+                    children = _direct_child_episode_owners(handoff_engine)
+                if not children or not isinstance(owner, list) or len(owner) not in (4, 6) or tuple(owner[:4]) not in children:
+                    raise PermissionError('Retained observations belong to another conversation scope')
             lineage = {'source_task_id': scene['task_id'], 'source_revision': scene['revision'],
                        'capture_token': scene['capture_token'], 'session_id': report['session_id'], 'batch_id': batch}
             if any(identity.get(key) != value for key, value in lineage.items()):

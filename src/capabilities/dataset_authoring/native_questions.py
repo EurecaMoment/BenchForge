@@ -340,12 +340,12 @@ def _camera(capture, tid, rng):
 
 def draft_native_question(record, template, base, receipt):
     """Consume a minimal S4 request. Leave all source identities and allocation slots intact."""
-    tid = template['id']
-    if execution_template_id(template) == 'C27-T03':
-        tid = 'C27-T03'
+    tid = execution_template_id(template)
     if (record['native_question'] is not True or not record.get('evidence_row_id')
             or tid not in NATIVE_QUESTION_TEMPLATES or 'operator_program' in template):
-        raise ValueError('native_question requires true and a supported stock S3 evidence_row_id')
+        raise ValueError('This drafting mode requires native_question=true and a supported S3 evidence_row_id. '
+                         'For authored mode omit native_question, keep evidence_row_id, supply parameters and '
+                         'question_spec, then use the registered answer program.')
     spec = record.get('question_spec', {})
     if (not isinstance(spec, dict) or set(spec) - {'difficulty'} or record.get('assets')
             or record.get('question_assets') or record.get('derive_answer', True) is not True

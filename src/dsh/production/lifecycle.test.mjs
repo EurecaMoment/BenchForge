@@ -1893,6 +1893,49 @@ test('a quiet recovery reconciles once and sends a bounded delayed handoff', t =
   assert.equal(closed,0);
 });
 
+test('each unclaimed recovery gets a handoff after worker exit, then a single durable stop reason', t => {
+  const unresolved = [], failures = [];
+  let waiting = true;
+  const h = harness(undefined, () => waiting, {
+    maxStopsWithoutProgress:1, onRecoveryUnclaimed:(_agent,view)=>unresolved.push(view.decision.recovery_work),
+    onError:error=>failures.push(error),
+  });
+  const runtime = h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status = 'idle';
+  const tasks = ['first','second','third'].map(step=>({
+    id:step, operation:'collect_evidence', step, target_step:step, scope:{missing:{sample:1}}, checks:[],
+    completion:{tool:'benchforge_pipeline_run', binding:'evidence_by_step', step},
+  }));
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
+      certified:0,authored:0,delivered:0,target:3,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:2,progress:[0,0,0],tasks}}});
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.sent.length,0);
+  waiting = false;
+  runtime.resumeRecovery(h.agent);
+  h.event('user/message', h.agent.inbox.nextTurn.shift());
+  for (const task of tasks) {
+    runtime.resumeRecovery(h.agent);
+    runtime.resumeRecovery(h.agent);
+    assert.equal(h.timers.length,1);
+    h.timers.shift().fn();
+    const message = h.agent.inbox.nextTurn.shift();
+    assert.ok(message.content[0].text.includes('at '+task.step+' '));
+    h.event('user/message',message);
+    if (task === tasks[0]) h.view().decision.recovery_work.tasks = [tasks[1],tasks[2]];
+  }
+  runtime.resumeRecovery(h.agent);
+  h.timers.shift().fn();
+  runtime.resumeRecovery(h.agent);
+  assert.equal(h.timers.length,0);
+  assert.equal(failures.length,1);
+  assert.equal(unresolved.length,1);
+  assert.deepEqual(unresolved[0].tasks.map(task=>task.step),['second','third']);
+});
+
 test('a rejected or unrelated replay cannot exhaust a different repair target', t => {
   const h=harness(), runtime=h.create();
   t.after(()=>runtime.dispose());

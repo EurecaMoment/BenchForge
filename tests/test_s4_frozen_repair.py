@@ -243,6 +243,13 @@ def test_repair_resolves_public_dataset_assets_without_shadowing_ledger(tmp_path
     private = 'operations/run/pipeline_run/steps/questions/replay-1/dataset/authority.jsonl'
     (tmp_path / private).touch()
     assert resolve_question_attachment(private, base, tmp_path) == private
+    asset = 'tasks/calibration/view.json'
+    (tmp_path / asset).parent.mkdir()
+    (tmp_path / asset).touch()
+    assert resolve_question_attachment(asset, base, tmp_path) == str(tmp_path / asset)
+    outside = 'tasks/../config.json'
+    (tmp_path / 'config.json').touch()
+    assert resolve_question_attachment(outside, base, tmp_path) == outside
     (base / name).parent.mkdir(parents=True)
     (base / name).touch()
     assert resolve_question_attachment(name, base, tmp_path) == name

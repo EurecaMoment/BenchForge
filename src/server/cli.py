@@ -69,8 +69,12 @@ def main():
         print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
         raise SystemExit(1) from error
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        from capabilities.scene_library.operation_access import SceneOperationDenied
+
         payload = {'error': str(error), 'workspace': str(runtime.root)}
-        if ('Sdf_CrateFile' in str(error) and 'Resource temporarily unavailable' in str(error)):
+        if isinstance(error, SceneOperationDenied):
+            payload.update(error.diagnostic())
+        elif ('Sdf_CrateFile' in str(error) and 'Resource temporarily unavailable' in str(error)):
             payload.update(code='NATIVE_GEOMETRY_BUSY', repair_owner='benchforge_service',
                            retryable=True, next_action='Wait for native workers to free up, then resume the '
                            'same operation with its saved scene revisions. Keep the requested quotas.')

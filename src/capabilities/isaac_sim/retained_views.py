@@ -6,7 +6,7 @@ import re
 import time
 
 from capabilities.isaac_sim.grpc.transport import A100Client
-from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
+from capabilities.isaac_sim.frozen_source import frozen_source
 from capabilities.isaac_sim.retained_view_output import RETAINED_CHANNELS, view_archive
 from capabilities.isaac_sim.retained_delivery import RetainedDelivery, RetainedViewFailure
 from service_access.access_scope import current_access
@@ -14,7 +14,7 @@ from service_access.configuration import ISAAC_PROVIDER, isaac_config, isaac_end
 from service_access.task_access import task_access
 from storage.file_lock import file_lock
 from storage.json_io import write_jsonl
-from storage.files import safe_path, write_json
+from storage.files import write_json
 
 
 class IncompleteViewBatch(TimeoutError):
@@ -55,7 +55,7 @@ def _camera(value):
     return camera
 
 
-def _source(store, task_id, revision, endpoint):
+def _source(store, task_id, revision, endpoint, *, required_operations=()):
     access = current_access()
     if access is None:
         raise PermissionError('Retained capture requires the original conversation scope')
@@ -66,48 +66,8 @@ def _source(store, task_id, revision, endpoint):
     except PermissionError:
         from capabilities.scene_library.acceptance import accepted_scene_source
 
-        accepted_scene_source(store, task_id, revision)
-    directory = safe_path(store.root, task_id + '/revision_' + str(revision))
-    report = _read(safe_path(directory, 'capture/report.json', must_exist=True))
-    if (report.get('status'), report.get('mode'), report.get('protocol')) != ('captured', 'persistent_scene', PROTOCOL):
-        raise ValueError('This revision has no published persistent scene capture')
-    # A published revision names the exact attempt that produced it, including historical revisions.
-    recorded = Path(report['native_receipts'])
-    relative = '/'.join(recorded.parts[-3:])
-    if not re.fullmatch(r'isaac_sim/attempt_[0-9]+/jobs', relative):
-        raise ValueError('Invalid published native attempt reference')
-    jobs = safe_path(directory, relative)
-    expected_suffix = (task_id, f'revision_{revision}', *Path(relative).parts)
-    if (not recorded.is_absolute() or recorded.parts[-len(expected_suffix):] != expected_suffix
-            or not jobs.is_dir()):
-        raise ValueError('Published native receipts belong to another revision')
-    session = _read(safe_path(jobs.parent, 'session.json', must_exist=True))
-    frozen = _read(safe_path(jobs.parent, 'capture.json', must_exist=True))
-    token, identity = report['token'], report['session_id']
-    if (not token or session.get('capture_token') != token or session.get('session_id') != identity
-            or frozen.get('capture_token') != token):
-        raise ValueError('Published capture and frozen session identities disagree')
-    for key, op in (('settle', 'physics.step'), ('close', 'scene.close')):
-        request = _read(safe_path(jobs, key + '/request.json', must_exist=True))
-        receipt = _read(safe_path(jobs, key + '/receipt.json', must_exist=True))
-        extension = request['payload']['extension']
-        result = receipt['result']
-        if (request['endpoint'] != endpoint or request['request_id'] != receipt['request_id']
-                or receipt['state'] != 'SUCCEEDED' or receipt['operation'] != 'extension.' + op
-                or extension['operation'] != op or extension['arguments']['session_id'] != identity
-                or result['session_id'] != identity):
-            raise ValueError('Published session does not match its successful native ' + key + ' receipt and endpoint')
-        if key == 'settle':
-            tick = result['physics_tick']
-            if result['steps'] <= 0 or tick <= 0:
-                raise ValueError('Retained source has not completed a physics step')
-        elif extension['arguments'].get('delete') is not False or not result.get('closed') or not result.get('retained'):
-            raise ValueError('Native source was not closed with its stage retained')
-    scope = access.scope
-    return jobs.parent, frozen['settings'], {'source_task_id': task_id, 'source_revision': revision,
-        'capture_token': token, 'session_id': identity, 'physics_tick': tick, 'endpoint': endpoint,
-        'owner': [scope.host_id, scope.session_id, scope.workspace_id, scope.owner_id,
-                  scope.policy_epoch, scope.root_generation]}
+        accepted_scene_source(store, task_id, revision, required_operations=required_operations)
+    return frozen_source(store.root, task_id, revision, endpoint)
 
 
 def _collection_request(value, count):
@@ -306,7 +266,8 @@ class RetainedViewService:
         task_id = _identifier(value.get('task_id'), 'task_id')
         settings = isaac_unified_settings(isaac_config(self.config))
         endpoint = isaac_endpoint(settings.get('grpc', {}))
-        attempt, source_settings, identity = _source(self.store, task_id, value.get('revision'), endpoint)
+        attempt, source_settings, identity = _source(
+            self.store, task_id, value.get('revision'), endpoint, required_operations=('capture',))
         if self.destination:
             identity['capture_endpoint'] = self.destination
         if self.strategy:

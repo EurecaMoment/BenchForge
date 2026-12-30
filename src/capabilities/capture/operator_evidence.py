@@ -36,22 +36,18 @@ def registered_public_sensor_asset(store, task_id, revision, folder, name):
     match = re.fullmatch(r'registered_trajectories/(trajectory-[0-9a-f]{32})/public-sensors/[A-Za-z0-9_.-]+', name)
     if not match:
         return False
-    from capabilities.scene_library.acceptance import accepted_scene_source
-    from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
+    from capabilities.scene_library.acceptance import accepted_scenes
     from service_access.access_scope import current_access
 
     caller = current_access()
     if caller is None:
         raise PermissionError('Registered sensor evidence requires a verified conversation')
-    scene, _, producer = accepted_scene_source(store, task_id, revision)
+    episode_id = match.group(1)
+    scene, = accepted_scenes(store, [{'task_id': task_id, 'revision': revision,
+                                     'native_episode_ids': [episode_id]}])['scenes']
     if Path(scene['source_directory']) != folder:
         raise PermissionError('Registered sensor evidence must use the accepted scene revision')
-    same_library = producer is None or (producer.scope.host_id, producer.scope.owner_id) == (
-        caller.scope.host_id, caller.scope.owner_id)
-    engine = getattr(getattr(store, 'repo', None), 'engine', None)
-    episodes = registered_native_episodes(
-        scene, [match.group(1)],
-        handoff_engine=engine if same_library and not caller.scene_assignment else None)
+    episodes = [episode for episode in scene['native_episodes'] if episode['id'] == episode_id]
     source = str(folder / name)
     if not any(source in sensor['assets'] for episode in episodes for sensor in episode.get('public_sensors', [])):
         raise PermissionError('Only the registered episode public sensor assets can be read')

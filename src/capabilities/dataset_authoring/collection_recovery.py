@@ -199,8 +199,12 @@ def _bind_route_inputs(template_id, parameters, spec):
 
 def bind_frozen_public_query(template, parameters, spec):
     """Reapply executable public inputs after authoring or presentation-only edits."""
+    from capabilities.dataset_authoring.measurement_roles import validate_parameters, validate_public_roles
+
+    validate_parameters(template, parameters)
     if 'operator_program' in template:
         return
+    validate_public_roles(template, parameters, spec)
     template_id = execution_template_id(template)
     if template_id == 'C24-T03':
         _bind_axis_threshold(parameters, spec)

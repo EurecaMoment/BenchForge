@@ -123,7 +123,11 @@ def authorize_request(store, route, value, *, read_grants=None):
                         raise PermissionError('Use an authorized scene receipt with its exact task_id and revision')
                     revision = unit['revision']
                 value = {**value, 'revision': revision}
-            grants = {'read_grants': read_grants} if route == '/evidence' and read_grants else {}
+            grants = {'read_grants': read_grants} if read_grants else {}
+            if route == '/capture/retained-view':
+                grants['required_operations'] = ('capture',)
+            elif route == '/production/register-trajectory':
+                grants['required_operations'] = ('register', 'replay')
             scene, _, _ = accepted_scene_source(store, value[key], value.get('revision'), **grants)
             if route == '/evidence':
                 approved_artifacts = scene['artifacts']

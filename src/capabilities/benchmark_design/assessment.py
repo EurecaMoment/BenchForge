@@ -41,7 +41,10 @@ def assessment_template():
         'assessment.dataset.blind_review_fraction': 'Optional minimum independent review coverage, from 0 to 1.',
         'assessment.scoring.metrics[].tolerance_policy': 'Optional absolute tolerance in the answer unit and relative tolerance as a fraction for numeric or angle scorers. Vectors support only absolute tolerance.',
         'assessment.dataset.template_quantities': 'Optional per-template overrides with mode, floor and cap.',
-        'assessment.dataset.production_budget': 'Optional dispatch attempts, concurrency and deadline_at (ISO with offset).',
+        'assessment.dataset.production_budget': (
+            'Optional global limits. Omit attempts unless explicitly required. It pays for every step '
+            'and repair across the entire graph. concurrency limits simultaneous workers. '
+            'deadline_at is an ISO timestamp with offset.'),
     }
     value['question_authoring'] = contract()
     value['native_episode_contract'] = {

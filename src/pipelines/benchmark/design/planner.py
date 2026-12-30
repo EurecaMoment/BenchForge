@@ -521,7 +521,8 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                 if coverage:
                     raise ValueError('Instance quotas require the standard data.capability recipe')
                 value['steps'] = bind_production_steps(value['steps'])
-            validate_production_steps(value['steps'], inputs['selections'])
+            validate_production_steps(value['steps'], inputs['selections'],
+                                      budget=value['requirement_contract']['budget'])
             if groups:
                 from pipelines.benchmark.design.production_allocation import step_allocations
 

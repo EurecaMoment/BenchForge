@@ -33,15 +33,15 @@ export async function apply(ctx, config) {
   const post = createServiceClient(loaded);
   ctx.tools.register(defineTool({
     name: 'benchforge_scene_acceptance',
-    description: 'Verify the official acceptance of a captured scene revision and read its scene-library identity.',
+    description: 'Verify scene acceptance and current operation_access. For a new trajectory check execute, register and replay in available. Use capture for extra views. Choose a compatible authorized source or reuse existing evidence if an operation is missing.',
     parameters: {task_id: {type:'string', required:true}, revision: {type:'integer', required:true}},
     output: objectOutput,
     execute: async (args, exec) => {
       const {scenes: [scene]} = await post('/production/acceptance', {scene_sources: [args]}, exec.signal);
       const {task_id, run_id, revision, scene_id, scene_version_id, scene_group_id, layout_id,
-        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory} = scene;
+        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory, operation_access} = scene;
       return {task_id, run_id, revision, scene_id, scene_version_id, scene_group_id, layout_id,
-        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory};
+        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory, operation_access};
     },
   }));
 /** Append the configured execution mode to business requests, rejecting modes that conflict with explicit requests. */

@@ -19,7 +19,8 @@ def inventory_check(store):
 
     @lru_cache(maxsize=32)
     def inventory(task_id, revision):
-        scene, _, _ = accepted_scene_source(store, task_id, revision)
+        scene, _, _ = accepted_scene_source(store, task_id, revision,
+                                            required_operations=('execute', 'register', 'replay'))
         root = Path(scene['source_directory'])
         program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
         dynamic = [obj['id'] for obj in program['objects'] if obj.get('dynamic')]
@@ -106,7 +107,8 @@ def camera_alternatives(store, access, drafts):
     matches = []
     for task, revision in sorted(selected_scene_pins(access))[:32]:
         try:
-            scene, _, _ = accepted_scene_source(store, task, revision)
+            scene, _, _ = accepted_scene_source(store, task, revision,
+                                                required_operations=('execute', 'register', 'replay'))
             root = Path(scene['source_directory'])
             program = json.loads(safe_path(root, 'program.json', must_exist=True).read_bytes())
             if any(obj.get('dynamic') for obj in program['objects']):

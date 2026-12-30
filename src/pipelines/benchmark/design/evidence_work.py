@@ -1,5 +1,7 @@
 """Compile source deficits into bounded work using the admitted template contract."""
 from capabilities.task_catalog.execution_support import episode_requirements
+from capabilities.scene_library.operation_access import can_supply_episode
+from capabilities.task_catalog.measurement_roles import measurement_roles
 from capabilities.task_catalog.observation_contracts import minimum_public_views, observation_channels
 
 
@@ -10,6 +12,7 @@ def evidence_requirements(template, annotations):
     policy = contract_for_template(template['id'])
     return {
         'minimum_views': minimum_public_views(template),
+        'measurement_roles': measurement_roles(template),
         'channels': sorted(observation_channels(observation.get('channels', ()))),
         **({'public_inputs': {key: policy[key] for key in ('required_roles', 'allowed_roles')}} if policy else {}),
         **episode_requirements(template, annotations),
@@ -61,7 +64,8 @@ def planning_work(plan, sources, *, supply=None, scene_supply=None):
         tasks.append({'template_id': tid, 'required': row['required_items'],
                       'parameter': gap['parameter'], 'inputs': contract['inputs'],
                       'checked_sources': len(options.get('sources', [])),
-                      'missing_geometry': len(row.get('sources_without_native_geometry', []))})
+                      'missing_geometry': len(row.get('sources_without_native_geometry', [])),
+                      **({'operation_gaps': row['operation_gaps']} if row.get('operation_gaps') else {})})
     actions = []
     if _can_design(plan):
         actions.append(_action('design_compatible_scene', 'scene_catalog', section='scene_schema'))
@@ -105,6 +109,13 @@ def probe_source_domains(supply, accepted):
             if not any(scene.get('world_program') == program for scene in accepted):
                 gaps[tid] = 'world program ' + str(program)
             continue
+        eligible = accepted
+        if row.get('requires_episode_source'):
+            eligible = [scene for scene in accepted if can_supply_episode(scene)]
+            targets[tid] = [{'task_id': scene['task_id'], 'revision': scene['revision']} for scene in eligible]
+            if not eligible:
+                gaps[tid] = 'authorized native trajectory or replay'
+                continue
         if not attribute:
             continue
         if attribute not in inventory:
@@ -115,7 +126,8 @@ def probe_source_domains(supply, accepted):
             {'task_id': scene['task_id'], 'revision': scene['revision'],
              'values': None if values is None else values[:4]}
             for scene, values in zip(accepted, inventory[attribute])
-            if values is None or len(values) >= minimum]
+            if (values is None or len(values) >= minimum)
+            and (not row.get('requires_episode_source') or can_supply_episode(scene))]
         if not targets[tid]:
             gaps[tid] = options['parameter']
     return gaps, targets

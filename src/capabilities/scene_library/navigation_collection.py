@@ -179,7 +179,8 @@ def navigation_preview(store, request):
                 or not all(isinstance(value, str) and value.strip() for value in pair)
                 for pair in excluded):
             raise ValueError('exclude_targets must contain [body_path, category] pairs')
-        scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
+        scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'],
+                                            required_operations=('execute', 'register', 'replay'))
         return _discover(scene, request)
     required = {'task_id', 'revision', 'body_path', 'category'}
     optional = {'template_id', 'camera_path', 'camera_offset_m', 'rotation_deg'}
@@ -187,7 +188,8 @@ def navigation_preview(store, request):
             or request.get('template_id', 'C77-T01') != 'C77-T01'
             or not isinstance(request['body_path'], str) or not request['body_path'].startswith('/World/')):
         raise ValueError('navigation_preview requires task_id, revision, dynamic body_path and category')
-    scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'])
+    scene, _, _ = accepted_scene_source(store, request['task_id'], request['revision'],
+                                       required_operations=('execute', 'register', 'replay'))
     _, _, _, params, grid, initial = _route_geometry(scene, request['body_path'], request['category'])
     return _preview_route(scene, request, params, grid, initial)
 

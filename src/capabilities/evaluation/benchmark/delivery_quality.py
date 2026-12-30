@@ -1406,7 +1406,7 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
         # A sibling shard or an authored control may still complete the pair.
         # Never discard the certified rows or move the independent review sample.
         covered.add(key)
-        issues.append({'template_id': key, 'owner_stage': 'S4',
+        issues.append({'template_id': key, 'item_id': item, 'owner_stage': 'S4',
                        'check': 'template_controls', 'required': ['changed', 'invariant'],
                        'issue': 'No local replay pair. Check sibling evidence or supply source-bound controls.'})
     return {'schema': COUNTERFACTUAL_PREFLIGHT, 'pairs': pairs, 'projections': projections, 'issues': issues}

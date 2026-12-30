@@ -61,6 +61,8 @@ export async function saveReviewQueueState(root, target, record) {
   const {run, file} = await queueFile(root, target);
   const jobs = [...record.jobs].map(([key, job]) => [key, {
     state:job.state, reportRevision:job.reportRevision, child_id:job.child_id, retryAfter:job.retryAfter,
+    activationAt:job.activationAt, acceptedAt:job.acceptedAt, submittedAt:job.submittedAt, sealedAt:job.sealedAt,
+    reason:job.reason, stop:job.stop, attempts:job.attempts, exhausted:job.exhausted,
     startedAt:job.startedAt, finishedAt:job.finishedAt, durationMs:job.durationMs,
   }]);
   const saved = {schema:queueSchema, targetKey:targetKey(root, target, run), updatedAt:new Date().toISOString(),
@@ -142,7 +144,8 @@ export async function reviewProgress(root, target) {
     counts[state] = (counts[state] || 0) + 1;
     if (['review_retry_exhausted','review_missing','review_format_invalid','failed'].includes(state)
         && attention.length < 8) {
-      attention.push({item_id:job.item_id, omit:job.omit, state});
+      attention.push({item_id:job.item_id, omit:job.omit, state, reason:entry.reason,
+        attempts:entry.attempts, exhausted:entry.exhausted});
     }
   }
   return {state:'review_snapshot', outstanding:work.length, counts, attention,

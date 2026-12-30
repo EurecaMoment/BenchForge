@@ -93,7 +93,8 @@ test('preparation starts a native child in its independent root with only frozen
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].owner, parent);
   assert.equal(notifications[0].id, childId);
-  assert.ok(notifications[0].content[0].text.includes(revised.path));
+  const snapshots = JSON.parse(notifications[0].content[0].text.split('\n').at(-1));
+  assert.ok(snapshots.some(snapshot=>snapshot.path===revised.path));
   const alternate = path.join(root, 'synthesis', 'other');
   await fs.mkdir(alternate, {recursive: true});
   const mixed = await preparation.start({...request, batchKey: 'mixed', tasks: [
@@ -184,6 +185,7 @@ test('question shard handoff binds the host-frozen generator and scorer to the s
 
 test('a cold preparation handoff requires an admitted child, its accepted input and a completed native turn', async t => {
   for (const scenario of ['completed', 'legacy assigned', 'legacy mirror', 'recovered', 'unverified recovery', 'failed', 'interrupted', 'still running', 'queued',
+    'blocked', 'blocked with job', 'blocked with queued followup',
     'empty final turn', 'wrong origin', 'wrong workspace', 'unknown activation', 'unregistered child', 'became live',
     'redirected draft directory']) {
     await t.test(scenario, async t => {
@@ -216,11 +218,14 @@ test('a cold preparation handoff requires an admitted child, its accepted input 
         {type: 'user/message', seq: 3, data: {id: scenario === 'unknown activation' ? 'other' : 'message',
           source: {kind: 'user'}, content: scenario === 'unverified recovery' ? [{type: 'text', text: 'Other work'}] : initialPrompt}},
         {type: 'turn/end', seq: 4, data: {turn: 1, reason: {
-          kind: scenario === 'failed' ? 'error' : scenario === 'interrupted' ? 'interrupted' : 'completed',
+          kind: scenario.startsWith('blocked') ? 'blocked' : scenario === 'failed' ? 'error' : scenario === 'interrupted' ? 'interrupted' : 'completed',
         }}},
       ];
       if (scenario === 'still running') events.push({type: 'turn/start', seq: 5, data: {turn: 2}});
-      if (scenario === 'queued') events.push({type: 'agent/inbox/spliced', seq: 5, data: {inserted: [{id: 'resume'}]}});
+      if (scenario === 'blocked with job')
+        services.benchforgeCapture = {continuation:{pendingOwner:id => id === childId}};
+      if (scenario === 'queued' || scenario === 'blocked with queued followup')
+        events.push({type: 'agent/inbox/spliced', seq: 5, data: {inserted: [{id: 'resume'}]}});
       if (scenario === 'empty final turn') events.push({type: 'turn/start', seq: 5, data: {turn: 2}},
         {type: 'turn/end', seq: 6, data: {turn: 2, reason: {kind: 'completed'}}});
       const opened = [], disposed = [];
@@ -241,14 +246,14 @@ test('a cold preparation handoff requires an admitted child, its accepted input 
       const args = {action: 'status', batch_key: 'handoff'};
       const response = await handle(args, {agent: parent});
       const task = response.tasks[0], manifest = path.join(output, 'manifest.json');
-      const ready = scenario.startsWith('legacy ') || scenario === 'completed' || scenario === 'recovered' || scenario === 'failed';
+      const ready = scenario.startsWith('legacy ') || ['completed','recovered','failed','blocked'].includes(scenario);
       assert.equal(task.nativeActivity.idleConfirmed, ready || scenario === 'redirected draft directory');
       assert.deepEqual(disposed.sort(), opened.sort());
       if (ready) {
         assert.equal(task.nativeActivity.source, 'session_log');
         assert.deepEqual(task.handoff.files, [manifest]);
         assert.equal(task.handoff.accepted, false);
-        assert.equal(task.handoff.partial === true, scenario === 'failed');
+        assert.equal(task.handoff.partial === true, scenario === 'failed' || scenario === 'blocked');
         assert.equal(await fs.readFile(path.join(task.childOutputDirectory, 'manifest.json'), 'utf8'),
           '{"status":"preparing"}');
         assert.equal(await fs.readFile(manifest, 'utf8'), '{"status":"preparing"}');

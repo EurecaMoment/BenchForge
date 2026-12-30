@@ -573,6 +573,7 @@ export function createSynthesisSessions({ctx, workspacePath, batchSize = 3, maxC
               throw new Error('Native startup returned an incomplete identity receipt');
             }
             task.state = 'accepted'; task.messageId = result.messageId;
+            task.acceptedAt = Date.now();
           } catch (error) {
             task.error = error.message || String(error);
             // A typed native rejection is a failed attempt; uncertain startup

@@ -125,6 +125,9 @@ export async function apply(ctx, config) {
   const controlDomain = await ctx.storageDomain.open(defineDomain({name:'benchforge_production_control',version:1,tables:{
     closures: domainTable(z.object({sessionId:z.string(), run:z.string(), plan:z.string(), stage:z.string(),
       startedAt:z.number(), stoppedAt:z.number(), reason:z.string(), cleanup:z.string(),
+      unclaimed:z.object({revision:z.number(), tasks:z.array(z.object({
+        id:z.string(), step:z.string(), operation:z.string(),
+      }))}).optional(),
       receipt:z.record(z.string(),z.unknown()).optional()})),
   }}));
   const control = createProductionControl({ctx, projection, closures:controlDomain.table('closures'),
@@ -193,6 +196,9 @@ export async function apply(ctx, config) {
     canDrive: agent => !dispatchPaused() && !control.isClosed(agent),
     onRecoveryQuiet: agent => refill(agent),
     onRecoveryExhausted: agent => {if (autonomous(agent.id)) void control.stop(agent, 'recovery_no_verified_progress');},
+    onRecoveryUnclaimed: (agent,view) => {
+      if (autonomous(agent.id)) void control.stop(agent, 'recovery_unclaimed', view.decision.recovery_work);
+    },
     /** Restore the specified Agent via the official session controller, propagating parsing failures to the caller. */
     restoreAgent:async id=>{
       const result=await ctx.sessionController.resolveAgent(id);
@@ -374,8 +380,8 @@ export async function apply(ctx, config) {
   const sceneWaiting = new Map();
   const preparationWaiting = new Map();
   function waitingForPreparation(parent, view) {
-    if (!['S2','S3','S4'].includes(view.stage) ||
-        !['needs_evidence','running','interrupted'].includes(view.state)) return false;
+    if (!['S2','S3','S4','S5'].includes(view.stage) ||
+        !['needs_evidence','running','interrupted'].includes(view.state) && !actionableRecovery(view)) return false;
     if (preparationWaiting.get(parent.id) === JSON.stringify([view.plan, view.run])) return true;
     const recovery = actionableRecovery(view);
     return ctx.agents.list().some(child => {
@@ -406,7 +412,8 @@ export async function apply(ctx, config) {
       if (dispatchPaused() || control.isClosed(parent)) return;
       const state = projection.stateOf(parent.session).view;
       const saved = table.get(parent.id);
-      if (!state.active || ['paused', 'interrupted', 'completed', 'needs_input', 'waiting', 'waiting_user'].includes(state.state) ||
+      if (!state.active || ['paused', 'interrupted', 'completed', 'waiting', 'waiting_user'].includes(state.state) ||
+          state.state === 'needs_input' && !actionableRecovery(state) ||
           ['paused', 'needs_input', 'waiting_user'].includes(saved?.review?.state)) return;
       const children = settledByParent.get(parent.id);
       settledByParent.delete(parent.id);
@@ -457,6 +464,10 @@ export async function apply(ctx, config) {
           const endedSceneWait = sceneWaiting.get(parent.id);
           if (runKey && automatic && pending && !automatic.complete) sceneWaiting.set(parent.id, runKey);
           else sceneWaiting.delete(parent.id);
+          // A worker can exit without returning a draft. The async refill can
+          // clear preparationWaiting after the parent's idle event has passed.
+          if (!pending && !preparationPending && current.view.plan === state.plan && current.view.run === state.run &&
+              actionableRecovery(current.view)) production.resumeRecovery(parent);
           if (!runKey || current.view.plan !== state.plan || current.view.run !== state.run ||
               !canDispatch(parent, current.view)) return;
           const previous = checkedSceneRuns.get(parent.id);

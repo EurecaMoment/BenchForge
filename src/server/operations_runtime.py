@@ -28,10 +28,12 @@ class Runtime(WorkspaceJobs):
     def _call(self, tool, args):
         if tool == 'observe_retained_views':
             from capabilities.isaac_sim.capture_receipts import observe_retained_batch
+            from capabilities.scene_library.acceptance import bind_scene_access
             from pipelines.scene_production.service import create_store
 
             def store():
-                return create_store(self.config['artifacts'], self.config.get('harness'), self.config.get('database_url'))
+                service = create_store(self.config['artifacts'], self.config.get('harness'), self.config.get('database_url'))
+                return bind_scene_access(service, self.config)
 
             return observe_retained_batch(store, self.root, args['operation_id'], self.config)
         result = super()._call(tool, args)

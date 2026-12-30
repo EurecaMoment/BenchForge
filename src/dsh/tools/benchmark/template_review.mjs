@@ -405,6 +405,15 @@ async function groupedAttachments(root, directory, attachments) {
   return {files: folders, locations};
 }
 
+// Preserve activation times from the durable child reservation. Polling the
+// same review must not move its start time forward.
+function reviewLease(task) {
+  if (!task?.childId) return {};
+  return {child_id:task.childId,
+    ...(task.startAttemptAt && {activationAt:task.startAttemptAt}),
+    ...(task.acceptedAt && {acceptedAt:task.acceptedAt})};
+}
+
 async function deliveryReview(args, root, parentId, service, verify, signal) {
   const request = {dataset: args.dataset, item_id: args.item_id, omit: args.omit};
   const automatic = args.action === 'quality_auto';
@@ -423,15 +432,26 @@ async function deliveryReview(args, root, parentId, service, verify, signal) {
     const itemFile = path.join(directory, 'item.json');
     const result = await service.read({parentId, batchKey: key}, signal);
     const task = result.tasks?.[0];
-    const exported = await readReviewHandoff(root, directory, task);
+    const lease = reviewLease(task);
+    let exported;
+    try {
+      exported = await readReviewHandoff(root, directory, task);
+    } catch (error) {
+      // A finished worker can leave an incomplete or malformed output. Never
+      // accept changed bytes, but allow a fresh independent attempt.
+      if (error instanceof SyntaxError)
+        return {...lease,state:'review_format_invalid',detail:'review.json must be valid JSON'};
+      if (error.code !== 'ENOENT' && !error.message.includes('changed after its Host handoff')) throw error;
+      return {...lease,state:'review_missing',reason:'invalid_handoff',ready:false};
+    }
     if (exported === null) {
       if (automatic && result.state === 'waiting' && service.resumePending) {
         const resumed = await service.resumePending({parentId, batchKey: key}, signal);
-        return {state:resumed.state, ready:false,
-          ...(resumed.tasks?.[0]?.childId ? {child_id:resumed.tasks[0].childId} : {})};
+        return {state:resumed.state, ready:false, ...reviewLease(resumed.tasks?.[0])};
       }
-      return {state: task?.nativeActivity?.idleConfirmed || ['failed', 'cancelled', 'terminated'].includes(result.state) ? 'review_missing' : result.state,
-        ready: false, ...(task?.childId ? {child_id:task.childId} : {})};
+      const missing = task?.nativeActivity?.idleConfirmed || ['failed','cancelled','terminated'].includes(result.state);
+      return {...lease, ready:false, state:missing ? 'review_missing' : result.state,
+        ...(missing && {reason:'settled_without_review',stop:task?.nativeActivity?.agentStatus})};
     }
     const snapshot = task.inputSnapshots.find(file => file.source === itemFile);
     const reviewed = snapshot && JSON.parse(await fs.readFile(snapshot.path, 'utf8'));
@@ -447,8 +467,10 @@ async function deliveryReview(args, root, parentId, service, verify, signal) {
         throw new Error('Public attachment changed after the blind review');
       }
     }
-    return verify('quality_seal', root, {...request, public: packet, reviewer: task.childId,
+    const submittedAt = Date.now();
+    const sealed = await verify('quality_seal', root, {...request, public: packet, reviewer: task.childId,
       result: exported}, signal);
+    return {...lease, submittedAt, ...sealed, ...(sealed.state === 'reviewed' && {sealedAt:Date.now()})};
   };
   const start = (key, detail) => startDeliveryReview(packet, episodeToken, root, parentId, service, signal, key, detail);
   const absolute = path.resolve(root, args.dataset);
@@ -504,7 +526,7 @@ export async function recoverDeliveryReview(keys, submit, start, defaultKey) {
       }
       return result;
     }
-    if (missing) return missing;
+    if (missing) return {...missing, attempts:3, exhausted:true};
   }
   return defaultKey ? start(defaultKey) : {state:'not_started', ready:false};
 }
@@ -556,7 +578,7 @@ async function startDeliveryReview(packet, episodeToken, root, parentId, service
     if(prior.state==='not_started')throw error;
     result = prior.state==='waiting' ? await service.resumePending({parentId,batchKey},signal) : prior;
   }
-  return {state: result.state, ready: false, ...(result.tasks?.[0]?.childId ? {child_id:result.tasks[0].childId} : {}),
+  return {state: result.state, ready: false, ...reviewLease(result.tasks?.[0]),
     ...(packet.omission_schedule ? {omission_schedule: packet.omission_schedule} : {})};
 }
 

@@ -93,12 +93,16 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
     catch (error) { onError(error); }
   }
 
-  function stop(root, reason) {
+  function stop(root, reason, unclaimed) {
     const view = viewOf(root);
     if (lifetime.signal.aborted || !view.active || inactive.has(view.state) || rootId(root.id) !== root.id) return;
     if (closure(root.id, view.productionStartedAt)) return cleanup.get(root.id);
     const record = {sessionId: root.id, run: view.run, plan: view.plan, stage: view.stage,
       startedAt: view.productionStartedAt ?? view.startedAt, stoppedAt: now(), reason, cleanup: 'pending'};
+    if (unclaimed) record.unclaimed = {
+      revision:unclaimed.revision,
+      tasks:unclaimed.tasks.map(task => ({id:task.task_id || task.id, step:task.step, operation:task.operation})),
+    };
     closed.set(root.id, record);
     disarm(root.id);
     const admitted = aborts.get(root.id);

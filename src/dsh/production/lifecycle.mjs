@@ -166,7 +166,7 @@ const productionNotices=new Set(['benchforge/production-resume','benchforge/prod
 /** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
   schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},canDrive=()=>true,canDriveId=()=>true,
-  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
+  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},onRecoveryUnclaimed=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
   const retryTimers = new Map();
   const quietTimers = new Map();
@@ -732,17 +732,22 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if (count!==submitted) return resumeRecovery(agent);
       if (pendingNotice(agent,next) || state.notices.includes(next)) return;
       const last=reminders.get(agent.id);
-      if (attempts>=maxStopsWithoutProgress+submitted+1) {
+      // A sibling can finish or the worker list can be reordered mid-round.
+      // Persist the handoff by task identity, not its position in the queue.
+      const handoffKey = task => JSON.stringify(['benchforge/recovery-handoff', key, recoveryAttemptKey(task), submitted]);
+      const task = outstanding.tasks.find(candidate=>!state.notices.includes(handoffKey(candidate)));
+      if (!task) {
         reminders.set(agent.id,{...last,reported:next});
         onError(new ProductionIncompleteError('No matching recovery submission for '+current.run+
           ' at revision '+remaining.revision+'. Pending steps: '+remaining.tasks.map(task=>task.step).join(', ')));
+        onRecoveryUnclaimed(agent, current);
         return;
       }
-      const task=outstanding.tasks[attempts % outstanding.tasks.length];
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
       agent.followup(notice('benchforge/production-continue',next,
         'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. '+
-        recoveryInstruction({...remaining,tasks:[task]},current,submitted), {receiptVersion:receiptVersion(current)}));
+        recoveryInstruction({...remaining,tasks:[task]},current,submitted),
+        {receiptVersion:receiptVersion(current), noticeKeys:[handoffKey(task)]}));
     },15000);
     entry.timer?.unref?.();
   }

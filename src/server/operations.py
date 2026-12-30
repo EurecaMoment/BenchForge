@@ -15,8 +15,10 @@ from pipelines.benchmark.execution.stage_review import call as stage_review
 # Import Isaac Sim tool execution entry points on demand, allowing installations without native capture to avoid gRPC dependencies.
 def isaac_sim(args, directory, config):
     def capture_store():
+        from capabilities.scene_library.acceptance import bind_scene_access
         from pipelines.scene_production.service import create_store
-        return create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
+        store = create_store(config['artifacts'], config.get('harness'), config.get('database_url'))
+        return bind_scene_access(store, config)
 
     # Catalog-only/base installations do not need the optional gRPC dependencies.
     if (args.get('action') == 'invoke' and args.get('feature_id') in ('benchforge.prepare_scene_batch', 'benchforge.retry_scene_review_batch')):
