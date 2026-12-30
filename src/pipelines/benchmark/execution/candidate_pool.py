@@ -86,7 +86,7 @@ def accepted_view_batch(step, arguments, supply, environment, receipts, *, reser
     from itertools import zip_longest
     from pipelines.benchmark.execution.source_collection import observation_identity
     from capabilities.task_catalog.execution_support import (
-        episode_requirements, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES,
+        episode_requirements, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES, NATIVE_QUESTION_TEMPLATES,
     )
     from capabilities.dataset_authoring.native_questions import probe_static_instance
 
@@ -152,7 +152,10 @@ def accepted_view_batch(step, arguments, supply, environment, receipts, *, reser
                                        folder)
             if key in reserved or proposed is not None and key in proposed:
                 continue
-            if tid in STATIC_INSTANCE_FAMILIES:
+            # Verify each automatic proposal using its registered S4 draft and
+            # answer program before reserving the view. Explicit ledgers take
+            # the authored path above and can use a different valid binding.
+            if tid in NATIVE_QUESTION_TEMPLATES:
                 if not remaining:
                     break
                 remaining -= 1

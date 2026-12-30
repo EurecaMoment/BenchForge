@@ -3,6 +3,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
 from pipelines.benchmark.execution.candidate_pool import (
@@ -100,8 +101,8 @@ class CandidateSupplyTests(TestCase):
             with self.assertRaises(ValueError):
                 bind([selection])
 
-    def test_seed_uses_only_complete_accepted_static_views_and_preserves_explicit_work(self):
-        from unittest.mock import Mock
+    @patch('capabilities.dataset_authoring.native_questions.probe_static_instance')
+    def test_seed_uses_only_complete_accepted_static_views_and_preserves_explicit_work(self, probe):
         from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
 
         tid = 'C14-T01'
@@ -125,6 +126,7 @@ class CandidateSupplyTests(TestCase):
         self.assertEqual(collect(), [{**sources[0], 'view_index': 1}, {**sources[1], 'view_index': 1},
                                      {**sources[0], 'view_index': 4}])
         receipts.require.assert_called_once_with(sources)
+        self.assertEqual(probe.call_count, 3)
         receipts.require.reset_mock()
         for scope, name, value in [(args, 'evidence', 'explicit.jsonl'), (env['inputs'], 'evidence', 'user.jsonl'),
                                    (step, 'question_group_ids', ['one']),
@@ -136,6 +138,30 @@ class CandidateSupplyTests(TestCase):
         receipts.require.assert_not_called()
         policy.update(required=5, primary_candidates=6)
         self.assertEqual(collect(), [])
+
+    def test_automatic_static_drafts_skip_unusable_views_before_reserving(self):
+        from capabilities.task_catalog.execution_support import NATIVE_QUESTION_TEMPLATES, STATIC_RGB_SOURCES
+        from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
+
+        origin = {'task_id': 'accepted', 'revision': 1}
+        receipts = Mock()
+        receipts.require.return_value = [{**origin, 'source_directory': '/scene', 'artifacts': [
+            f'/scene/capture/view_{index}.{suffix}' for index in range(3) for suffix in ('png', 'json')]}]
+        for tid in sorted(STATIC_RGB_SOURCES & NATIVE_QUESTION_TEMPLATES):
+            with self.subTest(template=tid), patch(
+                    'capabilities.dataset_authoring.native_questions.probe_static_instance',
+                    side_effect=[ValueError('Insufficient visible objects'), None, None]) as probe:
+                step = {'id': 'capture', 'uses': 'collection.validate'}
+                args = {'evidence_template': tid, 'scene_sources': [origin],
+                        'validation_contract': 'benchforge.observation-collection/v1'}
+                policy = {'template_id': tid, 'required': 2, 'primary_candidates': 2, 'auto_reserve': True}
+                contract = {'id': tid, 'protocol': {'interaction_required': False}}
+                env = {'inputs': {}, '_assessment': {}, '_template_replay_contracts': {tid: contract}}
+                proposed = set()
+                batch = accepted_view_batch(step, args, policy, env, receipts, proposed=proposed)
+                self.assertEqual([row['view_index'] for row in batch], [1, 2])
+                self.assertEqual(probe.call_count, 3)
+                self.assertEqual(len(proposed), 2)
 
     def test_new_plan_separates_exact_delivery_from_reserved_candidates(self):
         steps = [

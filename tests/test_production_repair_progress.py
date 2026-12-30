@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
 from capabilities.dataset_authoring.fixed_geometry import ParameterError, validate_relation, world_left_frame
@@ -52,7 +52,8 @@ class RepairTests(TestCase):
         with self.assertRaisesRegex(ParameterError, 'parameters.category'):
             validate_relation(entities, parameters)
 
-    def test_parallel_proposals_use_distinct_views_and_skip_committed_rows(self):
+    @patch('capabilities.dataset_authoring.native_questions.probe_static_instance')
+    def test_parallel_proposals_use_distinct_views_and_skip_committed_rows(self, probe):
         tid = 'C14-T01'
         step = collection('d', tid)
         scene = {'task_id': 'scene', 'revision': 0}
@@ -69,6 +70,7 @@ class RepairTests(TestCase):
         for expected in ([1, 2], [3, 4]):
             refs = accepted_view_batch(step, args, supply, env, receipts, reserved=occupied, proposed=proposed)
             self.assertEqual([row['view_index'] for row in refs[:2]], expected)
+        self.assertEqual(probe.call_count, 6)
 
     def test_legacy_conflict_replaces_only_the_occupied_observation(self):
         tid = 'other-template'
