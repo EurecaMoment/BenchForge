@@ -230,3 +230,53 @@ def test_replanning_uses_versioned_run_bindings_for_frozen_s3_and_s4():
     assert work_reference(state, write)
     assert _expand(write, {'value': 'b.jsonl'}) == ('question_evidence_by_step', {'s4': 'b.jsonl'})
     assert write['source_replacement']['step'] == 's3'
+    assert write['completion']['source_replacement'] == write['source_replacement']
+
+
+def test_accepted_targets_override_estimates_and_unknown_sources_still_get_a_pilot(monkeypatch):
+    from pipelines.benchmark.design import item_supply
+    from pipelines.benchmark.design.evidence_work import probe_source_domains
+
+    def targets(scene, attribute):
+        return {'empty': [], 'new': ['visible'], 'unknown': None}[scene['task_id']]
+
+    monkeypatch.setattr(item_supply, '_target_values', targets)
+    sources = [{'task_id': key, 'revision': 2} for key in ('empty', 'new', 'unknown')]
+    options = {'attribute': 'direction', 'parameter': 'subject',
+               'sources': [dict(sources[0], values=['obsolete'])]}
+    supply = {'per_template': {'custom': {'source_parameter_options': options}}}
+    gaps, candidates = probe_source_domains(supply, sources)
+    assert not gaps
+    assert probe_source_domains(supply, sources[:1]) == ({'custom': 'subject'}, {'custom': []})
+    plan = {'steps': [{'id': 'scene', 'uses': 'scene.acceptance'}], 'item_supply': supply,
+            'evidence_supply': {'custom': {'minimum_views': 2}}}
+    receipt = {'scene_sources': sources, 'source_targets': candidates}
+    task = {'operation': 'collect_evidence', 'target_step': 'collect',
+            'scope': {'missing': {'custom': 7}}, 'completion': {}}
+    attach_source_actions(task, plan, {'steps': {'scene': {'result': receipt}}})
+    completion = task['completion']
+    assert [a['arguments'] for a in completion['source_actions']] == sources[1:]
+    assert 'visible' in completion['value'] and 'obsolete' not in completion['value']
+    assert completion['capture_requirements'] == [{'template_id': 'custom', 'minimum_views': 2}]
+
+
+def test_s2_native_deficit_preserves_quota_and_only_exposes_approved_reserves():
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    selected = [{'id': 'a', 'revision': 1}, {'id': 'b', 'revision': 3}]
+    selection = {'schema': 'benchforge.scene-selection/v1', 'selection_path': 'saved', 'version': 2,
+                 'allow_new_scenes': False, 'selected': selected}
+    plan = {'steps': [{'id': 'scene', 'uses': 'scene.acceptance'}],
+            'inputs': {'scene_selection': selection, 'target_items': 9},
+            'assessment': {'scenes': {'selection_path': 'saved', 'selected_scenes': selected[:1]}},
+            'template_contracts': [{'id': 'custom', 'task_id': 'goal'}],
+            'item_supply': {'per_template': {'custom': {'required_items': 9}}},
+            'evidence_supply': {'custom': {'inputs': 'exact target'}}}
+    receipt = {'state': 'needs_plan_revision', 'evidence_deficits': {'custom': 'subject'},
+               'issue': 'no targets', 'next': 'revise', 'source_targets': {'custom': []},
+               'scene_sources': [{'task_id': 'a', 'revision': 1}]}
+    task, = readiness_tasks(plan, {'steps': {'scene': {'result': receipt}}})
+    assert task['scope']['missing'] == {'custom': 9}
+    actions = task['completion']['source_actions']
+    assert [row['operation'] for row in actions] == ['inspect_reserve', 'find_equivalent_measurement']
+    assert actions[0]['arguments'] == {'task_id': 'b', 'revision': 3}

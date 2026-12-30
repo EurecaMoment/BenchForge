@@ -225,9 +225,11 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
                 'scenes': progress, 'scene_sources': reference, 'accepted': scene_count, 'required': expected,
                 'rejected_scene_sources': rejected, **identity_summary, 'next': next_step,
                 **({'issue': issue} if missing_groups else {})}
-    from pipelines.benchmark.design.evidence_work import unmet_source_domains
+    from pipelines.benchmark.design.evidence_work import probe_source_domains
 
-    deficits = unmet_source_domains(environment.get('_item_supply'), accepted)
+    deficits, targets = probe_source_domains(environment.get('_item_supply'), accepted)
+    if targets:
+        identity_summary['source_targets'] = targets
     if deficits:
         return {'schema': 'benchforge.scene-stage/v1', 'state': 'needs_plan_revision', 'stage': 'S2',
                 'scenes': progress, 'scene_sources': reference, 'accepted': scene_count, 'required': expected,

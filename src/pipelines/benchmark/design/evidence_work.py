@@ -62,6 +62,7 @@ def planning_work(plan, sources, *, supply=None, scene_supply=None):
     if _can_design(plan):
         actions.append(_action('design_compatible_scene', 'scene_catalog', section='scene_schema'))
     if tasks:
+        actions.extend(_action('inspect_reserve', 'scene_evidence', **row) for row in reserve_sources(plan))
         affected = {row['template_id'] for row in tasks}
         task_ids = sorted({t['task_id'] for t in plan['template_contracts']
                            if t['id'] in affected and t.get('task_id')})
@@ -81,26 +82,68 @@ def planning_work(plan, sources, *, supply=None, scene_supply=None):
             'actions': actions}
 
 
-def unmet_source_domains(supply, accepted):
-    """Reprobe actual S2 sources after construction. Unknown targets still require a pilot."""
+def probe_source_domains(supply, accepted):
+    """Keep the S2 decision and the source suggestions on the same accepted revisions."""
     from pipelines.benchmark.design.item_supply import _target_values
 
     inventory = {}
     gaps = {}
+    targets = {}
     for tid, row in (supply or {}).get('per_template', {}).items():
         options = row.get('source_parameter_options') or {}
         attribute = options.get('attribute')
         minimum = options.get('minimum_distinct_values', 1)
         program = (row.get('production_route') or {}).get('world_program')
-        if program and not any(scene.get('world_program') == program for scene in accepted):
-            gaps[tid] = 'world program ' + str(program)
+        if program:
+            targets[tid] = [{'task_id': scene['task_id'], 'revision': scene['revision']}
+                            for scene in accepted if scene.get('world_program') == program
+                            and scene.get('task_id') and 'revision' in scene]
+            if not any(scene.get('world_program') == program for scene in accepted):
+                gaps[tid] = 'world program ' + str(program)
+            continue
         if not attribute:
             continue
         if attribute not in inventory:
             inventory[attribute] = [_target_values(scene, attribute) for scene in accepted]
-        if all(values is not None and len(values) < minimum for values in inventory[attribute]):
+        # Retain a few examples for authoring. S3 independently checks visibility
+        # and the complete target set, including values outside the preview.
+        targets[tid] = [
+            {'task_id': scene['task_id'], 'revision': scene['revision'],
+             'values': None if values is None else values[:4]}
+            for scene, values in zip(accepted, inventory[attribute])
+            if values is None or len(values) >= minimum]
+        if not targets[tid]:
             gaps[tid] = options['parameter']
-    return gaps
+    return gaps, targets
+
+
+def unmet_source_domains(supply, accepted):
+    return probe_source_domains(supply, accepted)[0]
+
+
+def _source_options(templates, scene_receipt, inventory):
+    """Prune a source only if it cannot serve any of the missing templates."""
+    targets = scene_receipt.get('source_targets', {})
+    eligible = {}
+    for tid in templates:
+        if tid in targets:
+            sources = targets[tid]
+        else:
+            options = inventory.get(tid, {}).get('source_parameter_options') or {}
+            sources = options.get('sources')
+            if not sources:
+                return None
+            minimum = options.get('minimum_distinct_values', 1)
+            # A newly accepted scene is unprobed until S2 supplies its target set.
+            known = {(row['task_id'], row['revision']) for row in sources}
+            for row in scene_receipt.get('scene_sources', []):
+                key = row.get('task_id'), row.get('revision')
+                if key not in known:
+                    eligible.setdefault(key, {})
+            sources = [row for row in sources if row.get('values') is None or len(row['values']) >= minimum]
+        for row in sources:
+            eligible.setdefault((row['task_id'], row['revision']), {})[tid] = row.get('values')
+    return eligible if templates else None
 
 
 def attach_source_actions(task, plan, state):
@@ -111,7 +154,7 @@ def attach_source_actions(task, plan, state):
     step = next((s for s in plan['steps'] if s['id'] == task['target_step']), {})
     tid = step.get('arguments', {}).get('evidence_template')
     templates = list(task['scope']['missing']) or ([tid] if tid else [])
-    contracts = [plan['evidence_supply'][key] for key in templates if key in plan['evidence_supply']]
+    contracts = {key: plan['evidence_supply'][key] for key in templates if key in plan['evidence_supply']}
     actions = []
     plan_revision = task['operation'] == 'revise_execution_plan' and completion.get('binding') == 'request_path'
     if plan_revision:
@@ -132,28 +175,23 @@ def attach_source_actions(task, plan, state):
     if task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
                              'repair_questions', 'resolve_question_evidence', 'revise_question_evidence',
                              'revise_execution_plan'):
-        accepted = next(((state['steps'].get(s['id'], {}).get('result') or {}).get('scene_sources', [])
-                         for s in plan['steps'] if s.get('uses') == 'scene.acceptance'), [])
+        scene_receipt = next((state['steps'].get(s['id'], {}).get('result') or {}
+                              for s in plan['steps'] if s.get('uses') == 'scene.acceptance'), {})
+        accepted = scene_receipt.get('scene_sources', [])
         inventory = (plan.get('item_supply') or {}).get('per_template', {})
-        domains = {}
-        minimum = 1
-        if len(templates) == 1:
-            options = inventory.get(templates[0], {}).get('source_parameter_options') or {}
-            domains = {(row['task_id'], row['revision']): row.get('values') for row in options.get('sources', [])}
-            minimum = options.get('minimum_distinct_values', 1)
-        if not domains and (plan_revision or task['operation'] in ('author_questions', 'repair_questions')):
-            if actions:
-                completion['source_actions'] = actions
-            return
+        domains = _source_options(templates, scene_receipt, inventory)
+        if domains is None and (plan_revision or task['operation'] in ('author_questions', 'repair_questions')):
+            accepted = []
         examples = []
         for ref in accepted:
             if not ref.get('task_id') or type(ref.get('revision')) is not int:
                 continue
-            values = domains.get((ref['task_id'], ref['revision']))
-            if values is not None and len(values) < minimum:
+            key = ref['task_id'], ref['revision']
+            if domains is not None and key not in domains:
                 continue
-            if values and len(examples) < 3:
-                examples.append(f"{ref['task_id']}@{ref['revision']}: " + ', '.join(map(str, values[:4])))
+            for template, values in (domains or {}).get(key, {}).items():
+                if values and len(examples) < 3:
+                    examples.append(f"{template} {ref['task_id']}@{ref['revision']}: " + ', '.join(map(str, values[:4])))
             actions.append(_action('inspect_source', 'scene_evidence',
                                    task_id=ref['task_id'], revision=ref['revision']))
         if examples:
@@ -168,8 +206,9 @@ def attach_source_actions(task, plan, state):
                     sample['fix'] = hint
         if contracts:
             completion['capture_requirements'] = [
-                {key: contract[key] for key in ('inputs', 'minimum_views', 'channels', 'registered_trajectory',
-                                                'interactive_episode', 'require_physical_interaction', 'event')
-                 if key in contract} for contract in contracts]
+                {'template_id': template, **{key: contract[key] for key in (
+                    'inputs', 'minimum_views', 'channels', 'registered_trajectory',
+                    'interactive_episode', 'require_physical_interaction', 'event') if key in contract}}
+                for template, contract in contracts.items()]
     if actions:
         completion['source_actions'] = actions

@@ -689,7 +689,9 @@ def scoped_step_tasks(step, result, plan, state, documents):
             return [task]
     if result.get('state') == 'needs_plan_revision' and result.get('evidence_deficits'):
         task = _task(step, 'revise_execution_plan', result, binding='request_path')
-        task['scope']['missing'] = {tid: 1 for tid in result['evidence_deficits']}
+        inventory = (plan.get('item_supply') or {}).get('per_template', {})
+        task['scope']['missing'] = {tid: inventory.get(tid, {}).get('required_items', 1)
+                                    for tid in result['evidence_deficits']}
         task['completion'].update(tool='benchforge_pipeline_plan', value=result['issue'] + '. ' + result['next'])
         return [task]
     if result.get('repair_stalled'):
@@ -855,6 +857,9 @@ def readiness_tasks(plan, state, *, documents=None):
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = scoped_step_tasks(step, result, plan, state, documents)
         for task in pending:
+            if task.get('source_replacement'):
+                # The DSH projection preserves the completion envelope on resume.
+                task['completion']['source_replacement'] = task['source_replacement']
             attach_source_actions(task, plan, state)
             if task['completion']['binding'] == 'evidence_by_step':
                 _collection_recovery(task, plan, state, result)
