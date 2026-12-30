@@ -253,11 +253,16 @@ def main():
                       help='Serve retained views and catalog without starting a production scheduler')
     mode.add_argument('--review-only-port', type=int,
                       help='Serve authenticated stage review reads on a separate loopback port')
+    mode.add_argument('--api-only-port', type=int,
+                      help='Serve a separate release on loopback using the existing scene and task-code workers')
     parser.add_argument('--listen-fd', type=int, help='Adopt the existing loopback listener during a rolling reload')
     args=parser.parse_args()
     review_only = args.review_only_port is not None
     if review_only and not 1 <= args.review_only_port <= 65535:
         parser.error('--review-only-port must be between 1 and 65535')
+    if args.api_only_port is not None and not 1 <= args.api_only_port <= 65535:
+        parser.error('--api-only-port must be between 1 and 65535')
+    start_workers = not (args.retained_only or review_only or args.api_only_port is not None)
     # A detached launcher can pass SIGINT as ignored. Rolling reload relies on
     # KeyboardInterrupt to release this listener and detach recoverable work.
     if threading.current_thread() is threading.main_thread():
@@ -354,6 +359,7 @@ def main():
                                 'revision': os.environ.get(
                         'BENCHFORGE_RELEASE_ID', 'legacy-consolidation-20261222'),
                                 'pid': os.getpid(), 'dispatch_paused': dispatch_paused(),
+                                'local_workers': start_workers,
                                 'configuration_generation': config.get('configuration_generation'),
                                 'http_max_workers': server.max_workers,
                                 'scene_stage_timeout_seconds': store.stage_timeout_seconds,
@@ -584,7 +590,7 @@ def main():
                     self.reply({**result, **task_code})
                 else:self.reply({'error':'unknown operation'},404)
             except Exception as exc:self.fail(exc)
-    port = args.review_only_port if review_only else config.get('port', 3841)
+    port = args.review_only_port or args.api_only_port or config.get('port', 3841)
     address = ('127.0.0.1', port)
     if args.listen_fd is None:
         server = ThreadingHTTPServer(address, Handler)
@@ -600,7 +606,7 @@ def main():
         server.socket = listener
         server.server_name, server.server_port = address
     try:
-        if not (args.retained_only or review_only):
+        if start_workers:
             thread = threading.Thread(target=coordinate, args=(store, stop), kwargs={'config': config, 'report_capacity': report_capacity,
                                      'dispatch_paused': dispatch_paused}, daemon=True)
             thread.start()
