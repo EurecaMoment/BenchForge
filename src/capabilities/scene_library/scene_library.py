@@ -187,7 +187,7 @@ def registration_metadata(previous, fresh, folder, source_root):
             not isinstance(previous.get('applied_plan'), dict) or
             receipt.get('applied_plan') != previous['applied_plan']):
             return {}
-        fields = ('origin_session', 'scene_family', 'logical_scene_id', 'scene_design_id', 'split',
+        fields = ('origin_session', 'scene_family', 'logical_scene_id', 'scene_design_id',
                   'applied_plan', 'source_role', 'native_contract_path', 'captured_view_count',
                   'program_path', 'scene_brief_provenance', 'source_history')
         saved = {key: previous[key] for key in fields if key in previous}
@@ -262,7 +262,7 @@ def scanned_items(config, folder, previous, tasks=None):
         items.append({'id': task['id'], 'task_id': task['id'], 'run_id': task['run_id'], 'revision': revision,
                       'name': brief.get('name') or intent.get('name') or task['id'],
                       'description': (brief.get('summary') or intent.get('description') or '')[:1200],
-                      'split': intent.get('split'), 'scene_family': intent.get('scene_family'),
+                      'scene_family': intent.get('scene_family'),
                       'origin_session': task.get('origin_session'), 'created_at': task['created_at'],
                       'source_directory': str(source), 'available': (source / 'capture').is_dir(),
                       'scene_style': (admission or {}).get('scene_style', 'realistic_assets'),
@@ -292,12 +292,9 @@ def distinct_scene_rows(items, duplicates, *, candidates=None, preferred=()):
         if isinstance(alias, dict) and alias.get('revision') == ref[1]:
             keep_id, keep_revision = alias.get('keep'), alias.get('keep_revision')
             if isinstance(keep_id, str) and type(keep_revision) is int:
-                keep = keep_id, keep_revision
-                target = by_reference.get(keep)
-                if target is None or target.get('split') == row.get('split'):
-                    ref = keep
+                ref = keep_id, keep_revision
         target = by_reference.get(ref)
-        return (catalog_identity(target) if target else ref), row.get('split')
+        return catalog_identity(target) if target else ref
 
     def rank(row):
         alias = duplicates.get(row['id'])
@@ -424,8 +421,9 @@ def selected_sources(config, catalog, selected):
         media = public_media(config, row)
         if not media['available']:
             raise LibraryError('A selected scene has no available captured media', 409)
-        result.append({key: media[key] for key in ('id', 'run_id', 'task_id', 'revision', 'name', 'split',
-                                                  'source_directory', 'program_path')})
+        source = {key: media[key] for key in ('id', 'run_id', 'task_id', 'revision', 'name',
+                                              'source_directory', 'program_path')}
+        result.append(source)
     return result
 
 
@@ -458,7 +456,9 @@ def load_selection(config, folder, session, catalog, *, persist=True):
                      'notice': 'Some selected revisions no longer qualify. Review the available sources.'}
             if persist:
                 write_json(path, saved)
-    return {**saved, 'selection_path': str(path), 'catalog_path': str(folder / 'catalog.json')}
+    duplicates = read_json(folder / 'duplicate-scenes.json', {})
+    selected = distinct_selection(catalog['items'], saved['selected'], duplicates)
+    return {**saved, 'selected': selected, 'selection_path': str(path), 'catalog_path': str(folder / 'catalog.json')}
 
 
 # Check for concurrency conflicts using version numbers, validate the selected scene, and save the new session selection.
@@ -526,7 +526,6 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
     selection = load_selection(config, folder, session, catalog, persist=False)
     items = catalog['items']
     duplicates = read_json(folder / 'duplicate-scenes.json', {})
-    selection['selected'] = distinct_selection(items, selection['selected'], duplicates)
     selected_ids = {(row['id'], row['revision']) for row in selection['selected']}
     eligible = [row for row in items if row['production_eligible'] and row['available']]
     all_rows = distinct_scene_rows(items, duplicates, candidates=eligible)

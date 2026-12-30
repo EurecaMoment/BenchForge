@@ -433,7 +433,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                 from capabilities.scene_library.program_scenes import program_sources
 
                 allocated = {row['id']: {**catalog[row['id']], **row} for row in value['template_contracts']}
-                program_allocations = program_sources(worlds, inputs.get('split'), allocated)
+                program_allocations = program_sources(worlds, allocated)
                 for tid in set(program_allocations.values()):
                     requirements = episode_requirements(allocated[tid], value['assessment']['annotations'])
                     if requirements['registered_trajectory']:
@@ -606,17 +606,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
              or scene_plan.get('theme_quotas') or scene_plan.get('target_scene_count') is not None
              or program_allocations or inputs.get('question_groups'))):
         from pipelines.benchmark.design.scene_supply import reconcile_scene_supply
-        expected_split = None if inputs.get('preserve_source_splits') else inputs.get('split')
         supply, accepted = reconcile_scene_supply(scene_plan, inputs.get('service_config'),
-                                                 include_receipts=True, expected_split=expected_split,
+                                                 include_receipts=True,
                                                  program_sources=program_allocations,
                                                  question_groups=inputs.get('question_groups', ()))
-        if supply.get('partition_conflicts'):
-            return {'state': 'needs_plan_revision', 'issues': supply['issues'],
-                    'scene_supply': supply, 'authoring_sources': authoring_sources,
-                    'next': 'If the user left the partition open, use a compatible selected-scene partition. '
-                            'If the user fixed it, resolve the scene selection against that partition '
-                            'before requesting S1 review. Never relabel an accepted scene.'}
         if supply.get('question_group_plan_gaps'):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
                     'scene_supply': supply, 'authoring_sources': authoring_sources,

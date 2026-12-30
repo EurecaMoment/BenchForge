@@ -125,7 +125,7 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertEqual([row['state'] for row in partial['rows']], ['completed', 'waiting'])
         record([accepted(target) for target in targets], 'completed')
         self.assertTrue(progress()['complete'])
-        record([dict(accepted(target), split='dev', physical_id='same-scene') for target in targets], 'completed')
+        record([dict(accepted(target), physical_id='same-scene') for target in targets], 'completed')
         self.assertEqual(progress()['accepted'], 1)
         self.assertFalse(progress()['complete'])
         record([accepted(target) for target in targets], 'completed')

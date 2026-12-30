@@ -358,8 +358,6 @@ def admit(request, service_config):
         if not row['provenance'].get('derivation'):
             raise ValueError('Candidate samples require an explicit native derivation')
         observation_sources(row, source.parent, receipt)
-        if receipt.get('split') and row.get('split') and row['split'] != receipt['split']:
-            raise ValueError('Review evidence must preserve its accepted dataset partition')
         prepare_parameters(reviewed_template, row)
         if world:
             from capabilities.dataset_authoring.source_binding import derive_source_answer

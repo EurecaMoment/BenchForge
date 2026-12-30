@@ -61,7 +61,7 @@ def completed_scene_page(connection, request):
         raise ValueError('Invalid scene page cursor')
     rows = connection.execute(text(
         "SELECT t.id,t.run_id,r.created_at,t.unit->>'revision' AS revision,"
-        "t.unit->'intent'->>'name' AS name,t.unit->'intent'->>'split' AS split,"
+        "t.unit->'intent'->>'name' AS name,"
         "t.unit->'intent'->>'scene_family' AS scene_family,t.unit->'intent'->>'description' AS description,"
         "t.result->'scene_review' AS scene_review,"
         "(SELECT k.id FROM benchforge_request_keys k WHERE k.run_id=r.id ORDER BY k.id LIMIT 1) AS request_key "
@@ -90,7 +90,7 @@ def completed_scene_page(connection, request):
             'state': 'SUCCEEDED', 'result': {'scene_review': scene_review},
             'unit': {
                 'revision': revision,
-                'intent': {**{key: row[key] for key in ('name', 'split', 'scene_family') if row[key] is not None},
+                'intent': {**{key: row[key] for key in ('name', 'scene_family') if row[key] is not None},
                            'description': description[:1200] if isinstance(description, str) else ''},
             },
         })

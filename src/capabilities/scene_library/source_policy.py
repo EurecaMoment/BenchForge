@@ -117,14 +117,11 @@ def check_source(policy, *, task_id=None, run_id=None, scene_group=None, source_
         raise ValueError(EXCLUDED_SCENE)
 
 
-# Verify service acceptance and fixed partitions under the authenticity policy, returning production-ready evidence receipts.
+# Verify service acceptance under the authenticity policy, returning production-ready evidence receipts.
 def check_evidence(workspace, record, evidence_path, service_config=None, *, receipts=None, policy=None):
     policy=policy or load_policy(workspace, service_config)
     if not policy.get('enabled') or not policy.get('enforce_realism'):return
     from service_access.production_receipts import SceneReceipts
     receipt = (receipts or SceneReceipts(service_config)).for_record(record)
-    split = record.get('split')
-    if split and receipt.get('split') and split != receipt['split']:
-        raise ValueError('Evidence split conflicts with the service-accepted scene partition')
     return receipt
 

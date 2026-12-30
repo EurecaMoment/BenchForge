@@ -57,9 +57,11 @@ class ProductionGraphTests(TestCase):
             engine_for(self.url), host_id='host', session_id='plan', owner_id='owner', root_path=workspace)
         owner = TrustedAccess(scope, str(workspace))
         spec = {'template_id': 'N23.route', 'profile_id': 'N23.route.ring.v1', 'seed': 12345, 'difficulty': 2}
-        task_id, = program_sources([spec], 'dev', {'N23.route': {'world_program': 'N23.route'}})
+        task_id, = program_sources([spec], {'N23.route': {'world_program': 'N23.route'}})
         scene = program_scene(workspace, task_id, 0)
         parameters = scene['world_parameters']
+        self.assertNotIn('split', scene)
+        self.assertEqual(parameters['seed'], spec['seed'])
         scene = register_program_scene(scene, owner, database_url=self.url)
         self.assertEqual(scene['inventory'], scene['capabilities']['inventory'])
         self.assertEqual(scene['scene_group_id'], scene['inventory']['physical_id'])
@@ -73,7 +75,7 @@ class ProductionGraphTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'frozen scene'):
             register_program_scene({**scene, 'world_integrity': {'program.json': 'changed'}}, owner,
                                    database_url=self.url)
-        for replacement in ({'state': 'pending'}, {'world_program': 'N23.replan'}, {'split': 'train'},
+        for replacement in ({'state': 'pending'}, {'world_program': 'N23.replan'},
                             {'native_episodes': ['unverified']}, {'authority': 'local'}):
             with self.assertRaises(ValueError):
                 register_program_scene({**scene, **replacement}, owner, database_url=self.url)

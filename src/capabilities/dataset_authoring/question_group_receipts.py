@@ -111,8 +111,6 @@ def validate_question_group_member(planned, record, scene):
     if (not scene.get('layout_id') or not scene.get('state_id') or not scene.get('state_fingerprint')
             or scene.get('state_key') != member['state_key']):
         raise ValueError('Question group member requires the verified scene state in its planned recipe')
-    if scene.get('split') and record.get('split') and scene['split'] != record['split']:
-        raise ValueError('Question group member must use its accepted scene partition')
     return tag['id'], tag['member_id']
 
 
@@ -198,9 +196,8 @@ def _planned_bindings(questions, authority, templates, receipts, planned):
             layout, split = scene.get('layout_id'), question['split']
             if (question['template_id'] != tid or gold['template_id'] != tid
                     or any(question.get(key) != scene.get(key) for key in ('layout_id', 'state_id', 'state_key'))
-                    or scene.get('split') not in (None, split)
                     or sid in versions or scene['state_id'] in states or scene['state_fingerprint'] in fingerprints):
-                raise ValueError(f'Question group {planned_id} requires distinct verified states matching its recipe and partition')
+                raise ValueError(f'Question group {planned_id} requires distinct verified states matching its recipe')
             versions.add(sid)
             states.add(scene['state_id'])
             fingerprints.add(scene['state_fingerprint'])

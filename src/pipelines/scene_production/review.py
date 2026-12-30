@@ -792,7 +792,7 @@ Model opinions are not written into GT and are not equivalent to human review, p
     record_progress(directory,'data_export')
     export_context = RunContext.from_record(unit.get('run_context'))
     export_model = sketch_review_model(model_config or {}, export_context)
-    summary=produce(directory,unit['intent'].get('split','dev'),unit['intent'],stop=stop,
-                    context=unit.get('run_context'),model=export_model)
+    summary = produce(directory, intent=unit['intent'], stop=stop,
+                      context=unit.get('run_context'), model=export_model)
     record_progress(directory,'complete')
     store.update(task['id'],state='SUCCEEDED',result={'summary':summary,'directory':str(directory),'scene_review':review},unit={**unit,'phase':'complete'})

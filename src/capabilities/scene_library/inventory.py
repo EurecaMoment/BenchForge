@@ -71,7 +71,7 @@ def present_scene(row):
 
 
 def scene_inventory(program, evidence, receipt, *, probes=None):
-    """Keep capability facts independent of access, split, plan and item admission."""
+    """Keep capability facts independent of access, plan and item admission."""
     entities = evidence.get('entities') or {}
     if isinstance(entities, list):
         entities = {entry['id']: entry for entry in entities if entry.get('id')}
@@ -138,8 +138,8 @@ def scene_inventory(program, evidence, receipt, *, probes=None):
 
 def catalog_identity(row):
     physical_id = (row.get('inventory') or {}).get('physical_id')
-    if physical_id and row.get('split'):
-        return row['split'], physical_id
+    if physical_id:
+        return 'physical', physical_id
     return row['id'], row['revision']
 
 

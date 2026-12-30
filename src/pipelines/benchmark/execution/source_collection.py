@@ -785,19 +785,12 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     partition_claims = {}
     cache, media_files, assets_checked = {}, set(), {}
     source_receipts = {}
-    # Partition identity is an accepted-source invariant, independent of whether
-    # a later observation or authored question is currently complete.
+    # Freeze the dataset assignment from evidence, including incomplete observations.
     for index, raw in records:
         if index not in origins or index in rejected:
             continue
         receipt = source_receipts[index] = receipts.for_record({'provenance': origins[index]})
         split = partitions[index]
-        if receipt.get('split') and split != receipt['split']:
-            rejected[index] = (
-                f'Collected observation requests {split}, but its accepted scene belongs to '
-                f"{receipt['split']}. Select an accepted source in {split}.")
-            rejection_checks[index] = 'evidence_partition'
-            continue
         group = receipt_layout(receipt)
         if group in groups and groups[group] != split:
             raise ValueError('One accepted layout cannot span multiple dataset partitions')
@@ -839,8 +832,6 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 origin = collection_capture_origin(raw)
                 split = evidence_partition(raw, environment['inputs'])
                 receipt = extra_receipt
-                if receipt.get('split') and split != receipt['split']:
-                    continue
                 if observation_identity(raw, source.parent) in identities:
                     continue
             else:
@@ -1010,13 +1001,11 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
 
                 kind = error.dependency['kind']
                 attribute = error.dependency.get('attribute') or SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
-                key = split, kind, attribute
+                key = kind, attribute
                 if key not in geometry_sources:
                     examples = []
                     unknown = 0
                     for scene in receipts.require(arguments['scene_sources']):
-                        if scene.get('split') and scene['split'] != split:
-                            continue
                         if kind == 'native_scene_geometry' and not has_native_geometry(scene):
                             continue
                         if attribute:

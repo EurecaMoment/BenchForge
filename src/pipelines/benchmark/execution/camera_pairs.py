@@ -132,7 +132,7 @@ def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids, *, d
                 raise
             continue
         if any(receipt.get(key) != original.get(key) for key in (
-                'task_id', 'revision', 'scene_group_id', 'layout_id', 'split', 'capture_token', 'source_directory')):
+                'task_id', 'revision', 'scene_group_id', 'layout_id', 'capture_token', 'source_directory')):
             continue
         fresh = next((item for item in receipt.get('native_episodes', ()) if item['id'] == identifier), None)
         if not fresh or fresh.get('version') != episode['version'] or fresh.get('path') != episode['path']:

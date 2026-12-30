@@ -28,7 +28,7 @@ class InventoryTests(unittest.TestCase):
         self.profile = scene_inventory(self.program, self.evidence, self.receipt)
 
     def row(self, identifier, **changes):
-        return {'id': identifier, 'task_id': identifier, 'revision': 0, 'split': 'dev', 'name': 'Desk',
+        return {'id': identifier, 'task_id': identifier, 'revision': 0, 'name': 'Desk',
                 'scene_group_id': identifier, 'description': 'A desk.', 'available': True,
                 'production_eligible': True, 'inventory': self.profile, 'origin_session': None, **changes}
 
@@ -41,22 +41,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(self.profile['front_axis'], 'layer_not_frozen')
         self.assertNotIn('interaction.validated', self.profile['tags'])
 
-    def test_appearance_asset_position_and_split_preserve_variants(self):
+    def test_only_physical_changes_create_variants(self):
         base = self.row('a')
-        variants = [self.row('b', split='test')]
+        variants = [self.row('b')]
         for i, program in enumerate([dict(self.program, lights=[{'intensity': 1}]),
                                      dict(self.program, objects=[dict(self.program['objects'][0], asset_id='other')])]):
             variants.append(self.row(str(i), inventory=scene_inventory(program, self.evidence, self.receipt)))
         self.evidence['entities']['cup']['world_transform'] = [[1, 0, 1]]
         variants.append(self.row('moved', inventory=scene_inventory(self.program, self.evidence, self.receipt)))
-        self.assertEqual(len(distinct_scene_rows([base, *variants], {})), 5)
-        self.assertEqual(len({physical_scene(row) for row in [base, *variants]}), 5)
+        self.assertEqual(len(distinct_scene_rows([base, *variants], {})), 4)
+        self.assertEqual(len({physical_scene(row) for row in [base, *variants]}), 4)
 
-    def test_no_merge_for_unverified_or_missing_partition(self):
+    def test_only_verified_physical_ids_merge(self):
         unknown = scene_inventory(self.program, {}, self.receipt)
         rows = [self.row('a', inventory=unknown), self.row('b', inventory=unknown),
-                self.row('c', split=None), self.row('d', split=None)]
-        self.assertEqual(len(distinct_scene_rows(rows, {})), len(rows))
+                self.row('c'), self.row('d')]
+        self.assertEqual(len(distinct_scene_rows(rows, {})), 3)
 
     def test_saved_revision_is_preferred_without_expanding_access(self):
         rows = [self.row('old', created_at='9'), self.row('new', created_at='10')]
@@ -73,7 +73,7 @@ class InventoryTests(unittest.TestCase):
         present_scene(row)
         self.assertEqual(row['name'], 'Chemistry Laboratory')
         self.assertTrue(row['description'].isascii())
-        other = self.row('b', name=row['name'], split='train')
+        other = self.row('b', name=row['name'])
         label_variants([row, other])
         self.assertNotEqual(row['name'], other['name'])
         self.assertTrue(other['name'].startswith('Chemistry Laboratory'))

@@ -119,8 +119,7 @@ def _candidate_slots(path, templates, scenes):
             if scene is None:
                 stats['outside_frozen_sources'] += 1
                 continue
-            if (row.get('production_eligible') is False or row.get('non_production') is True
-                    or scene.get('split') and row.get('split', scene['split']) != scene['split']):
+            if row.get('production_eligible') is False or row.get('non_production') is True:
                 stats['invalid'] += 1
                 continue
             if not isinstance(row.get('question_spec'), dict):

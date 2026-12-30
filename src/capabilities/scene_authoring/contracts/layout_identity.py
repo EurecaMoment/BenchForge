@@ -186,10 +186,8 @@ def receipt_layout(receipt):
 
 
 def physical_scene(receipt):
-    """Count aliases only once while preserving service identities and separate partitions."""
+    """Count one physical scene across aliases, views and dataset uses."""
     physical = (receipt.get('inventory') or {}).get('physical_id')
     if receipt.get('world_program'):
         return receipt['scene_group_id']
-    if physical and receipt.get('split'):
-        return receipt['split'], physical
-    return receipt['scene_group_id']
+    return physical or receipt['scene_group_id']

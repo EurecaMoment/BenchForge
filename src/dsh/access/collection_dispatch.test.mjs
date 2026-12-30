@@ -285,7 +285,7 @@ test('automatic S3 retries require new work, even after restart and a rewritten 
   assert.equal(h.starts.length, 4);
 });
 
-test('a compact S2 partition conflict blocks collection before worker startup', async t => {
+test('collection reads the dataset split from the plan despite an obsolete S2 label', async t => {
   const h = await harness(t);
   const plan = JSON.parse(await fs.readFile(h.plan));
   const state = JSON.parse(await fs.readFile(h.state));
@@ -294,8 +294,10 @@ test('a compact S2 partition conflict blocks collection before worker startup', 
     scenes:[{...h.source, state:'accepted', authority:'production-service-task-record', split:'dev'}]}};
   await fs.writeFile(h.plan, JSON.stringify(plan));
   await fs.writeFile(h.state, JSON.stringify(state));
-  await assert.rejects(h.factory().deficits({parentId:h.parent.id, planPath:h.plan, run:h.run}), /partition/);
-  assert.equal(h.starts.length, 0);
+  const dispatch = await readCollectionDispatch(h.root, h.parent, {planPath:h.plan, run:h.run});
+  assert.equal(dispatch.report.split, 'test');
+  assert.ok(dispatch.report.scene_sources.some(row => row.task_id === h.source.task_id));
+  assert.ok(dispatch.report.scene_sources.every(row => !('split' in row)));
 });
 
 test('a simultaneous automatic refill has a single template owner', async t => {

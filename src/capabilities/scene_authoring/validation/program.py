@@ -115,12 +115,9 @@ def _validate_spatialtree_recording(recording):
     """Validate the opt-in native trajectory recording settings."""
     require(isinstance(recording, dict), 'recording.spatialtree must be an object')
     require(set(recording) <= SPATIALTREE_RECORDING_FIELDS,
-            'recording.spatialtree accepts scenario_id and split; image size and fps come from actual capture settings')
+            'recording.spatialtree accepts scenario_id; image size and fps come from actual capture settings')
     if 'scenario_id' in recording:
         _optional_string(recording['scenario_id'], 'recording.spatialtree.scenario_id must be a non-empty string', 160)
-    if 'split' in recording:
-        require(isinstance(recording['split'], str) and recording['split'] in {'train', 'dev', 'test', 'sealed'},
-                'recording.spatialtree.split must be train, dev, test or sealed')
 # Validate camera keyframes starting from step zero with strictly increasing indices; position and target must not coincide.
 def _validate_camera_path(path):
     require(isinstance(path, list) and len(path) >= 2, 'recording.camera_path needs at least two keyframes')

@@ -24,7 +24,7 @@ class ProductionBatchReplayTests(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.ref = {'task_id': 'sf_test.scene0', 'revision': 0}
 
-    def test_frozen_partition_reaches_the_actual_capture_intent(self):
+    def test_capture_tracks_plan_version_without_dataset_labels(self):
         store = Mock(root=self.root)
         store.submit.return_value = 'sf_test'
         plan_file = self.root / 'plan.json'
@@ -37,22 +37,30 @@ class ProductionBatchReplayTests(TestCase):
             read.return_value = {'program': {'title': 'studio'}, 'preflight': {'scene_brief': brief}}
             owned.return_value = json.dumps({'inputs': {'split': split}}).encode(), [33, 44]
             start_capture_request(store, request)
-            self.assertEqual(store.submit.call_args.args[1][0]['split'], split)
+            self.assertNotIn('split', store.submit.call_args.args[1][0])
+            self.assertNotIn('plan_split', store.submit.call_args.kwargs['submitted_programs'][0])
         read.return_value = {'program': {'title': 'studio'}, 'preflight': {'scene_brief': brief}}
         owned.return_value = b'{}', [99, 99]
         with self.assertRaisesRegex(ValueError, 'changed during capture'):
             start_capture_request(store, request)
         self.assertEqual(store.submit.call_count, 4)
 
-    def test_s2_rejects_dev_for_test_without_relabeling(self):
+    def test_s2_reuses_one_scene_for_both_dataset_plans(self):
         source = {**self.ref, 'scene_group_id': 'studio', 'split': 'dev'}
         summary = summarize_step_result({'schema': 'benchforge.scene-stage/v1', 'scenes': [source]})
-        self.assertEqual(summary['scenes'][0]['split'], 'dev')
+        self.assertNotIn('split', summary['scenes'][0])
         with patch.object(SceneReceipts, 'require', return_value=[source]):
-            result = scene_acceptance({'scene_sources': [self.ref]}, self.root, {'inputs': {'split': 'test'}}, None)
-        self.assertEqual(result['accepted'], 0)
-        self.assertIn('conflicts with S1', result['rejected_scene_sources'][0]['reason'])
-        self.assertEqual(source['split'], 'dev')
+            for split in ('test', 'dev'):
+                result = scene_acceptance({'scene_sources': [self.ref]}, self.root, {'inputs': {'split': split}}, None)
+                self.assertEqual(result['state'], 'completed')
+                self.assertEqual(result['scene_count'], 1)
+                self.assertNotIn('split', result['scenes'][0])
+                self.assertEqual(result['scene_sources'], [self.ref])
+
+    def test_evidence_keeps_its_own_partition(self):
+        source = {'split': 'dev'}
+        with self.assertRaisesRegex(ValueError, 'conflicts with the frozen plan'):
+            evidence_partition(source, {'split': 'test'})
         self.assertEqual(evidence_partition({}, {'split': 'test'}), 'test')
         mixed = {'split': 'test', 'preserve_source_splits': True}
         self.assertEqual(evidence_partition(source, mixed), 'dev')

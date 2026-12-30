@@ -1,4 +1,4 @@
-"""Single-view reference selection and frozen capture partition regressions."""
+"""Single-view reference selection and frozen capture scope regressions."""
 import json
 from pathlib import Path
 from threading import Event
@@ -66,28 +66,22 @@ def test_rejected_reference_is_never_published(tmp_path, response, error, calls)
     assert not (tmp_path / 'layout/receipt.json').exists()
 
 
-@pytest.mark.parametrize('split', ['train', 'dev', 'test', 'sealed'])
-def test_capture_refinement_preserves_partition_and_scope(tmp_path, split):
+def test_capture_refinement_preserves_scope_without_partition(tmp_path):
     store = Mock(root=tmp_path)
     store.submit.return_value = 'new'
-    task = {'unit': {'intent': {'capture_only': True, 'split': split, 'execution_mode': 'production'}}}
+    task = {'unit': {'intent': {'capture_only': True, 'execution_mode': 'production'}}}
     request = dict(request_key='repair', name='B', description='Another view', parent_task_id='source.scene0')
     def submit(**extra):
         return scene_requests.refine_scene_request(store, {**request, **extra}, prior_reference_checker=Mock(),
-                                                   submission_reader=Mock(return_value={'plan_split': 'other'}))
+                                                   submission_reader=Mock(return_value={}))
     with patch.object(scene_requests, 'captured_refinement_source', return_value=(task, 0, tmp_path)), \
             patch.object(scene_requests, 'policy_for'), patch.object(scene_requests, 'asset_reference_options', return_value={}):
         result = submit()
-        assert result['inherited_split'] == split and result['operation'] == 'capture_only'
+        assert result['operation'] == 'capture_only'
+        assert 'inherited_split' not in result
         intent = store.submit.call_args.args[1][0]
         assert intent['capture_only'] is True and 'target_items' not in intent
-        with pytest.raises(ValueError, match='original scene split'):
-            submit(split='other')
-        with pytest.raises(ValueError, match='frozen plan split'):
-            submit(scene_program_path='program.json')
-        if split in ('test', 'sealed'):
-            with pytest.raises(ValueError, match='Scene generation'):
-                submit(target_items=1)
+        assert 'split' not in intent
         assert store.submit.call_count == 1
 
 

@@ -357,7 +357,9 @@
             are saved by artifacts; report using real pass counts, missing items,
             and paths.
 
-            S1 First read user requirements, workbench scene selection, and saved
+            S1 Bind dataset partitions to the evidence and questions. Select scenes
+            by measurement requirements and available observations. First read
+            user requirements, workbench scene selection, and saved
             inputs, then fill the complete evaluation plan using benchforge_pipeline_catalog
             section=plan_template, execution_contract, and exact template contracts.
             Confirm each measurement protocol, precise quota, layout and state, evidence

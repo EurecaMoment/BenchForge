@@ -134,8 +134,6 @@ def replay_candidate(scene, route, track, refs, directory):
     parameters = {'environment': scene['scene_id'], 'category': route['category'],
                   'budget': route['budget'], 'api': 'north/east/south/west/STOP'}
     row = {'template_id': 'C77-T01', 'row_id': episode_id, 'parameters': parameters, 'provenance': origin}
-    if scene.get('split'):
-        row['split'] = scene['split']
     observed = {**row, **capture_observation(row, directory, scene, origin=origin)}
     capture = Capture(observed, directory, scene)
     trajectory = Trajectory(observed, scene)

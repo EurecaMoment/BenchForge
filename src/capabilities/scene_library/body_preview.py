@@ -89,14 +89,12 @@ def motion_inventory(scene, references):
     return {'state': 'draft_available', 'movable': diagnostics['movable']}
 
 
-def _alternative(store, access, candidates, references, split):
+def _alternative(store, access, candidates, references):
     excluded = {(row['task_id'], row['revision']) for row in candidates}
     for task, revision in sorted(set(selected_scene_pins(access)) - excluded)[:32]:
         source = {'task_id': task, 'revision': revision}
         try:
             scene, _, _ = accepted_scene_source(store, task, revision)
-            if split and scene.get('split') and scene['split'] != split:
-                continue
             if next(_scene_drafts(scene, references, {}), None):
                 return source
         except (PermissionError, OSError, ValueError, KeyError, IndexError, TypeError):
@@ -116,15 +114,13 @@ def preview_body_batch(store, directory, query):
     access = current_access()
     if access is None:
         raise PermissionError('Body preview requires a verified conversation')
-    routes, checked, seen, splits = [], [], set(), set()
+    routes, checked, seen = [], [], set()
     for source in candidates:
         if not isinstance(source, dict) or set(source) != {'task_id', 'revision'}:
             raise ValueError('Each candidate requires only task_id and revision')
         diagnostics = {}
         count = 0
         scene, _, _ = accepted_scene_source(store, source['task_id'], source['revision'])
-        if scene.get('split'):
-            splits.add(scene['split'])
         for plan in _scene_drafts(scene, references, diagnostics):
             key = json.dumps([access.scope.session_id, plan], sort_keys=True, separators=(',', ':'))
             request_id = 'body-' + uuid5(NAMESPACE_URL, key).hex
@@ -152,12 +148,11 @@ def preview_body_batch(store, directory, query):
                             'request': {'routes': routes}}
         result['next'] = ('Check framing and motion. Launch selected routes, resume by request_id and bind '
                           'registered native_episode_ids. These are authored displacements, not physical actions.')
-    elif not seen and (alternative := _alternative(store, access, candidates, references,
-                                                 next(iter(splits)) if len(splits) == 1 else None)):
+    elif not seen and (alternative := _alternative(store, access, candidates, references)):
         result['alternative'] = alternative
         result['alternative_scope'] = 'library_only_check_s2_before_dispatch'
         result['next'] = ('Library preflight found a candidate outside this search. Verify its exact revision '
-                          'and split in the accepted S2 roster. If absent, revise the execution plan within '
+                          'in the accepted S2 roster. If absent, revise the execution plan within '
                           'the user contract and obtain S2 acceptance before dispatch. No world has been imported.')
     else:
         result['next'] = ('No further compatible draft in this search. Try a different approved source or '

@@ -17,14 +17,15 @@ class SceneRequestLayoutTests(unittest.TestCase):
             'intents': [{
                 'name': 'living room',
                 'description': 'A living room with a sofa and table.',
-                'split': 'train',
             }],
         }
 
     def test_text_led_scene_starts_with_a_generated_reference(self):
         result = start_scene_request(self.store, self.request)
         self.assertEqual(result['state'], 'accepted')
-        layout = self.store.submitted[0][0][1][0]['layout']
+        intent = self.store.submitted[0][0][1][0]
+        self.assertNotIn('split', intent)
+        layout = intent['layout']
         self.assertEqual(layout['mode'], 'generate')
         self.assertIn('living room', layout['prompt'])
 

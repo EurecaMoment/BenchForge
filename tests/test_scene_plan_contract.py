@@ -64,7 +64,7 @@ class ScenePlanContractTests(TestCase):
                 validate_assessment({'scenes': {'selected_scenes': selected, 'designs': designs}}, [], {})
             self.assertEqual(any('assessment.scenes.designs' in issue for issue in error.exception.issues), blocked)
 
-    def test_reused_question_group_states_must_share_a_layout_and_split(self):
+    def test_reused_question_group_states_must_share_a_layout(self):
         group = {'id': 'contrast', 'template_id': 'C04-T01', 'members': [
             {'member_id': 'base', 'state_key': 'base'},
             {'member_id': 'contrast', 'state_key': 'moved', 'answer_relation': 'changed'},
@@ -77,7 +77,7 @@ class ScenePlanContractTests(TestCase):
         baseline = receipt('source-1', 'base', 'layout-a', 'dev')
         for other, complete in (
             (receipt('source-2', 'moved', 'layout-b', 'dev'), False),
-            (receipt('source-2', 'moved', 'layout-a', 'test'), False),
+            (receipt('source-2', 'moved', 'layout-a', 'test'), True),
             (receipt('source-2', 'moved', 'layout-a', 'dev'), True),
             ({**receipt('source-2', 'moved', 'layout-a', 'dev'), 'state_fingerprint': 'base'}, False),
         ):
@@ -89,7 +89,7 @@ class ScenePlanContractTests(TestCase):
                     {'selected_scenes': selected, 'allow_new_scenes': False}, 'config', question_groups=[group])
             self.assertEqual('question_group_plan_gaps' not in report, complete)
 
-    def test_partition_supply_uses_receipts_and_keeps_only_compatible_scenes(self):
+    def test_scene_supply_ignores_obsolete_source_labels(self):
         selected = [{'task_id': 'first', 'revision': 0, 'split': 'test'},
                     {'task_id': 'second', 'revision': 2, 'split': 'test'}]
         receipts = [{'task_id': 'first', 'revision': 0, 'split': 'dev', 'scene_group_id': 'layout-a'},
@@ -99,12 +99,7 @@ class ScenePlanContractTests(TestCase):
                 'pipelines.benchmark.design.scene_supply.read_scene_candidates', return_value=receipts
             ):
                 scenes = {'selected_scenes': selected, 'allow_new_scenes': allow_new}
-                supply, compatible = reconcile_scene_supply(
-                    scenes, 'test-config', include_receipts=True, expected_split='test')
-                self.assertEqual(supply['verified_selected'], 1)
-                self.assertEqual(compatible, receipts[1:])
-                self.assertEqual(supply['partition_conflicts'], [
-                    {'task_id': 'first', 'revision': 0, 'accepted_split': 'dev', 'planned_split': 'test'}])
-                preserved, compatible = reconcile_scene_supply(scenes, 'test-config', include_receipts=True)
-                self.assertEqual(compatible, receipts)
-                self.assertNotIn('partition_conflicts', preserved)
+                supply, accepted = reconcile_scene_supply(scenes, 'test-config', include_receipts=True)
+                self.assertEqual(supply['verified_selected'], 2)
+                self.assertEqual(accepted, receipts)
+                self.assertNotIn('partition_conflicts', supply)

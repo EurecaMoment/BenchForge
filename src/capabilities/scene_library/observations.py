@@ -261,7 +261,7 @@ def public_preview(name, value):
     fields = ('status', 'frames', 'renderable', 'errors', 'capture_scope', 'render_qa', 'passed',
               'issues', 'repair_suggestions', 'visual_realism', 'interaction_passed', 'interaction_requested',
               'scene_quality_passed', 'interaction_validated', 'publication_status', 'accepted',
-              'target_items', 'shortfall', 'split', 'benchmark_approved', 'human_approved', 'summary')
+              'target_items', 'shortfall', 'benchmark_approved', 'human_approved', 'summary')
     return {key: value[key] for key in fields if key in value}
 
 
@@ -422,7 +422,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
     layouts = []
     tasks = observed['tasks'][:8]
     truncated = len(observed['tasks']) > len(tasks)
-    briefs = [{**{key: task['unit'].get('intent', {}).get(key) for key in ('name', 'description', 'split', 'target_items')},
+    briefs = [{**{key: task['unit'].get('intent', {}).get(key) for key in ('name', 'description', 'target_items')},
                'task_id': task['id'], 'workflow': task['unit'].get('workflow', 'scene')} for task in tasks]
     for task in tasks:
         if task_id and task['id'] != task_id:
@@ -500,7 +500,7 @@ def stage_artifacts(config, session, scene, task_id=None, revision=None, file=No
     return {'scene': scene, 'state': observed['state'], 'items': items, 'layouts': layouts, 'truncated': truncated,
             'plan': {'title': 'Scene production plan', 'objective': '\n'.join(row['description'] or row['name'] or '' for row in briefs),
                      'scenes': briefs, 'source': 'saved_scene_intents'},
-            'config': {'scenes': [{key: row[key] for key in ('task_id', 'split', 'target_items')} for row in briefs],
+            'config': {'scenes': [{key: row[key] for key in ('task_id', 'target_items')} for row in briefs],
                        'source': 'saved_scene_intents'},
             'scope': 'session-owned scene media and annotation summaries; authority excluded'}
 

@@ -59,8 +59,9 @@ class ProgramProduction(TestCase):
         self.enterContext(access_context(access))
         policy = {'execution_mode': 'production', 'enabled': True, 'enforce_realism': True}
         self.enterContext(patch('capabilities.scene_library.source_policy.load_policy', return_value=policy))
-        for parent, profile, seeds in [('N23.route', 'chain', [173, 175, 174, 176]),
-                                       ('N27.utility', 'reliable', [170, 178, 175, 179])]:
+        # Replay the original held-out worlds by their actual simulator seeds.
+        for parent, profile, seeds in [('N23.route', 'chain', [844424930132141, 844424930132143, 844424930132142, 844424930132144]),
+                                       ('N27.utility', 'reliable', [844424930132138, 844424930132146, 844424930132143, 844424930132147])]:
             design = {'base_template_id': parent, 'title': 'Feasibility with altered door widths',
                       'prompt_template': 'Use {profile_id} at {difficulty} with seed {seed}.',
                       'measurement_gap': 'Feasibility near a traversal boundary',
@@ -72,13 +73,13 @@ class ProgramProduction(TestCase):
                 self.assertEqual(resolve_template(tid)['world_program'], parent)
                 recipes = [{'template_id': tid, 'profile_id': f'{parent}.{profile}.v1',
                             'seed': seed, 'difficulty': 1} for seed in seeds]
-                sources = program_sources(recipes, 'test', planned)
+                sources = program_sources(recipes, planned)
                 template = planned[tid]
             with self.assertRaisesRegex(ValueError, 'Unknown template'):
                 resolve_template(tid)
             cases = ['boundary', 'control', 'changed', 'invariant']
             scenes = [program_scene(root, task, 0) for task in sources]
-            rows = [dict(world_observation(template, scene), item_id=name)
+            rows = [dict(world_observation(template, scene), item_id=name, split='test')
                     for name, scene in zip(cases, scenes)]
             evidence = root / 'observations.jsonl'
             evidence.write_text(''.join(json.dumps(row) + '\n' for row in rows))

@@ -140,7 +140,6 @@ def plan_scene(store,task,stop):
     if unit['intent'].get('refine_task_id'):
         source_id=unit['intent']['refine_task_id']
         source_run=store.snapshot(source_id.split('.')[0]);source_task=next(task for task in source_run['tasks'] if task['id']==source_id)
-        if source_task['unit']['intent'].get('split')!=unit['intent'].get('split'):raise ValueError('refined scene family split must be inherited')
         source=store.directory(source_id,unit['intent']['refine_revision'])
         parent_directory=source
         quality_seed=json.loads((source/'program.json').read_text())
@@ -149,7 +148,6 @@ def plan_scene(store,task,stop):
         repair_source=source
     elif unit['intent'].get('parent_task_id'):
         parent=unit['intent']['parent_task_id'];parent_run=store.snapshot(parent.split('.')[0]);parent_task=next(t for t in parent_run['tasks'] if t['id']==parent)
-        if parent_task['unit']['intent'].get('split')!=unit['intent'].get('split'):raise ValueError('scene family split must be inherited')
         base=json.loads((store.directory(parent,unit['intent']['parent_revision'])/'program.json').read_text())
         parent_directory=store.directory(parent,unit['intent']['parent_revision'])
         prompt+='\nExtend this existing scene. Return only NEW objects, using existing IDs as supports if needed. Keep all existing objects unchanged. Existing metadata is inherited automatically; only add new metadata records, never replace existing records. Return cameras for the extended whole scene. Existing scene: '+json.dumps(base,ensure_ascii=False)

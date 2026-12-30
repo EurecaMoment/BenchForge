@@ -271,8 +271,7 @@ def current_production_progress(config, workspace, session):
             row = accepted.get(target['id'])
             if row:
                 physical = row.get('physical_id') or (row.get('inventory') or {}).get('physical_id')
-                identity = ((row['split'], physical) if physical and row.get('split')
-                            else (row['task_id'], row['revision']))
+                identity = physical or (row['task_id'], row['revision'])
                 if identity in counted:
                     row = None
                 else:

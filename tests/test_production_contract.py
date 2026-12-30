@@ -227,7 +227,7 @@ class ProductionContractTests(unittest.TestCase):
         store, _folder, _task = self.service()
         result = accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
         self.assertEqual(result['scenes'][0]['scene_group_id'], 'scene-v1:sf_example.scene0')
-        self.assertEqual(result['scenes'][0]['split'], 'train')
+        self.assertNotIn('split', result['scenes'][0])
 
     # Verify that entries referencing the same scenario share a single batch acceptance request.
     def test_repeated_items_share_one_batched_acceptance_query(self):

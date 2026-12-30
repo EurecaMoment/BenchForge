@@ -124,7 +124,7 @@ def read_program_submission(artifact_root, source_path, *, execution_mode=None, 
     return {**submission, 'preflight': report} if include_preflight else submission
 
 
-# Compare submitted snapshots with prepared scenarios, recording precise changes to objects, cameras, and partitions.
+# Compare submitted snapshots with prepared scenarios, recording precise changes to objects and cameras.
 def handoff_receipt(submission,program,revision):
     original=submission['program']
     old={o['id']:o for o in original['objects']};new={o['id']:o for o in program['objects']}

@@ -177,8 +177,6 @@ def goal_candidate(template, receipt, base, reference, prior=None, *, requiremen
                             'native_goal': binding, 'reference': reference, 'prior': prior, 'actions': actions, 'turn': 0}
     result = {'template_id': template, 'row_id': template + '-' + episode['id'],
               'parameters': params, 'provenance': origin}
-    if receipt.get('split'):
-        result['split'] = receipt['split']
     return result, files
 
 

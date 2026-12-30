@@ -71,7 +71,7 @@ def world_observation(template, receipt):
               'derivation': {'schema': 'benchforge.native-derivation/v1',
                              'oracle': 'world.v1', 'inputs': dict(parameters)}}
     return {
-        'template_id': template['id'], 'split': receipt['split'], 'provenance': origin,
+        'template_id': template['id'], 'provenance': origin,
         'media': public['images'], 'parameters': dict(parameters), 'oracle_version': 'world.v1',
         'provided_information': ['Public observations and task conditions'],
         'reference_frame': 'Coordinates and units as specified by the question and observations',

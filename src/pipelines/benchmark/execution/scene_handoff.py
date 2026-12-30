@@ -101,10 +101,6 @@ def discover_plan_scenes(plan_family, design_ids, *, engine=None):
         return [dict(row) for row in connection.execute(query).mappings() if type(row['revision']) is int]
 
 
-def scene_partition_conflicts(receipt, expected):
-    return bool(expected and receipt.get('split') and receipt['split'] != expected)
-
-
 def read_scene_candidates(receipts, sources, rejected):
     """Keep valid members when an expired or rejected receipt breaks a mixed batch."""
     if not sources:

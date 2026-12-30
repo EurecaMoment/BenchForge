@@ -139,16 +139,16 @@ def register_program_scene(scene, owner, *, database_url=None):
             or type(scene.get('revision')) is not int or scene['revision'] != 0 or scene.get('native_episodes')
             or not scene.get('capture_token') or not scene.get('world_integrity')):
         raise ValueError('A program scene requires service acceptance and frozen evidence')
-    parameters, split = program_recipe(scene['task_id'])
+    parameters = program_recipe(scene['task_id'])
     binding = resolve_template(parameters['profile_id'])
-    if (parameters != scene.get('world_parameters') or split != scene.get('split')
+    if (parameters != scene.get('world_parameters')
             or binding['world_program'] != scene.get('world_program')):
         raise ValueError('Accepted world parameters must match the registered program and profile')
 
     # Physical output paths can move on replay. Bind identity to the program,
     # source group, parameters and service-verified evidence instead.
     snapshot = {key: scene[key] for key in (
-        'scene_id', 'scene_group_id', 'world_program', 'world_parameters', 'world_integrity', 'capture_token', 'split',
+        'scene_id', 'scene_group_id', 'world_program', 'world_parameters', 'world_integrity', 'capture_token',
     )}
     snapshot['contract_version'] = binding['contract_version']
     acceptance = {'passed': True, 'enforced': True, 'authority': scene['authority'],

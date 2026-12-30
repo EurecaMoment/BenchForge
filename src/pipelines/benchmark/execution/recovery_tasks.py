@@ -33,7 +33,7 @@ _CORRECTIONS = {
                               'the duplicate slot, preserving the template and split.'),
     'collected_observation': ('Check provenance against the accepted scene receipt. Use its task_id and '
                               'revision with the actual source kind and retained frame references.'),
-    'evidence_partition': 'Select an accepted source whose recorded split matches the frozen plan.',
+    'evidence_partition': 'Use the frozen dataset split for new evidence. Preserve existing evidence assignments.',
     'public_view_binding': 'Match the ordered camera views to the accepted capture and its retained frame IDs.',
     'query_truth_feasibility': 'Choose a query computable from accepted observations with the registered oracle.',
     'jsonl_syntax': 'Write one JSON object per line. Correct the indicated line and validate the file again.',
@@ -589,9 +589,6 @@ def _collection_preview(task, plan, state):
         for source in result.get('scenes') or ():
             if source.get('state') == 'accepted' and isinstance(source.get('task_id'), str) and type(source.get('revision')) is int:
                 key = source['task_id'], source['revision']
-                if source.get('split') and plan.get('inputs', {}).get('split') not in (None, source['split']):
-                    if not plan.get('inputs', {}).get('preserve_source_splits'):
-                        continue
                 entry = {'task_id': key[0], 'revision': key[1]}
                 if not body_motion and key in covered:
                     entry['exclude_targets'] = [list(pair) for pair in sorted(covered[key])]

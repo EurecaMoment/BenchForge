@@ -14,7 +14,7 @@ from capabilities.benchmark_design.scene_quotas import question_group_scene_supp
 from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
 from service_access.production_receipts import SceneReceipts
 from pipelines.benchmark.execution.scene_handoff import (
-    discover_plan_scenes, read_scene_candidates, scene_partition_conflicts,
+    discover_plan_scenes, read_scene_candidates,
 )
 from pipelines.benchmark.design.plan_review import equivalent_scene_design
 from pipelines.benchmark.execution.capture_index import (
@@ -99,7 +99,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
             raise ValueError('The user selection does not allow new program worlds')
         allocations = counts_for(environment['inputs']['selections'])
         templates = {row['id']: row for row in all_templates() if row['id'] in allocations}
-        allocated_worlds = program_sources(scene_plan['program_worlds'], environment['inputs']['split'], templates)
+        allocated_worlds = program_sources(scene_plan['program_worlds'], templates)
         sources.extend({'task_id': key, 'revision': 0} for key in allocated_worlds)
     config = environment['inputs'].get('service_config')
     scene_receipts = SceneReceipts(config, client)
@@ -129,17 +129,13 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     plan_family = environment.get('_plan_family') if scene_plan.get('selection_path') else None
     compatible_families = environment.get('_compatible_scene_families', ()) if plan_family else ()
     inputs = environment['inputs']
-    expected_split = None if inputs.get('preserve_source_splits') else inputs.get('split')
 
     def check_scene(receipt):
-        if scene_partition_conflicts(receipt, expected_split):
-            raise ValueError(f"Scene partition {receipt['split']} conflicts with S1 {expected_split}. "
-                             "Use a matching accepted scene or capture the design under the current plan.")
         if assessment:
             validate_planned_scenes([receipt], assessment, plan_family=plan_family,
                                     compatible_families=compatible_families, approved_worlds=allocated_worlds)
 
-    if assessment or expected_split:
+    if assessment:
         qualified = []
         for receipt in accepted:
             try:
@@ -204,7 +200,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     # artifact retains capabilities, paths, and reviewed design details.
     progress = [
         {key: row[key] for key in ('state', 'authority', 'task_id', 'revision', 'run_id', 'scene_id',
-                                  'scene_group_id', 'scene_version_id', 'split', 'theme_ids',
+                                  'scene_group_id', 'scene_version_id', 'theme_ids',
                                   'layout_id', 'state_id', 'state_key') if key in row}
         | {'scene_design': {'id': (row.get('scene_design') or {}).get('id')}}
         | ({'physical_id': row['inventory']['physical_id']} if (row.get('inventory') or {}).get('physical_id') else {})
@@ -215,8 +211,8 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     if missing_groups:
         missing = '; '.join(
             row['group_id'] + ': ' + ', '.join(row['missing_state_keys']) for row in missing_groups)
-        issue = 'Distinct accepted scene states are missing on one layout and partition for ' + missing + '.'
-        next_step = ('Supply the missing state keys for each affected group on its compatible layout and partition. '
+        issue = 'Distinct accepted scene states are missing on one layout for ' + missing + '.'
+        next_step = ('Supply the missing state keys for each affected group on its compatible layout. '
                      'Use the accepted baseline or capture verified variants of that layout from the saved plan. '
                      'Collect observations for groups whose scene states are already available.')
     elif accepted:
@@ -300,19 +296,19 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
         inputs = environment['inputs']
         counts = counts_for(inputs['selections'])
         templates = {row['id']: row for row in all_templates() if row['id'] in counts}
-        recipes = program_sources(worlds, inputs['split'], templates)
+        recipes = program_sources(worlds, templates)
         selected = arguments.get('evidence_template')
         available = {row['task_id'] for row in arguments.get('scene_sources', []) if row.get('revision') == 0}
         automatic = []
         for key in sorted(available & (selected_worlds | recipes.keys())):
-            parameters, split = program_recipe(key)
+            parameters = program_recipe(key)
             program = world_program(parameters['profile_id'])
             for tid, template in templates.items():
                 if template.get('world_program') != program or selected and selected != tid:
                     continue
                 if key in recipes and recipes[key] != tid:
                     continue
-                automatic.append({'template_id': tid, 'split': split,
+                automatic.append({'template_id': tid, 'split': inputs['split'],
                                   'provenance': {'kind': 'program', 'task_id': key, 'revision': 0}})
         if automatic:
             if not source:
@@ -734,8 +730,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             continue
         try:
             split = evidence_partition(record, environment['inputs'])
-            if receipt.get('split') and split != receipt['split']:
-                raise ValueError(f"Evidence split {split!r} must match the accepted scene partition {receipt['split']!r}")
         except ValueError as error:
             if not collect_issues:
                 raise

@@ -8,16 +8,13 @@ from capabilities.scene_library.inventory import PROFILE_SCHEMA
 from capabilities.task_catalog.registry import world_program
 
 
-# Disjoint effective seeds keep different partitions from rendering the same
-# requested seed. The group omits the query and difficulty to pin all derivatives.
-SEED_BLOCK = 1 << 48
-SPLITS = ('train', 'dev', 'test', 'sealed', 'curriculum_dev', 'selection_dev')
+SEED_LIMIT = 1 << 63
 
 
-def program_sources(specifications, split, templates):
+def program_sources(specifications, templates):
     """Expand the explicit S1 request, including the approved template version."""
-    if not isinstance(specifications, list) or split not in SPLITS:
-        raise ValueError('Program worlds require a list and an explicit dataset split')
+    if not isinstance(specifications, list):
+        raise ValueError('Program worlds require a list of recipes')
     sources = {}
     for spec in specifications:
         required = {'template_id', 'seed', 'profile_id', 'difficulty'}
@@ -31,10 +28,10 @@ def program_sources(specifications, split, templates):
             raise ValueError('Choose a registered profile for a template allocated by the plan')
         count = spec.get('count', 1)
         if (type(count) is not int or count < 1 or count + len(sources) > 1000
-                or parameters['seed'] + count > SEED_BLOCK):
-            raise ValueError('Program worlds require a 48-bit seed and 1..1000 scenes per request')
+                or parameters['seed'] + count > SEED_LIMIT):
+            raise ValueError('Program worlds require a 63-bit seed and 1..1000 scenes per request')
         for offset in range(count):
-            seed = (1 + SPLITS.index(split)) * SEED_BLOCK + parameters['seed'] + offset
+            seed = parameters['seed'] + offset
             identity = f"pw1.{profile['id']}.{seed}.{parameters['difficulty']}"
             if identity in sources:
                 raise ValueError('Duplicate world recipe. Select a distinct seed or profile.')
@@ -49,11 +46,9 @@ def program_recipe(task_id):
     except ValueError as error:
         raise ValueError('Invalid world scene reference') from error
     profile_for(parameters)
-    block = parameters['seed'] // SEED_BLOCK
-    if (not 1 <= block <= len(SPLITS)
-            or task_id != f"pw1.{profile}.{parameters['seed']}.{parameters['difficulty']}"):
+    if task_id != f"pw1.{profile}.{parameters['seed']}.{parameters['difficulty']}":
         raise ValueError('World scene reference differs from its canonical recipe')
-    return parameters, SPLITS[block - 1]
+    return parameters
 
 
 def _materialize(directory, template, parameters):
@@ -96,7 +91,7 @@ def program_scene(root, task_id, revision):
     """The service owns all artifact paths and reconstructs the recipe from the requested ID."""
     if type(revision) is not int or revision != 0:
         raise ValueError('World program revisions are immutable. Request a new recipe.')
-    parameters, split = program_recipe(task_id)
+    parameters = program_recipe(task_id)
     program = world_program(parameters['profile_id'])
     template = {'world_program': program}
     directory = Path(root).resolve() / task_id
@@ -119,7 +114,7 @@ def program_scene(root, task_id, revision):
     artifacts = [str(directory / name) for name in manifest]
     return {
         'task_id': task_id, 'revision': revision, 'scene_id': task_id, 'run_id': task_id,
-        'scene_group_id': group, 'source_directory': str(directory), 'split': split,
+        'scene_group_id': group, 'source_directory': str(directory),
         'inventory': program_inventory(parameters, group, len(artifacts) - 1),
         'world_program': program, 'world_parameters': parameters, 'world_media': artifacts[1:],
         'world_integrity': manifest,

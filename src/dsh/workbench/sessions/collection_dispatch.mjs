@@ -148,8 +148,6 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
   for (const step of Object.values(state.steps || {})) {
     for (const row of step.result?.schema === "benchforge.scene-stage/v1" ? step.result.scenes || [] : []) {
       if (row.state === "accepted" && row.authority === "production-service-task-record") {
-        if (split && !preserve && row.split && row.split !== split)
-          throw new SynthesisError("Accepted scene partition conflicts with the frozen plan. Use a matching scene.", 409);
         sceneSources.set(row.task_id + ":" + row.revision, { task_id: row.task_id, revision: row.revision });
       }
     }
@@ -192,7 +190,9 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
     }
     if (report2) {
       reports.push({ step: stepId, path: reportPath, version: [stat.size, stat.mtimeMs], value: report2 });
-      for (const source of report2.scene_sources || []) sceneSources.set(source.task_id + ":" + source.revision, source);
+      for (const {task_id, revision} of report2.scene_sources || []) {
+        sceneSources.set(task_id + ":" + revision, {task_id, revision});
+      }
     }
     if (templateId) {
       const question = (plan.steps || []).find((row) => row.uses === "templates.produce" && row.arguments?.evidence === "$" + stepId + ".evidence");
@@ -339,8 +339,8 @@ export async function buildCollectionAssignments(root, parentId, dispatch, { bat
         "Fill only template " + deficit.template_id + " using the granted snapshot of this frozen assignment: " + assignmentPath + ".",
         "The official preflight admitted " + deficit.accepted + " rows and still needs " + deficit.missing + ".",
         dispatch.report.split && !dispatch.report.preserve_source_splits
-          ? "Use only accepted sources in split " + dispatch.report.split + " and retain that split on every row."
-          : "Keep the original accepted source partition on every row.",
+          ? "Use the plan dataset split " + dispatch.report.split + " for the evidence rows. Select scenes by capability."
+          : "Preserve the dataset partition of each evidence row.",
         "For static RGB, reference the accepted view_index. For trajectory RGB, use each certified batch_id, job_id and view_id in provenance.retained_frames in media order. Only attach native_episode_id for the actual episode. Keep private depth, labels and evidence out of RGB media.",
         "The frozen S1 reserve is recorded in assignment.candidate_work. For each step, produce up to target_new_candidates additional distinct rows in its named lane. Include previously submitted rows for that step in the replacement ledger, then add only the bounded new candidates so the total never exceeds candidate_limit. Fill the primary candidate limit first. When the lane is fallback, include the earlier primary rows plus the bounded fallback rows. Every row still must pass the unchanged formal S3, S4 and S5 checks.",
         "Read selection_gaps along with the assigned template contract, coverage and failed-record diagnostics. Prefer candidates that fill the listed layout, condition or answer gaps. Reuse accepted observations and keep creative scenario choices compatible with the original requirement.",

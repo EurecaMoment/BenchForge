@@ -99,9 +99,9 @@ def test_world_controls_replay_across_s4_s5_and_reject_modified_source(tmp_path,
     public, _ = world_task(template, parameters, tmp_path / 'media')
     receipt = {'authority': 'production-service-task-record', 'state': 'accepted', 'task_id': 'world',
                'revision': 1, 'world_program': template['world_program'], 'world_parameters': parameters,
-               'world_media': public['images'], 'source_directory': str(tmp_path), 'split': 'test'}
+               'world_media': public['images'], 'source_directory': str(tmp_path)}
     receipts = SimpleNamespace(for_record=lambda record: receipt)
-    row = world_observation(template, receipt)
+    row = {**world_observation(template, receipt), 'split': 'test'}
     gold['quality_input'] = {'record': row, 'base': str(tmp_path)}
     question = {'item_id': 'q', 'template_id': template_id, 'split': 'test'}
     frozen = deepcopy(gold)

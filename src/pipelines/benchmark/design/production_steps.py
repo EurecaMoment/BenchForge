@@ -222,7 +222,7 @@ def execution_contract():
         'question_groups': (
             'For cross-state comparisons, set inputs.question_groups to a list of {id, template_id, members}. '
             'Start members with {member_id, state_key}, then add distinct states with answer_relation changed or '
-            'invariant relative to the first. Use one accepted layout and split. Tag each S3 evidence row with '
+            'invariant relative to the first. Use one accepted layout and one dataset partition. Tag each S3 evidence row with '
             'question_group {id, member_id}. Reserve all members within the template allocation and source limits. '
             'S4 and S5 verify the relation with the template scorer.'
         ),

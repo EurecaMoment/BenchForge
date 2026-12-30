@@ -96,39 +96,30 @@ def match_scene_states(states, required):
 
 
 def question_group_scene_supply(accepted, groups):
-    """Find one compatible layout and partition for each cross-state recipe."""
+    """Find one compatible layout for each cross-state recipe."""
     if not groups:
         return []
-    by_layout = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    by_layout = defaultdict(lambda: defaultdict(set))
     for scene in accepted:
         if (scene.get('authority') != 'production-service-task-record'
                 or scene.get('state') != 'accepted' or not scene.get('capture_token')
                 or not all(scene.get(key) for key in ('layout_id', 'state_id', 'state_key', 'state_fingerprint'))):
             continue
-        by_layout[scene['layout_id']][scene.get('split')][scene['state_key']].add(scene['state_fingerprint'])
-
-    supplies = []
-    for layout, partitions in sorted(by_layout.items()):
-        unpartitioned = partitions.get(None, {})
-        for split in sorted(key for key in partitions if key is not None) or [None]:
-            assigned = partitions[split]
-            states = {key: assigned.get(key, set()) | unpartitioned.get(key, set())
-                      for key in assigned.keys() | unpartitioned.keys()}
-            supplies.append((layout, split, states))
+        by_layout[scene['layout_id']][scene['state_key']].add(scene['state_fingerprint'])
 
     progress = []
     for group in groups:
         required = [member['state_key'] for member in group['members']]
-        layout, split, best = None, None, {}
-        for layout_id, candidate_split, states in supplies:
+        layout, best = None, {}
+        for layout_id, states in sorted(by_layout.items()):
             matched = match_scene_states(states, required)
             if len(matched) > len(best):
-                layout, split, best = layout_id, candidate_split, matched
+                layout, best = layout_id, matched
                 if len(best) == len(required):
                     break
         missing = [key for key in required if key not in best]
         progress.append({'group_id': group['id'], 'template_id': group['template_id'],
-                         'layout_id': layout, 'split': split, 'required_state_keys': required,
+                         'layout_id': layout, 'required_state_keys': required,
                          'accepted_state_keys': [key for key in required if key in best],
                          'missing_state_keys': missing, 'shortfall': len(missing)})
     return progress

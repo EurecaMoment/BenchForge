@@ -70,7 +70,6 @@ def verified_scene(root, task, *, declaration_owner=None):
         'inventory': inventory,
         **layout,
         'capture_token': receipt.get('capture_token'), 'source_directory': str(directory),
-        'split': task['unit'].get('intent', {}).get('split'),
         'scene_design': scene_design_parser().bind_brief_objects(
             {key: value for key, value in brief.items() if key not in metadata},
             {value: key for key, value in (brief.get('object_bindings') or {}).items()},

@@ -151,7 +151,7 @@ def observe(store, run_id):
         if snap['state']=='CANCELED':
             row['next_action']='inspect_remote_cancellation' if task.get('lease_owner') else 'inspect_evidence'
         if complete:
-            row['summary']={k:complete[k] for k in ('accepted','target_items','frames','split','shortfall','publication_status','scene_quality_passed','interaction_validated','scene_self_contained') if k in complete}
+            row['summary']={k:complete[k] for k in ('accepted','target_items','frames','shortfall','publication_status','scene_quality_passed','interaction_validated','scene_self_contained') if k in complete}
             row['downloads']=[p.relative_to(folder).as_posix() for p in (folder/'release').glob('*.zip')]
         rows.append(row)
     # An opaque equality cursor, not a hash or an artifact-integrity check.

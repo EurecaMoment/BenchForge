@@ -31,7 +31,7 @@
     {
       "key": "dataset",
       "title": "Dataset Scale and Partitions",
-      "guidance": "Declare target question count, random seed, scene grouping partitions, deduplication, and distribution balancing strategies."
+      "guidance": "Declare target question count, random seed, dataset partitions and leakage controls, deduplication, and distribution balancing strategies."
     },
     {
       "key": "scoring",

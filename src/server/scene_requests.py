@@ -148,8 +148,8 @@ def register_trajectory_request(store, config, value):
 
 
 # Validate required fields, allowed fields, quantity conventions, and program references for individual scenario intents.
-def scene_intent(intent, *, capture_only=False):
-    required = {"name", "description", "split"}
+def scene_intent(intent):
+    required = {"name", "description"}
     allowed = required | {
         "target_items",
         "quantity_contract",
@@ -158,7 +158,7 @@ def scene_intent(intent, *, capture_only=False):
         "scene_program_path",
     }
     if not isinstance(intent, dict) or not required <= set(intent):
-        raise ValueError("scene requires name, description, split")
+        raise ValueError("scene requires name, description")
     if set(intent) - allowed:
         raise ValueError("unknown scene intent fields")
     if "scene_program_path" in intent and (
@@ -168,9 +168,6 @@ def scene_intent(intent, *, capture_only=False):
         raise ValueError("scene_program_path must be a task JSON source_path")
     if "layout" in intent:
         validate_layout(intent["layout"])
-    supported_splits = ("train", "dev", "test", "sealed") if capture_only else ("train", "dev")
-    if intent["split"] not in supported_splits:
-        raise ValueError("Scene generation requires train or dev. Use capture for test or sealed scenes.")
     if (
         not isinstance(intent["description"], str)
         or not 1 <= len(intent["description"]) <= 12000
@@ -261,8 +258,6 @@ def start_scene_request(
 
         prior_reference_checker = require_prior_reference
     for intent, submission in zip(normalized, submissions):
-        if submission and submission.get('plan_split') and submission['plan_split'] != intent['split']:
-            raise ValueError('Scene split must match the frozen plan. Use capture for test or sealed scenes.')
         _bind_new_design(store, intent, submission)
         prior_reference_checker(store, intent)
     kwargs = {}
@@ -299,7 +294,6 @@ def start_capture_request(
     intent = {
         "name": value.get("name", submission["program"]["title"]),
         "description": "Capture the supplied SceneProgram.",
-        "split": submission.get("plan_split", "dev"),
         "capture_only": True,
         "scene_program_path": submission.get("source_path") or value["scene_program_path"],
         "execution_mode": mode,
@@ -384,20 +378,16 @@ def refine_scene_request(
         "root": store.root,
     }
     capture_only = bool(parent_intent.get("capture_only")) and "target_items" not in value
-    if "split" in value and value["split"] != parent_intent["split"]:
-        raise ValueError("Refinement must preserve the original scene split")
     intent = scene_intent(
         {
             "name": value["name"],
             "description": value["description"],
-            "split": parent_intent["split"],
             "target_items": value.get(
                 "target_items", parent_intent.get("target_items", 24)
             ),
             "quantity_contract": merged_request["quantity_contract"],
             "execution_mode": resolve_execution_mode(merged_request["execution_mode"]),
         },
-        capture_only=capture_only,
     )
     policy_for(store.root, intent["execution_mode"])
     if capture_only:
@@ -415,8 +405,6 @@ def refine_scene_request(
         submission = submission_reader(store.root, value["scene_program_path"], execution_mode=intent["execution_mode"],
                           **({"capture_options": options} if options is not None else {}),
                           **asset_reference_options(store, intent.get("layout"), prior=directory))
-        if submission.get("plan_split") and submission["plan_split"] != intent["split"]:
-            raise ValueError("Refinement must match the frozen plan split")
         if options is not None:
             capture_scope(submission["program"], options)
         intent["scene_program_path"] = value["scene_program_path"]
@@ -445,7 +433,6 @@ def refine_scene_request(
         "task_id": run_id + ".scene0",
         "state": "accepted",
         "operation": "capture_only" if intent.get("capture_only") else "scene_pipeline",
-        "inherited_split": intent["split"],
         "source_revision": intent["refine_revision"],
         "program_handoff": "validated_frozen_snapshot" if submission else "planner_refinement",
     }
@@ -478,7 +465,6 @@ def extend_scene_request(
         {
             "name": value["name"],
             "description": value["description"],
-            "split": task["unit"]["intent"]["split"],
             "target_items": value.get("target_items", 24),
             "quantity_contract": value.get(
                 "quantity_contract",
@@ -528,7 +514,6 @@ def extend_scene_request(
         "run_id": run_id,
         "task_id": run_id + ".scene0",
         "state": "accepted",
-        "inherited_split": intent["split"],
         "source_revision": revision,
         "program_handoff": "validated_frozen_snapshot" if submission else "planner_extension",
     }

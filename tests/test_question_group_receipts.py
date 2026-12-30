@@ -258,8 +258,9 @@ class CrossStateQuestionGroupTests(TestCase):
                                  'state_fingerprint': 'physical-0', 'authority': 'claimed'}.items():
             with self.subTest(key=key):
                 old_scene, old_question = dict(scene), deepcopy(self.questions[1])
-                scene[key] = replacement
-                if key == 'layout_id':
+                if key != 'split':
+                    scene[key] = replacement
+                if key in ('layout_id', 'split'):
                     self.questions[1][key] = replacement
                 with self.assertRaises(ValueError):
                     self.bind()

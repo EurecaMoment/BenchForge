@@ -759,8 +759,6 @@ def replay(template, record, base, receipts, policy, *, require_registered=False
     check_source(policy, task_id=origin['task_id'], run_id=origin.get('run_id'),
                  scene_group=receipt['scene_group_id'], source_path=base)
     prepare_parameters(template, record)
-    if record.get('split') and receipt.get('split') and record['split'] != receipt['split']:
-        raise ValueError('Replay input uses a different split from the accepted scene')
     derived_dependencies = None
     if answer_missing or public_projection is not None:
         from capabilities.dataset_authoring.source_binding import derive_source_answer, prepare_certified_answer
@@ -1019,8 +1017,8 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
     if ((origin.get('task_id'), origin.get('revision')) != (accepted['task_id'], accepted['revision'])
             or question['scene_group_id'] != accepted['scene_group_id']):
         raise ValueError('Packaged item does not belong to its accepted scene identity')
-    if accepted.get('split') and question['split'] != accepted['split']:
-        raise ValueError('Packaged item conflicts with its accepted scene partition')
+    if frozen['record'].get('split') not in (None, question['split']):
+        raise ValueError('Packaged item conflicts with its evidence partition')
     if any(question.get(key) != accepted.get(key)
            for key in ('theme_ids', 'layout_id', 'state_id', 'state_key') if key in question):
         raise ValueError('Packaged item scene layout or state differs from its acceptance')
@@ -1178,7 +1176,7 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         detail = None
         if template.get('base_template_id', template['id']) == 'C15-T01':
             detail = ('No accepted changed/invariant pair matches this camera-motion group. '
-                      'Reuse a registered fixed-orientation episode from the same layout and split if it contains '
+                      'Reuse a registered fixed-orientation episode from the same layout and dataset partition if it contains '
                       'a different measured direction; otherwise request only the missing direction in S3. '
                       'Select and bind its real chronological frame pair. Use non-forward segments in the affected '
                       'S4 shard as well as in the changed control; reordering a forward clip is insufficient.')
@@ -1293,7 +1291,7 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
                 if (role in authored or record != frozen['record']
                         or record.get('parameters') != gold['parameters']
                         or source['parameters'] != gold['parameters']
-                        or baseline.get('split') != split or record.get('split') != split
+                        or record.get('split') != split
                         or not isinstance(projection, (tuple, list)) or len(projection) != 3
                         or tuple(projection[:2]) != (role, 'world_intervention')):
                     raise ValueError('Use both registered controls on the frozen world and item split')
@@ -1318,7 +1316,7 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
                           'media': [str(path) for path in variant['media']],
                           'assets': [str(path) for path in variant['assets']]}
                 validate_visible_input_claims(packet, Path)
-            if (variant['receipt'].get('split') or record.get('split')) not in (None, split):
+            if record.get('split') not in (None, split):
                 raise ValueError('Counterfactual controls must stay in the item dataset partition')
             public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
             if not public_program and (baseline['task_id'] != variant['receipt']['task_id']
