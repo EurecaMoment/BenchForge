@@ -160,13 +160,15 @@ class CollectionDedupTests(TestCase):
             patch('capabilities.scene_library.acceptance.task_access', return_value=fixture.owner),
             patch.object(production, 'load_policy', return_value=policy),
             patch.object(production, 'SceneReceipts', side_effect=lambda config: SceneReceipts(config, service)),
-            patch.object(production, 'claim_partition'),
+            patch.object(production, 'claim_partitions') as claims,
             patch.object(production, 'bind_record', wraps=production.bind_record) as bind,
             patch.object(production, 'validate_source_binding', wraps=production.validate_source_binding) as replay,
             patch.object(production, 'copy_public_assets', wraps=production.copy_public_assets) as copy_assets,
         ):
             result = production.produce(args, fixture.workspace / 's4')
         self.assertEqual((result['state'], result['accepted']), ('needs_evidence', 1))
+        claims.assert_called_once()
+        self.assertEqual(set(claims.call_args.args[1].values()), {'dev'})
         self.assertEqual([bind.call_count, replay.call_count, copy_assets.call_count], [1, 1, 1])
         duplicate, = [row for row in result['rejections']
                        if 'Duplicate question/evidence binding' in row.get('detail', '')]
