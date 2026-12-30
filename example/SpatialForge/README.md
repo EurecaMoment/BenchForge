@@ -6,8 +6,8 @@ This package keeps the complete compressed DSH conversation in English and a com
 
 - Workspace root: the BenchForge repository root.
 - Scene programs: 3 current accepted scenes: office work area, lounge meeting corner, and study pantry corner.
-- Collection records: 10 unique records, one per question template, balanced across train/dev/test as 4/3/3. The same records are mirrored in their capture receipts and source files; they are not additional samples.
-- Questions: 25 records, split train/dev/test as 10/7/8, covering all 10 templates. Referenced media and annotation assets are retained.
+- The 10 distinct collection records cover one observation per question template. Each observation also appears in its capture receipt and source file.
+- The 25 questions cover all 10 templates and include the referenced media and annotation assets.
 - The full authority answer library and SFT answer records are not included.
 
 This English edition preserves the session ID, event order, tool argument structure, question IDs, media paths, numeric thresholds and scoring fields. The translated conversation is a display copy of the historical record.

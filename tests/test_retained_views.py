@@ -257,7 +257,7 @@ class RetainedViewTests(unittest.TestCase):
 
     def test_s3_capture_candidates_preserve_order_and_validate_before_dispatch(self):
         cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
-        spec = {'template_id': 'C27-T01', 'split': 'dev', 'views_per_item': 2}
+        spec = {'template_id': 'C27-T01', 'views_per_item': 2}
         request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}
         output = self.root / 'operation'
         output.mkdir()
@@ -276,6 +276,7 @@ class RetainedViewTests(unittest.TestCase):
             ledger = Path(result['s3_collection']['evidence'])
             row = json.loads(ledger.read_text())
             self.assertEqual(row['template_id'], 'C27-T01')
+            self.assertNotIn('split', row)
             self.assertEqual([r['view_id'] for r in row['provenance']['retained_frames']],
                              [view['view_id'] for view in result['views']])
             self.assertEqual(self.service.publish_views({**request, 's3_collection': spec},
@@ -479,7 +480,7 @@ class RetainedViewTests(unittest.TestCase):
 
     def test_missing_native_attribute_is_rejected_before_render(self):
         request = {'task_id': 'sf_example.scene0', 'revision': 0,
-                   's3_collection': {'template_id': 'C19-T01', 'split': 'dev'},
+                   's3_collection': {'template_id': 'C19-T01'},
                    'cameras': [dict(self.body(3)['camera'], id='desk')]}
         with access_context(self.owner), patch('capabilities.scene_library.acceptance.accepted_scene_source',
                                                return_value=({}, None, None)):

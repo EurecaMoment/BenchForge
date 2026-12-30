@@ -219,7 +219,6 @@ class ComposedAdmission(TestCase):
                         '_template_observation_requirements': frozen_observations}, self.client)
         self.assertEqual(collected['state'], 'completed', collected.get('issues'))
         with (
-            patch('capabilities.dataset_authoring.production.claim_partitions'),
             patch('capabilities.dataset_authoring.production.load_policy', return_value=self.policy),
             patch('capabilities.dataset_authoring.production.SceneReceipts', return_value=self.receipts),
         ):
@@ -231,11 +230,9 @@ class ComposedAdmission(TestCase):
 
     def score_registered(self, request):
         from capabilities.dataset_authoring.dataset_bank import publish_bank
-        from storage.dataset_partitions import claim_partition
 
         dataset = Path(request['dataset'])
         if not (dataset / 'question-bank.json').exists():
-            claim_partition(self.root, 'scene', 'test')
             templates = {row['id']: row for row in read(dataset / 'protocols.json')['templates']}
             publish_bank(dataset, dataset, rows(dataset / 'questions.jsonl'), layout='dataset',
                          templates=templates, audited=True)
@@ -416,11 +413,10 @@ class ComposedAdmission(TestCase):
         observation = evidence[0].copy()
         observation.pop('question_spec')
         jsonl(source, [observation])
-        with patch('pipelines.benchmark.execution.source_collection.claim_partitions'):
-            collected = validate_collection(
-                {'evidence': str(source), 'scene_sources': [{'task_id': 'scene', 'revision': 0}]},
-                self.root, {'inputs': {'service_config': 'fixture', 'selections': [
-                    {'template_ids': [template['id']], 'count': 1}], 'split': 'test'}}, self.client)
+        collected = validate_collection(
+            {'evidence': str(source), 'scene_sources': [{'task_id': 'scene', 'revision': 0}]},
+            self.root, {'inputs': {'service_config': 'fixture', 'selections': [
+                {'template_ids': [template['id']], 'count': 1}], 'split': 'test'}}, self.client)
         self.assertEqual(collected['state'], 'completed', collected.get('issues'))
 
         predictions = self.root / 'portable_predictions.jsonl'

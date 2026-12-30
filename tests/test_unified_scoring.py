@@ -81,7 +81,7 @@ def test_program_scoring_refuses_stale_and_mismatched_contract_refs():
         grade_saved_answer({**public, 'template_id': 'N01.distance.ring.v1'}, gold, 1)
 
 
-def _audited_fixture(root, *, partition, group, answer=1):
+def _audited_fixture(root, *, purpose, group, answer=1):
     from capabilities.dataset_authoring.answer_contracts import scorer_for
     from capabilities.dataset_authoring.dataset_bank import publish_bank
     from capabilities.dataset_authoring.production import training_rows
@@ -100,7 +100,7 @@ def _audited_fixture(root, *, partition, group, answer=1):
         'camera_to_world_4x4': [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
         'image_size': [8, 8], 'K': [[8, 0, 4], [0, 8, 4], [0, 0, 1]]})
     q = {'item_id': f'item-{group}', 'task_id': template['task_id'], 'template_id': template['id'],
-         'split': partition, 'scene_group_id': group, 'media': ['observation.png', 'marker.png', 'depth_mm.png'],
+         'scene_group_id': group, 'media': ['observation.png', 'marker.png', 'depth_mm.png'],
          'assets': ['calibration.json'],
          'question_presentation': {'observation_inputs': [
              {'source': 'media', 'index': i, 'representation': 'image', 'label': label}
@@ -112,9 +112,9 @@ def _audited_fixture(root, *, partition, group, answer=1):
               'scorer_id': scorer_for(template['output_kind']), 'tolerance': {'absolute': .01, 'relative': 0}}
     jsonl(dataset / 'questions.jsonl', [q])
     jsonl(dataset / 'authority.jsonl', [record])
-    jsonl(dataset / 'sft.jsonl', training_rows([q], {q['item_id']: record['answer']}))
+    jsonl(dataset / 'sft.jsonl', training_rows([q], {q['item_id']: record['answer']}, purpose=purpose))
     write(dataset / 'protocols.json', {'templates': [template]})
-    bank = publish_bank(root, dataset, [q], layout='dataset', templates={template['id']: template}, audited=True)
+    bank = publish_bank(root, dataset, [q], layout='dataset', templates={template['id']: template}, audited=True, purpose=purpose)
     return bank, q, record
 
 
@@ -154,7 +154,7 @@ def test_audited_receipt_requires_current_schema_layout_and_evidence(tmp_path):
     from capabilities.dataset_authoring.dataset_bank import open_bank, select_items
     from storage.artifacts import read, write
 
-    path, public, _ = _audited_fixture(tmp_path / 'release', partition='test', group='sample')
+    path, public, _ = _audited_fixture(tmp_path / 'release', purpose='evaluation', group='sample')
     bank, _ = open_bank(path)
     assert bank['layout'] == 'dataset'
     assert 'source' not in bank
@@ -174,14 +174,14 @@ def test_audited_evaluation_reads_frozen_bank_and_respects_held_out_purpose(tmp_
     from capabilities.evaluation.benchmark.protocol_scores import evaluate
     from storage.artifacts import jsonl
 
-    bank, q, gold = _audited_fixture(tmp_path / 'test', partition='test', group='test')
+    bank, q, gold = _audited_fixture(tmp_path / 'test', purpose='evaluation', group='test')
     predictions = tmp_path / 'predictions.jsonl'
     jsonl(predictions, [{'item_id': q['item_id'], 'answer': gold['answer']}])
     out = tmp_path / 'scores'
     measured = evaluate({'dataset': bank, 'predictions': predictions}, out)
     report = json.loads(open(measured['report'], encoding='utf8').read())
     assert report['per_template'][q['template_id']]['success_rate'] == 1
-    bank, _, _ = _audited_fixture(tmp_path / 'training', partition='train', group='train')
+    bank, _, _ = _audited_fixture(tmp_path / 'training', purpose='training', group='train')
     with pytest.raises(ValueError, match='Authority dataset must contain at least one item'):
         evaluate({'dataset': bank, 'predictions': predictions}, out)
 
@@ -204,9 +204,9 @@ def test_audited_training_consumes_s5_bank_and_dev_receipts_without_reusing_scen
         def save(self, path):
             path.mkdir(parents=True, exist_ok=True)
 
-    bank, train_item, _ = _audited_fixture(tmp_path / 'train', partition='train', group='train')
-    dev, _, _ = _audited_fixture(tmp_path / 'dev', partition='dev', group='dev')
-    selection, _, _ = _audited_fixture(tmp_path / 'selection', partition='dev', group='selection')
+    bank, train_item, _ = _audited_fixture(tmp_path / 'train', purpose='training', group='train')
+    dev, _, _ = _audited_fixture(tmp_path / 'dev', purpose='evaluation', group='dev')
+    selection, _, _ = _audited_fixture(tmp_path / 'selection', purpose='evaluation', group='selection')
     solver = Solver()
     settings = {'dataset': bank, 'curriculum_dataset': dev, 'selection_dataset': selection,
                 'model': 'fixture', 'windows': 1, 'steps_per_window': 1}

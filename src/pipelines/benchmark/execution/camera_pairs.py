@@ -22,7 +22,7 @@ def unique_camera_tracks(assessment):
 def camera_episode_candidates(template, batch):
     """Accept grouped references only. Pixels and poses must come from authorized receipts."""
     keys = {'task_id', 'revision', 'native_episode_ids'}
-    if (not template or not keys <= batch.keys() <= keys | {'split'}
+    if (not template or batch.keys() != keys
             or not isinstance(batch['task_id'], str) or not batch['task_id']
             or type(batch['revision']) is not int or batch['revision'] < 0
             or not isinstance(batch['native_episode_ids'], list) or not batch['native_episode_ids']):
@@ -32,7 +32,6 @@ def camera_episode_candidates(template, batch):
             raise ValueError('Use registered native trajectory IDs returned by the collector')
         flag = 'camera_pair_from_episode' if template in CAMERA_TEMPLATES else 'body_frames_from_episode'
         yield {'template_id': template, 'row_id': f'{template}-{identifier}',
-               **({'split': batch['split']} if 'split' in batch else {}),
                flag: True,
                'provenance': {'task_id': batch['task_id'], 'revision': batch['revision'],
                               'kind': 'simulation', 'native_episode_id': identifier}}
@@ -73,12 +72,12 @@ def camera_pair_claim(template, origin, receipt):
 
 def _unused_tracks(seeds):
     checked = set(seeds)
-    for (tid, task, revision, _), (split, _, original, _) in seeds.items():
+    for (tid, task, revision, _), (_, original, _) in seeds.items():
         for episode in original.get('camera_recordings', []):
             key = (tid, task, revision, episode['id'])
             if key not in checked:
                 checked.add(key)
-                yield key, (split, episode, original, set())
+                yield key, (episode, original, set())
 
 
 def _compatible(tid, source, episode):
@@ -102,7 +101,7 @@ def _compatible(tid, source, episode):
 def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids, *, distinct_tracks=False):
     """Run only after explicit rows. Never copy their question, answer, or role bindings."""
     candidates = _unused_tracks(seeds) if distinct_tracks else seeds.items()
-    for (template_id, task, revision, identifier), (split, episode, original, used) in candidates:
+    for (template_id, task, revision, identifier), (episode, original, used) in candidates:
         if remaining <= 0:
             return
         if accepted[template_id] >= counts[template_id]:
@@ -151,7 +150,7 @@ def additional_pairs(seeds, receipts, counts, accepted, remaining, row_ids, *, d
                 continue
             remaining -= 1
             origin = {**source, 'retained_frames': [refs[first], refs[last]]}
-            yield {'template_id': template_id, 'split': split, 'row_id': row_id,
+            yield {'template_id': template_id, 'row_id': row_id,
                    'provenance': origin}, receipt
 
 

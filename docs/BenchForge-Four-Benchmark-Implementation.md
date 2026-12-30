@@ -53,7 +53,7 @@ Three identity relationships span the entire pipeline.
 
 | Identity | Content and Purpose |
 | --- | --- |
-| Scenario & Assets | task_id, revision, capture_token, layout_id, state_id, actual asset/joint versions; constrains source scenarios and partitions. |
+| Scenario & Assets | task_id, revision, capture_token, layout_id, state_id, actual asset/joint versions; requires accepted source revisions. |
 | Observations | Original native job, view_id, episode, physics_tick, channels, camera/sensor and file versions; multiple templates may share. |
 | Evaluation | Delivered dataset, item_id, frozen template/protocol/scorer versions, model, repetition index, online episode and step; used for recovery, recomputation, and aggregation. |
 
@@ -341,11 +341,11 @@ S3 continues to display captured ground truth in the 'View Annotations' modal. R
 
 | Stage | Programmatic Batch Checks | Repair Granularity |
 | --- | --- | --- |
-| S1 | Executability of template evidence/action/scoring contracts, required capabilities and scenario supply, image and sensor input representation, instance quotas, and partitions. | Fix templates lacking clear requirements or real capabilities; freeze new contracts based on actual requests. |
+| S1 | Executability of template evidence/action/scoring contracts, required capabilities and scenario supply, image and sensor input representation, instance quotas, and source revisions. | Fix templates lacking clear requirements or real capabilities; freeze new contracts based on actual requests. |
 | S2 | Real object geometry, collisions, joints, necessary viewpoints, dynamic conditions, following existing S2 acceptance criteria. | Locally fix objects and layouts missing targets/joints/camera positions. |
 | S3 | Official jobs/owner/versions, alignment of time, calibration, key events, frames, and channels, independent entity/trajectory/decision conditions. Capture indices match templates and question groups. | Prioritize reusing existing qualified records; supplement missing images, event windows, or real episodes for missing physical actions. |
 | S4 | Public input closure and order, source records and ground truth, hidden fields, template program computation and public solvability, physical success conditions, question groups, and quotas. | Regenerate necessary question stems, supplement missing attachments, or perform local binding. |
-| S5 | Completeness of public packages, one-to-one authority correspondence, consistency of source/scoring versions with verified inputs, coverage and same-source limits/partitions, and adapter ability to actually consume necessary inputs. | Reuse previous unchanged passing receipts; process missing items individually and publish atomically. |
+| S5 | Completeness of public packages, one-to-one authority correspondence, consistency of source/scoring versions with verified inputs, coverage and same-source limits, and adapter ability to actually consume necessary inputs. | Reuse previous unchanged passing receipts; process missing items individually and publish atomically. |
 
 S5 continues to use existing `delivery_quality.replay/verify_public_binding/check_item/audit_delivery`, delivery_contract, and question_group_receipts. S1 template admission first performs success/failure and boundary regression; template program capabilities are evaluated at the source. Each question still undergoes deterministic validation; model spot-checks are limited to new rules, visual semantics, public solvability doubts, and high-risk anomalies. Reuse existing control questions and ablation procedures; only applicable templates need to prove that a specific image, time segment, or sensor channel has actual inference contribution.
 

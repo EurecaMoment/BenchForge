@@ -11,7 +11,7 @@ import {stageSummary, COLLECTION_OPERATIONS} from '../../dsh/production/stages.m
 export function createWorkbenchState({STAGES, sceneName}) {
   /** Read saved browsing positions per session, using current version defaults for backward compatibility. */
   function initialState(sessionId) {
-    const fallback = {version: 3, stage: 'S1', run: '', production: '', dataset: '', template: '', split: '', q: '', page: 1, size: 24, layout: 'grid',
+    const fallback = {version: 3, stage: 'S1', run: '', production: '', dataset: '', template: '', q: '', page: 1, size: 24, layout: 'grid',
       runFilter: '', runListPage: 1, runListSize: 12, versionFilter: '', versionListPage: 1, versionListSize: 12};
     const saved = legacyPreference('bfw:benchforge:' + sessionId);
     if (saved?.version === 3) {

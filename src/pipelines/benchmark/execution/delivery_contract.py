@@ -273,7 +273,7 @@ def _review_anchors(questions, datasets, streaming):
     anchors = {}
     for row in questions:
         if row['template_id'] in streaming:
-            key = (datasets[row['item_id']], row['template_id'], row.get('split'))
+            key = (datasets[row['item_id']], row['template_id'])
             anchors.setdefault(key, row['item_id'])
     return set(anchors.values())
 
@@ -308,7 +308,7 @@ def batch_quality(products, *, review_fraction=0, control_pool=None, streaming=(
         return {}, None
     questions, answers, templates, datasets = quality_inputs(products)
     if control_pool is not None and shared:
-        # A package can replay a certified control from a sibling shard in the same partition.
+        # A package can replay a certified control from a sibling shard.
         control_questions = [row for row in questions if row['template_id'] in shared]
         control_pool.update(questions=control_questions,
                             answers={row['item_id']: answers[row['item_id']] for row in control_questions})
@@ -377,7 +377,6 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
                                 'layout_quota': dataset.get('layout_quota'),
                                 'label_counts': dataset.get('label_counts', {})}
     slots, choices, choice_truth = [], [], {}
-    partitions = {}
     by_template = Counter(tid for _, _, questions, _ in manifests
                           for tid in {row['template_id'] for row in questions})
     cross_shard = {tid for tid, size in by_template.items() if size > 1}
@@ -407,9 +406,6 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
             gold = by_id[item]
             tid = question['template_id']
             layout = question.get('layout_id') or question.get('scene_group_id')
-            for lineage in gold.get('source_keys', ()):
-                if partitions.setdefault(lineage, question.get('split')) != question.get('split'):
-                    raise ValueError(f'{item}: observation lineage crosses partitions')
             if constrained(distribution):
                 slots.append(supply_slot(tid, gold.get('source_provenance', {}), layout,
                                          label=(gold.get('answer') or {}).get('label')))
@@ -555,7 +551,6 @@ def verify_question_groups(root, result, questions, planned, stage):
             question = by_id.get(member['item_id'])
             if (not question or any(member.get(key) != value for key, value in role.items())
                     or question.get('template_id') != expected['template_id']
-                    or question.get('split') != recipe['split']
                     or question.get('layout_id') != recipe['layout_id']
                     or any(question.get(key) != member[key] for key in ('state_id', 'state_key'))):
                 raise ValueError('Delivered question differs from its verified group member')
@@ -685,7 +680,7 @@ def verify_package_inputs(root, result, questions, authority, *, item_audit):
         authority_files.update(('question_groups.json', 'question_group_quality.json'))
     expected = {'public_bundle': public_files | {'questions.jsonl'},
                 'authority_bundle': authority_files}
-    if {row['split'] for row in questions} == {'train'}:
+    if result.get('purpose') == 'training':
         expected['training_bundle'] = public_files | {'sft.jsonl'}
     elif result.get('training_bundle'):
         raise ValueError('S5 returned a training bundle for non-training data')
@@ -701,7 +696,7 @@ def verify_package_inputs(root, result, questions, authority, *, item_audit):
         if (not isinstance(receipt, dict) or receipt.get('schema') != 'benchforge.delivery/v1'
                 or receipt.get('accepted') != len(questions)
                 or receipt.get('item_binding_revision') != (result.get('production_binding') or {}).get('revision')
-                or receipt.get('per_partition') != dict(Counter(row['split'] for row in questions))
+                or receipt.get('purpose') != result.get('purpose')
                 or receipt.get('bundles') != {kind: kind + '.zip' for kind in expected}):
             raise InvalidPackage('S5 delivery receipt differs from its approved bundle set')
     extra_sources = {name + '.json': physical_path(result[name])

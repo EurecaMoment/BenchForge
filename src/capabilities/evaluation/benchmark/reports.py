@@ -897,8 +897,8 @@ def model_eval(args,directory,config):
 
     formal = bool(gold_rows) and all('scorer_id' in row and 'protocol_id' in row for row in gold_rows)
     official = formal and Path(args['items']).name == 'authority.jsonl'
-    if ('calibration' in args or 'partition' in args or compare) and not official:
-        raise ValueError('Select the formal authority.jsonl for partitioned evaluation or calibration')
+    if ('calibration' in args or compare) and not official:
+        raise ValueError('Select the formal authority.jsonl for evaluation or calibration')
     scoring_args, scope, sample_ids, calibration, comparison = {}, None, None, None, None
     if official:
         from capabilities.evaluation.benchmark.calibration_run import (
@@ -906,14 +906,13 @@ def model_eval(args,directory,config):
         )
         from capabilities.evaluation.benchmark.protocol_scores import evaluation_scope
 
-        scoring_args = {'dataset': str(_input_path(args['items']).parent),
-                        **({'partition': args['partition']} if 'partition' in args else {})}
-        if _access() is not None or 'partition' in args or 'calibration' in args or compare:
+        scoring_args = {'dataset': str(_input_path(args['items']).parent)}
+        if _access() is not None or 'calibration' in args or compare:
             scope = evaluation_scope(scoring_args, allow_pilot='calibration' in args)
             if compare:
                 comparison = prepare_comparison(args, scope, items_path, configs, names)
-            _, _, selected, development = scope
-            allowed = selected.keys() if selected is not None else development
+            _, _, selected = scope
+            allowed = selected.keys() if selected is not None else None
             if allowed is not None:
                 indexed = unique([{**row, 'id': identity(row)} for row in public])
                 if not allowed or not allowed <= indexed.keys():
@@ -925,7 +924,7 @@ def model_eval(args,directory,config):
                 if {identity(row) for row in gold_rows} != sample_ids:
                     raise ValueError('Scoring authority does not match the selected public cohort')
             elif 'calibration' in args:
-                raise ValueError('Calibration requires a registered audited development publication')
+                raise ValueError('Calibration requires an approved calibration pilot')
     retained = any((row.get('interaction') or {}).get('schema') in retained_schemas for row in public)
     if retained and (not formal or Path(args['items']).name != 'authority.jsonl'):
         raise ValueError('Retained interaction requires the corresponding formal authority.jsonl')

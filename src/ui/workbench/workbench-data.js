@@ -34,7 +34,7 @@ export function createWorkbenchData({useWorkbenchRecord, productionProductsRevis
     const catalog = useRecord(route.stage === 'S1'
       ? {view: 'catalog', q: catalogQuery, capability, page: catalogPage, page_size: 12} : null, revision);
     const dataset = useRecord(workspacePath && ['S4', 'S5'].includes(route.stage) && selectedDataset ?
-      {view: 'dataset', dataset: route.dataset, template: route.template, split: route.split, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId} : null, receiptsRevision, 30000, visible);
+      {view: 'dataset', dataset: route.dataset, template: route.template, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId} : null, receiptsRevision, 30000, visible);
     const sceneLibrary = useRecord(workspacePath && (!renderTimeline || route.stage === 'S1') ? {view: 'scene_library', workspace_path: workspacePath, session_id: sessionId,
       q: sceneQuery, origin: sceneOrigin, page: scenePage} : null, receiptsRevision, 30000, visible);
     const planSceneLibrary=useRecord(workspacePath && route.stage==='S1' ? {view:'scene_library',workspace_path:workspacePath,session_id:sessionId,

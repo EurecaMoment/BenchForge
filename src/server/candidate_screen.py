@@ -157,11 +157,7 @@ def _paths_unchanged(directories):
         return False
 
 
-def _draft_index(root, evidence, templates, scope_key, inputs=None):
-    from capabilities.dataset_authoring.production import evidence_partition
-
-    if inputs is not None:
-        scope_key = scope_key, inputs.get('split'), bool(inputs.get('preserve_source_splits'))
+def _draft_index(root, evidence, templates, scope_key):
     with open_read(root, evidence.relative_to(root)) as stream:
         before = _version(os.fstat(stream.fileno()))
         key = scope_key, str(evidence), tuple(before)
@@ -185,8 +181,6 @@ def _draft_index(root, evidence, templates, scope_key, inputs=None):
                     raise ValueError(error)
                 if tid not in templates:
                     raise ValueError('Candidate template_id must identify an exact registered template')
-                if inputs is not None:
-                    evidence_partition(row, inputs)
                 if reusable:
                     try:
                         reusable = _stable_paths(row, evidence.parent, directories, checked)
@@ -252,7 +246,7 @@ def screen_candidates(value):
         catalog = json.dumps(templates, sort_keys=True, separators=(',', ':'))
         scope_key = access.scope, str(root), sha256(catalog.encode()).digest()
         certified = _certified_identities(root, state, templates, scope_key)
-        records, indexed = _draft_index(root, evidence, templates, scope_key, plan.get('inputs', {}))
+        records, indexed = _draft_index(root, evidence, templates, scope_key)
     total = records[-1] if records else 0
     start, end = bisect_right(records, offset), bisect_right(records, offset + limit)
     for index, tid, error, identities, first in indexed[start:end]:

@@ -160,28 +160,6 @@ def interaction_step(gold, template, actions, *, retained=None, step_index=None,
             'observation': public, 'steps': result['steps'], 'success': result['success']}
 
 
-def _development_items(dataset, partition):
-    from service_access.access_scope import current_access
-    from storage.dataset_partitions import read_partitions
-    from storage.files import safe_path
-
-    access = current_access()
-    if access is None:
-        return None
-    if partition != 'dev':
-        raise ValueError('Managed evaluation requires an accepted publication or an explicit dev partition')
-    public = rows(safe_path(dataset, 'questions.jsonl', must_exist=True))
-    questions = _index_records(public, kind='Development', required_fields=('split', 'scene_group_id'))
-    authority = rows(safe_path(dataset, 'authority.jsonl', must_exist=True))
-    sources = {row['item_id']: row.get('source_keys') for row in authority}
-    groups = {key for item, row in questions.items() for key in (sources.get(item) or [row['scene_group_id']])}
-    actual = read_partitions(access.root_path, groups)
-    if not groups or any(row['split'] != 'dev' for row in questions.values()) or any(
-            actual.get(group) != 'dev' for group in groups):
-        raise ValueError('Managed development dataset has unverified source partitions')
-    return questions.keys()
-
-
 # Verify prediction submission and output deterministic per-question scores and aggregate metrics.
 def normalized_shorthand(answer, gold, template):
     """Recover an explicit choice or label without changing the strict score."""
@@ -229,22 +207,20 @@ def normalized_shorthand(answer, gold, template):
 def evaluation_scope(args, *, allow_pilot=False):
     """Resolve a publication and authorized item membership before model inference."""
     from capabilities.dataset_authoring.dataset_bank import resolve_bank, select_items
-    from storage.dataset_partitions import canonical_partition
+    from service_access.access_scope import current_access
 
     bank, dataset = resolve_bank(args['dataset'])
     selected = None
     if bank is not None:
         if bank['layout'] != 'dataset':
             raise ValueError('Protocol scoring requires a frozen protocols.json and item-indexed authority')
-        partition = args.get('partition')
-        if partition is not None:
-            partition = canonical_partition(partition)
         purpose = 'calibration' if allow_pilot and bank['acceptance'] == 's4_pilot' else 'evaluation'
         selected = {row['id']: row for row in select_items(
             bank, purpose=purpose, template_ids=args.get('template_ids', ()),
-        ) if partition is None or row['partition'] == partition}
-    development = _development_items(dataset, args.get('partition')) if bank is None else None
-    return bank, dataset, selected, development
+        )}
+    elif current_access() is not None:
+        raise ValueError('Managed evaluation requires an accepted question bank')
+    return bank, dataset, selected
 
 
 def evaluate(
@@ -252,7 +228,7 @@ def evaluate(
     *, model_api_calls: int = 0, prepared=None, sample_ids=None, template_contracts=None,
 ) -> dict[str, Any]:
     """Validate a prediction submission and write deterministic per-item scores."""
-    bank, dataset, selected, development = prepared if prepared is not None else evaluation_scope(args)
+    bank, dataset, selected = prepared if prepared is not None else evaluation_scope(args)
     acceptance = bank['acceptance'] if bank is not None else 'development'
     authority = _index_records(
         rows(dataset / 'authority.jsonl'),
@@ -261,12 +237,6 @@ def evaluate(
             'answer', 'template_id', 'protocol_id', 'output_kind', 'output_schema', 'scorer_id'
         ),
     )
-    if development is not None:
-        if development != authority.keys():
-            raise ValueError('Development authority must match its verified public questions')
-        wanted = set(args.get('template_ids', ()))
-        if wanted:
-            authority = {item_id: row for item_id, row in authority.items() if row['template_id'] in wanted}
     if selected is not None:
         if any(item_id not in authority or authority[item_id]['template_id'] != item['template_id']
                for item_id, item in selected.items()):

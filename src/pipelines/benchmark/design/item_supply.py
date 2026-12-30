@@ -336,7 +336,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                      and not plan['inputs'].get('question_groups'))
         auto_capture = (tid in STATIC_RGB_SOURCES and not planned_new and views_needed == 1
                         and not any(plan['inputs'].get(key) for key in
-                                    ('question_groups', 'template_candidates', 'preserve_source_splits', 'evidence'))
+                                    ('question_groups', 'template_candidates', 'evidence'))
                         and not any(required[key] for key in ('registered_trajectory', 'interactive_episode', 'history_access')))
         per_template[tid] = {
             'production_route': {

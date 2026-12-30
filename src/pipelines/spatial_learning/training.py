@@ -105,7 +105,7 @@ def _dataset_examples(bank, root, partition, template_ids):
     training = partition == 'train'
     selected = {row['id']: row for row in select_items(
         bank, purpose='training' if training else 'evaluation', template_ids=template_ids,
-    ) if row['partition'] == ('train' if training else 'dev')}
+    )}
     questions = read_rows(root / 'questions.jsonl')
     truth = {row['item_id']: row for row in read_rows(root / 'authority.jsonl')}
     source_templates = evaluation_templates(root, {row['template_id'] for row in selected.values()}, frozen=True)
@@ -147,7 +147,8 @@ def _dataset_examples(bank, root, partition, template_ids):
             row['messages'] = messages
         output.append(row)
         authorities[item_id] = gold
-    return output, authorities, _lineages(bank, ('train' if training else 'dev'))
+    return output, authorities, {key for item in selected.values()
+                                 for key in item.get('source_keys', [item['scene_group']])}
 
 
 def _lineages(bank, partition):

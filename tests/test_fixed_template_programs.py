@@ -1214,15 +1214,13 @@ class FixedTemplatePrograms(unittest.TestCase):
         policy = {'execution_mode': 'production', 'enabled': True, 'enforce_realism': True}
         service_receipts = SceneReceipts('fixture', lambda *_: {'scenes': [receipt]})
         with (
-            patch('capabilities.dataset_authoring.production.claim_partitions') as claims,
             patch('capabilities.dataset_authoring.production.load_policy', return_value=policy),
             patch('capabilities.dataset_authoring.production.SceneReceipts', return_value=service_receipts),
         ):
             output = produce({'evidence': collection['evidence'], 'selections': selections,
                               'split': 'test', '_workspace': str(self.root), '_service_config': 'fixture'}, self.root)
         self.assertEqual(output['accepted'], len(cases), output['rejections'])
-        claims.assert_called_once()
-        self.assertEqual(set(claims.call_args.args[1].values()), {'test'})
+        self.assertNotIn('per_partition', output)
         dataset = self.root / 'dataset'
         tasks = rows(dataset / 'questions.jsonl')
         self.assertEqual({row['template_id'] for row in tasks}, cases.keys())

@@ -259,5 +259,4 @@ def compile_request(assessment, inputs, templates):
             'blind_review_fraction': blind_review_fraction(assessment),
             'scoring_tolerances': scoring_tolerances(assessment, kinds, templates),
             'quality_gates': assessment.get('quality_gates', []),
-            **({'partition_isolation': inputs['partition_isolation']} if inputs.get('partition_isolation') else {}),
-            'split': inputs.get('split'), 'purpose': inputs.get('purpose')}
+            'purpose': inputs.get('purpose')}

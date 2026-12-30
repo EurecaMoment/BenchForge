@@ -23,8 +23,8 @@
     },
     {
       "id": "S5", "key": "verification",
-      "zh": {"name": "Quality Control and Delivery", "nav": "Report", "heading": "Quality Control and Delivery", "description": "Review validity, partitioning, and coverage; generate reports and delivery versions.", "output": "Quality results, repair suggestions, and delivery package"},
-      "en": {"name": "Quality review and delivery", "nav": "Report", "heading": "Quality review and delivery", "description": "Inspect validity, splits and coverage; prepare reports and releases.", "output": "Quality results, repair proposals and packages"}
+      "zh": {"name": "Quality Control and Delivery", "nav": "Report", "heading": "Quality Control and Delivery", "description": "Review validity and coverage; generate reports and delivery versions.", "output": "Quality results, repair suggestions, and delivery package"},
+      "en": {"name": "Quality review and delivery", "nav": "Report", "heading": "Quality review and delivery", "description": "Inspect validity and coverage; prepare reports and releases.", "output": "Quality results, repair proposals and packages"}
     }
   ],
   "required_operations": {

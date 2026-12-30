@@ -41,7 +41,7 @@ def bind(value, environment):
             try:
                 result[key] = bind(child, environment)
             except MissingBinding:
-                if key not in ('evidence', 'capture_options', 'preserve_source_splits'):
+                if key not in ('evidence', 'capture_options'):
                     raise
         return result
     return value

@@ -217,7 +217,7 @@ prompts and UI through `capabilities/benchmark_design/resources/tool-names.json`
 S2 counts accepted scene identities, including reuse or new scene designs. Its
 preview captures do not stand for production trajectories. After S2 review, S3
 collects observations, native episodes and annotations and validates their sources,
-alignment, allocations and partitions. `collection.validate` validates real inputs;
+alignment and allocations. `collection.validate` validates real inputs;
 it does not generate missing captures. Existing `evidence.validate` plans retain
 their operation IDs and `annotations.json` artifacts. New plans save `collection.json`.
 The UI can preview old files but never declares S3 complete from image/JSON pairing.

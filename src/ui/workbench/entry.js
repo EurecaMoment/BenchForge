@@ -26,7 +26,7 @@ const WORKBENCH_KIND = 'benchforge-workbench';
 const NS = 'benchforgeWorkbench';
 const PLAN_SECTIONS = [
   ['objectives', 'Evaluation goals and boundaries'], ['coverage', 'Capabilities, templates, and question volume allocation'], ['scenes', 'Scenario selection and new design'],
-  ['annotations', 'Collection, annotation, and ground truth sources'], ['questions', 'Question rules and public samples'], ['dataset', 'Dataset Scale and Partitions'],
+  ['annotations', 'Collection, annotation, and ground truth sources'], ['questions', 'Question rules and public samples'], ['dataset', 'Dataset Scale and Coverage'],
   ['scoring', 'Scoring methods and baselines'], ['quality_gates', 'Quality checks and acceptance'], ['execution', 'Five-phase execution plan'],
   ['delivery', 'Deliverables and Acceptance Entry Points'], ['risks', 'Risks and Open Issues'],
 ];
@@ -39,7 +39,7 @@ const PLAN_FIELDS = {
   cameras: 'Viewpoints and acquisition', variation: 'Variation Dimensions', artifact: 'Preview Artifacts', reuse_constraints: 'Reuse Constraints', preview_policy: 'Video or Panoramic Display',
   authority_source: 'Ground Truth Source', fields: 'Fields and units', derivation: 'Derivation Method', alignment: 'Media and Annotation Alignment', validation: 'Validation Rules',
   public_observations: 'Public Observations', answerability: 'Answerability', output_contract: 'Output Format', difficulty_design: 'Difficulty Design',
-  anti_shortcut_checks: 'Shortcut and Ambiguity Checks', example: 'Public question samples', target_items: 'Target Question Count', split_policy: 'Partition Strategy', seed: 'Random Seed',
+  anti_shortcut_checks: 'Shortcut and Ambiguity Checks', example: 'Public question samples', target_items: 'Target Question Count', seed: 'Random Seed',
   grouping: 'Grouping Unit', deduplication: 'Deduplication Rules', balance: 'Distribution Balance', metrics: 'Per-template scoring', metric: 'Metric', unit: 'Unit',
   tolerance: 'Tolerance', aggregation: 'Aggregation Method', missing_response: 'Missing and Invalid Responses', baselines: 'Control Baseline', model_evaluation: 'Model evaluation schedule',
   check: 'Check Content', threshold: 'Pass Threshold', evidence: 'Evidence Location', on_failure: 'Failure handling', stage: 'Phase', action: 'Execution Action',

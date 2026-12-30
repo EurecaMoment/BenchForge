@@ -16,7 +16,7 @@ from database.engine import engine_for
 from service_access.access_scope import current_access, workspace_path
 from storage.access_documents import hydrate_document, run_document_key, read_document, write_document
 from storage.artifacts import read_jsonl
-from storage.dataset_partitions import canonical_partition, publication_claims
+from storage.dataset_partitions import canonical_partition
 from storage.json_io import write_json
 from storage.operation_outputs import is_projected_text, logical_path, projected_text
 from storage.files import safe_path
@@ -35,14 +35,14 @@ def _require_layout(layout):
         raise ValueError('Unsupported question bank storage layout')
 
 
-def _purposes(partition, condition, acceptance):
-    if partition == 'train':
+def _purposes(purpose, condition, acceptance):
+    if purpose in ('training', 'train'):
         return ['training'] if acceptance in ('s5_audited', 'replayed') else []
     if acceptance == 's5_audited' and condition == 'natural':
         return ['evaluation']
-    if acceptance == 's4_pilot' and partition == 'dev' and condition == 'natural':
+    if acceptance == 's4_pilot' and purpose == 'evaluation' and condition == 'natural':
         return ['calibration']
-    if acceptance == 'replayed' and (condition == 'natural' or partition in ('curriculum_dev', 'selection_dev')):
+    if acceptance == 'replayed' and (condition == 'natural' or purpose in ('curriculum_dev', 'selection_dev')):
         return ['replay_evaluation']
     return []
 
@@ -103,27 +103,28 @@ def _reference(item, templates):
     return contract_reference(template_id)
 
 
-def _entry(question, layout, templates, acceptance):
-    split = layout == 'partitioned'
-    partition = canonical_partition(question['partition' if split else 'split'])
+def _entry(question, layout, templates, acceptance, purpose):
+    spatial = layout == 'partitioned'
+    if spatial:
+        purpose = canonical_partition(question['partition'])
     condition = question.get('condition', 'natural')
     return {
-        'id': question['id' if split else 'item_id'],
+        'id': question['id' if spatial else 'item_id'],
         'template_id': question['template_id'],
         **_reference(question, templates),
-        'partition': partition,
+        **({'partition': purpose} if spatial else {}),
         'condition': condition,
-        'scene_group': question['scene_group' if split else 'scene_group_id'],
+        'scene_group': question['scene_group' if spatial else 'scene_group_id'],
         **({'layout_id': question['layout_id']} if question.get('layout_id') else {}),
-        'evidence': question['images' if split else 'media'],
+        'evidence': question['images' if spatial else 'media'],
         **({'assets': question['assets']} if question.get('assets') else {}),
-        'purposes': _purposes(partition, condition, acceptance),
+        'purposes': _purposes(purpose, condition, acceptance),
     }
 
 
 def publish_bank(directory, dataset, questions, *, layout, templates=None, audited=False, replayed=False,
                  projection=None, expected_sources=None, historical_receipt=None, batch_run=None,
-                 controls=(), calibration_stage=None):
+                 controls=(), calibration_stage=None, purpose='evaluation'):
     """Freeze a provenance index after its respective production acceptance."""
     directory, dataset = Path(directory).resolve(), Path(dataset).resolve()
     path = directory / MANIFEST
@@ -134,7 +135,7 @@ def publish_bank(directory, dataset, questions, *, layout, templates=None, audit
             or not isinstance(historical_receipt, dict) or historical_receipt.get('original_s5') is not True):
         raise ValueError('Historical indexing requires an identified original S5 receipt and pending current review')
     if calibration_stage and (layout != 'dataset' or audited or replayed or batch_run or current_access() is None):
-        raise ValueError('A production pilot requires a managed S4 development dataset')
+        raise ValueError('A production pilot requires a managed S4 evaluation dataset')
     if audited:
         acceptance = 's5_audited'
     elif calibration_stage:
@@ -145,15 +146,17 @@ def publish_bank(directory, dataset, questions, *, layout, templates=None, audit
         acceptance = 'replayed'
     else:
         acceptance = 'development'
-    items = [_entry(question, layout, templates, acceptance) for question in questions]
+    if layout == 'dataset':
+        validate_publication_purpose(purpose)
+    items = [_entry(question, layout, templates, acceptance, purpose) for question in questions]
     if layout == 'dataset' and (dataset / 'authority.jsonl').is_file():
         source_keys = {row['item_id']: row['source_keys'] for row in read_jsonl(
             safe_path(dataset, 'authority.jsonl', must_exist=True)) if 'source_keys' in row}
         for item in items:
             if item['id'] in source_keys:
                 item['source_keys'] = source_keys[item['id']]
-    if calibration_stage and (not items or any(row['partition'] != 'dev' for row in items)):
-        raise ValueError('A production pilot requires a managed S4 development dataset')
+    if calibration_stage and (not items or purpose != 'evaluation'):
+        raise ValueError('A production pilot requires a managed S4 evaluation dataset')
     if len({row['id'] for row in items}) != len(items):
         raise ValueError('Question bank publication has duplicate item identities')
     documents = [path.relative_to(dataset).as_posix() for path in _source_files(dataset, layout)
@@ -169,7 +172,9 @@ def publish_bank(directory, dataset, questions, *, layout, templates=None, audit
     value = {
         'schema': SCHEMA, 'layout': layout, 'dataset': str(logical_path(dataset)),
         'acceptance': acceptance,
-        'items': items, 'partitions': dict(Counter(row['partition'] for row in items)),
+        'items': items,
+        **({'purpose': purpose} if layout == 'dataset' else
+           {'partitions': dict(Counter(row['partition'] for row in items))}),
         'files': {name: stamps[name] for name in documents},
         'evidence_files': {name: stamps[name] for name in evidence},
         'file_versions': versions,
@@ -265,13 +270,6 @@ def _validate_bank(bank, dataset, scope):
     if changed:
         items = ', '.join(sorted(changed)[:10])
         raise ValueError(f'Question bank public evidence changed since acceptance for {len(changed)} item(s): {items}')
-    if scope is not None and bank['layout'] == 'dataset':
-        from storage.dataset_partitions import read_partitions
-
-        groups = publication_claims(bank['items'])
-        assigned = read_partitions(current_access().root_path, groups)
-        if any(split != assigned.get(group) for group, split in groups.items()):
-            raise ValueError('Question bank has conflicting or unverified source partitions')
     return bank, dataset
 
 
@@ -372,8 +370,8 @@ def select_items(bank, *, purpose, template_ids=()):
             continue
         if purpose not in row['purposes']:
             continue
-        partition = canonical_partition(row['partition'])
-        if purpose in _purposes(partition, row.get('condition', 'natural'), bank.get('acceptance')):
+        usage = canonical_partition(row['partition']) if bank['layout'] == 'partitioned' else bank['purpose']
+        if purpose in _purposes(usage, row.get('condition', 'natural'), bank.get('acceptance')):
             selected.append(row)
     return selected
 
@@ -409,10 +407,6 @@ def validate_spatial_partitions(dataset, partitions):
         raise ValueError('Dataset contains a source group with a conflicting or unverified partition')
 
 
-def validate_publication_purpose(purpose, partitions):
-    if purpose is None:
-        return
+def validate_publication_purpose(purpose):
     if purpose not in ('training', 'evaluation'):
         raise ValueError('Publication purpose must be training or evaluation')
-    if any((canonical_partition(split) == 'train') != (purpose == 'training') for split in partitions):
-        raise ValueError(f'{purpose.capitalize()} publication requires its matching source partition')

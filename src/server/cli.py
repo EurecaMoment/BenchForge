@@ -73,7 +73,7 @@ def main():
         if ('Sdf_CrateFile' in str(error) and 'Resource temporarily unavailable' in str(error)):
             payload.update(code='NATIVE_GEOMETRY_BUSY', repair_owner='benchforge_service',
                            retryable=True, next_action='Wait for native workers to free up, then resume the '
-                           'same operation with its saved scene revisions. Keep the requested split and quotas.')
+                           'same operation with its saved scene revisions. Keep the requested quotas.')
         elif isinstance(error, KeyError):
             payload.update(error=f'{args.tool} encountered an incomplete internal record: {error}',
                            code='INCOMPLETE_INTERNAL_RECORD', repair_owner='benchforge_service')

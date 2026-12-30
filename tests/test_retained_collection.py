@@ -137,26 +137,21 @@ class RetainedCollectionTests(unittest.TestCase):
             {**good, 'provenance': 'bad'},
             {**good, 'provenance': {**good['provenance'], 'retained_frames': 'bad'}},
             {**good, 'template_id': ['unhashable']},
-            {**good, 'split': ['dev']},
-            {**good, 'split': 'test'},
             {**good, 'split': 'test', 'non_production': True, 'provenance': {**good['provenance'],
                 'capture_batch': 'trajectory-' + 'a' * 32}},
             {**good, 'production_eligible': False},
         ]
         original = self.source.read_bytes()
-        with patch('pipelines.benchmark.execution.source_collection.claim_partitions') as claim:
-            result = self.collect([*invalid, good])
+        result = self.collect([*invalid, good])
         self.assertEqual((result['state'], result['items']), ('needs_evidence', 1))
         self.assertEqual(len(result['collected_observations']), 1)
-        self.assertEqual([issue['record'] for issue in result['issues']], list(range(1, 8)))
-        self.assertIn('partition', result['issues'][4]['issue'])
-        self.assertIn('Non-production', result['issues'][5]['issue'])
-        self.assertIn('Non-production', result['issues'][6]['issue'])
+        self.assertEqual([issue['record'] for issue in result['issues']], list(range(1, 6)))
+        self.assertIn('Non-production', result['issues'][3]['issue'])
+        self.assertIn('Non-production', result['issues'][4]['issue'])
         self.assertEqual(len(self.calls), 1)
         accepted, = self.calls[0]['scene_sources']
         self.assertEqual(accepted['retained_frames'], [self.claim])
         self.assertEqual(self.source.read_bytes(), original)
-        claim.assert_not_called()
 
     def test_observation_collection_recovers_after_bad_json_line(self):
         from pipelines.benchmark.execution.production_stages import validate_collection

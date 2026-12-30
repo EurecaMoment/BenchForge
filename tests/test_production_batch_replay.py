@@ -7,7 +7,6 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
-from capabilities.dataset_authoring.production import evidence_partition
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
 from capabilities.scene_library import registered_trajectory as registry
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin
@@ -56,18 +55,6 @@ class ProductionBatchReplayTests(TestCase):
                 self.assertEqual(result['scene_count'], 1)
                 self.assertNotIn('split', result['scenes'][0])
                 self.assertEqual(result['scene_sources'], [self.ref])
-
-    def test_evidence_keeps_its_own_partition(self):
-        source = {'split': 'dev'}
-        with self.assertRaisesRegex(ValueError, 'conflicts with the frozen plan'):
-            evidence_partition(source, {'split': 'test'})
-        self.assertEqual(evidence_partition({}, {'split': 'test'}), 'test')
-        mixed = {'split': 'test', 'preserve_source_splits': True}
-        self.assertEqual(evidence_partition(source, mixed), 'dev')
-        with self.assertRaises(ValueError):
-            evidence_partition({}, mixed)
-        with self.assertRaises(ValueError):
-            evidence_partition({'split': 'test', 'partition': 'dev'}, {'split': 'test'})
 
     def test_single_and_batch_camera_inheritance_preserve_every_tick(self):
         rows = [{'camera_path': '/World/Scene/View0', 'camera_edit': 'a'*32,
@@ -316,11 +303,11 @@ class ProductionBatchReplayTests(TestCase):
         bound = require_collected_question_sources(authored, collection)[0][1]
         self.assertEqual(bound['provenance'], self.ref)
         self.assertEqual(bound['media'], frozen['media'])
-        self.assertEqual(bound['split'], 'test')
+        self.assertNotIn('split', bound)
         self.assertEqual(bound['question_group'], frozen['question_group'])
         self.assertEqual(bound['question_assets'], ['mark.png'])
         self.assertEqual(bound['parameters'], {'A': 'table', 'B': 'chair'})
-        for bad in ({'split': 'dev'}, {'view_index': 3}, {'media': ['other.png']},
+        for bad in ({'view_index': 3}, {'media': ['other.png']},
                     {'provenance': {**self.ref, 'revision': 1}}, {'evidence_row_id': 'foreign'}):
             authored.write_text(json.dumps({**row, **bad}) + chr(10))
             with self.assertRaises(ValueError):
@@ -355,9 +342,9 @@ class ProductionBatchReplayTests(TestCase):
         bound = bind(draft)
         self.assertEqual(bound['provenance'], self.ref)
         self.assertEqual(bound['media'], [rgb])
-        self.assertEqual(bound['split'], 'test')
+        self.assertNotIn('split', bound)
         self.assertEqual(bound['parameters'], draft['question_spec']['parameter_bindings'])
-        for conflict in ({'item_id': 'unknown'}, {'revision': 1}, {'split': 'dev'}, {'view_index': 3},
+        for conflict in ({'item_id': 'unknown'}, {'revision': 1}, {'view_index': 3},
                          {'provenance': {'task_id': 'other'}}, {'assets': ['replacement.png']}):
             with self.subTest(conflict=conflict), self.assertRaises(ValueError):
                 bind({**draft, **conflict})

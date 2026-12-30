@@ -72,13 +72,12 @@ def static_candidate(step, ref):
     views = ref.keys() & {'view_index', 'view_indices'}
     if (not template or arguments.get('validation_contract') != 'benchforge.observation-collection/v1'
             or step.get('question_group_ids') or len(views) != 1
-            or not required <= ref.keys() <= required | views | {'split'}):
+            or not required <= ref.keys() <= required | views):
         raise ValueError('Use task_id, revision and view_index or ordered view_indices for a static observation. '
                          'Use a JSONL ledger for grouped items or extra fields.')
     origin = collection_capture_origin(ref)
     indices = static_view_indices(ref, origin)
-    return {'template_id': template, 'provenance': origin, 'view_indices': indices,
-            **({'split': ref['split']} if 'split' in ref else {})}
+    return {'template_id': template, 'provenance': origin, 'view_indices': indices}
 
 
 def accepted_view_batch(step, arguments, supply, environment, receipts, *, reserved=(), proposed=None):
@@ -97,7 +96,7 @@ def accepted_view_batch(step, arguments, supply, environment, receipts, *, reser
             or supply.get('template_id') != tid or tid not in STATIC_RGB_SOURCES
             or step.get('question_group_ids') or environment.get('_planned_question_groups')
             or arguments.get('validation_contract') != 'benchforge.observation-collection/v1'
-            or arguments.get('evidence') or inputs.get('evidence') or inputs.get('preserve_source_splits')
+            or arguments.get('evidence') or inputs.get('evidence')
             or step['id'] in inputs.get('evidence_by_step', {}) or environment.get('_template_candidates')):
         return []
     contract = environment.get('_template_replay_contracts', {}).get(tid) or {}

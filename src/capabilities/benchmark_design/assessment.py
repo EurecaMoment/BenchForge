@@ -75,7 +75,7 @@ def assessment_template():
             'action': 'Preflight evidence for accepted revisions while remaining scenes finish S2. '
                       'Once S2 is complete, preflight the full batch. Repair only the identified rows, '
                       'then refill the missing template quotas using accepted observations. Repeat until ready, '
-                      'and submit that evidence on the same plan. Preflight does not advance stages or claim partitions.'},
+                      'and submit that evidence on the same plan. Preflight does not advance stages.'},
         'provenance.kind': 'Use program, simulation or official according to the actual answer source. Source-bound describes the verification method, not a kind.',
         'static_rgb': 'For static observations, use the accepted scene task_id and revision and provide view_index '
                       'without media to resolve the certified RGB, or supply the exact accepted capture path. '

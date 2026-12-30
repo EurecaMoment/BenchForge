@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
-from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
+from capabilities.dataset_authoring.evidence_contract import observation_source_keys
 from capabilities.dataset_authoring.observation_inputs import references
 from capabilities.task_catalog.execution_support import template_program_binding
 from pipelines.benchmark.design.evidence_work import evidence_requirements
@@ -31,7 +31,7 @@ def evidence_id(identity, receipt, record):
                  if isinstance(name, str) and Path(name).is_relative_to(root) else name for name in media]
     # Exposure is unordered. The exact query input must also retain view order
     # and the selected frames of the native episode.
-    sources = sorted(evidence_partition_keys(record, receipt))
+    sources = sorted(observation_source_keys(record, receipt))
     key = json.dumps([sources, media], sort_keys=True, separators=(',', ':'))
     return 'evidence-' + blake2b(key.encode(), digest_size=16).hexdigest()
 

@@ -216,8 +216,7 @@ HTTP 错误总结是有限的.
 
 S2 其他地方的景象,包括重用或新景象设计.
 预览采集不代表生产轨迹. S2 审查 S3
-收集观察,本地事件和注释,并验证其来源,
-排列,分配和分区.`collection.validate`验证实实输入;
+收集观测、原生事件和标注，核验来源、顺序和需求名额。`collection.validate` 验证实际输入。
 现有`evidence.validate`计划保留
 他们的运营身份证和 `annotations.json` 其他项目,新计划保存 `collection.json` 现在,我们要去.
 用户界面可以预览旧文件,但从来没有声明. S3 完整的 image/JSON 合在一起.

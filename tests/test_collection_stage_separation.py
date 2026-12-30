@@ -234,25 +234,35 @@ class CollectionStageSeparationTests(TestCase):
         self.assertEqual(issue['certified_observation']['observation_id'],
                          accepted['collected_observations'][0])
 
-    def test_s3_exposure_rejects_only_occupied_observations_before_candidate_selection(self):
-        self.fixture.partition_history.side_effect = lambda _, keys: dict.fromkeys(keys, 'sealed')
-        with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query') as probe:
-            result = self.fixture.collect([self.observation()])
-        probe.assert_not_called()
-        self.assertEqual(result['items'], 0)
-        self.assertIn('already belongs to sealed', result['issues'][0]['issue'])
-        self.assertEqual(result['issues'][0]['recovery'], 'select_source_in_plan_partition')
-
-    def test_s3_partition_conflict_is_a_source_repair_before_query_execution(self):
-        row = {**self.observation(), 'split': 'test'}
+    def test_observation_admission_is_independent_of_other_workspaces(self):
+        self.fixture.partition_history.side_effect = AssertionError('unexpected lookup')
+        row = self.observation()
         with patch('pipelines.benchmark.execution.source_collection._preflight_declared_query') as probe:
             result = self.fixture.collect([row])
-        probe.assert_not_called()
-        self.assertEqual(result['items'], 0)
-        issue = result['issues'][0]
-        self.assertEqual(issue['check'], 'evidence_partition')
-        self.assertEqual(issue['recovery'], 'select_source_in_plan_partition')
-        self.assertNotIn('certified_observation', issue)
+        probe.assert_called_once()
+        self.assertEqual(result['items'], 1)
+        self.fixture.partition_history.assert_not_called()
+
+    def test_external_labels_do_not_change_the_certified_observation(self):
+        row = self.observation()
+        first = self.fixture.collect([{**row, 'split': 'dev'}])
+        second = self.fixture.collect([{**row, 'split': 'test',
+                                        'provenance': {**row['provenance'], 'split': 'test'}}])
+        self.assertEqual(first['items'], 1)
+        self.assertEqual(first['collected_observations'], second['collected_observations'])
+        self.assertNotIn('"split"', Path(second['evidence']).read_text())
+
+    def test_source_metadata_is_independent_of_custom_measurement_fields(self):
+        from capabilities.dataset_authoring.evidence_contract import production_fields
+
+        scene = {'task_id': 'room', 'revision': 1, 'split': 'dev'}
+        custom = {'split': 'vertical', 'partition': 'glass'}
+        inputs = {'scene_selection': {'sources': [scene]}, 'parameters': custom, 'answer': custom}
+        clean = production_fields(inputs)
+        self.assertEqual(clean['scene_selection']['sources'], [{'task_id': 'room', 'revision': 1}])
+        self.assertEqual(clean['answer'], custom)
+        self.assertEqual(clean['parameters'], custom)
+        self.assertIn('split', scene)
 
     def test_s3_preflights_complete_declared_native_queries_without_authoring_a_question(self):
         from capabilities.task_catalog.benchmark import all_templates
@@ -607,7 +617,7 @@ class ObservationGroupScopeTests(TestCase):
                 return row['media'], row['media']
 
             with patch.multiple(sources, capture_observation=observation, observation_sources=files,
-                                all_templates=lambda: [template], claim_partitions=lambda *args: None):
+                                all_templates=lambda: [template]):
                 result = sources.certify_collection_sources({**common, 'question_group_ids': ['ready']},
                     root / 'ready', environment, None, receipts_factory=lambda *args: receipts)
             self.assertEqual(result['state'], 'completed', result.get('issues'))

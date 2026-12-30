@@ -10,18 +10,33 @@ from capabilities.dataset_authoring.replay_cache import cached_file, version
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import retained_references
 from storage.confined_files import open_read
-from storage.dataset_partitions import ISOLATION_PREFIX, OBSERVATION_PREFIX
+
+OBSERVATION_PREFIX = "capture-observation-v1:"
 
 
-def evidence_partition_keys(record, receipt, isolation=None):
+_CORPUS_FIELDS = frozenset({
+    'split', 'partition', 'partition_isolation', 'preserve_source_splits', 'split_policy',
+    'requested_split', 'source_split', 'split_counts', 'per_partition', 'per_template_partitions',
+})
+_SOURCE_FIELDS = frozenset({
+    'scene_selection', 'scene_sources', 'sources', 'selected', 'scene_design',
+    'scenes', 'designs', 'provenance', 's3_provenance',
+})
+
+
+def production_fields(value):
+    """Remove corpus labels from source metadata without changing user-defined answers or parameters."""
+    if isinstance(value, list):
+        return [production_fields(entry) for entry in value]
+    if not isinstance(value, dict):
+        return value
+    return {key: production_fields(field) if key in _SOURCE_FIELDS else field
+            for key, field in value.items() if key not in _CORPUS_FIELDS}
+
+
+def observation_source_keys(record, receipt):
     """Bind verified original observations independently of template, row ID and copies."""
     keys = set()
-    if isolation:
-        from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
-
-        for unit in isolation['units']:
-            target = receipt_layout(receipt) if unit == 'layout' else physical_scene(receipt)
-            keys.add(ISOLATION_PREFIX + json.dumps([isolation['protocol'], unit, target], separators=(',', ':')))
     if receipt.get('world_program'):
         # All conditions derived from a single seeded world share the source.
         keys.add(receipt['scene_group_id'])

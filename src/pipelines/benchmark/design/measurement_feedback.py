@@ -1,7 +1,7 @@
-"""Turn development diagnostics into bounded guidance for the next production round."""
+"""Turn pilot diagnostics into bounded guidance for the next production round."""
 import re
 
-from capabilities.evaluation.benchmark.calibration import FEEDBACK_PARTITIONS, SCHEMA
+from capabilities.evaluation.benchmark.calibration import SCHEMA
 from capabilities.task_catalog.registry import contract_version
 
 
@@ -25,7 +25,7 @@ def feedback_for_plan(templates, operation=None):
     references, priorities = [], {}
     versions = {tid: contract_version(template) for tid, template in templates.items()}
     for source, receipt in load_feedback(operation):
-        if receipt.get('schema') != SCHEMA or receipt.get('partition') not in FEEDBACK_PARTITIONS:
+        if receipt.get('schema') != SCHEMA or receipt.get('acceptance') != 's4_pilot':
             continue
         for row in receipt['diagnostics']:
             template = templates.get(row['template_id'])
@@ -53,11 +53,11 @@ def feedback_for_plan(templates, operation=None):
         if len(priorities) == len(templates):
             break
     if operation is not None and not references:
-        raise ValueError('Calibration receipt is unavailable in this conversation or has no compatible development items')
+        raise ValueError('Calibration receipt is unavailable in this conversation or has no compatible pilot items')
     if not priorities:
         return {}
     return {'schema': 'benchforge.production-measurement/v1', 'source_operations': references,
-            'template_guidance': priorities, 'evidence_scope': 'prior_development_items'}
+            'template_guidance': priorities, 'evidence_scope': 'prior_pilot_items'}
 
 
 def retain_feedback(measurement, templates):
@@ -112,7 +112,7 @@ def release_measurement(packages, priors, *, pilot_requested):
         bank = read(physical_path(package['question_bank']))
         version = input_identity(bank)
         matches = [(operation, pilot) for operation, pilot in history if pilot.get('dataset') == bank['dataset']
-                   and pilot.get('input_identity') == version and pilot.get('partition') in FEEDBACK_PARTITIONS]
+                   and pilot.get('input_identity') == version and pilot.get('acceptance') == 's4_pilot']
         if matches:
             operation, pilot = max(matches, key=lambda match: match[1]['calibrated_items'])
             if pilot['calibrated_items']:

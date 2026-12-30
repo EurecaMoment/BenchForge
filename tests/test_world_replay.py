@@ -113,7 +113,7 @@ def test_world_controls_replay_across_s4_s5_and_reject_modified_source(tmp_path,
     assert set(projections) == {'changed', 'invariant'}
 
     def check():
-        return check_control_trial(gold, template, 'test', pair, dict.fromkeys(pair, tmp_path), projections,
+        return check_control_trial(gold, template, pair, dict.fromkeys(pair, tmp_path), projections,
                                    receipts=receipts, policy=None, config=None)
 
     assert tmp_path / 'program.json' in check()

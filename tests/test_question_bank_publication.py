@@ -100,13 +100,11 @@ class QuestionBankPublicationTests(TestCase):
 
     def test_managed_audited_directory_and_copy_keep_frozen_purpose(self):
         from capabilities.evaluation.benchmark.protocol_scores import evaluate
-        from test_unified_scoring import _audited_fixture
-        from storage.dataset_partitions import claim_partition
+        from tests.test_unified_scoring import _audited_fixture
 
         root, access = self.workspace('audited-purpose')
         with access_context(access):
-            claim_partition(root, 'sample', 'train')
-            receipt, _, _ = _audited_fixture(root / 'release', partition='train', group='sample')
+            receipt, _, _ = _audited_fixture(root / 'release', purpose='training', group='sample')
             directory = root / 'release' / 'dataset'
             detached = root / 'copy'
             copytree(directory, detached)
@@ -177,22 +175,17 @@ class QuestionBankPublicationTests(TestCase):
             self.assertNotIn('N17', by_condition[integrated, 'natural']['capabilities'])
             self.assertEqual(by_condition[local, 'isolated']['capabilities'], ['N23'])
 
-    def test_managed_development_self_check_requires_an_explicit_verified_partition(self):
+    def test_managed_scoring_requires_a_verified_question_bank(self):
         from capabilities.evaluation.benchmark.protocol_scores import evaluate
-        from test_unified_scoring import _audited_fixture
+        from tests.test_unified_scoring import _audited_fixture
         from storage.artifacts import jsonl
-        from storage.dataset_partitions import claim_partition
 
         root, access = self.workspace('development')
-        _, question, truth = _audited_fixture(root / 'draft', partition='dev', group='development-sample')
+        _, question, truth = _audited_fixture(root / 'draft', purpose='evaluation', group='development-sample')
         dataset = root / 'draft' / 'dataset'
         predictions = root / 'predictions.jsonl'
         jsonl(predictions, [{'item_id': question['item_id'], 'answer': truth['answer']}])
         args = {'dataset': dataset, 'predictions': predictions}
         with access_context(access):
-            claim_partition(root, 'development-sample', 'dev')
-            with self.assertRaisesRegex(ValueError, 'explicit dev partition'):
+            with self.assertRaisesRegex(ValueError, 'accepted question bank'):
                 evaluate(args, root)
-            result = evaluate({**args, 'partition': 'dev'}, root)
-            self.assertTrue(Path(result['report']).is_file())
-            self.assertEqual(result['dataset_acceptance'], 'development')

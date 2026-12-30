@@ -6,14 +6,14 @@ from pathlib import Path
 FIELDS = {
     'assessment', 'assessment_path', 'objective', 'pipeline_id', 'capability',
     'capabilities', 'template_ids', 'task_ids', 'target_items', 'selections',
-    'steps', 'inputs', 'evidence', 'seed', 'split', 'service_config',
+    'steps', 'inputs', 'evidence', 'seed', 'service_config',
     'applies_edit', 'user_markdown', 'markdown_resolution', 'new_task', 'measurement_feedback_id',
 }
 CONTROL_FIELDS = {'validate_only'}
 PLAN_DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 REVISION_INPUTS = ('execution_mode', 'quantity_contract', 'scene_selection',
-                   'preserve_source_splits', 'partition_isolation', 'purpose', 'target_scene_count', 'seed', 'split', 'question_groups', 'template_candidates',
+                   'purpose', 'target_scene_count', 'seed', 'question_groups', 'template_candidates',
                    'observation_requirements', 'measurement_pilot')
 
 

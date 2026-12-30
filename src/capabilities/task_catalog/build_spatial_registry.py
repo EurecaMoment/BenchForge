@@ -52,7 +52,7 @@ EVIDENCE_VARIANTS = {'N23.route': ['local_visits', 'integrated_map']}
 def register_programs(document, nodes, rows):
     """Pack measurement programs with the other tasks and keep profiles as parameters."""
     common_fields = {'version', 'supporting_capabilities', 'difficulty_axes', 'answer_spec',
-                     'source', 'student_view', 'authority_view', 'split_unit', 'control_conditions'}
+                     'source', 'student_view', 'authority_view', 'control_conditions'}
     profiles = {
         'defaults': {k: v for k, v in rows[0].items() if k in common_fields},
         'families': {},
@@ -109,7 +109,7 @@ def main():
                     'answer_spec':{'encoding':'json','frame':'explicit in student input','metric':'task-specific program scorer'},
                     'oracle':f'{nid}.{op}.v1','source':{'kind':'engineering_extension','basis':'PPT node + 2026-09-30 training plan'},
                     'student_view':'observations and task conditions only','authority_view':'scene state, oracle answer and environment state',
-                    'split_unit':'base_scene_group','control_conditions':['natural','supplied_intermediate','isolated'],
+                    'control_conditions':['natural','supplied_intermediate','isolated'],
                     'semantic_family':op,'profile_effects':{'geometry':'layout,scale,occlusion','motion':'law,boundary,pose_history',
                     'graph':'topology,weights,feasibility','execution':'failure,feedback,budget'}[FAMILY[nid]]})
     edges=[{'source':s,'target':'N17','relation':'conditional_information_support','condition':c,'substitutable_by':alt,'evidence':'PPT page 4','validated_training_transfer':False}

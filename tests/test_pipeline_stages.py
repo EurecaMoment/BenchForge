@@ -54,7 +54,7 @@ class PipelineStageTests(unittest.TestCase):
         recipe = json.loads((Path(__file__).parents[1] / 'src/pipelines/benchmark/recipes/data.capability.json').read_text(encoding='utf-8'))
         self.plan = self.root / 'plan.json'
         write(self.plan, {'schema': 'benchforge.pipeline/v1', 'production_contract': 'benchforge.production-stages/v1',
-                          'inputs': {'selections': [{'template_ids': [template['id']], 'count': 1}], 'seed': 17, 'split': 'train', 'scene_sources': []},
+                          'inputs': {'selections': [{'template_ids': [template['id']], 'count': 1}], 'seed': 17, 'purpose': 'training', 'scene_sources': []},
                           'assessment': {'scenes': {'target_scene_count': 1, 'allow_new_scenes': False,
                                                   'selected_scenes': [{'task_id': 'sf_test.scene0', 'revision': 0}]}},
                           'steps': complete_production_steps(recipe['steps'])})
@@ -249,8 +249,8 @@ class PipelineStageTests(unittest.TestCase):
     def test_requirement_batch_releases_only_after_all_reviews(self):
         self.requirement_batch('exact', 1)
 
-    def test_final_exposure_race_reopens_the_affected_package(self):
-        self.requirement_batch('exact', 1, conflict_during_signing=True)
+    def test_final_signing_uses_verified_source_keys_without_label_claims(self):
+        self.requirement_batch('exact', 1, check_lineage=True)
 
     def test_best_effort_can_deliver_a_reviewed_partial_batch(self):
         self.requirement_batch('best_effort', 2)
@@ -366,7 +366,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(resumed['steps']['accepted_scenes']['artifact']['artifact_id'], accepted)
         self.assertEqual([call.args[0]['uses'] for call in executed.call_args_list], ['collection.validate'])
 
-    def requirement_batch(self, mode, target, *, replace_during_signing=False, conflict_during_signing=False):
+    def requirement_batch(self, mode, target, *, replace_during_signing=False, check_lineage=False):
         from capabilities.dataset_authoring.dataset_bank import open_bank
 
         plan = json.loads(self.plan.read_text())
@@ -386,22 +386,15 @@ class PipelineStageTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
             open_bank(bank_path)
         self.continue_review()
-        if conflict_during_signing:
-            from storage.dataset_partitions import claim_partition
+        if check_lineage:
+            self.assertTrue(bank_path)
             from storage.artifacts import rows
 
             dataset = pending['steps']['package']['result']['dataset']
             gold, = rows(Path(dataset) / 'authority.jsonl')
-            claim_partition(self.root, gold['source_keys'][0], 'sealed')
-            blocked = self.advance()
-            self.assertEqual(blocked['state'], 'needs_input')
-            self.assertNotIn('release', blocked)
-            result = blocked['steps']['package']['result']
-            self.assertEqual(result['quality_findings'][0]['item_id'], gold['item_id'])
-            self.assertEqual(result['quality_findings'][0]['check'], 'source_receipt')
-            with self.assertRaisesRegex(PermissionError, 'pending batch acceptance'):
-                open_bank(bank_path)
-            return
+            self.assertTrue(gold['source_keys'])
+            self.assertNotIn('split', gold['quality_input']['record'])
+            self.assertNotIn('per_partition', pending['steps']['package']['result'])
         if replace_during_signing:
             from storage.plan_versions import guard_release
 
@@ -495,13 +488,9 @@ class PipelineStageTests(unittest.TestCase):
         self.assertIn(message, collection['issues'][0]['issue'])
         self.assertNotIn('questions', result['steps'])
 
-    # Verify that S3 rejects cross-partition source renames and collections that do not meet template quotas.
-    def test_s3_rejects_cross_partition_rename_and_missing_template_quantity(self):
+    def test_s3_rejects_missing_template_quantity(self):
         self.advance({'service_config': 'test-client.json'}); self.continue_review()
         self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
-        record = copy.deepcopy(self.record); record.update(scene_group_id='another-name', split='test')
-        jsonl(self.evidence, [record])
-        self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'partition', 'partition')
         jsonl(self.evidence, [])
         result = self.advance({'evidence': str(self.evidence)})
         self.assertEqual(result['state'], 'needs_evidence')

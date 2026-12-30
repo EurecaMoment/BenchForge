@@ -11,7 +11,7 @@ from capabilities.dataset_authoring.evidence_dependency import EvidenceDependenc
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
-    collect_partition_claims, evidence_partition, validate_observation_sensor_assets, validate_public_assets, validate_public_media,
+    validate_observation_sensor_assets, validate_public_assets, validate_public_media,
 )
 from capabilities.dataset_authoring.question_group_receipts import (
     in_question_group_scope, missing_question_group_members, validate_question_group_member,
@@ -44,10 +44,9 @@ from pipelines.benchmark.execution.capture_index import capture_observation, col
 from pipelines.benchmark.execution.measurement_feasibility import (
     evidence_id, measurement_feasibility, measurement_requirements, measurement_summary,
 )
+from capabilities.dataset_authoring.evidence_contract import production_fields
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
-from storage.dataset_partitions import PartitionConflict, claim_partitions
-from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
 from storage.file_versions import file_version, matches_version
 
 
@@ -340,7 +339,7 @@ def collection_rows(source, environment):
                 if not line.strip():
                     continue
                 try:
-                    records.append((index, json.loads(line)))
+                    records.append((index, production_fields(json.loads(line))))
                 except json.JSONDecodeError as error:
                     syntax.append({'record': index, 'check': 'jsonl_syntax',
                                    'issue': f'Invalid JSON on line {index}, column {error.colno}: {error.msg}'})
@@ -504,8 +503,9 @@ def _bind_observation_row(record, frozen, base):
     # string, in contrast, is a valid pointer to the whole answer document.
     if record.get('derive_answer') is True and record.get('answer_selector') is None:
         record = {key: value for key, value in record.items() if key != 'answer_selector'}
+    record = production_fields(record)
     source = collection_capture_origin(frozen)
-    for key, expected in {'template_id': frozen['template_id'], 'split': frozen['split'],
+    for key, expected in {'template_id': frozen['template_id'],
                           'scene_task_id': source['task_id'], 'scene_revision': source['revision'],
                           'revision': source['revision'],
                           'question_group': frozen.get('question_group')}.items():
@@ -570,7 +570,7 @@ def _bind_observation_row(record, frozen, base):
                 raise ValueError('changes the parameters of the frozen native replay. Use the accepted row parameters.')
             record['parameters'] = dict(frozen['parameters'])
         record.setdefault('oracle_version', reference.get('oracle'))
-    bound = {**record, 'template_id': frozen['template_id'], 'split': frozen['split'],
+    bound = {**record, 'template_id': frozen['template_id'],
              'provenance': {**source, **recipe}, 'media': media}
     _inherit_evidence_id(bound, frozen)
     bound.setdefault('assets', frozen.get('assets', []))
@@ -620,7 +620,7 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                 continue
             record = None
             try:
-                record = json.loads(line)
+                record = production_fields(json.loads(line))
                 if not isinstance(record, dict):
                     raise ValueError('must be an object')
                 if 'template_id' in record and not isinstance(record['template_id'], str):
@@ -716,10 +716,7 @@ def _require_collection_receipts(receipts, scene_sources, origins, rejected):
 
 def closed_attribute_shortage(environment, findings, shortfall):
     """A new view cannot add a missing authored property to frozen assets."""
-    inputs = environment.get('inputs', {})
-    if (environment.get('_partial_scene_supply') or inputs.get('preserve_source_splits')
-            or (environment.get('accepted_scenes') or {}).get('state') != 'completed'
-            or not inputs.get('split')):
+    if environment.get('_partial_scene_supply') or (environment.get('accepted_scenes') or {}).get('state') != 'completed':
         return {}
     missing = {}
     for issue in findings:
@@ -781,19 +778,13 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     priorities = {}
     quotas = {tid: quota for tid, quota in instance_quotas(selections).items() if tid in counts}
     allowed = {(row['task_id'], row['revision']) for row in arguments['scene_sources']}
-    origins, rejected, partitions, rejection_checks = {}, {}, {}, {}
+    origins, rejected, rejection_checks = {}, {}, {}
     for index, row in records:
         if not isinstance(row, dict) or not isinstance(row.get('template_id'), str) or row['template_id'] not in counts:
             continue
         try:
             if row.get('production_eligible') is False or row.get('non_production') is True:
                 raise ValueError('Non-production observations cannot complete S3')
-            partitions[index] = evidence_partition(row, environment['inputs'])
-        except ValueError as error:
-            rejected[index] = str(error)
-            rejection_checks[index] = 'evidence_partition'
-            continue
-        try:
             origin = collection_capture_origin(row)
             if (origin['task_id'], origin['revision']) not in allowed:
                 raise ValueError('Observation references a scene outside the accepted S2 revisions')
@@ -825,7 +816,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             continue
         try:
             if (not body and raw['template_id'] not in CAMERA_TEMPLATES
-                    or set(raw) - {'template_id', 'row_id', 'split', flag, 'provenance'}
+                    or set(raw) - {'template_id', 'row_id', flag, 'provenance'}
                     or set(origins[index]) != {'kind', 'task_id', 'revision', 'native_episode_id'}):
                 raise ValueError('Episode binding cannot override explicit frame or evidence fields')
             receipt = receipts.for_record({'provenance': origins[index]})
@@ -863,31 +854,11 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     totals, layouts, episodes, identities, tags = Counter(), set(), {}, set(), set()
     cache, media_files, assets_checked = {}, set(), {}
     source_receipts = {}
-    candidate_sources = {}
-    # Layouts count toward coverage. Only published observations determine exposure.
     for index, raw in records:
         if index not in origins or index in rejected:
             continue
         receipt = source_receipts[index] = receipts.for_record({'provenance': origins[index]})
         layouts.add(receipt_layout(receipt))
-        if current_access() is not None:
-            try:
-                candidate_sources[index] = evidence_partition_keys(
-                    {**raw, 'provenance': origins[index]}, receipt, environment['inputs'].get('partition_isolation'))
-            except (ValueError, TypeError, KeyError):
-                # The normal source validator reports malformed or incomplete bindings.
-                continue
-    if candidate_sources:
-        from storage.dataset_partitions import read_partitions
-
-        keys = {key for sources in candidate_sources.values() for key in sources}
-        history = read_partitions(current_access().root_path, keys)
-        for index, sources in candidate_sources.items():
-            for key in sorted(sources):
-                if key in history and history[key] != partitions[index]:
-                    rejected[index] = str(PartitionConflict(key, history[key]))
-                    rejection_checks[index] = 'evidence_partition'
-                    break
     # Consume explicit rows first, then fill remaining slots from verified recordings.
     from capabilities.dataset_authoring.fixed_native import has_native_geometry
 
@@ -917,14 +888,12 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 raise ValueError(rejected[index])
             if extra_receipt is not None:
                 origin = collection_capture_origin(raw)
-                split = evidence_partition(raw, environment['inputs'])
                 receipt = extra_receipt
                 if observation_identity(raw, source.parent) in identities:
                     continue
             else:
                 origin = origins[index]
                 receipt = source_receipts[index]
-                split = partitions[index]
             template = templates[raw['template_id']]
             requirements = environment.get('_template_observation_requirements', {}).get(
                 template['id'], template.get('observation_requirements', {}))
@@ -968,13 +937,12 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                     sensor_episode=episode, source=origin)
             validate_public_media(record['media'], origin.get('path'))
             validate_public_assets(assets, origin.get('path'), assets_checked)
-            record['split'] = split
             check_source(policy, task_id=origin['task_id'], run_id=origin.get('run_id'),
                          scene_group=receipt['scene_group_id'])
             identity = observation_identity(record, source.parent)
             reusable_observation = {
                 'task_id': origin['task_id'], 'revision': origin['revision'],
-                'observation_id': identity, 'split': record['split'],
+                'observation_id': identity,
                 'evidence_id': evidence_id(identity, receipt, record),
             }
             check = 'public_view_binding'
@@ -1013,7 +981,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if identity in identities or track in camera_tracks:
                 message = ('Duplicate observation cannot fill another collection slot. '
                            'Keep the first admitted row. Replace this duplicate with an independent accepted '
-                           'view or episode under the same template and split. Row IDs do not establish independence.')
+                           'view or episode under the same template. Row IDs do not establish independence.')
                 if tag or candidate_pool:
                     raise ValueError(message)
                 redundant_observations.append({'record': index, 'template_id': template['id'],
@@ -1064,7 +1032,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                   and episode and episode.get('action') == 'record_trajectory'
                   and episode.get('path') and episode.get('version') and (distinct_tracks or len(episode.get('frames', ())) > 2)):
                 key = (template['id'], origin['task_id'], origin['revision'], episode['id'])
-                _, _, _, used = seeds.setdefault(key, (split, episode, receipt, set()))
+                _, _, used = seeds.setdefault(key, (episode, receipt, set()))
                 used.add(tuple(ref['job_id'] for ref in retained_references(origin) if ref))
             if tag:
                 tags.add(tag)
@@ -1076,7 +1044,6 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             issue = {'record': index, 'template_id': raw.get('template_id') if isinstance(raw, dict) else None,
                      'check': check, 'issue': str(error), 'status': 'rejected'}
             recovery = {
-                'evidence_partition': 'select_source_in_plan_partition',
                 'native_episode': 'bind_or_collect_native_episode',
                 'duplicate_observation': 'replace_reserved_observation',
                 'public_view_binding': 'bind_or_capture_required_views',
@@ -1197,16 +1164,6 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             versions.update(dependencies)
     indexed = list(addressable_observations([record for record, _, _, _ in observations]))
     feasibility = measurement_summary(indexed, contracts, chain(issues, rejected_candidates))
-    if complete:
-        try:
-            partition_claims = collect_partition_claims(
-                (record for record, _, _, _ in admitted), receipts, environment['inputs'])
-            if partition_claims and current_access() is not None:
-                claim_partitions(current_access().root_path, partition_claims, preview=True)
-        except ValueError as error:
-            issues.append({'check': 'evidence_partition', 'issue': str(error),
-                           'recovery': 'select_source_in_plan_partition'})
-            complete = False
     if complete and not preflight:
         workspace = environment.get('_workspace') or str(source.parent)
         frozen, versions = freeze_collection(workspace, source,

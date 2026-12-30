@@ -193,7 +193,7 @@ def _planned_bindings(questions, authority, templates, receipts, planned):
         for member in group['members']:
             question, gold, scene = matched[planned_id][member['member_id']]
             sid = scene_version_id(scene['task_id'], scene['revision'])
-            layout, split = scene.get('layout_id'), question['split']
+            layout = scene.get('layout_id')
             if (question['template_id'] != tid or gold['template_id'] != tid
                     or any(question.get(key) != scene.get(key) for key in ('layout_id', 'state_id', 'state_key'))
                     or sid in versions or scene['state_id'] in states or scene['state_fingerprint'] in fingerprints):
@@ -202,11 +202,11 @@ def _planned_bindings(questions, authority, templates, receipts, planned):
             states.add(scene['state_id'])
             fingerprints.add(scene['state_fingerprint'])
             if baseline is None:
-                baseline = (sid, layout, split, (question, gold))
+                baseline = (sid, layout, (question, gold))
             else:
-                if (layout, split) != baseline[1:3]:
-                    raise ValueError(f'Question group {planned_id} must share one verified layout and partition')
-                _check_contrast(templates[tid], planned_id, baseline[3], (question, gold), member['answer_relation'])
+                if layout != baseline[1]:
+                    raise ValueError(f'Question group {planned_id} must share one verified layout')
+                _check_contrast(templates[tid], planned_id, baseline[2], (question, gold), member['answer_relation'])
             quality = gold['quality_input']
             observations = _observations(scene, quality['record'], quality['base'])
             links.append({**member, 'scene_version_id': sid, 'state_id': scene['state_id'],
@@ -217,7 +217,7 @@ def _planned_bindings(questions, authority, templates, receipts, planned):
             members.append((question['item_id'], member['member_id'], observations, question['media']))
         yield tid, baseline[0], {
             'planned_id': planned_id, 'template_id': tid, 'layout_id': baseline[1],
-            'split': baseline[2], 'members': links,
+            'members': links,
         }, members
 
 

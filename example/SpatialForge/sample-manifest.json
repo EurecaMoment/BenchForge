@@ -22,11 +22,6 @@
     }
   ],
   "collection_record_count": 10,
-  "collection_split": {
-    "train": 4,
-    "dev": 3,
-    "test": 3
-  },
   "collection_ids": [
     "OF100-C01-T01-001",
     "OF100-C01-T02-001",
@@ -40,11 +35,6 @@
     "OF100-C11-T01-008"
   ],
   "question_count": 25,
-  "question_split": {
-    "train": 10,
-    "dev": 7,
-    "test": 8
-  },
   "question_template_count": 10,
   "question_item_ids": [
     "item_00000000",

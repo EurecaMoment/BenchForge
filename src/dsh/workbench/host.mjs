@@ -429,7 +429,7 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
         {signal:request.signal,timeout:20000,maxBuffer:256000});
       process.child.stdin.on('error',()=>{});
       process.child.stdin.end(JSON.stringify({assessment:edit.assessment,markdown:edit.markdown,
-        base_markdown:edit.base_markdown,split:edit.split}));
+        base_markdown:edit.base_markdown}));
       value=JSON.parse((await process).stdout);
       if (value.error) throw new ApiError(value.error,value.status_code || 400);
     }

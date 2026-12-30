@@ -321,42 +321,6 @@ def recorded(tool, arguments, handler):
         raise
 
 
-# Restore the scenario's original partition based on frozen evidence, correcting only import records without re-partitioning existing samples.
-def repair_partitions():
-    """Correct imported default scene partitions to the frozen dataset split."""
-    _, store = r.setup()
-    from sqlalchemy import select
-    from storage.scene_jobs.metadata import runs, tasks
-    rows = [json.loads(line) for line in (r.BENCH / 'evidence/evidence.calibrated-20261106.jsonl').read_text().splitlines() if line.strip()]
-    changes = []
-    for task_id in r.SCENES.values():
-        partitions = {row['split'] for row in rows if row['provenance']['task_id'] == task_id}
-        assert len(partitions) == 1
-        split = partitions.pop()
-        with store.repo.transaction() as connection:
-            task = dict(connection.execute(select(tasks).where(tasks.c.id == task_id)).mappings().one())
-            saved = dict(connection.execute(select(runs).where(runs.c.id == task['run_id'])).mappings().one())
-            unit = deepcopy(task['unit'])
-            previous = unit['intent'].get('split')
-            if previous == split:
-                continue
-            unit['intent']['split'] = split
-            plan = deepcopy(saved['plan'])
-            for intent in plan.get('intents', []):
-                intent['split'] = split
-            connection.execute(tasks.update().where(tasks.c.id == task_id).values(unit=unit))
-            connection.execute(runs.update().where(runs.c.id == task['run_id']).values(plan=plan))
-            change = {'task_id': task_id, 'previous_imported_default': previous, 'split': split,
-                      'basis': 'frozen source evidence and original per-scene dataset allocation',
-                      'existing_items_repartitioned': False}
-            store.repo.event(connection, task['run_id'], task_id, 'benchforge.example_partition_record_corrected', change)
-            changes.append(change)
-    path = r.AUDIT / 'partition-record-correction.json'
-    if changes or not path.exists():
-        save(path, {'schema': 'benchforge.example-partition-record-correction/v1', 'created_at': now(), 'changes': changes})
-    print(json.dumps(r.read(path), ensure_ascii=False), flush=True)
-
-
 # Reuse saved control records, or generate a production plan from an accepted scenario and initiate the first-stage review.
 def start():
     r.setup()
@@ -443,10 +407,10 @@ def drive():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('migrate', 'partitions', 'start', 'advance', 'drive'))
+    parser.add_argument('phase', choices=('migrate', 'start', 'advance', 'drive'))
     args = parser.parse_args()
     r = load_legacy_dependencies()
     CONFIG = str(r.ROOT / 'config/generated/benchforge-server.local.json')
     NEW_RUN = r.BENCH / 'work/production-rectified-20261116'
     CONTROL = r.AUDIT / 'production-control.json'
-    {'migrate': migrate, 'partitions': repair_partitions, 'start': start, 'advance': advance, 'drive': drive}[args.phase]()
+    {'migrate': migrate, 'start': start, 'advance': advance, 'drive': drive}[args.phase]()

@@ -18,7 +18,7 @@ def usage(capabilities, catalog, *, operation=None, feature_id=None):
         'workspace_operations': {
             'benchforge.capture_views': {
                 'description': 'Render fresh cameras of an authorized, settled scene revision with the configured renderer. A pending result returns native job IDs and resume arguments. Use those arguments to publish verified camera ZIPs when ready. '
-                               'For static S3 candidates add request.s3_collection={template_id, split, views_per_item:1}. '
+                               'For static S3 candidates add request.s3_collection={template_id, views_per_item:1}. '
                                'Use the planned number of views per item in camera list order. The completed result '
                                'returns s3_collection.evidence for preflight. A repeated pose can reuse an earlier frame.',
                 'action': 'invoke', 'feature_id': 'benchforge.capture_views',

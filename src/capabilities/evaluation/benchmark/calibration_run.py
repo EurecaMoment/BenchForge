@@ -4,7 +4,7 @@ from pathlib import Path
 from statistics import mean
 
 from capabilities.evaluation.benchmark.calibration import (
-    FEEDBACK_PARTITIONS, calibrate, pilot_design, pilot_sample, source_interval,
+    calibrate, pilot_design, pilot_sample, source_interval,
 )
 from service_access.access_scope import current_access
 from storage.artifacts import read_jsonl, write_json
@@ -30,14 +30,12 @@ def prepare_calibration(args, scope, public_path, authority, configs, names):
     from capabilities.dataset_authoring.dataset_bank import input_identity
 
     explicit = 'calibration' in args
-    bank, dataset, selected, _ = scope
-    partitions = {item['partition'] for item in (selected or {}).values()}
+    bank, dataset, selected = scope
     trusted_public = public_path == dataset / 'questions.jsonl'
-    eligible = (bank is not None and bank['acceptance'] in ('s4_pilot', 's5_audited') and trusted_public
-                and len(partitions) == 1 and partitions <= FEEDBACK_PARTITIONS)
+    eligible = bank is not None and bank['acceptance'] == 's4_pilot' and trusted_public and selected
     if not eligible:
         if explicit:
-            raise ValueError('Calibration needs an audited development partition or committed S4 pilot and its registered questions.jsonl')
+            raise ValueError('Calibration needs a committed S4 pilot and its registered questions.jsonl')
         return None
     # Non-managed exports can produce descriptive reports, but only scoped
     # official receipts are eligible for automatic production feedback.
@@ -53,7 +51,7 @@ def prepare_calibration(args, scope, public_path, authority, configs, names):
     controls = bank.get('measurement_controls', ())
     sample = pilot_sample(selected, controls, difficulty, design['max_items'], anchors=design['anchors'])
     return {
-        'partition': next(iter(partitions)), 'design': design,
+        'design': design,
         'dataset': str(logical_path(dataset)), 'dataset_snapshot': bank['files'],
         'input_identity': input_identity(bank),
         'acceptance': bank['acceptance'],
@@ -71,7 +69,7 @@ def publish_calibration(directory, context, results):
     report = calibrate(matrix, context['items'], context['controls'], context['models'],
                        context['design'], accepted=context['acceptance'] == 's5_audited')
     report.update({key: context[key] for key in (
-        'partition', 'dataset', 'dataset_snapshot', 'input_identity', 'acceptance', 'population_items')})
+        'dataset', 'dataset_snapshot', 'input_identity', 'acceptance', 'population_items')})
     report['response_artifacts'] = {model['model']: {
         key: model[key] for key in ('scores', 'predictions', 'failures')} for model in results}
     report['usage'] = {model['model']: {key: model[key] for key in ('model_api_calls', 'inference_seconds')}
@@ -84,12 +82,12 @@ def publish_calibration(directory, context, results):
     if usable:
         publish_current([path, *(file for model in report['response_artifacts'].values() for file in model.values())])
         save_feedback(Path(directory).name, logical_value({
-            key: report[key] for key in ('schema', 'partition', 'dataset', 'dataset_snapshot', 'input_identity',
+            key: report[key] for key in ('schema', 'dataset', 'dataset_snapshot', 'input_identity',
                                         'acceptance', 'design', 'models', 'calibrated_items', 'response_artifacts',
                                         'diagnostics')
         } | {'calibration': str(path)}))
     summary = {
-        'path': str(path), 'partition': report['partition'], 'items': len(report['items']),
+        'path': str(path), 'items': len(report['items']),
         'calibrated_items': report['calibrated_items'], 'acceptance': report['acceptance'],
         'population_items': report['population_items'], 'production_feedback': report['production_feedback'],
         'model_api_calls': sum(model['model_api_calls'] for model in results),
@@ -107,14 +105,13 @@ def prepare_comparison(args, scope, public_path, configs, names):
             or baseline == candidate or {baseline, candidate} != set(names)
             or _model_identity(configs[baseline]) == _model_identity(configs[candidate])):
         raise ValueError('A progress comparison needs two distinct configured model or checkpoint identities')
-    bank, dataset, selected, _ = scope
-    partitions = {item['partition'] for item in (selected or {}).values()}
+    bank, dataset, selected = scope
     if (current_access() is None or not bank or bank['acceptance'] != 's5_audited'
-            or len(partitions) != 1 or not partitions <= {'test', 'sealed'}
+            or not selected or bank.get('purpose') != 'evaluation'
             or public_path != dataset / 'questions.jsonl'):
-        raise ValueError('A progress comparison needs the registered public inputs of one audited held-out partition')
+        raise ValueError('A progress comparison needs the registered public inputs of an audited evaluation bank')
     return {'baseline': baseline, 'candidate': candidate, 'items': selected, 'models': {
-        name: model_reference(configs[name]) for name in names}, 'partition': next(iter(partitions)),
+        name: model_reference(configs[name]) for name in names},
         'dataset': str(logical_path(dataset)), 'dataset_snapshot': bank['files']}
 
 
@@ -158,4 +155,4 @@ def publish_comparison(directory, context, results):
         'score_artifacts': {model['model']: model['scores'] for model in results},
     })
     return {'path': str(path), 'eligible_pairs': paired, 'expected_pairs': len(context['items']),
-            'partition': context['partition']}
+            'acceptance': 's5_audited'}

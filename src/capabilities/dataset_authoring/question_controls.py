@@ -700,13 +700,13 @@ class _ControlCandidates:
 
 def question_controls(questions, answers, templates, *, covered=(), projections=None, candidate_questions=(),
                       replay_trial=None, receipt_for=None):
-    """Use frozen items from the same template and partition as reusable evidence."""
+    """Use frozen items from the same template as reusable evidence."""
     local = {row['item_id'] for row in questions}
     groups = defaultdict(list)
     for question in (*questions, *candidate_questions):
         gold = answers[question['item_id']]
         template = templates.get(question['template_id'])
-        group = (question['template_id'], question['split'])
+        group = question['template_id']
         if (not template or group in covered or 'quality_input' not in gold
                 or (template['protocol']['interaction_required'] and not template.get('world_program'))
                 or gold.get('retained_interaction')):
@@ -716,7 +716,7 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
         layout = question.get('layout_id') or question.get('scene_group_id') or origin['task_id']
         groups[group].append((gold, layout, control_identity(record)))
     controls = {}
-    for (tid, _), candidates in groups.items():
+    for tid, candidates in groups.items():
         template = templates[tid]
         if template.get('world_program'):
             # Different recipes are never controls for one another. Replay both

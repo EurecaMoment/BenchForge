@@ -6,11 +6,11 @@ import {answerDerivation} from './answer_derivation.mjs';
 import {ApiError, assertSessionDirectory, inside, resolveToken, scopeOf, scopeParams, token} from '../../host/session_scope.mjs';
 
 export const PUBLIC_FIELDS = ['item_id', 'id', 'task_id', 'template_id', 'protocol_id', 'protocol_version',
-  'measurement_variant', 'primary_operation', 'catalog_capability_links', 'provided_information', 'scene_group_id', 'split',
+  'measurement_variant', 'primary_operation', 'catalog_capability_links', 'provided_information', 'scene_group_id',
   'question', 'question_presentation', 'choices', 'media', 'assets', 'output_schema', 'reference_frame', 'history_access_mode',
   'theme_ids', 'layout_id', 'state_id', 'state_key'];
-export const QUALITY_FIELDS = ['requested', 'accepted', 'shortfall', 'per_template', 'requested_per_template', 'split',
-  'requested_split', 'preserve_source_splits', 'per_partition', 'per_template_partitions', 'sft_split', 'sft_items',
+export const QUALITY_FIELDS = ['requested', 'accepted', 'shortfall', 'per_template', 'requested_per_template', 'purpose',
+  'sft_items',
   'training_bundle_eligible', 'public_asset_count', 'scene_groups', 'rejections', 'source', 'benchmark_approved',
   'capability_scope', 'state', 'quantity_contract', 'target_items', 'target_reached', 'delivery_satisfied', 'delivery_status'];
 export const REPORT_FIELDS = [...QUALITY_FIELDS, 'model_api_calls', 'scope', 'metrics', 'total', 'count', 'success_rate',
@@ -37,7 +37,7 @@ export function createPublicArtifactProjector({pick, taskTemplates}) {
     return {...pick(plan, ['pipeline_id', 'version', 'objective', 'edit_revision', 'review_revision', 'applies_edit', 'user_markdown_path']),
       ...(markdown === undefined ? {} : {user_markdown: markdown}), assessment,
       selections: (plan.selections || []).map((row) => pick(row, ['template_ids', 'count', 'reason'])),
-      inputs: pick(plan.inputs || {}, ['seed', 'split', 'preserve_source_splits', 'target_items']),
+      inputs: pick(plan.inputs || {}, ['seed', 'purpose', 'target_items']),
       template_contracts: (plan.template_contracts || []).map((row) => ({...pick(row, ['id', 'task_id', 'task_name',
         'protocol_id', 'parameters', 'effective_measurement_conditions', 'output_schema', 'catalog_capability_links', 'execution']),
       title: planTemplateTitles.get(row.id) || row.task_name})),
@@ -96,15 +96,14 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
     const id = url.searchParams.get('dataset'), scope = scopeOf(url, sessions);
     const {directory, questions} = await datasetFiles(id, roots, scope, exists);
     const page = integer(url.searchParams.get('page'), 1, 1000000), pageSize = integer(url.searchParams.get('page_size'), 24, 96);
-    const template = url.searchParams.get('template') || '', split = url.searchParams.get('split') || '';
+    const template = url.searchParams.get('template') || '';
     const query = (url.searchParams.get('q') || '').toLocaleLowerCase(), workspacePath = url.searchParams.get('workspace_path') || '';
-    const items = [], templates = new Set(), splits = new Set();
+    const items = [], templates = new Set();
     let total = 0, all = 0;
     for await (const {row, index} of jsonLines(questions, signal)) {
       all++;
       if (row.template_id) templates.add(row.template_id);
-      if (row.split) splits.add(row.split);
-      if (template && row.template_id !== template || split && row.split !== split) continue;
+      if (template && row.template_id !== template) continue;
       if (query && ![row.item_id, row.id, row.question, row.task_id, row.template_id, row.layout_id, row.state_key,
         ...(Array.isArray(row.theme_ids) ? row.theme_ids : [])].some((value) => String(value || '').toLocaleLowerCase().includes(query))) continue;
       if (total >= (page - 1) * pageSize && items.length < pageSize) {
@@ -120,7 +119,7 @@ export function createDatasetReader({exists, readJson, pick, publicFields = PUBL
     }
     const report = await readJson(path.join(directory, 'quality_report.json'));
     return {id, items, total, all, page, page_size: pageSize, pages: Math.ceil(total / pageSize),
-      facets: {templates: [...templates].sort(), splits: [...splits].sort()}, report: report ? pick(report, QUALITY_FIELDS) : null,
+      facets: {templates: [...templates].sort()}, report: report ? pick(report, QUALITY_FIELDS) : null,
       authority_exposed: false};
   }
 

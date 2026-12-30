@@ -1,6 +1,5 @@
 """Instantiate exact document templates from program worlds or recorded evidence."""
-from storage.dataset_partitions import PartitionConflict, claim_partitions
-from capabilities.dataset_authoring.evidence_contract import evidence_partition_keys
+from capabilities.dataset_authoring.evidence_contract import observation_source_keys, production_fields
 from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
@@ -54,38 +53,6 @@ from capabilities.dataset_authoring.source_binding import (
 from capabilities.task_catalog.execution_support import execution_template_id
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, retained_references
-
-PARTITIONS = ('train', 'dev', 'test', 'sealed')
-
-
-def collect_partition_claims(records, receipts, inputs):
-    """Claim only sources selected for the frozen output, excluding unused candidates."""
-    claims = {}
-    for record in records:
-        receipt = receipts.for_record(record)
-        partition = evidence_partition(record, inputs)
-        for key in evidence_partition_keys(record, receipt, inputs.get('partition_isolation')):
-            if claims.setdefault(key, partition) != partition:
-                raise ValueError('One evidence source cannot span multiple dataset partitions')
-    return claims
-
-
-def evidence_partition(row, inputs):
-    """Keep frozen single-split plans and explicitly mixed source ledgers distinct."""
-    expected = inputs.get('split')
-    preserve = inputs.get('preserve_source_splits', False)
-    if preserve and 'split' not in row:
-        raise ValueError('preserve_source_splits requires an explicit split on each evidence record')
-    split = row.get('split', expected or 'train')
-    if row.get('partition') in PARTITIONS and row['partition'] != split:
-        raise ValueError('Evidence partition and split must agree')
-    if split not in PARTITIONS:
-        raise ValueError('Each evidence split must be train, dev, test or sealed')
-    if not preserve and expected and split != expected:
-        raise ValueError(f'Evidence partition {split} conflicts with the frozen plan split {expected}. '
-                         'Use a matching accepted source. Evidence split is immutable.')
-    return split
-
 
 def observation_bundles(row, resolve, read_bytes):
     from capabilities.dataset_authoring.observation_inputs import references, row_files
@@ -478,18 +445,6 @@ def packaged_public_media(questions, root):
     return validate_public_media(sorted(files))
 
 
-# Check the fixed data partition for each record and count valid partitions.
-def partition_counts(items):
-    counts = Counter()
-    for item in items:
-        split = item.get('split')
-        if split not in PARTITIONS:
-            raise ValueError('Each item split must be train, dev, test or sealed')
-        counts[split] += 1
-    return {split: counts[split] for split in PARTITIONS if counts[split]}
-
-
-
 # Reject evidence explicitly marked as drill or lacking production qualification.
 def _require_production_evidence(value):
     # Old records may omit these flags. An explicit preparation/smoke marker
@@ -710,7 +665,7 @@ def generator_contract_changed(frozen, template, execution):
     return frozen != current
 
 
-# Allocate and verify production evidence according to template counts, constructing partitioned data, public questions, and private answers.
+# Allocate and verify production evidence according to template counts, constructing the dataset, public questions, and private answers.
 def validated_collection(args, evidence_path):
     receipt = args.get('_validated_collection') or {}
     if (receipt.get('validation_contract') != COLLECTION_VALIDATION
@@ -785,10 +740,7 @@ def repaired_question_spec(spec, repair, *, projection_version=None):
 
 @with_replay_cache
 def produce(args, directory, config=None, *, prepare_controls=None):
-    purpose = args.get('purpose')
-    preserve = args.get('preserve_source_splits', False)
-    if type(preserve) is not bool:
-        raise ValueError('preserve_source_splits must be an explicit boolean')
+    purpose = args.get('purpose', 'evaluation')
     templates = {r['id']: r for r in all_templates()}
     counts = counts_for(args['selections'])
     if set(counts)-set(templates):
@@ -832,7 +784,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
 
         records = ledger_rows(collection['evidence'], collection['evidence_version'])
     else:
-        records = rows(evidence_path) if evidence_path else []
+        records = [production_fields(row) for row in rows(evidence_path)] if evidence_path else []
     by_template = defaultdict(list)
     for record in records:
         by_template[record['template_id']].append(record)
@@ -861,16 +813,13 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             canonical[id(record)] = accepted
     public, authority, rejected = [], [], []
     asset_roots, asset_copies, asset_checks = {}, {}, {}
-    media_copies, source_copies, partition_claims = {}, {}, {}
+    media_copies, source_copies = {}, {}
     task_identities, public_identities = set(), set()
     usage = Counter()
     seed = args.get('seed', 20261013)
-    split = args.get('split', 'train')
-    if split not in PARTITIONS:
-        raise ValueError('split must be train, dev, test or sealed')
     from capabilities.dataset_authoring.dataset_bank import validate_publication_purpose
 
-    validate_publication_purpose(purpose, [split] if not preserve else ())
+    validate_publication_purpose(purpose)
 
     item_start = args.get('_item_id_start', 0)
     template_start = item_start
@@ -919,7 +868,6 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     prepare_parameters(template, row, authored_options=collection is None)
                     receipt = canonical.get(id(row))
                     group = receipt['scene_group_id'] if receipt else row['scene_group_id']
-                    item_split = evidence_partition(row, {'split': split, 'preserve_source_splits': preserve})
                     try:
                         task_identity, public_identity = candidate_identity(template, row, evidence_path.parent)
                         if task_identity in task_identities or public_identity in public_identities:
@@ -975,9 +923,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                 sample = generate(program_id, world_seed, media_dir)
                 if sample is None:
                     continue
-                # All variants derived from the same task world stay in one partition.
                 group = f'program-v1:{template["task_id"]}:{world_seed}'
-                item_split = split
             try:
                 sample['oracle_version'] = fixed_program(tid)
                 missing = {p['name'] for p in template['parameters']}-set(sample['parameters'])
@@ -1108,13 +1054,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     continue
             if difficulty is not None:
                 difficulty_slots.add(slot)
-            # Batch immutable partition claims once and reject conflicting
-            # assignments before publishing the dataset ledger.
-            validate_publication_purpose(purpose, [item_split])
-            keys = evidence_partition_keys(row, receipt, args.get('_partition_isolation')) if receipt else {group}
-            if any(key in partition_claims and partition_claims[key] != item_split for key in keys):
-                raise ValueError('One observation or protected source cannot span multiple partitions')
-            partition_claims.update({key: item_split for key in keys})
+            keys = observation_source_keys(row, receipt) if receipt else {group}
             for version, target in pending_media.items():
                 source_media = Path(version[0])
                 if source_media != target.resolve() and not (
@@ -1157,7 +1097,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                            'provided_information': sample['provided_information'], 'scene_group_id': group,
                            **({key: receipt[key] for key in ('theme_ids', 'layout_id', 'state_id', 'state_key')}
                               if receipt and receipt.get('layout_id') else {}),
-                           'split': item_split, 'question': question, 'question_presentation': presentation, 'media': media, 'assets': assets,
+                           'question': question, 'question_presentation': presentation, 'media': media, 'assets': assets,
                            'output_kind': template['output_kind'], 'output_schema': template['output_schema'],
                            'reference_frame': sample['reference_frame'],
                            'history_access_mode': sample.get('history_access_mode'),
@@ -1197,12 +1137,10 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                          + ', '.join(sorted(set(repairs) - addressed_repairs)))
     if collection is not None:
         validated_collection(args, evidence_path)
-    if partition_claims:
-        claim_partitions(args['_workspace'], partition_claims, preview=True)
     write_indexed(root/'questions.jsonl', public)
     write_indexed(root/'authority.jsonl', authority)
     truth = {r['item_id']: r['answer'] for r in authority}
-    jsonl(root/'sft.jsonl', training_rows(public, truth))
+    jsonl(root/'sft.jsonl', training_rows(public, truth, purpose=purpose))
     write(root/'protocols.json', {'common': document()['common_protocol'], 'templates': [templates[t] for t in counts]})
     from capabilities.dataset_authoring.quantity import evaluate_allocation, scoped_quantity_rules
 
@@ -1232,23 +1170,18 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             args.get('_service_config'))
         if counterfactuals['pairs']:
             write(root / 'question_controls.json', counterfactuals)
-    partitions = partition_counts(public)
-    dataset_split = 'mixed' if len(partitions) > 1 else next(iter(partitions), split)
     report = {'requested': sum(counts.values()), 'accepted': len(public), 'shortfall': sum(counts.values())-len(public),
               'quantity_rules': options, 'quantity_status': quantity['quantity_status'],
-              **({'purpose': purpose} if purpose is not None else {}),
+              'purpose': purpose,
               **({'generator_dependencies': shard_dependencies} if shard_dependencies else {}),
               'item_id_start': args.get('_item_id_start', 0),
-              'per_template': dict(usage), 'requested_per_template': dict(counts), 'split': dataset_split,
-              'requested_split': split, 'preserve_source_splits': preserve,
-              'per_partition': partitions,
-              'per_template_partitions': {tid: partition_counts([row for row in public if row['template_id'] == tid]) for tid in counts},
-              'sft_split': 'train', 'sft_items': partitions.get('train', 0),
+              'per_template': dict(usage), 'requested_per_template': dict(counts),
+              'sft_items': len(public) if purpose == 'training' else 0,
               **({'question_groups': question_groups} if question_groups else {}),
               **({'counterfactual_preflight': {'prepared_pairs': len(counterfactuals['pairs']),
                                                'issues': counterfactuals['issues']}} if counterfactuals else {}),
               'public_asset_count': len(asset_copies),
-              'training_bundle_eligible': dataset_split == 'train' and complete,
+              'training_bundle_eligible': purpose == 'training' and complete,
               'scene_groups': len({r['scene_group_id'] for r in public}), 'rejections': rejected,
               'source': document()['meta']['version'], 'benchmark_approved': False,
               'capability_scope': 'document task operations and measurement variants; links are not validated mastery',
@@ -1266,7 +1199,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             report['next'] = 'Reorder the frozen options via item_repairs, preserving each ID and its full text.'
     if report['shortfall'] and not complete:
         specification = root/'production_spec.json'
-        _write_production_spec(specification, templates, counts, usage, preserve=preserve, split=split,
+        _write_production_spec(specification, templates, counts, usage,
                                observation_requirements=args.get('_template_observation_requirements'))
         report['production_spec'] = str(specification.resolve())
     write(root/'quality_report.json', report)
@@ -1275,9 +1208,9 @@ def produce(args, directory, config=None, *, prepare_controls=None):
         from capabilities.dataset_authoring.question_group_receipts import measurement_controls
         from storage.operation_outputs import logical_path, physical_path
 
-        if not collection or policy['execution_mode'] != 'production' or dataset_split != 'dev':
-            raise ValueError('S4 calibration requires certified development production evidence')
-        pilot = Path(directory) / 'development-pilots' / uuid4().hex
+        if not collection or policy['execution_mode'] != 'production' or purpose != 'evaluation':
+            raise ValueError('S4 calibration requires certified evaluation evidence')
+        pilot = Path(directory) / 'calibration-pilots' / uuid4().hex
         candidate = str(logical_path(pilot / 'question-bank.json'))
         publish_bank(pilot, root, public, layout='dataset', templates=templates, calibration_stage={
             'run': args['_measurement_pilot_run'], 'step': args['_production_step_id'], 'bank': candidate,
@@ -1287,7 +1220,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             **({'item_ids': [row['item_id'] for row in public]} if complete and args.get('_production_run_id') else {})}
 
 
-def _write_production_spec(specification, templates, counts, usage, *, preserve, split, observation_requirements=None):
+def _write_production_spec(specification, templates, counts, usage, *, observation_requirements=None):
     """Describe only missing template slots using their frozen authoring contracts."""
     frozen = observation_requirements or {}
     missing = []
@@ -1301,18 +1234,20 @@ def _write_production_spec(specification, templates, counts, usage, *, preserve,
                         'question_authoring': contract(requirements)})
     write(specification, {'templates': missing,
                          'common_protocol': document()['common_protocol'], 'question_authoring': contract(),
-                         'evidence_record': {'template_id': 'registered template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed', 'split': 'explicit immutable source partition: train/dev/test/sealed' if preserve else split},
+                         'evidence_record': {'template_id': 'registered template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed'},
                          'admission_receipt': 'BenchForge records replay, media and presentation checks from S3; S5 audits delivery',
                          'interactive_addition': 'episode_executed=true with recorded real action/observation/terminal trace; history tasks freeze history_access_mode',
                          'next': 'Use the registered answer program for each selected template and bind its public parameters and accepted observations in evidence JSONL.'})
 
 
-def training_rows(questions, truth):
+def training_rows(questions, truth, *, purpose):
+    if purpose != 'training':
+        return []
     return [{'item_id': row['item_id'],
              'messages': [{'role': 'user', 'content': row['question']},
                           {'role': 'assistant', 'content': json.dumps(truth[row['item_id']], ensure_ascii=False)}],
              'images': row['media'], 'assets': row.get('assets', [])}
-            for row in questions if row['split'] == 'train']
+            for row in questions]
 
 
 def archive_bundle(target, files, root, *, extra=()):
@@ -1506,7 +1441,7 @@ def prepare_item_repair(root, directory, args, repairs):
     for name, ledger in (('questions.jsonl', questions), ('authority.jsonl', authority)):
         if rows(candidate / name) != ledger:
             write_indexed(candidate / name, ledger)
-    sft = training_rows(questions, {key: row['answer'] for key, row in by_id.items()})
+    sft = training_rows(questions, {key: row['answer'] for key, row in by_id.items()}, purpose=report['purpose'])
     if rows(candidate / 'sft.jsonl') != sft:
         jsonl(candidate / 'sft.jsonl', sft)
     if receipts is not None:
@@ -1524,20 +1459,6 @@ def prepare_item_repair(root, directory, args, repairs):
     if read(candidate / 'quality_report.json') != report:
         write(candidate / 'quality_report.json', report)
     return candidate, changed
-
-
-def partition_repair(dataset, directory, error):
-    """Use the ordinary targeted S3 replay when another release wins an exposure race."""
-    issues = [{'check': 'source_receipt', 'issue': str(error), 'template_id': gold['template_id'],
-               'item_id': gold['item_id']} for gold in rows(Path(dataset) / 'authority.jsonl')
-              if error.source in gold.get('source_keys', ())]
-    if not issues:
-        return None
-    report = Path(directory) / f'partition-conflict-{uuid4().hex}.json'
-    write(report, {'issues': issues})
-    return {'state': 'needs_input', 'stage': 'S5', 'dataset': str(dataset), 'item_quality': str(report),
-            'failed_items': len(issues), 'quality_findings': issues, 'issues_by_check': {'source_receipt': len(issues)},
-            'next': 'Use replay_deficient_step to replace the affected observations with independent sources.'}
 
 
 @with_replay_cache
@@ -1670,45 +1591,28 @@ def package(args, directory, config=None, *, audit=None):
             verify_question_group_manifest(root, questions, [answers[row['item_id']] for row in questions],
                                            templates, receipts, planned)
 
-    partitions = partition_counts(questions)
     from capabilities.dataset_authoring.dataset_bank import publish_bank, validate_publication_purpose
     from service_access.access_scope import current_access
 
-    purpose = args.get('purpose', report.get('purpose'))
-    if report.get('purpose') is not None and purpose != report['purpose']:
+    purpose = args.get('purpose') or report.get('purpose')
+    if purpose != report.get('purpose'):
         raise ValueError('Delivery purpose must match the frozen production purpose')
-    validate_publication_purpose(purpose, partitions)
+    validate_publication_purpose(purpose)
     if quality_result and current_access() is not None:
-        claims = {}
         for question in questions:
             gold = answers[question['item_id']]
             record = gold['quality_input']['record']
-            keys = evidence_partition_keys(record, receipts.for_record(record), args.get('_partition_isolation'))
+            keys = observation_source_keys(record, receipts.for_record(record))
             if gold.get('source_keys') != sorted(keys):
                 raise ValueError('Delivery observation lineage differs from the verified source')
-            for key in keys:
-                if claims.setdefault(key, question['split']) != question['split']:
-                    raise ValueError('One observation cannot span multiple dataset partitions')
-        try:
-            claim_partitions(current_access().root_path, claims, preview=True)
-        except PartitionConflict as error:
-            repair = partition_repair(root, directory, error)
-            if not repair:
-                raise
-            return repair
-    dataset_split = 'mixed' if len(partitions) > 1 else next(iter(partitions), report['split'])
-    if len(partitions) > 1 and report.get('preserve_source_splits') is not True:
-        raise ValueError('Mixed evidence requires explicit preserve_source_splits in production')
-    if report['split'] != dataset_split or report.get('per_partition', partitions) != partitions:
-        raise ValueError('Dataset partition report does not match its actual item splits')
     if report['accepted'] != len(questions):
         raise ValueError('Dataset report count does not match its actual items')
     sft_path = root/'sft.jsonl'
     sft = rows(sft_path) if sft_path.is_file() else []
-    expected_sft = training_rows(questions, {key: row['answer'] for key, row in answers.items()})
+    expected_sft = training_rows(questions, {key: row['answer'] for key, row in answers.items()}, purpose=purpose)
     if sft != expected_sft:
         raise ValueError('SFT rows must exactly match the public training questions and authority answers')
-    training_allowed = set(partitions) == {'train'}
+    training_allowed = purpose == 'training'
     if not training_allowed and (Path(directory)/'training_bundle.zip').exists():
         raise ValueError('Use a new package directory; an old training bundle cannot accompany a non-training dataset')
     media = packaged_public_media(questions, root)
@@ -1812,7 +1716,7 @@ def package(args, directory, config=None, *, audit=None):
                 write(checkpoint, {'inputs': versions, 'archive': file_version(target)})
             bundle_names[kind] = target.name
         manifest = {'schema': 'benchforge.delivery/v1', 'accepted': len(questions),
-                    'per_partition': partitions, 'bundles': bundle_names}
+                    'purpose': purpose, 'bundles': bundle_names}
         if binding:
             manifest['item_binding_revision'] = binding['revision']
 
@@ -1830,7 +1734,7 @@ def package(args, directory, config=None, *, audit=None):
 
             templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
             bank = publish_bank(release, root, questions, layout='dataset', templates=templates, audited=True,
-                                batch_run=args.get('_batch_run'),
+                                batch_run=args.get('_batch_run'), purpose=purpose,
                                 projection=stage / 'question-bank.json', expected_sources=frozen_sources,
                                 controls=measurement_controls(group_quality))
         verify_sources()
@@ -1875,10 +1779,10 @@ def package(args, directory, config=None, *, audit=None):
     return {**bundles, **repair_receipt, 'delivery_closure': {
                 'path': str(closure_path.resolve()), 'version': file_version(closure_path)},
             **quality_sources, 'dataset': str(root), 'accepted': report['accepted'],
-            'split': dataset_split, 'per_partition': partitions,
+            'purpose': purpose,
             'public_asset_count': len(assets),
             'delivery_receipt': str((release / 'delivery-receipt.json').resolve()),
             **({'production_binding': binding} if binding else {}),
             **({'question_bank': str(bank)} if bank else {}),
-            'sft_split': 'train', 'sft_items': len(sft), 'training_bundle_eligible': training_allowed,
+            'sft_items': len(sft), 'training_bundle_eligible': training_allowed,
             'quality_report': str(root/'quality_report.json')}

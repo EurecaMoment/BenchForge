@@ -12,7 +12,7 @@ from sqlalchemy import select
 from database.config import normalize_database_url
 from database.engine import engine_for, workspace_id
 from database.migrations import initialize_schema
-from database.schema import (active_plans, dataset_groups, native_jobs, operations, reviews,
+from database.schema import (PRODUCTION_SOURCE_PREFIXES, active_plans, dataset_groups, native_jobs, operations, reviews,
                              legacy_review_ids, legacy_events, runs, work_items, events, request_keys)
 from database.transactions import insert_statement, lock_entity
 
@@ -139,6 +139,8 @@ def migrate_workspace(workspace, database_url):
                           pending=bool(row.get("pending")), changes=_json(row.get("changes"), []))
             imported["plans"] += _import(connection, active_plans, values, ["workspace_id", "session"])
         for row in _read(root, "dataset_groups"):
+            if row["id"].removeprefix("partition-conflict-v1:").startswith(PRODUCTION_SOURCE_PREFIXES):
+                continue
             values = dict(workspace_id=namespace, id=row["id"], split=row["split"])
             imported["groups"] += _import(connection, dataset_groups, values, ["workspace_id", "id"])
             split = connection.execute(select(dataset_groups.c.split).where(

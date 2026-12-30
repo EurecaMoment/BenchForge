@@ -68,7 +68,7 @@ Create `examples/training-preset/` under the DSH source root and save the local 
             config:
               prefix: |
                 You are a training data production Agent.
-                Attach data version, partition, and quality assurance receipts when reporting artifacts.
+                Attach data version, source revision, and quality assurance receipts when reporting artifacts.
 ```
 
 | Location | Writing Standards |
@@ -193,8 +193,8 @@ export default class DatasetPolicy extends Service {
     super(ctx, 'datasetPolicy')
   }
 
-  canSubmit(split: string, validated: boolean): boolean {
-    return split === 'train' && validated
+  canSubmit(purpose: string, validated: boolean): boolean {
+    return purpose === 'training' && validated
   }
 }
 ```
@@ -248,7 +248,7 @@ Add `dsh-persona` to `config.plugins`. `prefix` required,`suffix` defaults to em
   config:
     prefix: |
       You are a training data production Agent; the current model is {{model}}.
-      Cite data version, partition, and actual QC receipts when reporting.
+      Cite data version, source revision, and actual QC receipts when reporting.
     suffix: |
       Provide a locatable artifact ID after artifact submission.
     complete: false
@@ -422,10 +422,10 @@ Reply citing inspected artifacts, actual receipts, and missing items.
 ```ts
 ctx.skills.register({
   name: 'dataset-review',
-  description: 'Verify collection receipts, data versions, and partitions.',
+  description: 'Verify collection receipts, data versions, and source revisions.',
   source: 'runtime',
   invocation: { modelInvocable: true, userInvocable: true },
-  content: 'Verify collection receipts and artifact IDs item by item, then report the version and partition of available data.',
+  content: 'Verify collection receipts and artifact IDs item by item, then report the version and provenance of available data.',
 })
 ```
 
@@ -456,7 +456,7 @@ export function apply(ctx: Context): void {
     async get(candidate, { signal }) {
       signal?.throwIfAborted()
       if (candidate.locator !== skill.name) return undefined
-      return { ...skill, content: 'Verify partitions, sample counts, artifact IDs, and complete receipts.' }
+      return { ...skill, content: 'Verify source bindings, sample counts, artifact IDs, and complete receipts.' }
     },
   }))
 }
@@ -509,7 +509,7 @@ export function apply(ctx: Context): void {
           return { resourceTemplates: [] }
         case 'resources/read':
           if (request.uri !== resource.uri) throw new Error('The acceptance protocol URI does not exist.')
-          return { contents: [{ uri: resource.uri, mimeType: resource.mimeType, text: 'Retain partition labels and artifact acceptance receipts.' }] }
+          return { contents: [{ uri: resource.uri, mimeType: resource.mimeType, text: 'Retain source references and artifact acceptance receipts.' }] }
       }
     },
   })
@@ -867,7 +867,7 @@ Convert `dsh-plan-mode` Mounted in presets as an isolated group.`section` The on
       name: '@deepseek-ai/dsh-plan-mode'
       config:
         section: |
-          First record data source, partition, collection parameters, and acceptance criteria.
+          First record data source, revision, collection parameters, and acceptance criteria.
           Use exit_plan_mode to submit the complete production plan for user review.
 ```
 
@@ -1780,7 +1780,7 @@ Provide two declarations, `data-evaluation` and `training-data`, within a single
 |---|---|---|
 | Run instructions | Evaluation protocols, scoring, and reporting evidence | Training data protocols, version records, production, and failure classification. |
 | Scoped Tools | Scenarios, annotations, questions, run evaluations, queries, and report exports | Data production, validation, training submission, and status queries |
-| Per-round Context | Evaluation run, data version, combinations, and scoring protocol | Batch ID, split, collection configuration, trained model, and previous round receipt |
+| Per-round Context | Evaluation run, data version, combinations, and scoring protocol | Batch ID, publication purpose, collection configuration, trained model, and previous round receipt |
 | Business Validation | Server-side validation of evaluation configuration and dataset versions, saving benchmark results | Server-side queries partitions and validation results based on trusted records, submitting training tasks with idempotency keys |
 | Web Workbench | Start `data-evaluation` sessions, displaying evaluation stages and reports | Start `training-data` sessions, displaying data batches, training jobs, and regression metrics |
 
@@ -1801,7 +1801,7 @@ Below is a local overlay. It reuses the `count_artifacts` tool module and Skill 
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are responsible for data evaluation. Report citing evaluation protocols, data partitions, and result receipts.
+              prefix: You are responsible for data evaluation. Report citing evaluation protocols, source references, and result receipts.
           - id: artifact-tools
             name: 'file:///C:/path/to/deepseek-harness/examples/training-preset/artifact-tools.ts'
           - id: skill-filesystem

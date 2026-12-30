@@ -51,7 +51,7 @@ def _sign(access, data):
 
 def quality_work(questions, answers, templates, *, variants=None, review_variants=None,
                  review_fraction=0):
-    """Choose reproducible samples within each template and dataset split."""
+    """Choose reproducible samples within each template."""
     groups = defaultdict(list)
     work = {}
     variants = variants or {}
@@ -65,13 +65,13 @@ def quality_work(questions, answers, templates, *, variants=None, review_variant
         named_references = isinstance(presentation.get('stem'), str) and internal_reference_mentions(
             presentation, gold['parameters'])
         work[item] = {'review': False, 'ablation': False, 'control': False}
-        groups[(question['template_id'], question.get('split'))].append((item, (
+        groups[question['template_id']].append((item, (
             wording, len(question.get('media', ())), len(question.get('assets', ())),
             bool(question.get('interaction')), len(presentation.get('options', ())), bool(named_references),
         )))
-    for (tid, split), rows in groups.items():
+    for tid, rows in groups.items():
         items = sorted(item for item, _ in rows)
-        rng = Random(f'{QUALITY_POLICY}:{tid}:{split}')
+        rng = Random(f'{QUALITY_POLICY}:{tid}')
         paired_items = [item for item in items if not answers[item].get('retained_interaction')]
         eligible = [item for item in paired_items if valid_control_pair(variants.get(item), tid)]
         if paired_items:
@@ -1017,8 +1017,6 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
     if ((origin.get('task_id'), origin.get('revision')) != (accepted['task_id'], accepted['revision'])
             or question['scene_group_id'] != accepted['scene_group_id']):
         raise ValueError('Packaged item does not belong to its accepted scene identity')
-    if frozen['record'].get('split') not in (None, question['split']):
-        raise ValueError('Packaged item conflicts with its evidence partition')
     if any(question.get(key) != accepted.get(key)
            for key in ('theme_ids', 'layout_id', 'state_id', 'state_key') if key in question):
         raise ValueError('Packaged item scene layout or state differs from its acceptance')
@@ -1111,7 +1109,7 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         }
     if pair is not None:
         bases = {role: (control_bases or {}).get(role, variant_base) for role in pair}
-        dependencies.update(verify_control_pair(authority, template, question['split'], source, pair, bases,
+        dependencies.update(verify_control_pair(authority, template, source, pair, bases,
                                                 projections or {}, receipts=receipts, policy=policy,
                                                 config=config))
         result.update(changed='answer_changed', invariant='answer_preserved',
@@ -1176,7 +1174,7 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         detail = None
         if template.get('base_template_id', template['id']) == 'C15-T01':
             detail = ('No accepted changed/invariant pair matches this camera-motion group. '
-                      'Reuse a registered fixed-orientation episode from the same layout and dataset partition if it contains '
+                      'Reuse a registered fixed-orientation episode from the same layout if it contains '
                       'a different measured direction; otherwise request only the missing direction in S3. '
                       'Select and bind its real chronological frame pair. Use non-forward segments in the affected '
                       'S4 shard as well as in the changed control; reordering a forward clip is insufficient.')
@@ -1272,7 +1270,7 @@ def control_preserves(gold, template, variant, config):
 
 
 
-def verify_control_pair(gold, template, split, source, pair, bases, projections, *, receipts, policy,
+def verify_control_pair(gold, template, source, pair, bases, projections, *, receipts, policy,
                         config=None, authored=()):
     """Replay the complete pair with the same checks at admission and publication."""
     frozen = gold['quality_input']
@@ -1291,10 +1289,9 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
                 if (role in authored or record != frozen['record']
                         or record.get('parameters') != gold['parameters']
                         or source['parameters'] != gold['parameters']
-                        or record.get('split') != split
                         or not isinstance(projection, (tuple, list)) or len(projection) != 3
                         or tuple(projection[:2]) != (role, 'world_intervention')):
-                    raise ValueError('Use both registered controls on the frozen world and item split')
+                    raise ValueError('Use both registered controls on the frozen world')
                 dependencies.add(verify_world_observation(template, record, baseline, bases[role]))
                 variant = {'world_intervention': projection[2]}
                 if control_preserves(gold, template, variant, config) != (role == 'invariant'):
@@ -1316,8 +1313,6 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
                           'media': [str(path) for path in variant['media']],
                           'assets': [str(path) for path in variant['assets']]}
                 validate_visible_input_claims(packet, Path)
-            if record.get('split') not in (None, split):
-                raise ValueError('Counterfactual controls must stay in the item dataset partition')
             public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
             if not public_program and (baseline['task_id'] != variant['receipt']['task_id']
                     and receipt_layout(baseline) != receipt_layout(variant['receipt'])):
@@ -1358,7 +1353,7 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
     return dependencies
 
 
-def check_control_trial(gold, template, split, pair, bases, projections, *, receipts, policy, config, authored=()):
+def check_control_trial(gold, template, pair, bases, projections, *, receipts, policy, config, authored=()):
     frozen = gold['quality_input']
     try:
         baseline = {'receipt': receipts.for_record(frozen['record']), 'parameters': gold['parameters'],
@@ -1369,7 +1364,7 @@ def check_control_trial(gold, template, split, pair, bases, projections, *, rece
         raise QualityWorkRequired('template_controls', ['changed', 'invariant'], str(error)) from error
     except (ValueError, KeyError, TypeError, FileNotFoundError, PermissionError) as error:
         raise QualityWorkRequired('template_controls', ['changed', 'invariant'], str(error)) from error
-    return verify_control_pair(gold, template, split, baseline, pair, bases, projections,
+    return verify_control_pair(gold, template, baseline, pair, bases, projections,
                                receipts=receipts, policy=policy, config=config, authored=authored)
 
 
@@ -1390,7 +1385,7 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
         original = gold['quality_input']['record']
         proposed = {**pair, **dict.fromkeys(planned, original)}
         try:
-            check_control_trial(gold, template, entries[item]['split'], proposed,
+            check_control_trial(gold, template, proposed,
                                 {role: bases.get(record.get('item_id'), bases[item]) for role, record in proposed.items()},
                                 planned, receipts=receipts, policy=policy, config=config)
         except QualityWorkRequired as error:
@@ -1400,20 +1395,20 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
             del pairs[item]
         else:
             pairs[item] = proposed
-    covered = {(entries[item]['template_id'], entries[item]['split']) for item in pairs}
-    covered.update((issue['template_id'], entries[issue['item_id']]['split']) for issue in issues)
+    covered = {entries[item]['template_id'] for item in pairs}
+    covered.update(issue['template_id'] for issue in issues)
     for item, row in entries.items():
-        key = row['template_id'], row['split']
-        template = templates[key[0]]
+        key = row['template_id']
+        template = templates[key]
         if (key in covered or 'operator_program' in template or answers[item].get('retained_interaction')
                 or 'quality_input' not in answers[item]):
             continue
         # A sibling shard or an authored control may still complete the pair.
         # Never discard the certified rows or move the independent review sample.
         covered.add(key)
-        issues.append({'template_id': key[0], 'split': key[1], 'owner_stage': 'S4',
+        issues.append({'template_id': key, 'owner_stage': 'S4',
                        'check': 'template_controls', 'required': ['changed', 'invariant'],
-                       'issue': 'No local replay pair. Check same-split sibling evidence or supply source-bound controls.'})
+                       'issue': 'No local replay pair. Check sibling evidence or supply source-bound controls.'})
     return {'schema': COUNTERFACTUAL_PREFLIGHT, 'pairs': pairs, 'projections': projections, 'issues': issues}
 
 
@@ -1442,7 +1437,7 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
         return next((Path(source['base']) for source in sources[record.get('item_id')]
                      if source['record'] == record), root)
 
-    covered = {(row['template_id'], row['split']) for row in questions
+    covered = {row['template_id'] for row in questions
                if valid_control_pair(variants.get(row['item_id']), row['template_id'])}
     generated = question_controls(questions, answers, templates, covered=covered, projections=projections,
                                   candidate_questions=candidate_questions, replay_trial=replay_trial, receipt_for=receipt_for)
@@ -1452,9 +1447,9 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
         variants[item] = {**pair, **dict.fromkeys(projected, original)}
     if review_variants is not None:
         review_variants.update(variants)
-    splits = {row['item_id']: row['split'] for row in questions}
+    local_items = {row['item_id'] for row in questions}
     for item, pair in submitted.items():
-        if item not in answers or not isinstance(pair, dict) or (validate_trial and item not in splits):
+        if item not in answers or not isinstance(pair, dict) or (validate_trial and item not in local_items):
             continue
         gold = answers[item]
         template = templates.get(gold['template_id'])
@@ -1472,7 +1467,7 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
                                 if role not in pair}
         try:
             if validate_trial and gold.get('quality_input'):
-                validate_trial(gold, template, splits[item], merged, proposed_bases, proposed_projections,
+                validate_trial(gold, template, merged, proposed_bases, proposed_projections,
                                authored=pair.keys())
             elif execution_template_id(template) in PUBLIC_PROGRAM_IDS:
                 for role, record in pair.items():

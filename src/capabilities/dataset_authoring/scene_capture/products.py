@@ -66,7 +66,7 @@ def filter_readable_candidates(pairs):
 
 
 # First verify scene acceptance and delivery contracts, then atomically publish the complete data version and retain failed exports for audit.
-def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=None):
+def produce(directory,purpose='evaluation',intent=None,*,stop=None,context=None,model=None):
     """Commit a complete release atomically; keep partial export attempts for audit."""
     intent = intent or {}
     requested_mode = intent.get('execution_mode')
@@ -80,13 +80,13 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=Non
     check_cancelled(stop, 'product export')
     from capabilities.scene_authoring.validation.acceptance import require_accepted
     require_accepted(directory.parent.parent,directory,policy_mode)
-    if split not in {'dev','train'}:raise ValueError('split must be dev or train')
+    if purpose not in {'evaluation','training'}:raise ValueError('purpose must be evaluation or training')
     published=directory/'release'
     with file_lock(directory / '.release.lock'):
         receipt=published/'complete.json'
         if receipt.exists():
             summary=json.loads(receipt.read_text(encoding='utf-8'))
-            if summary['split']!=split:raise ValueError('Completed release split is immutable; use its original split')
+            if summary['purpose']!=purpose:raise ValueError('Completed release purpose is immutable')
             if summary['accepted']<1:raise ValueError('Existing empty release is not a usable dataset; retain it for inspection')
             return summary
         if published.exists():
@@ -96,7 +96,7 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None,model=Non
         summary=_produce(
             directory,
             attempt,
-            split,
+            purpose,
             intent,
             stop=stop,
             context=context,
@@ -145,7 +145,7 @@ def _select_question_images(directory,capture,frames,target):
 
 
 # Select, render, and review questions within a limited review budget, outputting public questions, private answers, and diagnostic reports.
-def _produce(directory,release,split,intent,*,stop=None,context=None,model=None):
+def _produce(directory,release,purpose,intent,*,stop=None,context=None,model=None):
     intent = intent or {}
     target = intent.get('target_items', 24)
     quantity_contract = validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
@@ -201,7 +201,7 @@ def _produce(directory,release,split,intent,*,stop=None,context=None,model=None)
                 item={k:row[k] for k in ('item_id','template_id','question','options','answer_type','task_contract','scoring')}
                 media=release/'images';media.mkdir(exist_ok=True)
                 shutil.copy2(row['image'],media/Path(row['image']).name)
-                item['image']='images/'+Path(row['image']).name;item['split']=split
+                item['image']='images/'+Path(row['image']).name
                 public.append(item)
                 authority.append({'item_id':row['item_id'],'answer':row['answer'],'derivation':row['derivation'],'evidence':row['provenance'],'truth_domain':'synthetic_world','GT_writer':'benchforge_backend.spatial_tasks.generate_spatial'})
             save_selection('reviewing')
@@ -209,11 +209,11 @@ def _produce(directory,release,split,intent,*,stop=None,context=None,model=None)
     save_selection('target_reached' if len(public)>=target else ('review_budget_exhausted' if len(reviews)>=review_budget else 'candidate_pool_exhausted'))
     write_json(release/'model_bundle.json',public);write_json(release/'authority_bundle.json',authority)
     write_json(release/'item_reviews.json',reviews)
-    if split=='train':
+    if purpose=='training':
         answers={a['item_id']:a['answer'] for a in authority}
         with (release/'sft.jsonl').open('w',encoding='utf8') as out:
             for p in public:out.write(json.dumps({'messages':[{'role':'user','content':p['question']+' '+json.dumps(p['options'],ensure_ascii=False)},{'role':'assistant','content':json.dumps(answers[p['item_id']],ensure_ascii=False)}],'images':[p['image']],'source_item_id':p['item_id']},ensure_ascii=False)+'\n')
-    summary={'candidates_reviewed':len(selected),'templates':sorted({p['template_id'] for p in public}),'frames':len(evidence['frames']),'split':split,'purpose':'training_sft' if split=='train' else 'development_benchmark','robot_trajectories':False,'quality_grade':'pilot','source':'native_isaac','scene_family':intent.get('scene_family',directory.parent.name),'harness_reused':'spatial_tasks.generate_spatial/select_diverse/render','all_items_semantically_reviewed':True}
+    summary={'candidates_reviewed':len(selected),'templates':sorted({p['template_id'] for p in public}),'frames':len(evidence['frames']),'purpose':purpose,'robot_trajectories':False,'quality_grade':'pilot','source':'native_isaac','scene_family':intent.get('scene_family',directory.parent.name),'harness_reused':'spatial_tasks.generate_spatial/select_diverse/render','all_items_semantically_reviewed':True}
     summary.update(delivery_status(len(public), target, quantity_contract))
     summary['execution_mode'] = execution_mode
     summary['run_context'] = run_context.to_dict() if run_context else None
@@ -246,7 +246,7 @@ def _produce(directory,release,split,intent,*,stop=None,context=None,model=None)
         for p in (release/'images').glob('*.png') if (release/'images').exists() else []:archive.write(p,p.relative_to(release))
     with zipfile.ZipFile(release/'authority_bundle.zip','w',zipfile.ZIP_DEFLATED) as archive:
         for name in ('authority_bundle.json','collection_report.json','item_reviews.json','data_selection.json'):archive.write(release/name,name)
-    if split=='train':
+    if purpose=='training':
         with zipfile.ZipFile(release/'training_bundle.zip','w',zipfile.ZIP_DEFLATED) as archive:
             archive.write(release/'sft.jsonl','sft.jsonl')
             for p in (release/'images').glob('*.png') if (release/'images').exists() else []:archive.write(p,p.relative_to(release))

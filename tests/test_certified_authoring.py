@@ -339,8 +339,8 @@ class CertifiedAuthoringTests(TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
 
-            def item(name, split, first, answer):
-                question = {'item_id': name, 'template_id': tid, 'split': split}
+            def item(name, first, answer):
+                question = {'item_id': name, 'template_id': tid}
                 record = {**question, 'parameters': {'A': first, 'B': 'stationary'},
                           'provenance': {'task_id': 'scene', 'revision': 0, 'path': 'source.json'},
                           'question_spec': {'options': ['+X', '-X', '+Y', '-Y']}}
@@ -348,13 +348,12 @@ class CertifiedAuthoringTests(TestCase):
                         'quality_input': {'record': record, 'base': str(root / name)}}
                 return question, gold
 
-            primary, gold = item('baseline', 'dev', 'right', '+X')
-            external, wrong_partition = item('heldout', 'test', 'left', '-X')
-            sibling, contrast = item('sibling', 'dev', 'left', '-X')
-            answers = {row['item_id']: row for row in (gold, wrong_partition, contrast)}
+            primary, gold = item('baseline', 'right', '+X')
+            sibling, contrast = item('sibling', 'left', '-X')
+            answers = {row['item_id']: row for row in (gold, contrast)}
             projections = {}
             variants, bases = control_inputs(root, [primary], answers, {tid: template}, {}, {},
-                                             projections=projections, candidate_questions=(external, sibling))
+                                             projections=projections, candidate_questions=(sibling,))
             pair = variants[primary['item_id']]
             self.assertEqual(pair['changed']['item_id'], 'sibling')
             self.assertEqual(bases['baseline']['changed'], root / 'sibling')

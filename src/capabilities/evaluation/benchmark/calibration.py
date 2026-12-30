@@ -6,7 +6,6 @@ from statistics import mean
 from capabilities.evaluation.benchmark.measurement import _interval
 
 
-FEEDBACK_PARTITIONS = frozenset({'dev', 'curriculum_dev', 'selection_dev'})
 SCHEMA = 'benchforge.measurement-calibration/v1'
 
 

@@ -57,12 +57,12 @@ function shardProgress([step, missing, accepted, groups, issues, coverage, gaps]
   return [step, missing, accepted, groups, checks, coverage, gaps];
 }
 
-export function collectionWorkIdentity(shards, sceneSources, split, preserve) {
+export function collectionWorkIdentity(shards, sceneSources) {
   const progress = shards.map(shard => shardProgress([shard.step, shard.missing, shard.accepted,
     shard.question_group_ids, shard.issues, shard.coverage, shard.selection_gaps]));
   const lanes = shards.map(shard => candidateWorkForShard(shard).lane);
   const sources = sceneSources.map(row => [row.task_id, row.revision]).sort();
-  return JSON.stringify({progress, lanes, sources, split, preserve}, stableObject);
+  return JSON.stringify({progress, lanes, sources}, stableObject);
 }
 
 export async function sameCollectionWork(root, task, current) {
@@ -141,8 +141,6 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
   if (preflight && !reportSteps.size) reportSteps.add("s3-preflight");
   const contracts = new Map((plan.template_contracts || []).map((row) => [row.id, row]));
   const counts = plannedCounts(plan.inputs?.selections);
-  const split = plan.inputs?.split ?? plan.requirement_contract?.split;
-  const preserve = plan.inputs?.preserve_source_splits === true;
   const reports = [], deficits = new Map();
   const sceneSources = new Map();
   for (const step of Object.values(state.steps || {})) {
@@ -253,11 +251,10 @@ export async function readCollectionDispatch(root, parent, { planPath, run, auto
       contract: contracts.get(row.template_id),
       coverage: row.shards.map((shard) => ({ step: shard.step, ...shard.coverage })),
       question_authoring_required: reports.some((report2) => report2.value.question_authoring_required === true),
-      identity: collectionWorkIdentity(row.shards, [...sceneSources.values()], split, preserve)
+      identity: collectionWorkIdentity(row.shards, [...sceneSources.values()])
     };
   }).sort((a, b) => a.template_id.localeCompare(b.template_id));
   const report = {
-    split, preserve_source_splits: preserve,
     scene_sources: [...sceneSources.values()],
     question_authoring_required: reports.some((report2) => report2.value.question_authoring_required === true),
     validation_contract: reports.find((report2) => report2.value.validation_contract)?.value.validation_contract,
@@ -313,8 +310,6 @@ export async function buildCollectionAssignments(root, parentId, dispatch, { bat
       ...Object.fromEntries(Object.entries(deficit).filter(([key3]) => key3 !== "identity")),
       question_authoring_required: dispatch.report.question_authoring_required === true,
       validation_contract: dispatch.report.validation_contract,
-      split: dispatch.report.split,
-      preserve_source_splits: dispatch.report.preserve_source_splits,
       scene_sources: dispatch.report.scene_sources || [],
       require_native_episode: dispatch.report.require_native_episode === true
     };
@@ -338,9 +333,6 @@ export async function buildCollectionAssignments(root, parentId, dispatch, { bat
       prompt: [
         "Fill only template " + deficit.template_id + " using the granted snapshot of this frozen assignment: " + assignmentPath + ".",
         "The official preflight admitted " + deficit.accepted + " rows and still needs " + deficit.missing + ".",
-        dispatch.report.split && !dispatch.report.preserve_source_splits
-          ? "Use the plan dataset split " + dispatch.report.split + " for the evidence rows. Select scenes by capability."
-          : "Preserve the dataset partition of each evidence row.",
         "For static RGB, reference the accepted view_index. For trajectory RGB, use each certified batch_id, job_id and view_id in provenance.retained_frames in media order. Only attach native_episode_id for the actual episode. Keep private depth, labels and evidence out of RGB media.",
         "The frozen S1 reserve is recorded in assignment.candidate_work. For each step, produce up to target_new_candidates additional distinct rows in its named lane. Include previously submitted rows for that step in the replacement ledger, then add only the bounded new candidates so the total never exceeds candidate_limit. Fill the primary candidate limit first. When the lane is fallback, include the earlier primary rows plus the bounded fallback rows. Every row still must pass the unchanged formal S3, S4 and S5 checks.",
         "Read selection_gaps along with the assigned template contract, coverage and failed-record diagnostics. Prefer candidates that fill the listed layout, condition or answer gaps. Reuse accepted observations and keep creative scenario choices compatible with the original requirement.",

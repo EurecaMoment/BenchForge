@@ -77,7 +77,7 @@ def _edited_selections(plan, coverage):
 
 
 # Save user edits after validating session and base plan versions, updating derived plan bindings and marking the pending application state.
-def save_edit(workspace,session,base_plan,assessment=None,split=None,*,markdown=None,base_markdown=None):
+def save_edit(workspace,session,base_plan,assessment=None,*,markdown=None,base_markdown=None):
     markdown_edit = markdown is not None
     if markdown_edit:
         if assessment is not None:
@@ -139,13 +139,9 @@ def save_edit(workspace,session,base_plan,assessment=None,split=None,*,markdown=
     inputs=deepcopy(old['inputs'])
     inputs.update(selections=selections,target_items=document['dataset']['target_items'],seed=document['dataset']['seed'],
                   target_scene_count=document['scenes']['target_scene_count'])
-    if split is not None:
-        if split not in ('train','dev','test','sealed'):raise ValueError('Unknown execution partition')
-        inputs['split']=split
     changes=[key for key in document if document.get(key)!=prior_assessment.get(key)]
     if markdown_edit and markdown != old.get('user_markdown'):
         changes.append('markdown_document')
-    if inputs.get('split')!=old['inputs'].get('split'):changes.append('split')
     if not changes:return {'state':'unchanged','plan':str(base)}
     steps=deepcopy(old['steps'])
     # Recursively update frozen input bindings in the plan; preserve deferred bindings expressed as variable references.
@@ -153,7 +149,7 @@ def save_edit(workspace,session,base_plan,assessment=None,split=None,*,markdown=
         if isinstance(value,list):return [update_bindings(child) for child in value]
         if not isinstance(value,dict):return value
         return {key:deepcopy(child) if key=='selections' and selections==old['inputs'].get('selections',old.get('selections',[]))
-                else deepcopy(inputs[key]) if key in ('selections','target_items','seed','split','target_scene_count') and
+                else deepcopy(inputs[key]) if key in ('selections','target_items','seed','target_scene_count') and
                 key in inputs and not (isinstance(child,str) and child.startswith('$')) else update_bindings(child) for key,child in value.items()}
     steps=update_bindings(steps)
     args={'objective':document['summary'],'pipeline_id':old['pipeline_id'],'assessment':document,

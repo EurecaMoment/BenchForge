@@ -119,7 +119,7 @@ def _draft(row, revised, params, answer, *, ordered=False):
     # The accepted observation restores provenance, media and group membership.
     # Never copy the admission, answer path, cached truth or verification flags.
     draft = {key: row[key] for key in ('schema', 'row_id', 'item_id', 'template_id', 'protocol_id',
-             'split', 'evidence_row_id', 'provided_information', 'reference_frame', 'history_access_mode',
+             'evidence_row_id', 'provided_information', 'reference_frame', 'history_access_mode',
              'oracle_version', 'measurement_variant', 'difficulty', 'step') if key in row}
     draft.update(parameters=params, question_spec=revised, derive_answer=True,
                  provenance={'kind': row['provenance']['kind'], 'derivation': {'oracle': row['oracle_version']}})

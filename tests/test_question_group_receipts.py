@@ -122,8 +122,7 @@ class QuestionGroupPlanTests(TestCase):
                            '_collection_issue_report': True, '_workspace': str(root)}
             with patch.multiple(stages, SceneReceipts=lambda *args: receipts, all_templates=lambda: [template],
                                 observation_sources=lambda *args: ([], []), validate_native_episode=lambda *a, **kw: None,
-                                bind_record=sample, validate_source_binding=lambda *args: [],
-                                claim_partitions=lambda *args: None):
+                                bind_record=sample, validate_source_binding=lambda *args: []):
                 waiting = stages.validate_collection({**common, 'question_group_ids': ['waiting']},
                                                       root / 'waiting', environment, None)
                 ready = stages.validate_collection({**common, 'question_group_ids': ['ready'], 'question_group_slot_start': 2},
@@ -252,15 +251,14 @@ class CrossStateQuestionGroupTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'every planned member'):
             self.bind()
 
-    def test_layout_partition_state_and_contrasts_are_enforced(self):
+    def test_layout_state_and_contrasts_are_enforced(self):
         scene = self.receipts.receipts['scene-1', 0]
-        for key, replacement in {'layout_id': 'layout-2', 'split': 'test',
+        for key, replacement in {'layout_id': 'layout-2',
                                  'state_fingerprint': 'physical-0', 'authority': 'claimed'}.items():
             with self.subTest(key=key):
                 old_scene, old_question = dict(scene), deepcopy(self.questions[1])
-                if key != 'split':
-                    scene[key] = replacement
-                if key in ('layout_id', 'split'):
+                scene[key] = replacement
+                if key == 'layout_id':
                     self.questions[1][key] = replacement
                 with self.assertRaises(ValueError):
                     self.bind()

@@ -51,8 +51,8 @@ export function createExampleWorkbench({publicPlan}) {
         await add(`bench-office100/annotations/${id}/${name}`,'S3',names[i]+' · '+name,{task_id:id});
     }
     await add(config.evidence,'S3','10 collection and annotation records');
-    const report={body_markdown:`# Public sample data manifest\n\nHistorical artifacts retained by the repository are displayed here; evaluations were not re-executed locally.\n\n- Scenario: ${inventory.scenes.length} items, 24 captured images.\n- Collection and annotation: ${captures.length} records.\n- Questions: ${rows.length} items, covering ${inventory.question_template_count} templates.\n- Train / Dev / Test: ${inventory.question_split.train} / ${inventory.question_split.dev} / ${inventory.question_split.test}.\n\nThe original plan was 100 questions; the public package retains 25. The complete answer bank, SFT answers, and final evaluation scoring reports are not included, so completion of 100 questions or passing formal evaluation cannot be claimed based on this.`,
-      total:rows.length, per_partition:inventory.question_split, source_scene_count:inventory.scenes.length};
+    const report={body_markdown:`# Public sample data manifest\n\nHistorical artifacts retained by the repository are displayed here; evaluations were not re-executed locally.\n\n- Scenario: ${inventory.scenes.length} items, 24 captured images.\n- Collection and annotation: ${captures.length} records.\n- Questions: ${rows.length} items, covering ${inventory.question_template_count} templates.\n\nThe original plan was 100 questions; the public package retains 25. The complete answer bank, SFT answers, and final evaluation scoring reports are not included, so completion of 100 questions or passing formal evaluation cannot be claimed based on this.`,
+      total:rows.length, source_scene_count:inventory.scenes.length};
     files.push({stage:'S5',kind:'json',title:'Sample data and retention scope',step_id:'example-inventory',data:report});
     const value={asset,root,manifest,plan,dataset,files,allowed,link,inventory,report};
     if(cache.size>=8)cache.delete(cache.keys().next().value);

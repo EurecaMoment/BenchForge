@@ -65,8 +65,8 @@ var benchforgeClient = (() => {
       {
         id: "S5",
         key: "verification",
-        zh: { name: "Quality Control and Delivery", nav: "Report", heading: "Quality Control and Delivery", description: "Review validity, partitioning, and coverage; generate reports and delivery versions.", output: "Quality results, repair suggestions, and delivery package" },
-        en: { name: "Quality review and delivery", nav: "Report", heading: "Quality review and delivery", description: "Inspect validity, splits and coverage; prepare reports and releases.", output: "Quality results, repair proposals and packages" }
+        zh: { name: "Quality Control and Delivery", nav: "Report", heading: "Quality Control and Delivery", description: "Review validity and coverage; generate reports and delivery versions.", output: "Quality results, repair suggestions, and delivery package" },
+        en: { name: "Quality review and delivery", nav: "Report", heading: "Quality review and delivery", description: "Inspect validity and coverage; prepare reports and releases.", output: "Quality results, repair proposals and packages" }
       }
     ],
     required_operations: {
@@ -334,7 +334,6 @@ var benchforgeClient = (() => {
     timelineSceneOption: "Attempt {number} \xB7 {status}",
     timelineQuestionType: "Question type",
     timelineAllTemplates: "All question types",
-    timelineAllSplits: "All splits",
     timelinePerPage: "{count} per page",
     timelineQuestionNumber: "View question {number}",
     timelineReceipt: "Job receipt",
@@ -356,11 +355,10 @@ var benchforgeClient = (() => {
     timelineFullPlan: "Full plan",
     timelineItemShortfall: "{count} items short",
     timelineTrainingPackage: "Training bundle",
-    timelineTrainingItems: "{count} eligible items in {split}. Packaging conditions unmet.",
+    timelineTrainingItems: "{count} eligible items. Packaging conditions unmet.",
     timelineBenchmarkReview: "Benchmark review",
     timelineApproved: "Approved",
     timelineNoApprovalReceipt: "No benchmark approval receipt",
-    timelineRequestedPartition: "Planned split {split}",
     timelineQualityReport: "Data quality receipt",
     timelineConsistencyReceipt: "Delivery consistency check",
     timelinePublicCheck: "Public solvability check",
@@ -596,7 +594,6 @@ var benchforgeClient = (() => {
     datasetNotSelected: "No dataset version selected",
     chooseDatasetHint: "Choose a version to see its questions here.",
     template: "Template",
-    split: "Split",
     search: "Question, ID or task",
     apply: "Search",
     previous: "Previous",
@@ -1221,7 +1218,7 @@ var benchforgeClient = (() => {
       return h("div", { className: "bfw-plan-markdown-view", "data-plan-markdown-view": true }, blocks);
     }
     function planEditInstruction(path) {
-      return "The user edited the Markdown plan. Read the saved revision at " + path + '\nRead both the Markdown and the original plan at edit_revision.base_plan. Apply each change. When edit_revision.markdown_normalization=false, explicit YAML edits have already been saved. Preserve assessment, selections, inputs and the complete user_markdown. No new markdown_resolution is required. Only when edit_revision.markdown_normalization=true, synchronize the changes and provide markdown_resolution entries with {path, before, after, instruction}. Use a dotted path relative to assessment, exact old and new values, and quote the new or deleted sentence verbatim in instruction. Keep split and scene selection locked.\nSave the request as a JSON file with applies_edit="' + path + '". Submit it with ' + toolName("pipeline_plan") + "(request_path=<path to the JSON file>). Old sessions submit according to the planned application method in the preset; repeated applications do not reopen the stage window. Do not re-output the entire large document. Substantive modifications to creation rules must be implemented in task code, execution steps, or evidence inputs. After application, use a new run, reusing artifacts and submitted collections that still comply with the contract.";
+      return "The user edited the Markdown plan. Read the saved revision at " + path + '\nRead both the Markdown and the original plan at edit_revision.base_plan. Apply each change. When edit_revision.markdown_normalization=false, explicit YAML edits have already been saved. Preserve assessment, selections, inputs and the complete user_markdown. No new markdown_resolution is required. Only when edit_revision.markdown_normalization=true, synchronize the changes and provide markdown_resolution entries with {path, before, after, instruction}. Use a dotted path relative to assessment, exact old and new values, and quote the new or deleted sentence verbatim in instruction. Keep scene selection locked.\nSave the request as a JSON file with applies_edit="' + path + '". Submit it with ' + toolName("pipeline_plan") + "(request_path=<path to the JSON file>). Old sessions submit according to the planned application method in the preset; repeated applications do not reopen the stage window. Do not re-output the entire large document. Substantive modifications to creation rules must be implemented in task code, execution steps, or evidence inputs. After application, use a new run, reusing artifacts and submitted collections that still comply with the contract.";
     }
     function table(headers, rows) {
       return h("div", { className: "bfw-scroll" }, h(
@@ -1279,7 +1276,6 @@ var benchforgeClient = (() => {
         production: "",
         dataset: "",
         template: "",
-        split: "",
         q: "",
         page: 1,
         size: 24,
@@ -3228,7 +3224,7 @@ var benchforgeClient = (() => {
             "div",
             null,
             h("h2", null, title),
-            h("small", null, [templateTitle, item.split].filter(Boolean).join(" \xB7 "))
+            h("small", null, templateTitle)
           ),
           button(t("previewClose"), close)
         ),
@@ -3968,7 +3964,7 @@ var benchforgeClient = (() => {
       const draftRef = React.useRef(null);
       const lock = React.useRef(false);
       const begin = () => {
-        const markdown = planMarkdown(plan), value = { markdown, base_markdown: markdown, split: plan.inputs?.split || "train", base: source?.plan_path };
+        const markdown = planMarkdown(plan), value = { markdown, base_markdown: markdown, base: source?.plan_path };
         draftRef.current = value;
         setDraft(value);
         setError("");
@@ -3996,7 +3992,7 @@ var benchforgeClient = (() => {
         setError("");
         try {
           const value = draftRef.current;
-          const result = await save({ plan_path: value.base, markdown: value.markdown, base_markdown: value.base_markdown, split: value.split });
+          const result = await save({ plan_path: value.base, markdown: value.markdown, base_markdown: value.base_markdown });
           setDraft(null);
           draftRef.current = null;
           if (result.state !== "unchanged") {
@@ -4085,10 +4081,6 @@ var benchforgeClient = (() => {
         ),
         error && h("p", { className: "bfw-error", role: "alert" }, error),
         draft && h("small", { className: "bfw-hint" }, t("planEditNote")),
-        draft && select("Production Partition", draft.split, (value) => {
-          draftRef.current = { ...draftRef.current, split: value };
-          setDraft({ ...draftRef.current });
-        }, ["train", "dev", "test", "sealed"].map((value) => [value, value])),
         typeof plan.user_markdown !== "string" && h("h3", null, document2 ? planValue(document2.title, null, ["title"], labels) : typeof plan.objective === "string" ? plan.objective : plan.title || t("blueprint")),
         scenes.length > 0 && h("div", { className: "bfw-plan-scenes", "data-plan-scene-previews": true }, scenes.slice(0, 3).map((row) => h(
           "div",
@@ -4176,18 +4168,13 @@ var benchforgeClient = (() => {
       const rejected = [...new Set((Array.isArray(data?.rejections) ? data.rejections : []).map((row) => typeof row === "string" ? row : row?.reason || row?.error || row?.code).filter((reason) => typeof reason === "string"))];
       for (const reason of rejected.slice(0, 4)) checks.push(["failed", t("rejections"), reason]);
       if (data?.training_bundle_eligible === false && data.sft_items != null) {
-        checks.push(["pending", t("timelineTrainingPackage"), t("timelineTrainingItems", { count: data.sft_items, split: data.sft_split || "train" })]);
+        checks.push(["pending", t("timelineTrainingPackage"), t("timelineTrainingItems", { count: data.sft_items })]);
       }
       if (data?.benchmark_approved === true) checks.push(["passed", t("timelineBenchmarkReview"), t("timelineApproved")]);
       if (data?.benchmark_approved === false) {
         checks.push(["pending", t("timelineBenchmarkReview"), t("timelineNoApprovalReceipt")]);
       }
       if (data?.shortfall === 0 && accepted != null && target != null) checks.push(["passed", t("targetItems"), accepted + " / " + target]);
-      if (data?.per_partition) checks.push([
-        "info",
-        t("split"),
-        Object.entries(data.per_partition).map(([name2, count]) => name2 + " \xB7 " + count).join(" / ") + (data.requested_split && !data.per_partition[data.requested_split] ? "  /  " + t("timelineRequestedPartition", { split: data.requested_split }) : "")
-      ]);
       const scoring = files.find((row) => row.file === "official_scorer_report.json") || files.find((row) => row.file === "report.json" && new RegExp(String.raw`${historic.officialScore}|official scor`, "i").test(row.title || ""));
       const [score, setScore] = React.useState(null);
       React.useEffect(() => {
@@ -4358,13 +4345,12 @@ var benchforgeClient = (() => {
             download: "delivery_report.md"
           }, t("exportPlanText"))
         ),
-        !data.body_markdown && h("dl", { className: "bfw-definition" }, Object.entries(data).filter(([key, value]) => ["requested", "accepted", "shortfall", "split", "scene_groups", "total", "count", "success_rate", "model_api_calls", "benchmark_approved", "state", "status"].includes(key) && (value === null || typeof value !== "object")).map(([key, value]) => h(
+        !data.body_markdown && h("dl", { className: "bfw-definition" }, Object.entries(data).filter(([key, value]) => ["requested", "accepted", "shortfall", "scene_groups", "total", "count", "success_rate", "model_api_calls", "benchmark_approved", "state", "status"].includes(key) && (value === null || typeof value !== "object")).map(([key, value]) => h(
           "div",
           { key },
           h("dt", null, key === "benchmark_approved" ? t("approval") : { total: "Total count", count: "Quantity", success_rate: "Success Rate", model_api_calls: "Model invocation count", status: "State" }[key] || t(key)),
           h("dd", null, typeof value === "boolean" ? t(value ? "yes" : "no") : ["state", "status"].includes(key) ? t(value) : String(value ?? "\u2014"))
         ))),
-        !data.body_markdown && data.per_partition && table(["Data Usage", "Problem count"], Object.entries(data.per_partition).map(([split, count]) => [{ train: "Training", dev: "Development Validation", test: "Testing", sealed: "Archived" }[split] || split, count])),
         h("details", null, h("summary", null, "Data Details"), json(data))
       );
     }
@@ -4376,7 +4362,6 @@ var benchforgeClient = (() => {
         h(DeliveryReceipt, { receipt: report, t }),
         h("small", { className: "bfw-hint" }, t("reportNote")),
         h("div", { className: "bfw-stats" }, ["requested", "accepted", "shortfall", "scene_groups"].map((key) => h("div", { className: "bfw-stat", key }, t(key), h("strong", null, report[key] ?? "\u2014")))),
-        report.per_partition && table(["Data Usage", "Problem count"], Object.entries(report.per_partition).map(([split, count]) => [{ train: "Training", dev: "Development Validation", test: "Testing", sealed: "Archived" }[split] || split, count])),
         h("p", null, t("approval") + ": ", report.benchmark_approved === void 0 ? "\u2014" : t(report.benchmark_approved ? "yes" : "no")),
         card(t("coverage"), table([t("template"), t("accepted")], Object.entries(report.per_template || {}).map(([id, count]) => [templateName(id), count]))),
         card(t("rejections"), report.rejections?.length ? json(report.rejections) : empty(t("noRejections")))
@@ -4449,7 +4434,7 @@ var benchforgeClient = (() => {
         visible && Boolean(activePreview)
       );
       const catalog = useRecord(route.stage === "S1" ? { view: "catalog", q: catalogQuery, capability, page: catalogPage, page_size: 12 } : null, revision);
-      const dataset = useRecord(workspacePath && ["S4", "S5"].includes(route.stage) && selectedDataset ? { view: "dataset", dataset: route.dataset, template: route.template, split: route.split, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
+      const dataset = useRecord(workspacePath && ["S4", "S5"].includes(route.stage) && selectedDataset ? { view: "dataset", dataset: route.dataset, template: route.template, q: route.q, page: route.page, page_size: route.size, workspace_path: workspacePath, session_id: sessionId } : null, receiptsRevision, 3e4, visible);
       const sceneLibrary = useRecord(workspacePath && (!renderTimeline || route.stage === "S1") ? {
         view: "scene_library",
         workspace_path: workspacePath,
@@ -4791,7 +4776,7 @@ var benchforgeClient = (() => {
         () => {
           setSample(null);
         },
-        [route.dataset, route.page, route.size, route.template, route.split, route.q]
+        [route.dataset, route.page, route.size, route.template, route.q]
       );
       React.useEffect(
         /** Close old artifact previews when switching running or source scenarios; independent scenario library previews may remain. */
@@ -4830,7 +4815,7 @@ var benchforgeClient = (() => {
           if (!summary.value) return;
           const patch = {};
           if (route.run && !rows.some((row) => row.id === route.run)) patch.run = "";
-          if (!selectedDataset && (route.dataset || datasets.length)) Object.assign(patch, { dataset: datasets[0]?.id || "", template: "", split: "", q: "", page: 1 });
+          if (!selectedDataset && (route.dataset || datasets.length)) Object.assign(patch, { dataset: datasets[0]?.id || "", template: "", q: "", page: 1 });
           if (Object.keys(patch).length) update(patch);
         },
         [summary.value, selectedRunId, route.run, route.dataset]
@@ -5007,7 +4992,7 @@ var benchforgeClient = (() => {
       };
       const openRun = (id) => update({ run: id });
       const changeDataset = (id) => {
-        update({ dataset: id, template: "", split: "", q: "", page: 1 });
+        update({ dataset: id, template: "", q: "", page: 1 });
         setSearch("");
       };
       const openDataset = (id) => {
@@ -5125,12 +5110,6 @@ var benchforgeClient = (() => {
             (id) => update({ template: id, page: 1 }),
             [["", t("timelineAllTemplates")], ...(data?.facets.templates || []).map((id) => [id, templateName(id)])]
           ),
-          select(
-            t("split"),
-            route.split,
-            (id) => update({ split: id, page: 1 }),
-            [["", t("timelineAllSplits")], ...(data?.facets.splits || []).map((id) => [id, id])]
-          ),
           h(
             "div",
             { className: "bfw-question-search" },
@@ -5164,7 +5143,7 @@ var benchforgeClient = (() => {
           "div",
           { className: "bfw-empty" },
           t("noItems"),
-          (route.template || route.split || route.q) && button(t("clearFilters"), () => changeDataset(route.dataset))
+          (route.template || route.q) && button(t("clearFilters"), () => changeDataset(route.dataset))
         ) : h("div", { className: "bfw-items bfw-question-grid", "data-question-grid": true }, data.items.map((item) => h(
           "button",
           {
@@ -5179,7 +5158,7 @@ var benchforgeClient = (() => {
           firstImage(item) ? h(PublicObservation, { src: firstImage(item), compact: true, label: "Question " + (item.row_index + 1), t }) : h("div", { className: "bfw-question-placeholder" }, "Text Problem"),
           h("span", { className: "bfw-muted" }, "Question " + (item.row_index + 1)),
           h("p", { className: "bfw-question-preview" }, item.question_presentation?.stem || questionText(item.question)),
-          h("span", { className: "bfw-muted" }, templateName(item.template_id) + " \xB7 " + (item.split || ""))
+          h("span", { className: "bfw-muted" }, templateName(item.template_id))
         ))),
         h(
           "div",
@@ -5339,8 +5318,7 @@ var benchforgeClient = (() => {
             "span",
             null,
             t("timelineDatasetTemplates", { count: Object.keys(selectedDataset.report.per_template).length })
-          ),
-          selectedDataset?.report?.split && h("span", null, selectedDataset.report.split)
+          )
         ),
         route.dataset ? datasetBrowser : empty(t(summary.loading ? "loading" : "datasetNotSelected"))
       );
@@ -6618,7 +6596,6 @@ var benchforgeClient = (() => {
     "page_size": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "dataset": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "template": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
-    "split": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "item": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "item_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "batch_key": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional()
@@ -6711,7 +6688,6 @@ var benchforgeClient = (() => {
     "page_size": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "dataset": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "template": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
-    "split": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "item": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "item_id": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional(),
     "batch_key": import_zod.z.union([import_zod.z.undefined(), import_zod.z.string()]).optional()
@@ -6816,13 +6792,13 @@ var benchforgeClient = (() => {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#ReadQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0$schema,
-              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "split": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": true }
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": true }
             },
             strictCodec: {
               mode: "strict",
               typeSymbol: "@eurecamoment/benchforge-workbench/types#ReadQuery",
               create: _eurecamoment_benchforge_workbench_benchforgeWorkbench_read_parameter_0_strict$schema,
-              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "split": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": false }
+              jsonSchema: { "type": "object", "properties": { "workspace_path": { "type": "string" }, "session_id": { "type": "string" }, "view": { "type": "string", "enum": ["runtime", "summary", "progress", "run", "stage_artifacts", "catalog", "dataset", "question_answer", "scene_library", "scene_selection", "stage_review", "stage_release", "plan_template", "execution_status", "synthesis_status", "products", "workspace_migration"] }, "run": { "type": "string" }, "scene": { "type": "string" }, "task": { "type": "string" }, "revision": { "type": "string" }, "library": { "type": "string" }, "scope": { "type": "string" }, "q": { "type": "string" }, "origin": { "type": "string" }, "capability": { "type": "string" }, "page": { "type": "string" }, "page_size": { "type": "string" }, "dataset": { "type": "string" }, "template": { "type": "string" }, "item": { "type": "string" }, "item_id": { "type": "string" }, "batch_key": { "type": "string" } }, "required": ["view"], "additionalProperties": false }
             }
           }
         ],
@@ -6959,7 +6935,7 @@ var benchforgeClient = (() => {
     ["scenes", "Scenario selection and new design"],
     ["annotations", "Collection, annotation, and ground truth sources"],
     ["questions", "Question rules and public samples"],
-    ["dataset", "Dataset Scale and Partitions"],
+    ["dataset", "Dataset Scale and Coverage"],
     ["scoring", "Scoring methods and baselines"],
     ["quality_gates", "Quality checks and acceptance"],
     ["execution", "Five-phase execution plan"],
@@ -7011,7 +6987,6 @@ var benchforgeClient = (() => {
     anti_shortcut_checks: "Shortcut and Ambiguity Checks",
     example: "Public question samples",
     target_items: "Target Question Count",
-    split_policy: "Partition Strategy",
     seed: "Random Seed",
     grouping: "Grouping Unit",
     deduplication: "Deduplication Rules",

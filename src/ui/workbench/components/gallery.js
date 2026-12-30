@@ -161,7 +161,7 @@ export function createGalleryComponents({React, helpers, evidence}) {
     return h('dialog',{ref,className:'bfw-preview-dialog bfw-question-dialog bfw-question-reader','data-question-dialog':true,'aria-label':title,
       onCancel:event=>{event.preventDefault();close();},onClick:event=>{if(event.target===ref.current)close();}},
       h('div',{className:'bfw-preview-header'},h('div',null,h('h2',null,title),
-        h('small',null,[templateTitle,item.split].filter(Boolean).join(' · '))),
+        h('small', null, templateTitle)),
         button(t('previewClose'),close)),
       h('nav',{className:'bfw-question-navigation','aria-label':title},
         button(t('questionEvaluationMedia'),()=>switchPage('question'),{'aria-pressed':page === 'question'}),

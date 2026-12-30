@@ -30,10 +30,9 @@ _CORRECTIONS = {
                              'eligible actor or a different approved scene. For history, retain both visits '
                              'as evidence for the same item.'),
     'duplicate_observation': ('Keep the accepted row. Select a different accepted view or sequence for '
-                              'the duplicate slot, preserving the template and split.'),
+                              'the duplicate slot, preserving the template.'),
     'collected_observation': ('Check provenance against the accepted scene receipt. Use its task_id and '
                               'revision with the actual source kind and retained frame references.'),
-    'evidence_partition': 'Use the frozen dataset split for new evidence. Preserve existing evidence assignments.',
     'public_view_binding': 'Match the ordered camera views to the accepted capture and its retained frame IDs.',
     'query_truth_feasibility': 'Choose a query computable from accepted observations with the registered oracle.',
     'jsonl_syntax': 'Write one JSON object per line. Correct the indicated line and validate the file again.',
@@ -78,7 +77,7 @@ def _native_geometry_fix(issue):
     if requirement and dependency.get('source_count') == 0:
         if dependency.get('unverified'):
             return f'Check unreadable accepted layers first. No verified {requirement} yet.'
-        return (f'No selected revision in this split has a verified {requirement}. '
+        return (f'No selected revision has a verified {requirement}. '
                 'Do not resubmit those views. Revise the execution plan within the user contract: '
                 'use a compatible authorized source or a different feasible measurement of the same capability.')
     sources = dependency.get('examples')
@@ -97,7 +96,7 @@ def _native_geometry_fix(issue):
             fix += f'Required target: {requirement}. '
         return fix + 'Geometry inventory examples: ' + ', '.join(examples)
     if dependency.get('source_count') == 0:
-        return fix + 'No selected revision in this split has both artifacts.'
+        return fix + 'No selected revision has both artifacts.'
     return fix.rstrip()
 
 
@@ -156,8 +155,8 @@ def control_feedback(row):
         reason = 'The counterfactual repeats the base or the other control.'
     elif 'expected effect' in detail:
         reason = 'The replay did not produce the required effect.'
-    elif 'partition' in detail or 'lineage' in detail:
-        reason = 'Select controls in the same split and approved scene lineage.'
+    elif 'lineage' in detail:
+        reason = 'Select controls in the same approved scene lineage.'
     elif 'provenance' in detail:
         reason = 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.'
     elif 'question_spec' in detail or 'parameters object' in detail:
@@ -367,7 +366,7 @@ _CANDIDATE_FIELDS = {
     'an ordered view_indices list for multiple static views, or a complete retained_frames list.': (
         'view_indices', 'The row has no resolvable public view or retained frame.',
         'For static captures use top-level view_index or ordered view_indices, not nested provenance.observations. '
-        'For trajectories use complete registered retained_frames. Preserve the approved source and split.'),
+        'For trajectories use complete registered retained_frames. Preserve the approved source.'),
     'Capture index media must be a list of file paths': (
         'media', 'Invalid media list.',
         'Supply an ordered array of accepted file paths. For indexed static RGB omit media and use '
@@ -594,7 +593,7 @@ def _collection_preview(task, plan, state):
             'Use camera_collection directly when the host reports completed camera tracks. '
             'Submit an array of {task_id, revision, native_episode_ids:[...]} groups or new JSONL paths '
             'for this step in bindings.evidence_by_step. S3 finds ordered pairs from authorized recordings, '
-            'merges prior observations and verifies each source. Include split for mixed-split plans.')
+            'merges prior observations and verifies each source.')
         return
     body_motion = (supply.get('motion_source') == 'body' and supply.get('registered_trajectory')
                    and not supply.get('interactive_episode') and not supply.get('robot_locomotion'))
@@ -656,7 +655,7 @@ def _collection_preview(task, plan, state):
             'Use next_offset for more drafts. Author different routes as needed. If no drafts fit, check other '
             'approved scenes and revise the execution plan within the user contract. Static views cannot '
             'prove motion. Submit body_collection groups [{task_id, revision, native_episode_ids:[...]}] '
-            'or JSONL paths in bindings.evidence_by_step. Include split for mixed-split plans.')
+            'or JSONL paths in bindings.evidence_by_step.')
         return
     if candidates:
         def preflight(batch):
@@ -773,7 +772,7 @@ def scoped_step_tasks(step, result, plan, state, documents):
                 tool='benchforge_pipeline_plan',
                 value=f'No accepted source supplies {shortage}. Stop recapturing these assets. '
                       'Validate an execution repair within the approved selection and measurement contract. '
-                      'Keep quantity, split, and capability. If the contract has no compatible source or '
+                      'Keep quantity and capability. If the contract has no compatible source or '
                       'alternative, report the exact prerequisite and stop this path.')
             return [task]
     if conflicts := prior_allocation_conflicts(plan, state, step, result):

@@ -26,7 +26,7 @@ export const definitions = {
   "research_review": "Bind literature claims to exact passages in downloaded text; reject fabricated or absent quotations.",
   "design": "Validate benchmark intent, capability definitions, source/template/metric bindings and emit Q-matrix plus specification.",
   "score": "Score saved predictions with declared deterministic metrics and stratified reports; missing score zero, duplicate/unknown IDs fail.",
-  "model_eval": "Run configured models on registered public observations and save real outcome receipts. An audited development run produces calibration and next-production feedback. Use a bounded calibration sample for an authorized pilot.",
+  "model_eval": "Run configured models on registered public observations and save real outcome receipts. A committed S4 pilot produces calibration and next-production feedback. Use a bounded calibration sample for an authorized pilot.",
   "baselines": "Run first-choice and seeded random-choice controls without reading gold in the responder. Results are proxy diagnostics.",
   "package": "Create public and authority packages with media and questions. Optionally include a caller-provided reproducibility bundle.",
   "report": "Merge real/proxy score files into a model-item matrix and evaluation report, rejecting duplicate responses.",
@@ -139,7 +139,7 @@ export const schemas = {
   "pipeline_plan": {
     "measurement_feedback_id": {
       "type": "string",
-      "description": "Optional completed development model_eval operation ID from this conversation. A new production round automatically reuses compatible development diagnostics when available. Review the suggested variants and preserve user constraints."
+      "description": "Optional completed pilot model_eval operation ID from this conversation. A new production round automatically reuses compatible pilot diagnostics when available. Review the suggested variants and preserve user constraints."
     },
     "request_path": {
       "type": "string",
@@ -160,7 +160,7 @@ export const schemas = {
     },
     "applies_edit": {
       "type": "string",
-      "description": "Path of the active user-edited plan. Preserve its exact user_markdown, protected scene_selection and split. For an explicitly changed assessment-yaml block, retain its assessment, selections and inputs exactly. Otherwise resolve changed prose with one markdown_resolution entry per changed assessment leaf. Match any revised seed to assessment.dataset.seed and implement prose changes in the executable steps or evidence."
+      "description": "Path of the active user-edited plan. Preserve its exact user_markdown, protected scene_selection. For an explicitly changed assessment-yaml block, retain its assessment, selections and inputs exactly. Otherwise resolve changed prose with one markdown_resolution entry per changed assessment leaf. Match any revised seed to assessment.dataset.seed and implement prose changes in the executable steps or evidence."
     },
     "user_markdown": {
       "type": "string",
@@ -347,22 +347,13 @@ export const schemas = {
     "inputs": {
       "type": "object",
       "additionalProperties": true,
-      "description": "For an authorized S4 calibration pilot on development items, set split=dev and measurement_pilot=true. The pilot adds an eligible dataset receipt. It does not launch model calls."
+      "description": "For an authorized S4 calibration pilot, set measurement_pilot=true. The pilot adds an eligible dataset receipt. It does not launch model calls."
     },
     "evidence": {
       "type": "string"
     },
     "seed": {
       "type": "integer"
-    },
-    "split": {
-      "type": "string",
-      "enum": [
-        "train",
-        "dev",
-        "test",
-        "sealed"
-      ]
     },
     "service_config": {
       "type": "string"
@@ -433,10 +424,6 @@ export const schemas = {
     "dataset": {
       "type": "string",
       "required": true
-    },
-    "partition": {
-      "type": "string",
-      "enum": ["dev", "test", "sealed", "sealed_test"]
     },
     "template_ids": {
       "type": "array",
@@ -700,21 +687,17 @@ export const schemas = {
     "items": {
       "type": "string"
     },
-    "partition": {
-      "type": "string",
-      "description": "Select an authorized partition of the authority dataset before model calls. Development calibration uses dev, curriculum_dev or selection_dev."
-    },
-    "baseline_model": {"type": "string", "description": "Baseline configured model for a paired test or sealed progress comparison."},
+    "baseline_model": {"type": "string", "description": "Baseline configured model for a paired progress comparison on an audited bank."},
     "candidate_model": {"type": "string", "description": "Candidate configured model for the same paired progress comparison."},
     "calibration": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Optional small pilot on a committed S4 development candidate or an audited development partition. Specify high and low for independently chosen model cohorts. Omit them for descriptive rates. Complete matched controls are sampled together.",
+      "description": "Optional small pilot on a committed S4 calibration candidate. Specify high and low for independently chosen model cohorts. Omit them for descriptive rates. Complete matched controls are sampled together.",
       "properties": {
         "max_items": {"type": "integer", "default": 24, "description": "Positive maximum question count in the pilot."},
         "high": {"type": "array", "items": {"type": "string"}},
         "low": {"type": "array", "items": {"type": "string"}},
-        "anchors": {"type": "array", "items": {"type": "string"}, "description": "Optional existing development item IDs to include with their control groups."},
+        "anchors": {"type": "array", "items": {"type": "string"}, "description": "Optional existing pilot item IDs to include with their control groups."},
         "families": {"type": "object", "additionalProperties": true, "description": "Map configured model names to family IDs to group related checkpoints."},
         "min_gap": {"type": "number", "description": "Meaningful cohort difference, greater than zero and at most one."}
       }

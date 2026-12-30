@@ -269,6 +269,12 @@ active_plans = Table(
     Column("changes", JSON),
     Column("session_id", String, Computed("session", persisted=True)),
 )
+# Scene, program and observation addresses are never learning cohort IDs.
+PRODUCTION_SOURCE_PREFIXES = (
+    "layout-v1:", "layout-v2:", "scene-v1:", "program-v1:",
+    "capture-observation-v1:", "protocol-isolation-v1:",
+)
+
 dataset_groups = Table(
     "dataset_groups", metadata,
     Column("workspace_id", String, primary_key=True),

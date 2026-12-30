@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from storage.artifacts import rows, write
 from storage.file_versions import file_version
-from storage.dataset_partitions import claim_partitions
 from capabilities.benchmark_design.scene_quotas import question_group_scene_supply, quota_progress
 from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
 from service_access.production_receipts import SceneReceipts
@@ -22,7 +21,7 @@ from pipelines.benchmark.execution.capture_index import (
 )
 from service_access.access_scope import current_access, workspace_path
 from capabilities.dataset_authoring.production import (
-    DERIVED_ANSWER_SELECTOR, bind_record, counts_for, collect_partition_claims, evidence_partition, question_asset_paths,
+    DERIVED_ANSWER_SELECTOR, bind_record, counts_for, question_asset_paths,
     validate_public_media, validate_public_assets,
 )
 from capabilities.dataset_authoring.collection_recovery import (
@@ -319,7 +318,7 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
                     continue
                 if key in recipes and recipes[key] != tid:
                     continue
-                automatic.append({'template_id': tid, 'split': inputs['split'],
+                automatic.append({'template_id': tid,
                                   'provenance': {'kind': 'program', 'task_id': key, 'revision': 0}})
         if automatic:
             if not source:
@@ -741,13 +740,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                           'description and use evidence_row_id and derive_answer=true.')
         if fields:
             issues.append({**identity, 'check': 'annotation_fields', 'issue': '; '.join(fields)})
-            continue
-        try:
-            split = evidence_partition(record, environment['inputs'])
-        except ValueError as error:
-            if not collect_issues:
-                raise
-            issues.append({**identity, 'check': 'partition', 'issue': str(error)})
             continue
         layouts.add(receipt_layout(receipt))
         if not isinstance(record.get('template_id'), str) or record['template_id'] not in counts:
@@ -1275,16 +1267,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     submitted = source
     quantity = shard_quantity(environment, counts, totals)
     complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
-    if complete:
-        try:
-            partition_claims = collect_partition_claims(
-                (record for record, _ in admitted_rows), receipts, environment['inputs'])
-            if partition_claims and current_access() is not None:
-                claim_partitions(current_access().root_path, partition_claims, preview=True)
-        except ValueError as error:
-            issues.append({'check': 'partition', 'issue': str(error),
-                           'recovery': 'select_source_in_plan_partition'})
-            complete = False
     if not preflight and complete:
         workspace = environment.get('_workspace') or (current_access().root_path if current_access() else source.parent)
         source, versions = freeze_collection(workspace, source, admitted_rows, answers, versions)
@@ -1328,7 +1310,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                  (record['provenance']['task_id'], record['provenance']['revision'])
                  for record, _ in admitted_rows})],
              'require_native_episode': bool((environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode')),
-             'validation_scope': 'accepted scene revisions, collected observations and native episodes where required, annotation source binding, answer schema, public media, allocation and partitions'}
+             'validation_scope': 'accepted scene revisions, collected observations and native episodes where required, annotation source binding, answer schema, public media and allocation'}
     if source != submitted:
         value['collection_revision'] = source.parent.name
         from capabilities.dataset_authoring.production import COLLECTION_VALIDATION, collection_replay_contract

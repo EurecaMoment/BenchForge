@@ -31,7 +31,7 @@ class WorkspaceStorageTests(unittest.TestCase):
         def claim(index):
             barrier.wait()
             try:
-                return claim_partition(self.root, "scene", "train" if index % 2 else "test")
+                return claim_partition(self.root, "scene", "train" if index % 2 else "sealed")
             except ValueError:
                 return None
 

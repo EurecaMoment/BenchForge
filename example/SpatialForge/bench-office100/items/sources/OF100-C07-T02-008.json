@@ -37,7 +37,6 @@
     },
     "schema": "benchforge.question-writing/v1"
   },
-  "split": "test",
   "scene_group_id": "scene-v1:sf_study_pantry_corner",
   "reference_frame": "Scene world coordinates (meters, Z-up); camera coordinates follow the T_world_camera_usd convention; pixel origin at top-left.",
   "output_kind": null,

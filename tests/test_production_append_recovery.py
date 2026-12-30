@@ -22,7 +22,7 @@ def test_resume_legacy_selector_append_keeps_existing_allocation(tmp_path):
             'requirement_contract': {'quantity': {'mode': 'minimum'}},
             'steps': [], 'selections': rows,
             'inputs': {**settings, 'selections': rows, 'scene_selection': selection,
-                       'target_items': 4, 'seed': 5, 'split': 'dev'}}
+                       'target_items': 4, 'seed': 5, 'purpose': 'evaluation'}}
     candidate = {'pipeline_id': plan['pipeline_id'], 'selections': rows,
                  'review_revision': {'base_plan': previous, 'kind': 'user_edit',
                                      'user_request_action': 'append', 'user_request_seq': 8},
@@ -50,7 +50,7 @@ def test_resume_legacy_selector_append_keeps_existing_allocation(tmp_path):
         return activate, state
 
     for change in (lambda p: p['inputs'].update(target_items=6),
-                   lambda p: p['inputs'].update(split='test'),
+                   lambda p: p['inputs'].update(purpose='training'),
                    lambda p: p['inputs']['scene_selection']['selected_scenes'].pop(0),
                    lambda p: p.update(assessment={'annotations': {'require_robot_locomotion': True}}),
                    lambda p: p.update(edit_revision={'changes': ['coverage']})):
@@ -77,4 +77,4 @@ def test_resume_legacy_selector_append_keeps_existing_allocation(tmp_path):
         attempt(_dsh_context=legacy)[0].assert_not_called()
     with patch.dict(active, pending=True):
         attempt(_dsh_context=legacy)[0].assert_not_called()
-    attempt(lambda p: p['inputs'].update(split='test'), _dsh_context=legacy)[0].assert_not_called()
+    attempt(lambda p: p['inputs'].update(purpose='training'), _dsh_context=legacy)[0].assert_not_called()

@@ -21,7 +21,6 @@ from server.operations_runtime import Runtime
 from service_access.access_scope import TrustedAccess, access_context
 from storage.access_identity import register_session_workspace
 from storage.artifacts import jsonl, read, rows, write
-from storage.dataset_partitions import claim_partitions
 from tests.database_fixtures import use_postgres
 
 
@@ -51,7 +50,7 @@ def assessment(template_id, count):
 
 
 class CalibrationLoop(TestCase):
-    def test_production_uses_only_scoped_development_receipts(self):
+    def test_production_uses_only_scoped_pilot_receipts(self):
         db = use_postgres(self)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -70,14 +69,13 @@ class CalibrationLoop(TestCase):
         tid = template['id']
         public, gold = [], []
         for index in range(6):
-            partition = 'dev' if index < 5 else 'sealed'
             public.append({'item_id': str(index), 'template_id': tid, 'question': 'Choose the relative direction.',
-                           'split': partition, 'scene_group_id': f'layout-{index}', 'media': []})
+                           'scene_group_id': f'layout-{index}', 'media': []})
             gold.append({**{field: template[field] for field in ('protocol_id', 'output_kind', 'output_schema')},
                          'item_id': str(index), 'template_id': tid, 'scorer_id': scorer_for(template['output_kind']),
                          'answer': {'choice_id': 'A'}})
-        jsonl(fixture / 'questions.jsonl', public)
-        jsonl(fixture / 'authority.jsonl', gold)
+        jsonl(fixture / 'questions.jsonl', public[5:])
+        jsonl(fixture / 'authority.jsonl', gold[5:])
         write(fixture / 'protocols.json', {'templates': [template]})
         controls = [{'baseline': '0', 'variant': '1', 'relation': 'invariant', 'group_id': 'fixture-pair'}]
         calls = []
@@ -88,26 +86,42 @@ class CalibrationLoop(TestCase):
             return {'choice_id': 'A' if name == 'reference' else 'B'}
 
         with access_context(access):
-            claim_partitions(folder, {row['scene_group_id']: row['split'] for row in public})
-            publish_bank(fixture, fixture, public, layout='dataset', templates={tid: template},
-                         audited=True, controls=controls)
+            from pipelines.benchmark.execution.documents import RunDocuments
+
+            candidate_folder = folder / 'candidate'
+            candidate_folder.mkdir()
+            jsonl(candidate_folder / 'questions.jsonl', public[:5])
+            jsonl(candidate_folder / 'authority.jsonl', gold[:5])
+            write(candidate_folder / 'protocols.json', {'templates': [template]})
+            pilot_path = folder / 'initial-pilot'
+            owner = folder / 'initial-run'
+            manifest = str(pilot_path / 'question-bank.json')
+            publish_bank(pilot_path, candidate_folder, public[:5], layout='dataset', templates={tid: template},
+                         controls=controls, calibration_stage={'run': str(owner), 'step': 'questions', 'bank': manifest})
+            RunDocuments(owner, project=False).save('state.json', {
+                'state': 'waiting', 'steps': {'questions': {'state': 'completed', 'result': {
+                    'dataset': str(candidate_folder), 'calibration_candidate': manifest}}}})
+            calibration_args = {'public_items': str(candidate_folder / 'questions.jsonl'),
+                                'items': str(candidate_folder / 'authority.jsonl'), 'models': ['reference', 'baseline']}
+            publish_bank(fixture, fixture, public[5:], layout='dataset', templates={tid: template},
+                         audited=True)
             runtime = Runtime(folder, cfg)
             arguments = {'public_items': str(fixture / 'questions.jsonl'), 'items': str(fixture / 'authority.jsonl'),
                          'models': ['reference', 'baseline']}
             with patch('capabilities.evaluation.benchmark.reports._model_request', side_effect=request):
-                run = runtime.call('model_eval', {**arguments, 'partition': 'dev', 'calibration': {
+                run = runtime.call('model_eval', {**calibration_args, 'calibration': {
                     'max_items': 4, 'high': ['reference'], 'low': ['baseline'], 'anchors': ['0']}})
                 self.assertEqual(len(calls), 8)
                 self.assertNotIn('5', {item for item, _ in calls})
-                held = runtime.call('model_eval', {**arguments, 'partition': 'sealed',
+                held = runtime.call('model_eval', {**arguments,
                     'baseline_model': 'baseline', 'candidate_model': 'reference'})
                 self.assertNotIn('calibration', held)
                 self.assertEqual([item for item, _ in calls[8:]], ['5', '5'])
                 comparison = read(held['comparison']['path'])
                 self.assertEqual(comparison['eligible_pairs'], 1)
                 self.assertEqual(comparison['estimates'][0]['mean_paired_delta'], 1)
-                with self.assertRaisesRegex(ValueError, 'audited development partition'):
-                    runtime.call('model_eval', {**arguments, 'partition': 'sealed', 'calibration': {}})
+                with self.assertRaisesRegex(ValueError, 'committed S4 pilot'):
+                    runtime.call('model_eval', {**arguments,  'calibration': {}})
                 self.assertEqual(len(calls), 10)
             report = read(run['calibration']['path'])
             self.assertEqual(report['production_feedback'], 'available')
@@ -123,7 +137,7 @@ class CalibrationLoop(TestCase):
             result = runtime.call('pipeline_plan', {
                 'objective': 'Relative direction on two independent layouts',
                 'selections': [{'template_ids': [tid], 'count': 2, 'reason': 'Relative direction'}],
-                'assessment': assessment(tid, 2), 'inputs': {'purpose': 'evaluation', 'split': 'dev'},
+                'assessment': assessment(tid, 2), 'inputs': {'purpose': 'evaluation'},
             })
             saved = read(result['plan'])
             self.assertEqual(saved['assessment']['dataset']['target_items'], 2)
@@ -152,7 +166,6 @@ class CalibrationLoop(TestCase):
                     'assessment': saved['assessment'], 'inputs': {'purpose': 'evaluation'},
                     'measurement_feedback_id': held['operation_id'], 'validate_only': True})
 
-            from pipelines.benchmark.execution.documents import RunDocuments
 
             dev = folder / 's4-dataset'
             dev.mkdir()
@@ -165,7 +178,7 @@ class CalibrationLoop(TestCase):
             publish_bank(pilot, dev, public[:5], layout='dataset', templates={tid: template},
                          calibration_stage={'run': str(run_root), 'step': 'questions', 'bank': candidate})
             pilot_args = {**arguments, 'public_items': str(dev / 'questions.jsonl'),
-                          'items': str(dev / 'authority.jsonl'), 'partition': 'dev', 'calibration': {'max_items': 2}}
+                          'items': str(dev / 'authority.jsonl'), 'calibration': {'max_items': 2}}
             with patch('capabilities.evaluation.benchmark.reports._model_request', side_effect=request):
                 with self.assertRaisesRegex(PermissionError, 'no active completed'):
                     runtime.call('model_eval', pilot_args)

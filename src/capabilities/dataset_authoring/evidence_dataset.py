@@ -59,7 +59,7 @@ def build(args, directory):
         gold.append({"id": item["id"], "answer": answer, "evidence_id": record["id"],
                      "answer_field": item["answer_field"], "provenance": {**record["provenance"], "path": str(target.relative_to(private))},
                      'assets': assets,
-                     "template": item.get("template", "unspecified"), "split": item.get("split", "dev")})
+                     "template": item.get("template", "unspecified")})
     jsonl(public / "items.jsonl", visible)
     jsonl(private / "gold.jsonl", gold)
     distribution = Counter(json.dumps(r["answer"], sort_keys=True) for r in gold)

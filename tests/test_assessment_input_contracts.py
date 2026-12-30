@@ -32,7 +32,6 @@ class AssessmentInputContractTests(unittest.TestCase):
         ids = [f'{task}-T0{variant}' for task in ('C01', 'C04') for variant in (1, 2, 3)]
         with (
             TemporaryDirectory() as path,
-            patch('capabilities.dataset_authoring.production.claim_partitions'),
             patch('capabilities.dataset_authoring.production.load_policy',
                   return_value={'execution_mode': 'development'}),
             patch('capabilities.dataset_authoring.production.SceneReceipts') as receipts,

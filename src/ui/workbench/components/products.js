@@ -79,7 +79,7 @@ export function createProductComponents({React, helpers, components}) {
     const draftRef=React.useRef(null);
     const lock=React.useRef(false);
     /** Create an editing draft from the current plan, saving the original body and base version for conflict verification. */
-    const begin=()=>{const markdown=planMarkdown(plan),value={markdown,base_markdown:markdown,split:plan.inputs?.split || 'train',base:source?.plan_path};
+    const begin=()=>{const markdown=planMarkdown(plan),value={markdown,base_markdown:markdown,base:source?.plan_path};
       draftRef.current=value;setDraft(value);setError('');};
     /** Request application of the saved new plan; retain the pending version for user retry upon failure. */
     const apply=async(path)=>{let message='',ok=false;
@@ -89,7 +89,7 @@ export function createProductComponents({React, helpers, components}) {
     /** Prevent duplicate saves via mutex flags; submit plan application requests on demand after successful save. */
     const commit=async()=>{
       if(lock.current)return;lock.current=true;setBusy(true);setError('');
-      try {const value=draftRef.current;const result=await save({plan_path:value.base,markdown:value.markdown,base_markdown:value.base_markdown,split:value.split});
+      try {const value=draftRef.current;const result=await save({plan_path:value.base,markdown:value.markdown,base_markdown:value.base_markdown});
         setDraft(null);draftRef.current=null;
         if(result.state!=='unchanged'){setPending(result.plan);if(applyEdit)await apply(result.plan);}
       }catch(error){setError(error.message);}finally{lock.current=false;setBusy(false);}
@@ -140,7 +140,6 @@ export function createProductComponents({React, helpers, components}) {
           : exports),
       error && h('p',{className:'bfw-error',role:'alert'},error),
       draft && h('small',{className:'bfw-hint'},t('planEditNote')),
-      draft && select('Production Partition',draft.split,(value)=>{draftRef.current={...draftRef.current,split:value};setDraft({...draftRef.current});},['train','dev','test','sealed'].map(value=>[value,value])),
       typeof plan.user_markdown !== 'string' && h('h3', null, document ? planValue(document.title,null,['title'],labels) : (typeof plan.objective === 'string' ? plan.objective : plan.title || t('blueprint'))),
       scenes.length>0 && h('div',{className:'bfw-plan-scenes','data-plan-scene-previews':true},scenes.slice(0,3).map((row)=>h('div',{key:row.id, className:'bfw-scene-pair'},
         h(DiffusionReference,{project:row,preview,t}),h('button',{
@@ -190,16 +189,13 @@ export function createProductComponents({React, helpers, components}) {
       typeof row === 'string' ? row : row?.reason || row?.error || row?.code).filter(reason => typeof reason === 'string'))];
     for (const reason of rejected.slice(0, 4)) checks.push(['failed', t('rejections'), reason]);
     if (data?.training_bundle_eligible === false && data.sft_items != null) {
-      checks.push(['pending', t('timelineTrainingPackage'), t('timelineTrainingItems', {count: data.sft_items, split: data.sft_split || 'train'})]);
+      checks.push(['pending', t('timelineTrainingPackage'), t('timelineTrainingItems', {count: data.sft_items})]);
     }
     if (data?.benchmark_approved === true) checks.push(['passed', t('timelineBenchmarkReview'), t('timelineApproved')]);
     if (data?.benchmark_approved === false) {
       checks.push(['pending', t('timelineBenchmarkReview'), t('timelineNoApprovalReceipt')]);
     }
     if (data?.shortfall === 0 && accepted != null && target != null) checks.push(['passed', t('targetItems'), accepted + ' / ' + target]);
-    if (data?.per_partition) checks.push(['info', t('split'),
-      Object.entries(data.per_partition).map(([name, count]) => name + ' · ' + count).join(' / ') +
-      (data.requested_split && !data.per_partition[data.requested_split] ? '  /  ' + t('timelineRequestedPartition', {split:data.requested_split}) : '')]);
 
     const scoring = files.find(row => row.file === 'official_scorer_report.json') ||
       files.find(row => row.file === 'report.json' && new RegExp(String.raw`${historic.officialScore}|official scor`, 'i').test(row.title || ''));
@@ -310,13 +306,11 @@ export function createProductComponents({React, helpers, components}) {
             : 'data:text/markdown;charset=utf-8,' + encodeURIComponent(data.body_markdown),
           download: 'delivery_report.md'}, t('exportPlanText'))),
       !data.body_markdown && h('dl', {className: 'bfw-definition'}, Object.entries(data).filter(([key, value]) =>
-        ['requested','accepted','shortfall','split','scene_groups','total','count','success_rate','model_api_calls','benchmark_approved','state','status'].includes(key) &&
+        ['requested','accepted','shortfall','scene_groups','total','count','success_rate','model_api_calls','benchmark_approved','state','status'].includes(key) &&
         (value === null || typeof value !== 'object')).map(([key, value]) =>
         h('div', {key}, h('dt', null, key==='benchmark_approved' ? t('approval') :
           ({total:'Total count',count:'Quantity',success_rate:'Success Rate',model_api_calls:'Model invocation count',status:'State'})[key] || t(key)),
           h('dd', null, typeof value === 'boolean' ? t(value ? 'yes' : 'no') : ['state','status'].includes(key) ? t(value) : String(value ?? '—'))))),
-      !data.body_markdown && data.per_partition && table(['Data Usage','Problem count'], Object.entries(data.per_partition).map(([split,count])=>
-        [({train:'Training',dev:'Development Validation',test:'Testing',sealed:'Archived'})[split] || split,count])),
       h('details', null, h('summary', null,'Data Details'), json(data)));
   }
   /** Display quality reports, delivery satisfaction, and statistical evidence categorized by question type. */
@@ -327,8 +321,6 @@ export function createProductComponents({React, helpers, components}) {
       h('small', {className: 'bfw-hint'}, t('reportNote')),
       h('div', {className: 'bfw-stats'}, ['requested', 'accepted', 'shortfall', 'scene_groups'].map((key) =>
         h('div', {className: 'bfw-stat', key}, t(key), h('strong', null, report[key] ?? '—')))),
-      report.per_partition && table(['Data Usage','Problem count'], Object.entries(report.per_partition).map(([split,count])=>
-        [({train:'Training',dev:'Development Validation',test:'Testing',sealed:'Archived'})[split] || split,count])),
       h('p', null, t('approval') + ': ', report.benchmark_approved === undefined ? '—' : t(report.benchmark_approved ? 'yes' : 'no')),
       card(t('coverage'), table([t('template'), t('accepted')], Object.entries(report.per_template || {}).map(([id,count])=>[templateName(id),count]))),
       card(t('rejections'), report.rejections?.length ? json(report.rejections) : empty(t('noRejections'))));

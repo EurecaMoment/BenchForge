@@ -114,10 +114,9 @@ def _collection_request(value, count):
     if 's3_collection' not in value:
         return None
     request = value['s3_collection']
-    if (not isinstance(request, dict) or not {'template_id', 'split'} <= request.keys()
-            or request.keys() - {'template_id', 'split', 'views_per_item'}
-            or request['split'] not in ('train', 'dev', 'test', 'sealed')):
-        raise ValueError('s3_collection requires template_id, split and optional views_per_item')
+    if (not isinstance(request, dict) or 'template_id' not in request
+            or request.keys() - {'template_id', 'views_per_item'}):
+        raise ValueError('s3_collection requires template_id and optional views_per_item')
     _identifier(request['template_id'], 'collection template ID')
     width = request.get('views_per_item', 1)
     if type(width) is not int or width < 1 or count % width:
@@ -171,7 +170,7 @@ def _publish_collection(directory, request, views):
         if len(keys) != width or keys & used:
             continue
         used.update(keys)
-        rows.append({'template_id': request['template_id'], 'split': request['split'],
+        rows.append({'template_id': request['template_id'],
                      'provenance': {**first, 'retained_frames': frames}})
     path = directory / 's3-candidates.jsonl'
     write_jsonl(path, rows)
@@ -292,7 +291,7 @@ class RetainedViewService:
                 'requested_batch_id': batch_id, 'source_task_id': identity['source_task_id'],
                 'source_revision': identity['source_revision'], 'job_id': jobs[0], 'job_ids': jobs,
                 'capture_requests': captures,
-                'views': views, 's3_usage': 'For S3 use template_id, split and provenance from s3_provenance. Omit media to resolve certified RGB. Never use the ZIP as an image. For S4: '
+                'views': views, 's3_usage': 'For S3 use template_id and provenance from s3_provenance. Omit media to resolve certified RGB. Never use the ZIP as an image. For S4: '
                 'Add the annotation provenance.path, answer_selector and admission_selector. In supported native '
                 'derivations, use {media_index, artifact, selector} for frame.json or labels.json JSON pointers, '
                 'or annotations.npz /channel/row/column[/component]. Each reference binds the corresponding media slot. '

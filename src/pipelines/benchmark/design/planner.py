@@ -208,26 +208,27 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     definitions = {p['id']: p for p in pipeline_files()}
     if recipe not in definitions:
         raise ValueError(f'Unknown pipeline {recipe}')
+    from capabilities.dataset_authoring.evidence_contract import production_fields
+
     inputs = deepcopy(args.get('inputs', {}))
     if new_user_round or append_request or (request_action == 'new' and request_seq == prior_seq
                                             and not args.get('_plan_edit') and not args.get('applies_edit')):
         inputs.update(request_context.get('production_request_settings', {}))
     from pipelines.benchmark.design.plan_input import complete_scene_selection
 
+    inputs = production_fields(inputs)
+    if 'assessment' in args:
+        args = {**args, 'assessment': production_fields(args['assessment'])}
     complete_scene_selection(inputs, workspace, session, assessment=args.get('assessment'))
-    inputs.update({k: args[k] for k in ('evidence', 'seed', 'split', 'service_config') if k in args})
-    from storage.dataset_partitions import validate_isolation
-
-    validate_isolation(inputs.get('partition_isolation'))
+    inputs.update({k: args[k] for k in ('evidence', 'seed', 'service_config') if k in args})
     # Bind a declared seed before applying defaults. Preserve conflicting declarations for validation.
     assessment = args.get('assessment')
     dataset = assessment.get('dataset') if isinstance(assessment, dict) else None
     if isinstance(dataset, dict) and 'seed' in dataset:
         inputs.setdefault('seed', dataset['seed'])
     if (type(inputs.get('measurement_pilot', False)) is not bool or inputs.get('measurement_pilot')
-            and (inputs.get('split') != 'dev' or inputs.get('preserve_source_splits')
-                 or inputs.get('purpose') == 'training' or not args.get('assessment'))):
-        raise ValueError('inputs.measurement_pilot requires a structured, development-only plan with split=dev')
+            and (inputs.get('purpose') == 'training' or not args.get('assessment'))):
+        raise ValueError('inputs.measurement_pilot requires a structured evaluation plan')
     if 'target_items' in args:
         inputs.setdefault('target_items', args['target_items'])
     if not inputs.get('service_config') and environment_value('BENCHFORGE_SERVICE_CONFIG'):
@@ -287,7 +288,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                                 'to pipeline_plan. Preserve the original objective.')}
             candidates.sort(key=lambda row: (bool(row['binding_issue']), -row['relevance']))
             candidates = candidates[:12]
-            if inputs.get('split') != 'train' and inputs.get('purpose') != 'training':
+            if inputs.get('purpose') != 'training':
                 from pipelines.benchmark.design.measurement_feedback import feedback_for_plan, feedback_summary
 
                 executable = {row['id']: catalog[row['id']] for row in candidates if not row['binding_issue']}
@@ -322,15 +323,11 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                     raise ValueError(f'{ids[0]}: conflicting instance quota declarations')
         if declared:
             raise ValueError('Declare the matching single-template selections for inputs.instance_quotas')
-        purpose = inputs.get('purpose')
-        # A workbench assessment is an evaluation unless the request specifies
-        # a different purpose or an explicit dataset partition.
-        assessment_run = args.get('assessment') and inputs.get('execution_mode') == 'production'
-        default_split = 'test' if purpose == 'evaluation' or (purpose is None and assessment_run) else 'train'
-        inputs.update(selections=selections, split=inputs.get('split', default_split), seed=inputs.get('seed', 20261013))
+        purpose = inputs.setdefault('purpose', 'evaluation')
+        inputs.update(selections=selections, seed=inputs.get('seed', 20261013))
         from capabilities.dataset_authoring.dataset_bank import validate_publication_purpose
 
-        validate_publication_purpose(purpose, () if inputs.get('preserve_source_splits') else (inputs['split'],))
+        validate_publication_purpose(purpose)
     from capabilities.task_catalog.allocation import instance_quotas
     from capabilities.task_catalog.composed_templates import (
         merge_composition_observations, planned_difficulty, structural_band,
@@ -572,7 +569,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     applied_edit = bool(active and active['pending'] and args.get('applies_edit') == active['plan'])
     base_plan = value.get('edit_revision', {}).get('base_plan') if applied_edit else active['plan'] if active else None
     previous = read(base_plan) if base_plan else None
-    if value.get('requirement_contract') and inputs.get('split') != 'train' and inputs.get('purpose') != 'training':
+    if value.get('requirement_contract') and inputs.get('purpose') != 'training':
         from pipelines.benchmark.design.measurement_feedback import feedback_for_plan, feedback_summary, retain_feedback
 
         observations = inputs.get('observation_requirements', {})
@@ -633,7 +630,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
                     'scene_supply': supply, 'authoring_sources': authoring_sources,
                     'next': 'Bind each planned question-group state to an allowed accepted source, or set '
                             'assessment.scenes.designs[].state_key for its planned capture. Group members must '
-                            'share a layout and partition. Retain the requested measurement and question count.'}
+                            'share a layout. Retain the requested measurement and question count.'}
         if supply['issues'] and (not supply['can_add_scenes'] or not scene_plan.get('designs')):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
                     'evidence_work': planning_work(value, authoring_sources, scene_supply=supply),

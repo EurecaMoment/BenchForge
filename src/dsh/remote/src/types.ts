@@ -26,7 +26,6 @@ export type ReadQuery = WorkspaceQuery & {
   page_size?: string;
   dataset?: string;
   template?: string;
-  split?: string;
   item?: string;
   item_id?: string;
   batch_key?: string;

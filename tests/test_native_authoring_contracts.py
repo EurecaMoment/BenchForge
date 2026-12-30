@@ -177,16 +177,14 @@ class NativeAuthoringContracts(unittest.TestCase):
                "_workspace": str(self.root)}
         def check():
             return validate_collection(args, self.root, env, lambda *_: {"scenes": [receipt]}, preflight=True)
-        with patch("pipelines.benchmark.execution.production_stages.claim_partitions") as claim:
-            source.write_text(json.dumps(row))
-            passed = check()
-            self.assertEqual((passed["state"], passed["per_template"]), ("completed", {tid: 1}))
-            broken = deepcopy(row)
-            broken.update(item_id="bad")
-            broken["question_spec"]["media_labels"] = ["extra"]
-            source.write_text("{broken\n" + json.dumps(row) + "\n" + json.dumps(broken))
-            failed = check()
-            self.assertEqual((failed["state"], failed["items"]), ("needs_evidence", 1))
-            self.assertEqual([(x["record"], x["check"]) for x in failed["issues"]],
-                             [(1, "jsonl_syntax"), (3, "question_and_answer")])
-            claim.assert_not_called()
+        source.write_text(json.dumps(row))
+        passed = check()
+        self.assertEqual((passed["state"], passed["per_template"]), ("completed", {tid: 1}))
+        broken = deepcopy(row)
+        broken.update(item_id="bad")
+        broken["question_spec"]["media_labels"] = ["extra"]
+        source.write_text("{broken\n" + json.dumps(row) + "\n" + json.dumps(broken))
+        failed = check()
+        self.assertEqual((failed["state"], failed["items"]), ("needs_evidence", 1))
+        self.assertEqual([(x["record"], x["check"]) for x in failed["issues"]],
+                         [(1, "jsonl_syntax"), (3, "question_and_answer")])

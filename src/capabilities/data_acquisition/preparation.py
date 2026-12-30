@@ -88,8 +88,7 @@ def normalize(args,directory,config):
             record={**serial,'id':iid,'record_id':iid,'sample_id':iid,'media':paths,
                 'image_path':paths[0] if paths else None,'source_fields':serial,
                 'provenance':{'kind':provenance,'path':str(original),'source_id':args.get('source_id',source.stem)},
-                'source_type':provenance,'source_name':args.get('source_id',source.stem),
-                'split':field(raw,mapping.get('split','split'),args.get('split','test'))}
+                'source_type':provenance,'source_name':args.get('source_id',source.stem)}
             for name in ('objects','question','answer','capability_tags','depth_semantics'):
                 value=field(raw,mapping.get(name,name))
                 if value is not None:record[name]=value

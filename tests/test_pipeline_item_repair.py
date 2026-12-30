@@ -75,7 +75,7 @@ class ItemRepairTests(TestCase):
                                   'quality_input': {'record': {'item_id': key}, 'base': directory},
                                   'source': f'authority/sources/{key}.json'})
                 write(root / authority[-1]['source'], {'index': index})
-            write(root / 'quality_report.json', {'execution_mode': 'production', 'shortfall': 0})
+            write(root / 'quality_report.json', {'execution_mode': 'production', 'purpose': 'evaluation', 'shortfall': 0})
             write(root / 'protocols.json', {'templates': [{'id': 'T'}]})
             jsonl(root / 'questions.jsonl', questions)
             jsonl(root / 'authority.jsonl', authority)

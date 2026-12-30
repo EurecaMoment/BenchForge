@@ -84,12 +84,12 @@ def verify_revision(candidate, result, documents):
 
     def identities(receipt):
         return [(row['template_id'], row.get('protocol_id'), row.get('evidence_row_id'), row.get('row_id'),
-                 row.get('split'), row.get('media'), row.get('provenance', {}).get('native_episode_id'),
+                 row.get('media'), row.get('provenance', {}).get('native_episode_id'),
                  row['provenance']['task_id'], row['provenance']['revision'], row.get('oracle_version'))
                 for row in ledger_rows(receipt['evidence'], receipt['evidence_version'])]
 
     if original['items'] != revised['items'] or identities(original) != identities(revised):
-        raise ValueError('A full S4 revision must retain the ordered observations, templates, splits and oracle versions')
+        raise ValueError('A full S4 revision must retain the ordered observations, templates and oracle versions')
 
 
 def _original_input(state, step):

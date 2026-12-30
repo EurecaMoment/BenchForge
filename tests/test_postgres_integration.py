@@ -85,7 +85,7 @@ class PostgresIntegrationTests(unittest.TestCase):
             with database_context(self.url):
                 barrier.wait()
                 try:
-                    return claim_partition(self.root, "scene", "train" if index % 2 else "test")
+                    return claim_partition(self.root, "scene", "train" if index % 2 else "sealed")
                 except ValueError:
                     return None
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -143,6 +143,16 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertNotEqual(results[0]["review_ids"]["1"], results[1]["review_ids"]["1"])
         next_review = review(self.root, "new", "open", stage="S1", key="new", artifact="new.json")
         self.assertGreater(next_review["review_id"], max(row["review_ids"]["1"] for row in results))
+
+    def test_import_only_restores_learning_groups(self):
+        import_rows(self.root, 'dataset_groups', [
+            {'id': 'graph/ring/world_000001', 'split': 'train'},
+            {'id': 'scene-v1:sf_room.scene0', 'split': 'dev'},
+            {'id': 'capture-observation-v1:["sf_room.scene0",0,"view",0]', 'split': 'test'},
+            {'id': 'partition-conflict-v1:layout-v2:room', 'split': 'quarantined'},
+        ])
+        self.assertEqual(migrate_workspace(self.root, self.url)['groups'], 1)
+        self.assertEqual(migrate_workspace(self.root, self.url)['groups'], 0)
 
     # Verify that migration preserves scene run history and idempotency request keys.
     def test_scene_history_and_idempotency_keys_survive_import(self):

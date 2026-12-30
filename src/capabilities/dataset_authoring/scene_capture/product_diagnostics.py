@@ -150,6 +150,6 @@ def collection_diagnostics(public, authority, evidence, candidates, selected, ta
             'Observations do not certify collection quality or enforce answer balancing.',
             'Majority values are in-sample constant-answer diagnostics, not no-image model evaluations.',
             'Repeated comparison evidence means the same source frame, relation family and object set; repeated wording alone is not a duplicate.',
-            'One scene family cannot establish cross-scene generalization; no corpus-wide split or duplicate audit was performed.',
+            'One scene family cannot establish cross-scene generalization; no corpus-wide duplicate audit was performed.',
         ],
     }

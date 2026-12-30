@@ -285,7 +285,7 @@ test('automatic S3 retries require new work, even after restart and a rewritten 
   assert.equal(h.starts.length, 4);
 });
 
-test('collection reads the dataset split from the plan despite an obsolete S2 label', async t => {
+test('collection omits corpus labels from plan and S2 sources', async t => {
   const h = await harness(t);
   const plan = JSON.parse(await fs.readFile(h.plan));
   const state = JSON.parse(await fs.readFile(h.state));
@@ -295,7 +295,7 @@ test('collection reads the dataset split from the plan despite an obsolete S2 la
   await fs.writeFile(h.plan, JSON.stringify(plan));
   await fs.writeFile(h.state, JSON.stringify(state));
   const dispatch = await readCollectionDispatch(h.root, h.parent, {planPath:h.plan, run:h.run});
-  assert.equal(dispatch.report.split, 'test');
+  assert.ok(!('split' in dispatch.report));
   assert.ok(dispatch.report.scene_sources.some(row => row.task_id === h.source.task_id));
   assert.ok(dispatch.report.scene_sources.every(row => !('split' in row)));
 });

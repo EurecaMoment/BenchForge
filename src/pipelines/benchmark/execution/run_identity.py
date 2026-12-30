@@ -211,7 +211,7 @@ def compatible_incomplete_append(base, candidate, context):
     if (settings.get('execution_mode') != 'production' or old.get('execution_mode') != 'production'
             or any(value != old.get(key) for key, value in settings.items())):
         return False
-    # Only the reason text is editorial. Counts, template IDs, split,
+    # Only the reason text is editorial. Counts, template IDs, purpose,
     # service policy, seed and all other execution settings must agree.
     def allocation(rows):
         return [{key: value for key, value in row.items() if key != 'reason'} for row in rows]
@@ -222,7 +222,7 @@ def compatible_incomplete_append(base, candidate, context):
     if any(value != old.get(key) for key, value in new.items()
            if key not in ('selections', 'scene_selection_path', 'scene_selection')):
         return False
-    if any(new.get(key) != old.get(key) for key in ('target_items', 'split', 'quantity_contract', 'seed', 'execution_mode')):
+    if any(new.get(key) != old.get(key) for key in ('target_items', 'purpose', 'quantity_contract', 'seed', 'execution_mode')):
         return False
     # Current scene permissions must still cover every frozen scene revision.
     frozen = dict(old.get('scene_selection', {}))

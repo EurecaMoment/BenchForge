@@ -1,6 +1,6 @@
 export const definitions = {
   "spatial_catalog": "Read the 27-node spatial capability graph and executable template specifications. Conditional graph relations guide task selection without imposing prerequisite locks.",
-  "spatial_generate": "Generate grouped training and evaluation worlds, observations, program answers and feedback episodes from selected spatial templates. Train/dev/test roles remain separate.",
+  "spatial_generate": "Generate grouped training and evaluation worlds, observations, program answers and feedback episodes from selected spatial templates.",
   "spatial_evaluate": "Score saved answers or replay actions against program truth and environment states. No model API judging.",
   "curriculum": "Update condition-specific mastery from development feedback and allocate a training budget. Compare fixed A, adaptive B and graph-guided C using the same candidate pool.",
   "spatial_train": "Train a locally configured small model with windowed SFT, development feedback, curriculum sampling and resumable checkpoints. Specify the model and compute configuration explicitly.",

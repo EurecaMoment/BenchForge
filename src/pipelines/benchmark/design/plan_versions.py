@@ -141,18 +141,17 @@ def _check_normalization(saved,previous,args):
             raise ValueError('Each normalization instruction must quote newly added or changed Markdown prose, or prose removed from the previous Markdown, outside the YAML block')
     if _private_projection(assessment)!=_private_projection(previous.get('assessment',{})):
         raise ValueError('Markdown normalization cannot change protected answer, authority or credential fields')
-    inputs={**args.get('inputs',{}),**{key:args[key] for key in ('seed','split','evidence') if key in args}}
+    inputs={**args.get('inputs',{}),**{key:args[key] for key in ('seed','evidence') if key in args}}
     saved_inputs=saved['inputs']
-    for key in ('split','scene_selection'):
-        if inputs.get(key)!=saved_inputs.get(key):
-            raise ValueError('Markdown normalization must honor the saved '+key)
+    if inputs.get('scene_selection') != saved_inputs.get('scene_selection'):
+        raise ValueError('Markdown normalization must honor the saved scene_selection')
     for key in ('selected_scenes','selection_path','allow_new_scenes'):
         if assessment.get('scenes',{}).get(key)!=previous.get('assessment',{}).get('scenes',{}).get(key):
             raise ValueError('Markdown normalization must preserve assessment.scenes.'+key)
     for key in saved_inputs:
-        if key not in ('seed','target_items','target_scene_count','selections','scene_selection','split','evidence') and inputs.get(key)!=saved_inputs.get(key):
+        if key not in ('seed','target_items','target_scene_count','selections','scene_selection','evidence') and inputs.get(key)!=saved_inputs.get(key):
             raise ValueError('Markdown normalization must preserve the saved '+key)
-    mutable_inputs={'seed','target_items','target_scene_count','selections','scene_selection','split','evidence'}
+    mutable_inputs={'seed','target_items','target_scene_count','selections','scene_selection','evidence'}
     if set(inputs)-set(saved_inputs)-mutable_inputs:
         raise ValueError('Markdown normalization cannot introduce new production inputs')
     if inputs.get('selections')!=args.get('selections'):
@@ -183,15 +182,15 @@ def verify_application(active,args):
         raise ValueError('Execution changes must retain the complete saved user-edited Markdown document.')
     previous=json.loads(Path(saved['edit_revision']['base_plan']).read_text(encoding='utf-8'))
     normalization=bool(saved.get('edit_revision',{}).get('markdown_normalization'))
-    inputs={**args.get('inputs',{}),**{key:args[key] for key in ('seed','split','evidence') if key in args}}
+    inputs={**args.get('inputs',{}),**{key:args[key] for key in ('seed','evidence') if key in args}}
     rows=[];only_parameters=False;unmapped_narrative=False
     if normalization:
         rows,only_parameters,unmapped_narrative=_check_normalization(saved,previous,args)
     else:
         if (args.get('assessment') != saved['assessment'] or args.get('selections') != saved['selections']):
             raise ValueError('Execution changes must retain the saved user-edited assessment and template allocation.')
-        inputs={**args.get('inputs',{}),**{k:args[k] for k in ('seed','split') if k in args}}
-        for key in ('seed','split','target_items','scene_selection','target_scene_count'):
+        inputs={**args.get('inputs',{}),**{k:args[k] for k in ('seed',) if k in args}}
+        for key in ('seed','target_items','scene_selection','target_scene_count'):
             if key in saved['inputs'] and inputs.get(key)!=saved['inputs'][key]:
                 raise ValueError('Execution changes must honor the edited '+key)
     semantic=('objectives','summary','annotations','questions','scoring','quality_gates','execution')

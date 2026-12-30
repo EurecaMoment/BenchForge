@@ -156,7 +156,7 @@ export function createWorkbenchComponent({React, helpers, components}) {
     const answer = useRecord(route.stage === 'S4' && renderTimeline && currentSample && !example ?
       {view:'question_answer', dataset:route.dataset, item:String(currentSample.row_index + 1),
         item_id:currentSample.item_id || currentSample.id, workspace_path:workspacePath, session_id:sessionId} : null, revision);
-    React.useEffect(/** Close old questions after switching datasets, pagination, or sample filters to avoid displaying content not belonging to the current list. */ () => { setSample(null); }, [route.dataset, route.page, route.size, route.template, route.split, route.q]);
+    React.useEffect(/** Close old questions after switching datasets, pagination, or sample filters to avoid displaying content not belonging to the current list. */ () => { setSample(null); }, [route.dataset, route.page, route.size, route.template, route.q]);
     React.useEffect(/** Close old artifact previews when switching running or source scenarios; independent scenario library previews may remain. */ () => {setPreview((current) => current?.library ? current : null);}, [selectedRunId, sourceScene?.run_id]);
     React.useEffect(/** Adjust the current page to the last existing page if dataset updates reduce the total page count. */ () => {
       if (dataset.value && route.page > Math.max(1, dataset.value.pages)) update({page: Math.max(1, dataset.value.pages)});
@@ -171,7 +171,7 @@ export function createWorkbenchComponent({React, helpers, components}) {
       if (!summary.value) return;
       const patch = {};
       if (route.run && !rows.some((row) => row.id === route.run)) patch.run = '';
-      if (!selectedDataset && (route.dataset || datasets.length)) Object.assign(patch, {dataset: datasets[0]?.id || '', template: '', split: '', q: '', page: 1});
+      if (!selectedDataset && (route.dataset || datasets.length)) Object.assign(patch, {dataset: datasets[0]?.id || '', template: '', q: '', page: 1});
       if (Object.keys(patch).length) update(patch);
     }, [summary.value, selectedRunId, route.run, route.dataset]);
     const runListing = filteredPage(rows, route.runFilter, route.runListPage, route.runListSize,
@@ -288,7 +288,7 @@ export function createWorkbenchComponent({React, helpers, components}) {
     /** Switch to the pipeline run selected by the user. */
     const openRun = (id) => update({run: id});
     /** Switch dataset and reset sample filtering, pagination, and search drafts. */
-    const changeDataset = (id) => { update({dataset: id, template: '', split: '', q: '', page: 1}); setSearch(''); };
+    const changeDataset = (id) => { update({dataset: id, template: '', q: '', page: 1}); setSearch(''); };
     /** Switch to the target dataset and navigate to the dataset production stage. */
     const openDataset = (id) => {changeDataset(id); update({stage: 'S4'});};
     /** Set selected sample as content of the problem details dialog. */
@@ -342,8 +342,6 @@ export function createWorkbenchComponent({React, helpers, components}) {
         onSubmit:event => {event.preventDefault(); update({q:search, page:1});}},
         select(t('timelineQuestionType'), route.template, id => update({template:id, page:1}),
           [['', t('timelineAllTemplates')], ...(data?.facets.templates || []).map(id => [id, templateName(id)])]),
-        select(t('split'), route.split, id => update({split:id, page:1}),
-          [['', t('timelineAllSplits')], ...(data?.facets.splits || []).map(id => [id, id])]),
         h('div', {className:'bfw-question-search'},
           h('input', {className:'bfw-input', type:'search', 'aria-label':t('search'), placeholder:t('search'),
             value:search, onChange:event => setSearch(event.target.value)}),
@@ -355,13 +353,13 @@ export function createWorkbenchComponent({React, helpers, components}) {
           [24, 48, 96].map(count => [String(count), t('timelinePerPage', {count})]))),
       dataset.loading ? empty(t('loading')) : dataset.error && !dataset.value ? readFailure() :
         !data?.items.length ? h('div', {className: 'bfw-empty'}, t('noItems'),
-          (route.template || route.split || route.q) && button(t('clearFilters'), () => changeDataset(route.dataset))) :
+          (route.template || route.q) && button(t('clearFilters'), () => changeDataset(route.dataset))) :
           h('div', {className: 'bfw-items bfw-question-grid','data-question-grid':true}, data.items.map((item) => h('button', {type: 'button', className: 'bfw-item', key: item.row_index,
             'data-sample-row': String(item.row_index),'aria-label':t('timelineQuestionNumber', {number:item.row_index+1}),/** Open the current sample’s problem statement and public observation preview. */ onClick: () => openSample(item)},
             firstImage(item) ? h(PublicObservation, {src: firstImage(item), compact: true, label:'Question '+(item.row_index+1),t}) :
               h('div',{className:'bfw-question-placeholder'},'Text Problem'),
             h('span', {className: 'bfw-muted'},'Question '+(item.row_index+1)), h('p', {className: 'bfw-question-preview'}, item.question_presentation?.stem || questionText(item.question)),
-            h('span', {className: 'bfw-muted'}, templateName(item.template_id) + ' · ' + (item.split || ''))))),
+            h('span', {className: 'bfw-muted'}, templateName(item.template_id))))),
       h('div', {className: 'bfw-pagination'},
         button(t('previous'), () => update({page: route.page - 1}), {disabled: route.page <= 1 || dataset.loading}),
         h('span', null, t('page') + ' ' + route.page + ' / ' + Math.max(1, data?.pages || 1)),
@@ -449,8 +447,7 @@ export function createWorkbenchComponent({React, helpers, components}) {
           datasets.length > 1 && select(t('datasetLabel'), route.dataset, changeDataset, versionOptions),
           selectedDataset?.report?.accepted != null && h('strong', null, t('timelineDatasetSize', {count:selectedDataset.report.accepted})),
           selectedDataset?.report?.per_template && h('span', null,
-            t('timelineDatasetTemplates', {count:Object.keys(selectedDataset.report.per_template).length})),
-          selectedDataset?.report?.split && h('span', null, selectedDataset.report.split)),
+            t('timelineDatasetTemplates', {count:Object.keys(selectedDataset.report.per_template).length}))),
         route.dataset ? datasetBrowser : empty(t(summary.loading ? 'loading' : 'datasetNotSelected')));
       else if (stage.id === 'S4') product = h('div', {className: 'bfw-evaluation-grid'},
         h('section', {className: 'bfw-evaluation-config'}, h('h3', null, t('evaluationConfig')),

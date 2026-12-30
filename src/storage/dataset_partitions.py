@@ -1,4 +1,4 @@
-"""Atomic source-group partition claims shared by benchmark and spatial learning."""
+"""Assign training and holdout roles to synthetic learning worlds."""
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,17 +9,14 @@ from sqlalchemy import and_, or_, select
 from database.config import resolve_workspace_url
 from database.engine import engine_for
 from database.migrations import initialize_schema
-from database.schema import dataset_groups, workspaces
+from database.schema import PRODUCTION_SOURCE_PREFIXES, dataset_groups, workspaces
 from database.transactions import insert_statement, lock_entities, transaction
 from service_access.access_scope import current_access
 from storage.access_identity import workspace_namespace
 
 
 WORLD_ID = re.compile(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/world_-?[0-9]+")
-PROGRAM_ID = re.compile(r"program-v1:[a-zA-Z0-9_.-]+:-?[0-9]+")
-OBSERVATION_PREFIX = "capture-observation-v1:"
-ISOLATION_PREFIX = "protocol-isolation-v1:"
-PARTITIONS = frozenset({"train", "dev", "test", "sealed", "curriculum_dev", "selection_dev"})
+PARTITIONS = frozenset({"train", "sealed", "curriculum_dev", "selection_dev"})
 # Store a second record for a contaminated lineage. Its original partition
 # stays intact for replay and for older readers of the partition ledger.
 _CONFLICT_PREFIX = "partition-conflict-v1:"
@@ -30,8 +27,7 @@ class PartitionConflict(ValueError):
     def __init__(self, source, assigned):
         self.source = source
         reason = (f"already belongs to {assigned}" if assigned else "has conflicting historical partitions")
-        super().__init__(f"Evidence source {source} {reason}. Select an independent observation or episode "
-                         "permitted by the plan. Derivatives cannot cross splits.")
+        super().__init__(f"Training world {source} {reason}. Use a different training world.")
 
 
 def canonical_partition(split):
@@ -40,28 +36,6 @@ def canonical_partition(split):
     if not isinstance(split, str) or split not in PARTITIONS:
         raise ValueError(f"Unknown dataset partition: {split!r}")
     return split
-
-
-def validate_isolation(value):
-    if value is None:
-        return
-    if (not isinstance(value, dict) or set(value) != {"protocol", "units"}
-            or not isinstance(value["protocol"], str) or not value["protocol"].strip()
-            or not isinstance(value["units"], list) or not value["units"]
-            or any(unit not in ("scene", "layout") for unit in value["units"])):
-        raise ValueError("partition_isolation requires a protocol ID and units from scene, layout")
-
-
-def publication_claims(items):
-    claims = {}
-    for item in items:
-        keys = item.get("source_keys") or [item["scene_group"]]
-        for key in keys:
-            _validate_group(key)
-            split = canonical_partition(item["partition"])
-            if claims.setdefault(key, split) != split:
-                raise PartitionConflict(key, claims[key])
-    return claims
 
 
 def claim_partition(workspace, group, split, *, preview=False):
@@ -152,18 +126,6 @@ def _assign(workspace, groups, *, strict):
         return _apply(connection, namespace, owner, proposed, strict)
 
 
-def claim_publication(connection, scope, groups):
-    """Commit a complete publication in the same transaction as its formal receipt."""
-    if not groups:
-        return
-    for group in groups:
-        _validate_group(group)
-    owner = connection.execute(select(workspaces.c.host_id, workspaces.c.owner_id).where(
-        workspaces.c.workspace_id == scope.workspace_id)).one()
-    _apply(connection, scope.workspace_id, owner,
-           {key: canonical_partition(split) for key, split in groups.items()}, strict=True)
-
-
 def _apply(connection, namespace, owner, proposed, strict):
     history, local = _locked_history(connection, namespace, owner, proposed)
     claims = {}
@@ -200,7 +162,7 @@ def _apply(connection, namespace, owner, proposed, strict):
 
 def _validate_group(group):
     if (not isinstance(group, str) or not group
-            or group.startswith((_CONFLICT_PREFIX, HISTORY_CHECKPOINT_PREFIX, "layout-v1:", "layout-v2:", "scene-v1:"))):
+            or group.startswith((_CONFLICT_PREFIX, HISTORY_CHECKPOINT_PREFIX, *PRODUCTION_SOURCE_PREFIXES))):
         raise ValueError("Invalid source group identity")
 
 
@@ -224,7 +186,7 @@ def _scope(workspace):
 
 
 def _shared_group(group):
-    return group.startswith((OBSERVATION_PREFIX, ISOLATION_PREFIX)) or WORLD_ID.fullmatch(group) or PROGRAM_ID.fullmatch(group)
+    return WORLD_ID.fullmatch(group)
 
 
 def _locked_history(connection, namespace, owner, groups):
