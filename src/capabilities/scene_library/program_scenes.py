@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from capabilities.dataset_authoring.world_program import profile_for, world_group, world_task
+from capabilities.scene_library.inventory import PROFILE_SCHEMA
 from capabilities.task_catalog.registry import world_program
 
 
@@ -75,6 +76,22 @@ def _materialize(directory, template, parameters):
                 raise
 
 
+def program_inventory(parameters, group, views):
+    """Use the registered world profile without attributing native sensor measurements to it."""
+    profile = profile_for(parameters)
+    if world_group(parameters) != group:
+        raise ValueError('World group differs from its registered recipe')
+    family = profile['scene_family']
+    layout = profile['scene_profile']
+    name = f"{family} {layout}".replace('_', ' ').title()
+    tags = ['source.program_world', 'family.' + family, 'layout.' + layout,
+            'input.' + profile['input_mode']]
+    tags.extend('capability.' + key for key in profile['primary_capabilities'])
+    return {'schema': PROFILE_SCHEMA, 'physical_id': group, 'name': name, 'views': views,
+            'description': f"{name} generated from the {profile['id']} profile at difficulty {parameters['difficulty']}.",
+            'tags': tags, 'probed': False}
+
+
 def program_scene(root, task_id, revision):
     """The service owns all artifact paths and reconstructs the recipe from the requested ID."""
     if type(revision) is not int or revision != 0:
@@ -98,12 +115,12 @@ def program_scene(root, task_id, revision):
             or manifest != freeze_artifact_integrity(directory, manifest)
             or json.loads((directory / 'program.json').read_text(encoding='utf-8')) != parameters):
         raise ValueError('Program scene evidence changed after acceptance')
-    profile = profile_for(parameters)
     group = world_group(parameters)
     artifacts = [str(directory / name) for name in manifest]
     return {
         'task_id': task_id, 'revision': revision, 'scene_id': task_id, 'run_id': task_id,
         'scene_group_id': group, 'source_directory': str(directory), 'split': split,
+        'inventory': program_inventory(parameters, group, len(artifacts) - 1),
         'world_program': program, 'world_parameters': parameters, 'world_media': artifacts[1:],
         'world_integrity': manifest,
         'artifacts': artifacts, 'capture_token': task_id, 'native_episodes': [],

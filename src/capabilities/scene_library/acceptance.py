@@ -7,6 +7,7 @@ from capabilities.scene_authoring.contracts.layout_identity import committed_lay
 from capabilities.scene_authoring.validation.program import is_auxiliary_scene_object
 from capabilities.scene_library.source_policy import scene_design_parser
 from capabilities.scene_library.episodes import native_episodes
+from capabilities.scene_library.inventory import PROFILE_SCHEMA, scene_inventory
 from capabilities.scene_library.retained_frames import certified_frames
 from capabilities.scene_library.registered_episode_receipts import registered_native_episodes
 from service_access.access_scope import access_context, current_access
@@ -48,13 +49,25 @@ def verified_scene(root, task, *, declaration_owner=None):
     if auxiliary:
         raise AuxiliarySceneError('Scene contains auxiliary geometry. Revise and recapture: ' + ', '.join(auxiliary))
     source_receipt = receipt.get('scene_source_receipt') or {}
-    if layout is None:
+    inventory = receipt.get('inventory') or {}
+    # A legacy backfill lives outside the immutable acceptance and is bound to its capture.
+    if not inventory:
+        cached = task['result']['scene_review'].get('catalog_inventory') or {}
+        if (receipt.get('capture_token') and cached.get('capture_token') == receipt['capture_token']
+                and cached.get('revision') == revision):
+            inventory = cached.get('profile') or {}
+    needs_inventory = inventory.get('schema') != PROFILE_SCHEMA and 'capture/evidence.json' in receipt['evidence_versions']
+    if layout is None or needs_inventory:
         evidence = json.loads((directory / 'capture/evidence.json').read_text(encoding='utf-8'))
+    if needs_inventory:
+        inventory = scene_inventory(program, evidence, receipt)
+    if layout is None:
         layout = committed_layout_identity(root, directory, program, evidence, brief, source_receipt, legacy=True)
     metadata = {'plan_path', 'plan_version', 'authority', 'iteration_rule', 'object_bindings'}
     return {
         'task_id': task_id, 'run_id': task_id.split('.')[0], 'revision': revision, 'state': 'accepted',
         'scene_id': receipt.get('scene_id'), 'scene_group_id': 'scene-v1:' + task_id,
+        'inventory': inventory,
         **layout,
         'capture_token': receipt.get('capture_token'), 'source_directory': str(directory),
         'split': task['unit'].get('intent', {}).get('split'),
@@ -306,7 +319,7 @@ def accepted_scenes(store, sources, *, read_grants=None):
                 database_url=engine.url.render_as_string(hide_password=False) if engine is not None else None,
             )
             registrations[version_key] = {key: registered[key]
-                                          for key in ('scene_version_id', 'capabilities') if key in registered}
+                                          for key in ('scene_version_id', 'capabilities', 'inventory') if key in registered}
         scene.update(registrations[version_key])
         episode_ids = source.get('native_episode_ids', [])
         if not isinstance(episode_ids, list) or not all(isinstance(x, str) and x for x in episode_ids):

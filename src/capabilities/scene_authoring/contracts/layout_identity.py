@@ -183,3 +183,13 @@ def committed_layout_identity(root, directory, program, evidence, brief, source_
 
 def receipt_layout(receipt):
     return receipt.get('layout_id') or receipt['scene_group_id']
+
+
+def physical_scene(receipt):
+    """Count aliases only once while preserving service identities and separate partitions."""
+    physical = (receipt.get('inventory') or {}).get('physical_id')
+    if receipt.get('world_program'):
+        return receipt['scene_group_id']
+    if physical and receipt.get('split'):
+        return receipt['split'], physical
+    return receipt['scene_group_id']

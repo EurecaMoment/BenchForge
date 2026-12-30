@@ -142,6 +142,14 @@ class ProductionGraph:
                     raise ValueError('A frozen scene version cannot change its snapshot or baseline')
                 updates = {name: _json(value) for name, value in
                            (('capabilities', capabilities), ('acceptance', acceptance)) if value is not None}
+                # A lightweight legacy read must not erase a completed inventory backfill.
+                previous = (old['capabilities'] or {}).get('inventory') or {}
+                incoming = updates.get('capabilities', {}).get('inventory') or {}
+                if (incoming and previous.get('probed') and not incoming.get('probed')
+                        and previous.get('schema') == incoming.get('schema')
+                        and previous.get('physical_id') == incoming.get('physical_id')
+                        and old['acceptance'] == updates.get('acceptance', old['acceptance'])):
+                    updates['capabilities']['inventory'] = previous
                 if updates:
                     self._update(connection, scenes, {'scene_version_id': key}, updates)
             else:

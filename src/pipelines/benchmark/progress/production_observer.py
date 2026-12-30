@@ -186,6 +186,7 @@ def current_production_progress(config, workspace, session):
     try:
         root = Path(workspace).resolve(strict=True)
         from capabilities.scene_library.scene_library import native_identity
+        from capabilities.scene_library.inventory import english_title
         from capabilities.scene_library.scene_library import registration_metadata
         from pipelines.benchmark.design.plan_versions import current
         active = current(root, session)
@@ -265,14 +266,23 @@ def current_production_progress(config, workspace, session):
                                 certified.get(design_id), target_designs[design_id]))):
                         accepted.setdefault(design_id, row)
         rows = []
+        counted = set()
         for target in targets:
             row = accepted.get(target['id'])
+            if row:
+                physical = row.get('physical_id') or (row.get('inventory') or {}).get('physical_id')
+                identity = ((row['split'], physical) if physical and row.get('split')
+                            else (row['task_id'], row['revision']))
+                if identity in counted:
+                    row = None
+                else:
+                    counted.add(identity)
             scene_id = row.get('logical_scene_id') if row else target.get('scene_id')
             if not scene_id:
                 match = re.search(r'([^/\\\s]+)\.scene_program\.json\b', str(target.get('program_path') or target.get('artifact') or ''))
                 scene_id = match[1] if match else None
             name = re.sub(rf'[{historic.open_paren}(]sf_[^{historic.close_paren})]+[{historic.close_paren})]', '', str((row or {}).get('name') or target.get('name') or 'Scene')).strip()
-            rows.append({'design_id': target['id'], 'scene_id': scene_id, 'name': name,
+            rows.append({'design_id': target['id'], 'scene_id': scene_id, 'name': english_title(name) or 'Scene',
                          'state': 'completed' if row else 'waiting',
                          **({'task_id': row['task_id'], 'run_id': row['run_id'], 'revision': row['revision'],
                              'captured_view_count': row.get('captured_view_count')} if row else {})})
@@ -283,7 +293,7 @@ def current_production_progress(config, workspace, session):
             return fallback
         fallback = {'current_collection': {'status': 'current', 'session_id': session,
                     'plan_path': str(path), 'plan_version': version, 'ledger_version': active['version'],
-                    'target': total, 'accepted': len(accepted), 'complete': len(accepted) >= total, 'rows': rows},
+                    'target': total, 'accepted': len(counted), 'complete': len(counted) >= total, 'rows': rows},
                 'generation': None}
         generation = generation_progress(root, session, plan, reference, family)
         return {**fallback, 'generation': generation}

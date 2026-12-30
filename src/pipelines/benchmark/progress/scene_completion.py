@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from capabilities.benchmark_design.contracts import PIPELINE_SCHEMAS
-from capabilities.scene_library.scene_library import main
+from capabilities.scene_library.scene_library import distinct_scene_rows, main
 from capabilities.scene_library.scene_library import read_json
 from pipelines.benchmark.progress.diagnostics import progress_diagnostic
 
@@ -39,11 +39,13 @@ def current_production_status(previous, items, folder):
             after.get('version') != active['version'] or after.get('previous') != active.get('previous') or
             [stat.st_size, stat.st_mtime_ns] != [version['bytes'], version['mtime_ns']]):
             return None
-        completed = {row.get('scene_design_id') for row in items
+        matched = [row for row in items
                      if row.get('origin_session') == status['session'] and
                      row.get('scene_family') == status.get('scene_family') and
                      row.get('production_eligible') is True and row.get('available') is True and
-                     row.get('source_role') == 'accepted_native_revision' and row.get('applied_plan') == reference} & selected
+                     row.get('source_role') == 'accepted_native_revision' and row.get('applied_plan') == reference
+                     and row.get('scene_design_id') in selected]
+        completed = {row['scene_design_id'] for row in distinct_scene_rows(matched, {})}
         return {'scene_family': status.get('scene_family'), 'session': status['session'], 'plan': str(path),
                 'accepted': len(completed), 'target': target, 'complete': len(completed) >= target,
                 'remaining_design_ids': sorted(selected - completed)}

@@ -39,9 +39,9 @@ export async function apply(ctx, config) {
     execute: async (args, exec) => {
       const {scenes: [scene]} = await post('/production/acceptance', {scene_sources: [args]}, exec.signal);
       const {task_id, run_id, revision, scene_id, scene_version_id, scene_group_id, layout_id,
-        state_id, state_key, state_fingerprint, authority, state, capture_token} = scene;
+        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory} = scene;
       return {task_id, run_id, revision, scene_id, scene_version_id, scene_group_id, layout_id,
-        state_id, state_key, state_fingerprint, authority, state, capture_token};
+        state_id, state_key, state_fingerprint, authority, state, capture_token, inventory};
     },
   }));
 /** Append the configured execution mode to business requests, rejecting modes that conflict with explicit requests. */
@@ -195,9 +195,11 @@ const programInput={type:'string',description:'Complete SceneProgram JSON in the
     /** Execute /scene-preflight operations through the unified service entry point, passing the cancellation signal for the current call. */
     execute:(args,exec)=>api('/scene-preflight',splitReportRequest(args).request,exec.signal),
   }));
-  ctx.tools.register(defineTool({name:'benchforge_layout',description:"Create and save the FLUX reference and S1 provenance for a new S2 scene. Use layout.defer_instance_analysis=true. Read the reference and build the scene freely with Three.js in benchforge_task_code. Request model assistance when needed.",parameters:{request_key:requestKey,name:{type:'string',required:true},description:{type:'string',required:true},plan_path:{type:'string',description:'Saved active S1 plan path returned by the planning tool. Assigned scene workers can omit it and use their host-bound plan and design.'},scene_design_id:{type:'string',description:'Exact ID from assessment.scenes.designs in the reviewed plan. Pair with plan_path.'},layout:layoutInput},output:runOutput,/** Execute the /layout operation via the unified service entry point, passing the cancellation signal for the current invocation. */ execute:(args,exec)=>{
+  ctx.tools.register(defineTool({name:'benchforge_layout',description:"Write the scene name and description in English. Create and save the FLUX reference and S1 provenance for a new S2 scene. Use layout.defer_instance_analysis=true. Read the reference and build the scene freely with Three.js in benchforge_task_code. Request model assistance when needed.",parameters:{request_key:requestKey,name:{type:'string',required:true},description:{type:'string',required:true},plan_path:{type:'string',description:'Saved active S1 plan path returned by the planning tool. Assigned scene workers can omit it and use their host-bound plan and design.'},scene_design_id:{type:'string',description:'Exact ID from assessment.scenes.designs in the reviewed plan. Pair with plan_path.'},layout:layoutInput},output:runOutput,/** Execute the /layout operation via the unified service entry point, passing the cancellation signal for the current invocation. */ execute:(args,exec)=>{
     const assignment = currentAccessScope()?.scene_assignment;
     const grants = assignment ? ctx.get('benchforgeAccess').get(exec.agent.id).grants : [];
+    if ([args.name, args.description].some(value => !/[a-z]/i.test(value) || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(value)))
+      throw new Error('Provide the scene name and description in English. Keep the original layout, scene ID and measurement requirements.');
     return submit('/layout',assignedLayoutPlan(args,assignment,grants),exec);
   }}));
   ctx.tools.register(defineTool({name:'benchforge_scene_evidence',description:"Read actual JSON, images and action traces, including failed attempts. For shared scenes always pass the exact task_id and integer revision (including 0) from the authorized selection. Omit file and workspace_id to list readable files. Use listed names only. For inline JSON use json_pointer relative to its root. For JSON over 512 KiB supply workspace_id. Use workspace_id to copy a file for task-code processing. Evidence is read-only; authority GT is excluded.",parameters:{task_id:{type:'string',required:true},revision:{type:'integer'},file:{type:'string'},workspace_id:{type:'string'},...reportViewParameters},output:{...taskOutput,/** Combine structured results with optional image attachments into tool output blocks. */ render:(args,value)=>renderEvidence(args,value,config.reportMaxChars)},/** Execute the /evidence operation via the unified service entry point, passing the cancellation signal for the current invocation. */ execute:async(args,exec)=>{

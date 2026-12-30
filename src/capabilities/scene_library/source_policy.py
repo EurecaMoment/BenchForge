@@ -64,9 +64,12 @@ def _read_policy(file):
 
 
 # Select source policies consistent with production services based on workspace and service configuration.
-def load_policy(workspace, service_config=None):
+def load_policy(workspace, service_config=None, *, resolved=None):
     """Load the same policy selected by the BenchForge service config."""
-    if service_config:
+    if resolved and resolved.get('execution_mode') == 'production' and resolved.get('scene_policy_path'):
+        mode = 'production'
+        file = resolved['scene_policy_path']
+    elif service_config:
         from service_access.scene_service import load_service_client_config
 
         config = load_service_client_config(service_config)
@@ -88,6 +91,12 @@ def load_policy(workspace, service_config=None):
         raise ValueError('Production execution requires an enabled, realism-enforcing scene policy')
     if mode == 'exploration':
         return {'execution_mode': mode}
+    if resolved:
+        local = Path(workspace) / 'scene-library' / 'policy.json'
+        if local.is_file() and local.resolve() != Path(file).resolve():
+            workspace_policy = _read_policy(local)
+            for field in ('excluded_tasks', 'excluded_runs', 'excluded_scene_groups'):
+                policy[field] = sorted(set(policy.get(field, [])) | set(workspace_policy.get(field, [])))
     policy['execution_mode'] = mode
     if policy.get('enabled') and policy.get('enforce_realism'):
         policy['require_scene_brief']=True

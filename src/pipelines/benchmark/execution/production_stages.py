@@ -11,7 +11,7 @@ from storage.artifacts import rows, write
 from storage.file_versions import file_version
 from storage.dataset_partitions import claim_partitions
 from capabilities.benchmark_design.scene_quotas import question_group_scene_supply, quota_progress
-from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
+from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
 from service_access.production_receipts import SceneReceipts
 from pipelines.benchmark.execution.scene_handoff import (
     discover_plan_scenes, read_scene_candidates, scene_partition_conflicts,
@@ -188,8 +188,11 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     missing_groups = [row for row in state_supply if row['shortfall']]
     expected = scene_plan.get('target_scene_count')
     if expected is None:
-        expected = 0 if quotas else (len(scene_plan.get('selected_scenes', [])) or len(scene_plan.get('designs', [])) or 1)
-    scene_count = len({receipt_layout(row) if quotas else row['scene_group_id'] for row in accepted})
+        selected = {(r.get('task_id', r.get('id')), r['revision']) for r in scene_plan.get('selected_scenes', [])}
+        pinned = [r for r in accepted if (r['task_id'], r['revision']) in selected]
+        repeated = len(pinned) - len({physical_scene(row) for row in pinned})
+        expected = 0 if quotas else (len(selected) - repeated or len(scene_plan.get('designs', [])) or 1)
+    scene_count = len({receipt_layout(row) if quotas else physical_scene(row) for row in accepted})
     identity_summary = {}
     if quotas or any(row.get('layout_id') for row in accepted):
         identity_summary = {
@@ -204,6 +207,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
                                   'scene_group_id', 'scene_version_id', 'split', 'theme_ids',
                                   'layout_id', 'state_id', 'state_key') if key in row}
         | {'scene_design': {'id': (row.get('scene_design') or {}).get('id')}}
+        | ({'physical_id': row['inventory']['physical_id']} if (row.get('inventory') or {}).get('physical_id') else {})
         for row in accepted
     ]
     if state_supply:

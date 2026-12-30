@@ -44,6 +44,8 @@ def _summary_document():
                   AND step.value->>'state' = step.value#>>'{result,state}' THEN (
                   SELECT jsonb_agg(jsonb_build_object(
                     'design_id', scene#>'{scene_design,id}', 'logical_scene_id', scene->'scene_id',
+                    'physical_id', COALESCE(scene->'physical_id', scene#>'{inventory,physical_id}'),
+                    'split', scene->'split',
                     'task_id', scene->'task_id', 'run_id', scene->'run_id', 'revision', scene->'revision'))
                   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(step.value#>'{result,scenes}') = 'array'
                     THEN step.value#>'{result,scenes}' ELSE '[]'::jsonb END) AS scene

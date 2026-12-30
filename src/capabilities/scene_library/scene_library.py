@@ -17,6 +17,7 @@ from capabilities.scene_library.source_policy import classify_planned
 from capabilities.scene_library.source_policy import CLASSIFIER_VERSION
 from capabilities.scene_library.source_policy import scene_design_parser
 from capabilities.scene_library.acceptance import AuxiliarySceneError, verified_scene
+from capabilities.scene_library.inventory import catalog_identity, label_variants, present_scene
 
 SCHEMA = 'benchforge.scene-library/v1'
 SELECTION_SCHEMA = 'benchforge.scene-selection/v1'
@@ -206,7 +207,7 @@ def registration_metadata(previous, fresh, folder, source_root):
 # Scan completed tasks, review exclusion policies, acceptance, and repair relationships, and construct current scene entries.
 def scanned_items(config, folder, previous, tasks=None):
     source_root = Path(config['artifacts']).resolve()
-    policy = load_policy(folder.parent)
+    policy = load_policy(folder.parent, resolved=config)
     prior = {row['id']: row for row in previous['items']}
     repaired = read_json(folder / 'repairs.json', {})
     repaired_from = {value['task_id']: key for key, value in repaired.items()}
@@ -250,7 +251,7 @@ def scanned_items(config, folder, previous, tasks=None):
                 continue
         receipt = ((task.get('result') or {}).get('scene_review') or {}).get('production_acceptance') or {}
         try:
-            verified_scene(source_root, {**task, 'unit': unit})
+            verified = verified_scene(source_root, {**task, 'unit': unit})
             accepted = True
         except AuxiliarySceneError:
             continue
@@ -267,6 +268,9 @@ def scanned_items(config, folder, previous, tasks=None):
                       'scene_style': (admission or {}).get('scene_style', 'realistic_assets'),
                       'geometry_purpose': ((admission or {}).get('geometry_exception') or {}).get('purpose'),
                       'production_eligible': accepted})
+        if accepted:
+            items[-1]['inventory'] = verified['inventory']
+        present_scene(items[-1])
         if task['id'] in repaired_from:
             items[-1]['repaired_from'] = repaired_from[task['id']]
         if admission is not None:
@@ -274,7 +278,7 @@ def scanned_items(config, folder, previous, tasks=None):
     return items
 
 
-def distinct_scene_rows(items, duplicates, *, candidates=None):
+def distinct_scene_rows(items, duplicates, *, candidates=None, preferred=()):
     """Choose one available representative per registered group for this view."""
     def reference(row):
         return row['id'], row['revision']
@@ -292,20 +296,37 @@ def distinct_scene_rows(items, duplicates, *, candidates=None):
                 target = by_reference.get(keep)
                 if target is None or target.get('split') == row.get('split'):
                     ref = keep
-        return ref, row.get('split')
+        target = by_reference.get(ref)
+        return (catalog_identity(target) if target else ref), row.get('split')
 
-    def rank(row, root):
+    def rank(row):
+        alias = duplicates.get(row['id'])
+        registered_alias = isinstance(alias, dict) and alias.get('revision') == row['revision']
+        created = str(row.get('created_at') or '')
+        timestamp = (1, float(created)) if re.fullmatch(r'\d+(\.\d+)?', created) else (0, created)
         return (row.get('available') is True and row.get('production_eligible') is True,
-                row.get('available') is True, reference(row) == root,
-                row.get('created_at') or 0, row['revision'], row['id'])
+                row.get('available') is True, reference(row) in preferred, not registered_alias,
+                (row.get('inventory') or {}).get('native_geometry') is True,
+                (row.get('inventory') or {}).get('views', 0),
+                timestamp, row['revision'], row['id'])
 
     for row in items if candidates is None else candidates:
         key = group(row)
         old = representatives.get(key)
-        if old is None or rank(row, key[0]) > rank(old, key[0]):
+        if old is None or rank(row) > rank(old):
             representatives[key] = row
     chosen = {reference(row) for row in representatives.values()}
     return [row for row in items if reference(row) in chosen]
+
+
+def distinct_selection(items, selected, duplicates):
+    """Consolidate only references already present in this selection."""
+    refs = {(r['id'], r['revision']) for r in selected}
+    candidates = [r for r in items if (r['id'], r['revision']) in refs]
+    representatives = distinct_scene_rows(items, duplicates, candidates=candidates)
+    redundant = {(r['id'], r['revision']) for r in candidates} - {
+        (r['id'], r['revision']) for r in representatives}
+    return [r for r in selected if (r['id'], r['revision']) not in redundant]
 
 
 def sync_catalog(config, folder, *, project_catalog=None):
@@ -341,7 +362,7 @@ def sync_catalog(config, folder, *, project_catalog=None):
                 fresh[task_id] = current[0]
             else:
                 fresh.pop(task_id, None)
-        policy = load_policy(folder.parent)
+        policy = load_policy(folder.parent, resolved=config)
         items = []
         for row in fresh.values():
             try:
@@ -349,7 +370,9 @@ def sync_catalog(config, folder, *, project_catalog=None):
             except ValueError:
                 continue
             row.update(registration_metadata(registered.get(row['id'], {}), row, folder, source_root))
+            present_scene(row)
             items.append(row)
+        label_variants(items)
         catalog = {**latest, 'schema': SCHEMA, 'items': items,
                    'scope': 'shared captured scenes from this operator service; original files retained'}
         if project_catalog is not None:
@@ -379,7 +402,11 @@ def public_media(config, row):
         video.update(kind='video', task_id=row['task_id'], revision=row['revision'], scene_name=row['name'])
     programs = [source / 'program.json', source / 'capture/program.json']
     program = next((str(path) for path in programs if path.is_file() and not path.is_symlink()), None)
-    return {**row, 'available': bool(frames or video), 'frames': frames, 'video': video,
+    description = row['description']
+    tags = (row.get('inventory') or {}).get('tags', [])
+    if tags:
+        description = description.rstrip() + '\n\n' + ' · '.join(tag.replace('_', ' ').replace('.', ' / ') for tag in tags)
+    return {**row, 'description': description, 'available': bool(frames or video), 'frames': frames, 'video': video,
             'diffusion_reference': diffusion_reference(config, row['task_id'], row['revision']),
             'frame_count': len(frames), 'program_path': program}
 
@@ -419,12 +446,16 @@ def load_selection(config, folder, session, catalog, *, persist=True):
         if persist:
             write_json(path, saved)
     else:
-        removed = set(load_policy(folder.parent).get('excluded_tasks', []))
-        eligible={row['id'] for row in catalog['items'] if row.get('production_eligible') is not False}
-        selected = [row for row in saved['selected'] if row['id'] not in removed and row['id'] in eligible]
+        removed = set(load_policy(folder.parent, resolved=config).get('excluded_tasks', []))
+        eligible = {(row['id'], row['revision']) for row in catalog['items']
+                    if row.get('production_eligible') is not False}
+        selected = [row for row in saved['selected'] if row['id'] not in removed
+                    and (row['id'], row['revision']) in eligible]
         if selected != saved['selected']:
+            retained = [row for row in saved['selected'] if row not in selected]
             saved = {**saved, 'selected': selected, 'version': saved['version'] + 1, 'updated_at': time.time(),
-                     'notice': 'Historical selections incompatible with the scenario have been removed; please reselect.'}
+                     'unavailable_sources': [*saved.get('unavailable_sources', []), *retained],
+                     'notice': 'Some selected revisions no longer qualify. Review the available sources.'}
             if persist:
                 write_json(path, saved)
     return {**saved, 'selection_path': str(path), 'catalog_path': str(folder / 'catalog.json')}
@@ -443,6 +474,7 @@ def save_selection(config, folder, session, catalog, value):
         raise LibraryError('Invalid scene references')
     selected_sources(config, catalog, selected)
     previous = {(row['id'], row['revision']) for row in current['selected']}
+    selected = distinct_selection(catalog['items'], selected, read_json(folder / 'duplicate-scenes.json', {}))
     root = Path(config['artifacts']).resolve()
     for row in selected:
         if (row['id'], row['revision']) in previous:
@@ -458,6 +490,9 @@ def save_selection(config, folder, session, catalog, value):
     saved = {'schema': SELECTION_SCHEMA, 'session_id': session, 'version': current['version'] + 1,
              'selected': [{key: row[key] for key in ('id', 'revision')} for row in selected],
              'allow_new_scenes': value['allow_new_scenes'], 'updated_at': time.time()}
+    unavailable = [row for row in current.get('unavailable_sources', []) if row not in saved['selected']]
+    if unavailable:
+        saved['unavailable_sources'] = unavailable
     write_json(selection_file(folder, session), saved)
     return load_selection(config, folder, session, catalog)
 
@@ -470,7 +505,7 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
         catalog = read_json(folder / 'catalog.json', {'items': []})
         row = next((row for row in catalog['items'] if row['id'] == task_id), None)
         try:
-            check_source(load_policy(workspace), task_id=task_id)
+            check_source(load_policy(workspace, resolved=config), task_id=task_id)
         except ValueError as error:
             raise LibraryError(str(error), 410) from error
         if not row or (not row['available'] and file != REFERENCE_IMAGE):
@@ -491,6 +526,7 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
     selection = load_selection(config, folder, session, catalog, persist=False)
     items = catalog['items']
     duplicates = read_json(folder / 'duplicate-scenes.json', {})
+    selection['selected'] = distinct_selection(items, selection['selected'], duplicates)
     selected_ids = {(row['id'], row['revision']) for row in selection['selected']}
     eligible = [row for row in items if row['production_eligible'] and row['available']]
     all_rows = distinct_scene_rows(items, duplicates, candidates=eligible)
@@ -500,8 +536,9 @@ def operate(config, workspace, session, action='list', value=None, page=1, size=
                    origin in ('current', 'history') and
                    (row['origin_session'] == session) == (origin == 'current')) and
                   (not query or query.casefold() in
-                   (row['name'] + ' ' + row['id'] + ' ' + row['description']).casefold())]
-    rows = distinct_scene_rows(items, duplicates, candidates=candidates)
+                   ' '.join([row['name'], row['id'], row['description'],
+                             *(row.get('inventory') or {}).get('tags', [])]).casefold())]
+    rows = distinct_scene_rows(items, duplicates, candidates=candidates, preferred=selected_ids)
     pages = max(1, (len(rows) + size - 1) // size)
     page = max(1, min(page, pages))
     return {'schema': SCHEMA, 'items': [public_media(config, row) for row in rows[(page - 1) * size:page * size]],

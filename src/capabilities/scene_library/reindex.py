@@ -7,6 +7,8 @@ from sqlalchemy import select
 
 from capabilities.scene_library.acceptance import accepted_scene_source
 from capabilities.scene_library.capability_catalog import register_accepted_scene
+from capabilities.scene_library.inventory import PROFILE_SCHEMA
+from capabilities.scene_library.inventory_probes import capture_inventory
 from database.schema import production_scene_versions, work_items
 from service_access.access_scope import access_context
 from service_access.task_access import task_access
@@ -50,13 +52,21 @@ def reindex_accepted_scenes(store, *, apply=False, limit=None):
             if existing:
                 if existing['snapshot'] != program or existing['acceptance'] != task['result']['scene_review']['production_acceptance']:
                     rows.append({**row, 'status': 'retained', 'reason': 'existing_scene_index_differs_from_service_receipt'})
-                else:
+                    continue
+                inventory = (existing['capabilities'] or {}).get('inventory') or {}
+                if inventory.get('schema') == PROFILE_SCHEMA and inventory.get('probed') is True:
                     rows.append({**row, 'status': 'indexed', 'scene_version_id': existing['scene_version_id'],
                                  'already_indexed': True})
-                continue
+                    continue
+                row['refresh_inventory'] = True
             if apply:
+                directory = Path(scene['source_directory'])
+                evidence = json.loads((directory / 'capture/evidence.json').read_bytes())
+                receipt = task['result']['scene_review']['production_acceptance']
+                inventory = capture_inventory(directory, program, evidence, receipt)
                 registered = register_accepted_scene(
                     scene, task, owner,
+                    inventory=inventory, existing=existing,
                     database_url=store.repo.engine.url.render_as_string(hide_password=False))
                 row.update(status='indexed', scene_version_id=registered['scene_version_id'])
             rows.append(row)

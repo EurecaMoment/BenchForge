@@ -1,5 +1,7 @@
 """Project scene capabilities from accepted native observations and authored candidates."""
 
+from capabilities.scene_library.inventory import PROFILE_SCHEMA, scene_inventory
+
 
 _MEASURED_FIELDS = (
     'prim_path', 'world_transform', 'world_transform_convention', 'current_center',
@@ -58,8 +60,12 @@ def scene_capabilities(program, evidence, acceptance):
             'visible_in': visibility.get(object_id, []),
         })
     observed = {view['view_id'] for view in views}
+    inventory = acceptance.get('inventory') or {}
+    if inventory.get('schema') != PROFILE_SCHEMA:
+        inventory = scene_inventory(program, evidence, acceptance)
     return {
         'schema': 'benchforge.scene-capabilities/v1', 'scene_id': program.get('scene_id'),
+        'inventory': inventory,
         'truth_domain': evidence.get('truth_domain'), 'objects': objects, 'views': views,
         'physics': evidence.get('physics') or {},
         'relations': acceptance.get('native_relation_checks') or [],
@@ -148,15 +154,18 @@ def register_program_scene(scene, owner, *, database_url=None):
     acceptance = {'passed': True, 'enforced': True, 'authority': scene['authority'],
                   'capture_token': scene['capture_token'], 'scene_id': scene['scene_id']}
     capabilities = scene_capabilities(snapshot, {'truth_domain': 'parameterized_world'}, acceptance)
-    capabilities.update(world_program=scene['world_program'], input_mode=binding['input_mode'])
+    from capabilities.scene_library.program_scenes import program_inventory
+    inventory = program_inventory(parameters, scene['scene_group_id'], len(scene['world_integrity']) - 1)
+    capabilities.update(world_program=scene['world_program'], input_mode=binding['input_mode'], inventory=inventory)
     with access_context(owner):
         graph = ProductionGraph(owner.root_path, session_id=owner.scope.session_id, database_url=database_url)
         registered = graph.register_scene(scene['task_id'], scene['revision'], snapshot,
                                           capabilities=capabilities, acceptance=acceptance)
-    return {**scene, 'scene_version_id': registered['scene_version_id'], 'capabilities': capabilities}
+    return {**scene, 'scene_version_id': registered['scene_version_id'], 'capabilities': capabilities,
+            'inventory': inventory}
 
 
-def register_accepted_scene(scene, task, owner, *, database_url=None):
+def register_accepted_scene(scene, task, owner, *, database_url=None, inventory=None, existing=None):
     """Publish a scene in the plan owner's graph after service acceptance succeeds."""
     if owner is None:
         return scene
@@ -171,14 +180,22 @@ def register_accepted_scene(scene, task, owner, *, database_url=None):
     evidence = json.loads((directory / 'capture/evidence.json').read_text(encoding='utf-8'))
     acceptance = task['result']['scene_review']['production_acceptance']
     capabilities = scene_capabilities(program, evidence, acceptance)
+    if inventory is not None:
+        capabilities['inventory'] = inventory
+    elif (scene.get('inventory') or {}).get('probed'):
+        capabilities['inventory'] = scene['inventory']
     with access_context(owner):
         graph = ProductionGraph(owner.root_path, session_id=owner.scope.session_id,
                                 **({'database_url': database_url} if database_url else {}))
         capabilities['asset_versions'] = scene_asset_versions(
             directory.parent.parent, program, acceptance, owner, graph.engine)
+        if existing:
+            capabilities = {**(existing['capabilities'] or {}), **capabilities}
         registered = graph.register_scene(
             scene['task_id'], scene['revision'], program,
+            **({'baseline_scene_version_id': existing['baseline_scene_version_id']} if existing else {}),
             capabilities=capabilities, acceptance=acceptance,
         )
+    saved = registered.get('capabilities') or capabilities
     return {**scene, 'scene_version_id': registered['scene_version_id'],
-            'capabilities': capabilities}
+            'capabilities': saved, 'inventory': saved['inventory']}

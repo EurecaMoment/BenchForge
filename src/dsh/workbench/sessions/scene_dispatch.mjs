@@ -140,7 +140,8 @@ export async function buildSceneAssignments(root, parentId, dispatch, signal) {
         'Render previews and read images in the sub-session; centrally correct obvious issues with shape, material, exposure, boundaries, and camera position.',
         'Publish the Three.js project using benchforge_task_code. Preserve original S1 object IDs; if the old draft differs, align using scene_brief_object_bindings. After the initial build passes, use the original design_task_id and first_build_review_id for pre-checks and formal collection; the service directly reads the frozen program and registers the original GLB.',
         'Independently complete layout receipt, initial review, pre-check, formal Isaac collection, and per-image review. On failure, locally revise based on actual receipts; resume if the same native job allows continuation.',
-        'After obtaining production_acceptance.passed and enforced, call benchforge_scene_acceptance to save task_id, revision, scene_id, scene_version_id, the scene capability manifest, and receipt references. The scene library registers from the official receipt; subsequent task families share this scene version.',
+        'Write the scene name, title and summary in English. Reuse a matching accepted scene when authorized. Treat new views as observations of that scene and preserve deliberate physical variants.',
+        'After obtaining production_acceptance.passed and enforced, call benchforge_scene_acceptance to save task_id, revision, scene_id, scene_version_id, the scene capability manifest, and receipt references. Check inventory tags against the requested measurement. A motion draft still needs a registered trajectory.',
       ].join('\n')});
   }
   return {parentId, batchKey, planPath, tasks};

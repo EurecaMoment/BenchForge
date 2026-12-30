@@ -37,6 +37,7 @@ namespaces = false
 "capabilities.task_catalog" = ["resources/*.json"]
 "capabilities.benchmark_design" = ["resources/*.json"]
 "capabilities.scene_authoring" = ["resources/*.json", "resources/material_previews/*.jpg"]
+"capabilities.scene_library" = ["resources/*.json"]
 "pipelines.scene_production" = ["recipes/*.json"]
 "pipelines.benchmark" = ["recipes/*.json"]
 "ui" = ["training_monitor/*.html", "training_monitor/*.js", "training_monitor/*.css"]

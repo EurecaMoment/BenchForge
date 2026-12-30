@@ -349,6 +349,7 @@ export async function apply(ctx, config) {
       const input = access.get(task.childId).grants.findLast(grant=>grant.source===planPath);
       await ctx.get('subagents').sendMessage(parent, task.childId, [{type: 'text', text: [
         'Continue the original scenario authorized by the host. Complete remaining steps using saved projects, native jobs, and receipts.',
+        'Use English names and descriptions for newly authored scenes. Check the accepted inventory before requesting additional captures.',
         'Use own tools to complete publishing, pre-checks, formal collection, revision, and benchforge_scene_acceptance; save the formal scene library receipt.',
         'If collection already exists, first check the original job status and receipt. The phase plan follows the host-authorized version.',
         input && 'Plan snapshot of this authorized version: '+input.path+'.',

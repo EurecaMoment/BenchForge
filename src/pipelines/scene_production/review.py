@@ -731,6 +731,10 @@ Model opinions are not written into GT and are not equivalent to human review, p
         if not acceptance.get('enforced'):
             raise ValueError('Review-only retry requires an enabled production policy')
     if acceptance.get('enforced'):
+        if acceptance.get('passed'):
+            from capabilities.scene_library.inventory_probes import capture_inventory
+
+            acceptance['inventory'] = capture_inventory(directory, program, evidence, acceptance)
         review['production_acceptance']=acceptance
         if 'task_fitness' in review:
             # Expose the service verdict to consumers of the older summary fields too.

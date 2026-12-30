@@ -23,6 +23,16 @@ class ProductionGraphTests(TestCase):
         return self.graph.ensure_group(name, (template or self.template)['template_version_id'],
                                        (scene or self.scene)['scene_version_id'], recipe)
 
+    def test_lightweight_registration_preserves_probes_only_for_the_same_receipt(self):
+        profile = {'schema': 'v1', 'physical_id': 'room', 'probed': True, 'front_axis': 'available'}
+        baseline = {'inventory': profile}
+        light = {'inventory': dict(profile, probed=False, front_axis='unverified')}
+        self.graph.register_scene('room', 0, {}, capabilities=baseline, acceptance={'capture': 1})
+        saved = self.graph.register_scene('room', 0, {}, capabilities=light, acceptance={'capture': 1})
+        self.assertEqual(saved['capabilities'], baseline)
+        changed = self.graph.register_scene('room', 0, {}, capabilities=light, acceptance={'capture': 2})
+        self.assertEqual(changed['capabilities'], light)
+
     def test_s3_certification_is_reused_by_s4_group_members(self):
         scene = self.scene['scene_version_id']
         spec = {'kind': 'accepted_scene_state', 'capture_token': 'verified-source-token'}
@@ -51,6 +61,9 @@ class ProductionGraphTests(TestCase):
         scene = program_scene(workspace, task_id, 0)
         parameters = scene['world_parameters']
         scene = register_program_scene(scene, owner, database_url=self.url)
+        self.assertEqual(scene['inventory'], scene['capabilities']['inventory'])
+        self.assertEqual(scene['scene_group_id'], scene['inventory']['physical_id'])
+        self.assertIn('source.program_world', scene['inventory']['tags'])
         version = scene['scene_version_id']
         relocated = register_program_scene({**scene, 'source_directory': str(workspace / 'copy')},
                                           owner, database_url=self.url)

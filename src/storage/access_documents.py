@@ -99,8 +99,10 @@ def summarize_step_result(result):
                           and isinstance(child['result'].get('dataset'), str)}
     if result.get('schema') == 'benchforge.scene-stage/v1':
         value.update({key: result[key] for key in ('issue', 'question_group_supply') if key in result})
-        fields = ('state', 'authority', 'task_id', 'run_id', 'revision', 'scene_id', 'split')
+        fields = ('state', 'authority', 'task_id', 'run_id', 'revision', 'scene_id', 'split', 'physical_id')
         value['scenes'] = [{**{key: row[key] for key in fields if key in row},
+                            **({'physical_id': row['inventory']['physical_id']}
+                               if (row.get('inventory') or {}).get('physical_id') else {}),
                             'scene_design': {'id': (row.get('scene_design') or {}).get('id')}}
                            for row in result.get('scenes', [])]
     return value
