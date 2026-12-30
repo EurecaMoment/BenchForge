@@ -1,5 +1,5 @@
 """Instantiate exact document templates from program worlds or recorded evidence."""
-from capabilities.dataset_authoring.evidence_contract import observation_source_keys, production_fields
+from capabilities.dataset_authoring.evidence_contract import observation_source_keys
 from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
@@ -52,7 +52,7 @@ from capabilities.dataset_authoring.source_binding import (
 )
 from capabilities.task_catalog.execution_support import execution_template_id
 from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import SceneReceipts, retained_references
+from service_access.production_receipts import SceneReceipts, production_fields, retained_references
 
 def observation_bundles(row, resolve, read_bytes):
     from capabilities.dataset_authoring.observation_inputs import references, row_files

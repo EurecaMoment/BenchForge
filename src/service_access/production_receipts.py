@@ -6,6 +6,28 @@ from pathlib import Path
 from service_access.scene_service import service_call
 
 
+_CORPUS_FIELDS = frozenset({
+    'split', 'partition', 'partition_isolation', 'preserve_source_splits', 'split_policy',
+    'requested_split', 'source_split', 'split_counts', 'per_partition', 'per_template_partitions',
+    'sft_split', 'partitions', 'splits', 'scene_partition', 'scene_split',
+})
+_SOURCE_FIELDS = frozenset({
+    'scene_selection', 'scene_sources', 'sources', 'selected', 'scene_design',
+    'scenes', 'designs', 'provenance', 's3_provenance', 'selected_scenes', 'dataset',
+    'scene_brief', 'scene_source_receipt', 'retained_frames', 'native_episodes',
+})
+
+
+def production_fields(value):
+    """Remove corpus labels from source metadata without changing user-defined answers or parameters."""
+    if isinstance(value, list):
+        return [production_fields(entry) for entry in value]
+    if not isinstance(value, dict):
+        return value
+    return {key: production_fields(field) if key in _SOURCE_FIELDS else field
+            for key, field in value.items() if key not in _CORPUS_FIELDS}
+
+
 def retained_references(source):
     """Normalize capture_views result fields and the existing S3 provenance spelling."""
     if 'retained_frames' in source:
@@ -109,7 +131,7 @@ class SceneReceipts:
                     row = {**row, '_requested_frames': pending[key]['retained_frames']}
                 if 'native_episode_ids' in pending[key]:
                     row = {**row, '_requested_episodes': pending[key]['native_episode_ids']}
-                returned[key] = _VerifiedSceneReceipt(row)
+                returned[key] = _VerifiedSceneReceipt(production_fields(row))
             if pending.keys() != returned.keys():
                 raise ValueError('Production service omitted a required scene acceptance')
             self.receipts.update(returned)

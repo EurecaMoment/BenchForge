@@ -208,7 +208,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     definitions = {p['id']: p for p in pipeline_files()}
     if recipe not in definitions:
         raise ValueError(f'Unknown pipeline {recipe}')
-    from capabilities.dataset_authoring.evidence_contract import production_fields
+    from service_access.production_receipts import production_fields
 
     inputs = deepcopy(args.get('inputs', {}))
     if new_user_round or append_request or (request_action == 'new' and request_seq == prior_seq
@@ -216,10 +216,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         inputs.update(request_context.get('production_request_settings', {}))
     from pipelines.benchmark.design.plan_input import complete_scene_selection
 
-    inputs = production_fields(inputs)
     if 'assessment' in args:
         args = {**args, 'assessment': production_fields(args['assessment'])}
     complete_scene_selection(inputs, workspace, session, assessment=args.get('assessment'))
+    inputs = production_fields(inputs)
     inputs.update({k: args[k] for k in ('evidence', 'seed', 'service_config') if k in args})
     # Bind a declared seed before applying defaults. Preserve conflicting declarations for validation.
     assessment = args.get('assessment')

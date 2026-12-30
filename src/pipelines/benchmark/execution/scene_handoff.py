@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from database.engine import engine_for
 from database.schema import runs, work_items
 from service_access.access_scope import current_access
+from service_access.production_receipts import production_fields
 from storage.scene_jobs.workbench_queries import read_connection
 from sqlalchemy import select
 
@@ -15,19 +16,21 @@ def production_bindings(bindings, plan):
     """Accept older callers' nested production inputs with explicit fields taking precedence."""
     values = dict(bindings or {})
     nested = values.get('inputs')
-    if plan.get('assessment') and isinstance(nested, dict):
+    if not plan.get('assessment'):
+        return values
+    if isinstance(nested, dict):
         fields = ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
                   'question_evidence_by_step', 'item_repairs', 's3_preflight_only', 'replay_deficient_step', 'replay_deficient_steps',
                   'candidate_evidence_by_step', 'candidate_fallback_by_step', 'recovery')
         for name in fields:
             if name in nested:
                 values.setdefault(name, nested[name])
-        remainder = {key: value for key, value in nested.items() if key not in fields}
+        remainder = production_fields({key: value for key, value in nested.items() if key not in fields})
         if remainder:
             values['inputs'] = remainder
         else:
             values.pop('inputs')
-    return values
+    return production_fields(values)
 
 
 def compatible_scene_families(plan, workspace):

@@ -44,9 +44,8 @@ from pipelines.benchmark.execution.capture_index import capture_observation, col
 from pipelines.benchmark.execution.measurement_feasibility import (
     evidence_id, measurement_feasibility, measurement_requirements, measurement_summary,
 )
-from capabilities.dataset_authoring.evidence_contract import production_fields
 from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import SceneReceipts, retained_references
+from service_access.production_receipts import SceneReceipts, production_fields, retained_references
 from storage.file_versions import file_version, matches_version
 
 

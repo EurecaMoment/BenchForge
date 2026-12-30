@@ -553,10 +553,11 @@ def test_verified_artifact_index_is_reused_only_for_one_service_receipt(tmp_path
     first, second = tmp_path / 'first.json', tmp_path / 'second.json'
     source = {'task_id': 'scene', 'revision': 1}
     authority = {**source, 'state': 'accepted', 'authority': 'production-service-task-record'}
-    call = Mock(side_effect=[{'scenes': [{**authority, 'artifacts': [str(first)]}]},
+    call = Mock(side_effect=[{'scenes': [{**authority, 'artifacts': [str(first)], 'split': 'dev'}]},
                              {'scenes': [{**authority, 'artifacts': [str(second)]}]}])
     receipts = SceneReceipts('test-service', call)
     initial = receipts.require([source])[0]
+    assert 'split' not in initial
     index = approved_artifact_paths(initial)
     assert index == {first}
     assert approved_artifact_paths(receipts.for_record({'provenance': source})) is index

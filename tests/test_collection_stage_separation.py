@@ -253,16 +253,27 @@ class CollectionStageSeparationTests(TestCase):
         self.assertNotIn('"split"', Path(second['evidence']).read_text())
 
     def test_source_metadata_is_independent_of_custom_measurement_fields(self):
-        from capabilities.dataset_authoring.evidence_contract import production_fields
+        from service_access.production_receipts import production_fields
 
         scene = {'task_id': 'room', 'revision': 1, 'split': 'dev'}
         custom = {'split': 'vertical', 'partition': 'glass'}
-        inputs = {'scene_selection': {'sources': [scene]}, 'parameters': custom, 'answer': custom}
+        inputs = {'scene_selection': {'sources': [scene]}, 'parameters': custom, 'answer': custom,
+                  'scenes': {'selected_scenes': [scene]}, 'dataset': {'seed': 7, 'split_policy': 'old'}}
         clean = production_fields(inputs)
         self.assertEqual(clean['scene_selection']['sources'], [{'task_id': 'room', 'revision': 1}])
+        self.assertEqual(clean['scenes']['selected_scenes'], clean['scene_selection']['sources'])
+        self.assertEqual(clean['dataset'], {'seed': 7})
         self.assertEqual(clean['answer'], custom)
         self.assertEqual(clean['parameters'], custom)
         self.assertIn('split', scene)
+
+    def test_runtime_bindings_drop_obsolete_scene_labels_before_compare(self):
+        from pipelines.benchmark.execution.scene_handoff import production_bindings
+
+        source = {'task_id': 'room', 'revision': 2}
+        nested = {'inputs': {'scene_sources': [{**source, 'split': 'dev'}], 'requested_split': 'test'}}
+        self.assertEqual(production_bindings(nested, {'assessment': True}), {'scene_sources': [source]})
+        self.assertEqual(production_bindings(nested, {}), nested)
 
     def test_s3_preflights_complete_declared_native_queries_without_authoring_a_question(self):
         from capabilities.task_catalog.benchmark import all_templates
