@@ -11,6 +11,9 @@ from capabilities.task_catalog.observation_contracts import (
 )
 
 
+REPRESENTATIONS = ('image', 'public_json', 'sensor_table', 'sensor_files')
+
+
 def _vector3(value):
     return (isinstance(value, list) and len(value) == 3
             and all(type(component) in (float, int) and math.isfinite(component) for component in value))
@@ -74,8 +77,9 @@ def validate(entries, media_count, assets, *, allow_empty=False):
                              'Use a zero-based index in the stated source list.')
         if not isinstance(label, str) or not label.strip():
             raise ValueError(f'{field}: label must be nonempty text')
-        if representation not in ('image', 'public_json', 'sensor_table', 'sensor_files'):
-            raise ValueError(f'{field}: representation must be image, public_json, sensor_table or sensor_files')
+        if representation not in REPRESENTATIONS:
+            choices = ', '.join(REPRESENTATIONS[:-1]) + ' or ' + REPRESENTATIONS[-1]
+            raise ValueError(f'{field}: representation must be {choices}')
         if 'camera_pose' in ref:
             validate_camera_pose(ref)
         if 'timestamp_s' in ref:

@@ -822,11 +822,31 @@ def _collection_recovery(task, plan, state, result):
 
 def _question_requirements(task, plan):
     """Keep the frozen input recipe visible when a repair becomes a plan revision."""
+    from capabilities.dataset_authoring.observation_inputs import REPRESENTATIONS
+
     missing = task['scope']['missing']
+    if not missing:
+        return
+    completion = task['completion']
+    requirements = plan.get('evidence_supply') or {}
+    public = {tid: requirements[tid]['public_inputs'] for tid in missing
+              if requirements.get(tid, {}).get('public_inputs')}
+    if public or 'public_observation' in task['checks']:
+        completion['observation_inputs'] = {'representations': list(REPRESENTATIONS), 'templates': public}
+        hint = ('question_spec.observation_inputs: use a label and zero-based index in media or assets. '
+                'Use representation=image for images. Public JSON assets use ' + ', '.join(REPRESENTATIONS[1:])
+                + ' according to their format. ')
+        if len(missing) == 1 and public:
+            roles = next(iter(public.values()))
+            hint += ('Required roles: ' + (', '.join(roles['required_roles']) or 'none fixed')
+                     + '. Allowed roles: ' + ', '.join(roles['allowed_roles']) + '. ')
+        elif public:
+            hint += 'Follow the roles in completion.observation_inputs.templates for each template. '
+        completion['value'] = hint + completion.get('value', '')
     if len(missing) != 1:
         return
     template = next(iter(missing))
-    supply = (plan.get('evidence_supply') or {}).get(template, {})
+    supply = requirements.get(template, {})
     contract = next((row for row in plan.get('template_contracts', ()) if row.get('id') == template), {})
     parameters = [row['name'] for row in contract.get('parameters', ()) if row.get('name')]
     inputs = supply.get('inputs')
@@ -836,7 +856,6 @@ def _question_requirements(task, plan):
     if isinstance(inputs, str) and inputs:
         hints.append(inputs)
     if hints:
-        completion = task['completion']
         completion['value'] = f"{template}: {' '.join(hints)} " + completion.get('value', '')
 
 

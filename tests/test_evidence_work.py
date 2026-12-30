@@ -63,11 +63,34 @@ def test_settled_export_needs_the_same_capture_job_and_file(tmp_path):
 
 
 def test_recovery_contracts_are_computed_from_admitted_definitions():
+    from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template
+
     templates = list(all_templates())
     for template in [*templates, dict(templates[0], id='new-revision', base_template_id=templates[0]['id'])]:
         contract = evidence_requirements(template, {})
         assert contract['minimum_views'] >= 0
         assert contract['interactive_episode'] == template['protocol']['interaction_required']
+        policy = contract_for_template(template['id'])
+        if policy:
+            assert contract['public_inputs'] == {k: policy[k] for k in ('required_roles', 'allowed_roles')}
+
+
+def test_observation_roles_reach_the_first_authoring_request_and_repair():
+    from capabilities.dataset_authoring.observation_inputs import REPRESENTATIONS
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    policy = {'required_roles': ['rgb', 'marker_image'], 'allowed_roles': ['rgb', 'marker_image', 'depth']}
+    plan = {'steps': [{'id': 'write', 'uses': 'templates.produce', 'arguments': {}}],
+            'evidence_supply': {'custom': {'public_inputs': policy}}}
+    for authoring in (True, False):
+        result = {'state': 'needs_input', 'shortfall': {'custom': 2},
+                  'authoring_required': authoring, 'accepted_collection': True}
+        task, = readiness_tasks(plan, {'steps': {'write': {'result': result}}})
+        action = task['completion']
+        assert action['observation_inputs']['templates'] == {'custom': policy}
+        assert action['observation_inputs']['representations'] == list(REPRESENTATIONS)
+        assert 'Required roles: rgb, marker_image.' in action['value']
+        assert 'representation=image' in action['value']
 
 
 def test_source_plan_obeys_permissions_and_only_admitted_revisions():

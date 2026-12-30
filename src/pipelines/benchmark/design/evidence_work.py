@@ -4,10 +4,14 @@ from capabilities.task_catalog.observation_contracts import minimum_public_views
 
 
 def evidence_requirements(template, annotations):
+    from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template
+
     observation = template.get('observation_requirements') or {}
+    policy = contract_for_template(template['id'])
     return {
         'minimum_views': minimum_public_views(template),
         'channels': sorted(observation_channels(observation.get('channels', ()))),
+        **({'public_inputs': {key: policy[key] for key in ('required_roles', 'allowed_roles')}} if policy else {}),
         **episode_requirements(template, annotations),
     }
 
@@ -207,8 +211,9 @@ def attach_source_actions(task, plan, state):
         if contracts:
             completion['capture_requirements'] = [
                 {'template_id': template, **{key: contract[key] for key in (
-                    'inputs', 'minimum_views', 'channels', 'registered_trajectory',
-                    'interactive_episode', 'require_physical_interaction', 'event') if key in contract}}
+                    'inputs', 'minimum_views', 'channels', 'public_inputs', 'evidence_roles',
+                    'registered_trajectory', 'interactive_episode', 'history_access', 'robot_locomotion',
+                    'require_physical_interaction', 'event') if key in contract}}
                 for template, contract in contracts.items()]
     if actions:
         completion['source_actions'] = actions
