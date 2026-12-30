@@ -83,7 +83,7 @@ class CandidateSupplyTests(TestCase):
             'validation_contract': 'benchforge.observation-collection/v1', 'evidence_template': 'pair'}}
         plan = {'steps': [step], 'assessment': True}
         source = {'task_id': 'scene', 'revision': 0}
-        selection = {**source, 'view_indices': [2, 0], 'split': 'test'}
+        selection = {**source, 'view_indices': [2, 0]}
         with TemporaryDirectory() as root:
             def bind(refs):
                 supplied = {'evidence_by_step': {'capture': refs}}
@@ -91,9 +91,9 @@ class CandidateSupplyTests(TestCase):
                 return list(map(json.loads, Path(result['evidence_by_step']['capture']).read_text().splitlines()))
 
             pair, single = bind([selection, {**source, 'view_index': 1}, selection])
-            self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0], 'split': 'test'})
+            self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0]})
             self.assertEqual(single['view_indices'], [1])
-            for change in ({'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
+            for change in ({'split': 'test'}, {'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
                            {'view_indices': []}, {'view_indices': [False]}, {'task_id': ''}):
                 with self.assertRaises(ValueError):
                     bind([{**selection, **change}])

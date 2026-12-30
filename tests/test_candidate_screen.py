@@ -25,17 +25,23 @@ class CandidateScreenTests(TestCase):
         with access_context(self.fixture.owner):
             return task_code_request(self.fixture.root / 'private', {**self.request, **arguments})
 
-    def test_same_ledger_is_screened_again_for_a_different_partition(self):
-        row = {**self.fixture.record, 'split': 'dev'}
+    def test_same_ledger_is_rescreened_when_the_plan_changes_template_scope(self):
+        from tests.test_template_proposal_v3 import proposal
+
+        row = {**self.fixture.record, 'template_id': 'C01-T-two-views'}
+        row.pop('question_spec')
         jsonl(self.source, [row])
         plan = self.fixture.workspace / 'screen-plan.json'
-        def check(split):
-            plan.write_text(json.dumps({'schema': 'benchforge.pipeline/v1', 'inputs': {'split': split}}))
+
+        def check(candidates):
+            inputs = {'template_candidates': candidates}
+            plan.write_text(json.dumps({'schema': 'benchforge.pipeline/v1', 'inputs': inputs}))
             with access_context(self.fixture.owner):
                 return task_code_request(self.fixture.root / 'private', {**self.request, 'plan': str(plan)})
-        self.assertEqual(check('dev')['keep_records'], [1])
-        self.assertEqual(check('test')['keep_records'], [])
-        self.assertEqual(check('dev')['keep_records'], [1])
+
+        self.assertEqual(check([])['keep_records'], [])
+        self.assertEqual(check([{'candidate_key': 'two-views', 'design': proposal({'task_id': 'C01'})}])['keep_records'], [1])
+        self.assertEqual(check([])['keep_records'], [])
 
     def test_draft_collisions_preserve_a_replacement_with_a_valid_answer(self):
         invalid = deepcopy(self.fixture.record)
