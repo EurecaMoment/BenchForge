@@ -18,7 +18,19 @@ class PublicViewAndEvidenceSupplyTests(TestCase):
                 with self.assertRaisesRegex(ValueError, 'this evidence row provides 1'):
                     _require_certified_public_views({'media': ['view_0.png', './view_0.png']}, template, Path('.'))
                 _require_certified_public_views({'media': ['view_0.png', 'view_1.png']}, template, Path('.'))
-                _require_certified_public_views(record, {**template, 'operator_program': {}}, Path('.'))
+
+    def test_operator_views_follow_the_program_even_for_a_fixed_pair_parent(self):
+        program = {'steps': [{'id': 'answer', 'op': 'lt', 'args': [{'value': 0}, {'parameter': 'limit'}]}],
+                   'result': {'value': 'answer'}}
+        template = {'id': 'C20-T01', 'operator_program': program}
+        _require_certified_public_views({'media': ['view_0.png']}, template, Path('.'))
+
+        program['steps'].insert(0, {'id': 'baseline', 'op': 'view_camera_baseline_m',
+                                    'args': [{'role': 'first'}, {'role': 'second'}]})
+        program['steps'][1]['args'][0] = {'step': 'baseline'}
+        with self.assertRaisesRegex(ValueError, '2 distinct certified public views'):
+            _require_certified_public_views({'media': ['view_0.png', './view_0.png']}, template, Path('.'))
+        _require_certified_public_views({'media': ['view_0.png', 'view_1.png']}, template, Path('.'))
 
     def test_planned_trajectory_description_does_not_become_a_candidate_ledger(self):
         step = {'id': 'collect', 'uses': 'collection.validate', 'arguments': {'evidence': '$inputs.evidence'}}
