@@ -34,7 +34,7 @@ class CameraPairSupplyTests(TestCase):
         self.episode = {'id': identifier, 'frames': frames, 'action': 'record_trajectory', 'succeeded': True,
                         'samples': 3, 'dt': .1, 'first_step': 1, 'last_step': 3, 'path': str(path),
                         'version': [path.stat().st_size, path.stat().st_mtime_ns]}
-        self.seed = {'template_id': 'C15-T01', 'row_id': 'seed', 'split': 'dev',
+        self.seed = {'template_id': 'C15-T01', 'row_id': 'seed',
                      'provenance': {**fixture.scene_ref, 'kind': 'simulation', 'native_episode_id': identifier,
                                     'retained_frames': frames[:2]}}
         service = patch('capabilities.scene_library.acceptance.registered_native_episodes',
@@ -57,7 +57,8 @@ class CameraPairSupplyTests(TestCase):
         self.lookup.side_effect = [[self.episode], PermissionError('denied')]
         self.assertEqual(self.fixture.collect([self.seed])['items'], 1)
         self.lookup.side_effect = None
-        self.seed['split'] = 'test'
+        self.assertEqual(self.fixture.collect([self.seed])['items'], 3)
+        self.seed['provenance']['native_episode_id'] = 'trajectory-' + 'f' * 32
         self.assertEqual(self.fixture.collect([self.seed])['items'], 0)
 
     def test_candidate_budget_and_malformed_extra_rgb(self):

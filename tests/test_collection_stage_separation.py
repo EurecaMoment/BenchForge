@@ -245,9 +245,9 @@ class CollectionStageSeparationTests(TestCase):
 
     def test_external_labels_do_not_change_the_certified_observation(self):
         row = self.observation()
-        first = self.fixture.collect([{**row, 'split': 'dev'}])
-        second = self.fixture.collect([{**row, 'split': 'test',
-                                        'provenance': {**row['provenance'], 'split': 'test'}}])
+        first = self.fixture.collect([{**row, 'split': 'external'}])
+        second = self.fixture.collect([{**row, 'split': 'other',
+                                        'provenance': {**row['provenance'], 'split': 'other'}}])
         self.assertEqual(first['items'], 1)
         self.assertEqual(first['collected_observations'], second['collected_observations'])
         self.assertNotIn('"split"', Path(second['evidence']).read_text())
@@ -255,7 +255,7 @@ class CollectionStageSeparationTests(TestCase):
     def test_source_metadata_is_independent_of_custom_measurement_fields(self):
         from service_access.production_receipts import production_fields
 
-        scene = {'task_id': 'room', 'revision': 1, 'split': 'dev'}
+        scene = {'task_id': 'room', 'revision': 1, 'split': 'external'}
         custom = {'split': 'vertical', 'partition': 'glass'}
         inputs = {'scene_selection': {'sources': [scene]}, 'parameters': custom, 'answer': custom,
                   'scenes': {'selected_scenes': [scene]}, 'dataset': {'seed': 7, 'split_policy': 'old'}}
@@ -271,7 +271,7 @@ class CollectionStageSeparationTests(TestCase):
         from pipelines.benchmark.execution.scene_handoff import production_bindings
 
         source = {'task_id': 'room', 'revision': 2}
-        nested = {'inputs': {'scene_sources': [{**source, 'split': 'dev'}], 'requested_split': 'test'}}
+        nested = {'inputs': {'scene_sources': [{**source, 'split': 'external'}], 'requested_split': 'other'}}
         self.assertEqual(production_bindings(nested, {'assessment': True}), {'scene_sources': [source]})
         self.assertEqual(production_bindings(nested, {}), nested)
 
@@ -453,7 +453,7 @@ class ObservationGroupScopeTests(TestCase):
         from pipelines.benchmark.execution.source_collection import _bind_observation_row
 
         origin = {'task_id': 'scene', 'revision': 0, 'derivation': 'an author estimate'}
-        ledger = {'row_id': 'slot', 'template_id': 'new-task', 'split': 'test',
+        ledger = {'row_id': 'slot', 'template_id': 'new-task',
                   'media': ['/accepted/capture/view_0.png'], 'provenance': origin}
         item = {'evidence_row_id': 'slot', 'derive_answer': True}
         self.assertNotIn('derivation', collection_capture_origin(ledger))
@@ -473,7 +473,7 @@ class ObservationGroupScopeTests(TestCase):
         media = ['/accepted/capture/view_2.png']
         authority = {'task_id': 's', 'revision': 0, 'view_index': 2, 'source': 'service metadata'}
         frozen = {'row_id': 'slot', 'template_id': 'C28-T03', 'media': media,
-                  'split': 'test', 'provenance': authority}
+                  'provenance': authority}
         recipe = {'task_id': 's', 'revision': 0, 'view_index': 2,
                   'source': 'the accepted overview', 'frozen_s3_evidence_row_id': 'slot'}
         item = {'evidence_row_id': 'slot', 'provenance': recipe}
@@ -507,7 +507,7 @@ class ObservationGroupScopeTests(TestCase):
                 copy.write_bytes(original.read_bytes())
             media = list(map(str, originals))
             frozen = {'row_id': 'slot', 'template_id': 'C28-T03', 'media': media,
-                      'split': 'test', 'provenance': {'task_id': 's', 'revision': 0}}
+                      'provenance': {'task_id': 's', 'revision': 0}}
             item = {'evidence_row_id': 'slot', 'media': ['a.png', 'b.png']}
             result = _bind_observation_row(item, frozen, draft)
             self.assertEqual(result['media'], media)
@@ -609,9 +609,9 @@ class ObservationGroupScopeTests(TestCase):
                 scenes[task] = {**origin, 'state': 'accepted', 'authority': 'production-service-task-record',
                     'layout_id': group, 'state_id': f'state-{index}', 'state_key': role['state_key'],
                     'state_fingerprint': f'physical-{index}', 'capture_token': f'token-{index}',
-                    'scene_group_id': group, 'split': 'train'}
+                    'scene_group_id': group}
                 rows.append({'template_id': tid, 'question_group': {'id': group, 'member_id': role['member_id']},
-                             'media': [str(image)], 'provenance': origin, 'split': 'train'})
+                             'media': [str(image)], 'provenance': origin})
             ledger = root / 'shared.jsonl'
             jsonl(ledger, rows)
             lookup = Mock()

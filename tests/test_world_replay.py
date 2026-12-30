@@ -101,9 +101,9 @@ def test_world_controls_replay_across_s4_s5_and_reject_modified_source(tmp_path,
                'revision': 1, 'world_program': template['world_program'], 'world_parameters': parameters,
                'world_media': public['images'], 'source_directory': str(tmp_path)}
     receipts = SimpleNamespace(for_record=lambda record: receipt)
-    row = {**world_observation(template, receipt), 'split': 'test'}
+    row = world_observation(template, receipt)
     gold['quality_input'] = {'record': row, 'base': str(tmp_path)}
-    question = {'item_id': 'q', 'template_id': template_id, 'split': 'test'}
+    question = {'item_id': 'q', 'template_id': template_id}
     frozen = deepcopy(gold)
     result = preflight_counterfactuals([question], {'q': gold}, TEMPLATES, receipts, None, None)
     assert not result['issues']

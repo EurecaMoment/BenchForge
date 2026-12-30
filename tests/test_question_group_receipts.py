@@ -99,7 +99,7 @@ class QuestionGroupPlanTests(TestCase):
                 scene_sources.append(source)
                 scenes[source['task_id']] = {**source, 'authority': 'production-service-task-record', 'state': 'accepted',
                     'layout_id': group, 'state_id': f'state-{index}', 'state_key': member, 'state_fingerprint': str(index),
-                    'scene_group_id': group, 'capture_token': str(index), 'split': 'train'}
+                    'scene_group_id': group, 'capture_token': str(index)}
                 parameters = {'index': index}
                 rows.append({'template_id': tid, 'question_group': {'id': group, 'member_id': member},
                     'provenance': {**source, 'kind': 'program', 'path': answer}, 'parameters': parameters,
@@ -169,14 +169,14 @@ class CrossStateQuestionGroupTests(TestCase):
                      'authority': 'production-service-task-record', 'layout_id': 'layout-1',
                      'state_id': f'state-{index}', 'state_fingerprint': f'physical-{index}',
                      'capture_token': f'capture-{index}', 'state_key': member['state_key'],
-                     'source_directory': '.', 'split': 'train'}
+                     'source_directory': '.'}
             self.receipts.receipts[task_id, 0] = scene
-            self.questions.append({'item_id': item_id, 'template_id': 'count', 'split': 'train',
+            self.questions.append({'item_id': item_id, 'template_id': 'count',
                                    'question_presentation': {}, 'media': [],
                                    **{key: scene[key] for key in ('layout_id', 'state_id', 'state_key')}})
             record = {'question_group': {'id': 'placement', 'member_id': member['member_id']},
                       'parameters': {}, 'provenance': {'task_id': task_id, 'revision': 0},
-                      'template_id': 'count', 'split': 'train'}
+                      'template_id': 'count'}
             self.gold.append({'item_id': item_id, 'template_id': 'count', 'answer': {'value': answer},
                               'quality_input': {'base': '.', 'record': record}})
 
@@ -191,7 +191,7 @@ class CrossStateQuestionGroupTests(TestCase):
         sources = [{key: scene[key] for key in ('task_id', 'revision')} for scene in scenes]
         for scene in scenes:
             scene['scene_group_id'] = 'scene-group-1'
-        environment = {'inputs': {'question_groups': self.recipe, 'split': 'train'}}
+        environment = {'inputs': {'question_groups': self.recipe}}
         with TemporaryDirectory() as directory:
             with patch('pipelines.benchmark.execution.production_stages.read_scene_candidates') as read_scenes:
                 read_scenes.return_value = [scenes[0], {**scenes[1], 'layout_id': 'other-layout'}, scenes[2]]

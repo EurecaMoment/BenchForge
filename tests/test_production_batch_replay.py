@@ -32,7 +32,7 @@ class ProductionBatchReplayTests(TestCase):
         read = self.enterContext(patch('pipelines.scene_production.preflight.read_program_submission'))
         owned = self.enterContext(patch('service_access.resource_files.read_owned_resource'))
         request = {'request_key': 'capture', 'execution_mode': 'exploration', 'scene_program_path': 'program.json'}
-        for split in ('train', 'dev', 'test', 'sealed'):
+        for split in ('external', 'other', None, 17):
             read.return_value = {'program': {'title': 'studio'}, 'preflight': {'scene_brief': brief}}
             owned.return_value = json.dumps({'inputs': {'split': split}}).encode(), [33, 44]
             start_capture_request(store, request)
@@ -45,11 +45,11 @@ class ProductionBatchReplayTests(TestCase):
         self.assertEqual(store.submit.call_count, 4)
 
     def test_s2_reuses_one_scene_for_both_dataset_plans(self):
-        source = {**self.ref, 'scene_group_id': 'studio', 'split': 'dev'}
+        source = {**self.ref, 'scene_group_id': 'studio', 'split': 'external'}
         summary = summarize_step_result({'schema': 'benchforge.scene-stage/v1', 'scenes': [source]})
         self.assertNotIn('split', summary['scenes'][0])
         with patch.object(SceneReceipts, 'require', return_value=[source]):
-            for split in ('test', 'dev'):
+            for split in ('external', 'other'):
                 result = scene_acceptance({'scene_sources': [self.ref]}, self.root, {'inputs': {'split': split}}, None)
                 self.assertEqual(result['state'], 'completed')
                 self.assertEqual(result['scene_count'], 1)
@@ -289,7 +289,7 @@ class ProductionBatchReplayTests(TestCase):
     def test_s4_references_a_unique_frozen_observation_without_repeating_provenance(self):
         from storage.file_versions import file_version
 
-        frozen = {'row_id': 'view-evidence', 'template_id': 'C01-T01', 'split': 'test',
+        frozen = {'row_id': 'view-evidence', 'template_id': 'C01-T01', 'split': 'other',
                   'media': [str(self.root / 'capture' / 'view_2.png')], 'provenance': self.ref,
                   'assets': [], 'question_group': {'id': 'g', 'member_id': 'm'}}
         ledger = self.root / 'evidence.jsonl'
@@ -325,7 +325,7 @@ class ProductionBatchReplayTests(TestCase):
 
         rgb = str(self.root / 'capture' / 'view_2.png')
         frozen = {'row_id': 'observation-1', 'item_id': 'old-item', 'template_id': 'C01-T01',
-                  'split': 'test', 'media': [rgb], 'provenance': self.ref, 'assets': []}
+                  'split': 'other', 'media': [rgb], 'provenance': self.ref, 'assets': []}
         ledger = self.root / 'evidence.jsonl'
         ledger.write_text(json.dumps(frozen) + chr(10))
         collection = {'evidence': str(ledger), 'evidence_version': file_version(ledger),

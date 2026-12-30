@@ -254,7 +254,7 @@ test('automatic S3 retries require new work, even after restart and a rewritten 
   const h = await harness(t, {activationTarget: 1});
   const plan = JSON.parse(await fs.readFile(h.plan));
   plan.collection_dispatch = 'template-deficits/v1';
-  plan.inputs = {split: 'test'};
+  plan.inputs = {};
   await fs.writeFile(h.plan, JSON.stringify(plan));
   const report = JSON.parse(await fs.readFile(h.report));
   const id = 'C01-T01';
@@ -289,9 +289,9 @@ test('collection omits corpus labels from plan and S2 sources', async t => {
   const h = await harness(t);
   const plan = JSON.parse(await fs.readFile(h.plan));
   const state = JSON.parse(await fs.readFile(h.state));
-  plan.inputs = {split:'test'};
+  plan.inputs = {split:'external'};
   state.steps.scene = {state:'completed', result:{schema:'benchforge.scene-stage/v1', state:'completed',
-    scenes:[{...h.source, state:'accepted', authority:'production-service-task-record', split:'dev'}]}};
+    scenes:[{...h.source, state:'accepted', authority:'production-service-task-record', split:'other'}]}};
   await fs.writeFile(h.plan, JSON.stringify(plan));
   await fs.writeFile(h.state, JSON.stringify(state));
   const dispatch = await readCollectionDispatch(h.root, h.parent, {planPath:h.plan, run:h.run});

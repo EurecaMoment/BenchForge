@@ -147,8 +147,8 @@ class PostgresIntegrationTests(unittest.TestCase):
     def test_import_only_restores_learning_groups(self):
         import_rows(self.root, 'dataset_groups', [
             {'id': 'graph/ring/world_000001', 'split': 'train'},
-            {'id': 'scene-v1:sf_room.scene0', 'split': 'dev'},
-            {'id': 'capture-observation-v1:["sf_room.scene0",0,"view",0]', 'split': 'test'},
+            {'id': 'scene-v1:sf_room.scene0', 'split': 'external'},
+            {'id': 'capture-observation-v1:["sf_room.scene0",0,"view",0]', 'split': 'other'},
             {'id': 'partition-conflict-v1:layout-v2:room', 'split': 'quarantined'},
         ])
         self.assertEqual(migrate_workspace(self.root, self.url)['groups'], 1)

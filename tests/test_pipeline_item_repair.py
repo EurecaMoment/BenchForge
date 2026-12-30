@@ -69,7 +69,7 @@ class ItemRepairTests(TestCase):
                 spec = {'schema': 'benchforge.question-writing/v1', 'stem': f'Where is marker {index}?',
                         'context': [], 'conditions': ['Use the given axis.'], 'options': [],
                         'response': 'Return a number.', 'media_labels': []}
-                questions.append({'item_id': key, 'template_id': 'T', 'split': 'test',
+                questions.append({'item_id': key, 'template_id': 'T',
                                   'question': spec['stem'], 'question_presentation': spec, 'media': [], 'assets': []})
                 authority.append({'item_id': key, 'template_id': 'T', 'parameters': {}, 'answer': index,
                                   'quality_input': {'record': {'item_id': key}, 'base': directory},

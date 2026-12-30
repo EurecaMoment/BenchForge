@@ -148,7 +148,7 @@ class CollectionDedupTests(TestCase):
         evidence = fixture.workspace / 'questions.jsonl'
         jsonl(evidence, [fixture.record, duplicate])
         args = {'_workspace': str(fixture.workspace), 'service_config': 'fixture',
-                'evidence': str(evidence), 'seed': 17, 'split': 'dev',
+                'evidence': str(evidence), 'seed': 17,
                 'selections': [{'template_ids': [self.template['id']], 'count': 2}]}
         policy = {'enabled': True, 'enforce_realism': True, 'execution_mode': 'production'}
 

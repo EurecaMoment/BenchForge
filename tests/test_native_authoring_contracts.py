@@ -168,9 +168,9 @@ class NativeAuthoringContracts(unittest.TestCase):
                "provenance": {**identity, "kind": "program", "path": str(private), "derivation": recipe},
                "answer_selector": "/answer", "admission_selector": "/admission", "oracle_version": "parameter-oracle/v1",
                "provided_information": sample["provided_information"], "reference_frame": sample["reference_frame"],
-               "question_spec": parameter_spec(template, sample), "split": "train"}
+               "question_spec": parameter_spec(template, sample)}
         receipt = {**identity, **self.receipt, "state": "accepted", "authority": "production-service-task-record",
-                   "split": "train", "scene_group_id": "scene-v1:test", "layout_id": "layout-v1:test"}
+                   "scene_group_id": "scene-v1:test", "layout_id": "layout-v1:test"}
         source = self.root / "batch.jsonl"
         args = {"evidence": str(source), "scene_sources": [identity]}
         env = {"inputs": {"service_config": "fixture", "selections": [{"template_ids": [tid], "count": 1}]},

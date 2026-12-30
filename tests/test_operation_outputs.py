@@ -196,7 +196,7 @@ class ScopedOperationOutputTests(unittest.TestCase):
         with access_context(self.access), persistent_outputs(destination, config) as private:
             folder = private / 'steps/questions/dataset'
             folder.mkdir(parents=True)
-            question = {'item_id': 'item-1', 'template_id': 'C01-T01', 'split': 'test'}
+            question = {'item_id': 'item-1', 'template_id': 'C01-T01'}
             jsonl(folder / 'questions.jsonl', [question])
             jsonl(folder / 'authority.jsonl', [{**question, 'source': 'source.json'}])
             write(folder / 'source.json', {'internal_source': str(folder / 'native.json')})

@@ -215,8 +215,8 @@ class CalibrationLoop(TestCase):
             file = folder / f'{name}.png'
             Image.new('RGB', (4, 4), (32 * len(receipts), 32, 32)).save(file)
             receipts[name] = {**origin, 'state': 'accepted', 'authority': 'production-service-task-record',
-                              'layout_id': name, 'scene_group_id': name, 'split': 'dev'}
-            observations.append({'template_id': tid, 'media': [str(file)], 'provenance': origin, 'split': 'dev'})
+                              'layout_id': name, 'scene_group_id': name}
+            observations.append({'template_id': tid, 'media': [str(file)], 'provenance': origin})
         ledger = folder / 'observations.jsonl'
         jsonl(ledger, observations)
         lookup = SimpleNamespace(require=Mock(), for_record=lambda row: receipts[row['provenance']['task_id']])

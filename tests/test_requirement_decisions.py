@@ -108,7 +108,7 @@ def test_blind_sample_floor_is_frozen_across_shards(tmp_path):
     answers = {}
     for shard in range(2):
         root = tmp_path / str(shard)
-        public = [{'item_id': str(i), 'template_id': 'T', 'split': 'train',
+        public = [{'item_id': str(i), 'template_id': 'T',
                    'question_presentation': {'stem': 'Measure the distance.', 'context': [], 'conditions': []}}
                   for i in range(shard * 3, shard * 3 + 3)]
         authority = [{'item_id': item['item_id'], 'parameters': {}} for item in public]

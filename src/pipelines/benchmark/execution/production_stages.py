@@ -11,7 +11,7 @@ from storage.artifacts import rows, write
 from storage.file_versions import file_version
 from capabilities.benchmark_design.scene_quotas import question_group_scene_supply, quota_progress
 from capabilities.scene_authoring.contracts.layout_identity import physical_scene, receipt_layout
-from service_access.production_receipts import SceneReceipts
+from service_access.production_receipts import SceneReceipts, production_fields
 from pipelines.benchmark.execution.scene_handoff import (
     discover_plan_scenes, read_scene_candidates,
 )
@@ -464,7 +464,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         return {
             'schema': schema, 'state': 'needs_evidence', 'stage': 'S3', 'wait_for': 'input_revision',
             'items': 0, 'required_items': sum(counts.values()), 'per_template': {}, 'shortfall': counts,
-            'scene_sources': arguments.get('scene_sources', []),
+            'scene_sources': production_fields(arguments.get('scene_sources', [])),
             'question_authoring_required': observations, 'require_native_episode': require_episode,
             **({'validation_contract': validation} if validation else {}),
             'next': ('Collect the missing trajectories, sensor observations or states from accepted S2 revisions. '
@@ -1305,7 +1305,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
              **({'capture_index': {'rows': len(capture_index_rows), 'bound': len(bound_index)}}
                 if capture_index_rows else {}),
              **({'question_group_ids': group_ids} if group_ids is not None else {}),
-             'scene_sources': arguments['scene_sources'],
+             'scene_sources': production_fields(arguments['scene_sources']),
              'used_scene_sources': [{'task_id': task, 'revision': revision} for task, revision in sorted({
                  (record['provenance']['task_id'], record['provenance']['revision'])
                  for record, _ in admitted_rows})],

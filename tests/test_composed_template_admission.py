@@ -67,7 +67,7 @@ class ComposedAdmission(TestCase):
         Image.new('RGB', (32, 32), 'gray').save(self.image)
         self.receipt = {'authority': 'production-service-task-record', 'state': 'accepted',
                         'source_directory': str(self.root), 'artifacts': [str(self.image)],
-                        'task_id': 'scene', 'revision': 0, 'scene_group_id': 'scene', 'split': 'test'}
+                        'task_id': 'scene', 'revision': 0, 'scene_group_id': 'scene'}
         self.client = lambda *_: {'scenes': [self.receipt]}
         self.receipts = SceneReceipts('fixture', self.client)
         self.policy = {'execution_mode': 'production', 'enabled': True, 'enforce_realism': True}
@@ -155,7 +155,7 @@ class ComposedAdmission(TestCase):
                      'camera_pose': {'position_world_m': position}}
                     for index, (label, position) in enumerate(zip(labels, camera_positions))]
             row = {'item_id': name, 'template_id': template_id, 'parameters': parameters, 'media': list(map(str, media)),
-                   'provided_information': ['Accepted observation'], 'reference_frame': 'worldXYZ', 'split': 'test',
+                   'provided_information': ['Accepted observation'], 'reference_frame': 'worldXYZ',
                    'scene_group_id': 'scene', 'answer_selector': '/answer',
                    'oracle_version': oracle, 'history_access_mode': 'previous_observations',
                    'question_spec': spec, 'provenance': {'kind': 'program', 'path': str(source), 'task_id': 'scene',
@@ -215,14 +215,14 @@ class ComposedAdmission(TestCase):
         self.assertEqual(frozen['program'], design['program'])
         explicit_sources = [{'task_id': 'scene', 'revision': 0}]
         collected = validate_collection({'evidence': str(evidence), 'scene_sources': explicit_sources},
-            self.root, {'inputs': {'service_config': 'fixture', 'selections': selections, 'split': 'test', 'seed': 42},
+            self.root, {'inputs': {'service_config': 'fixture', 'selections': selections, 'seed': 42},
                         '_template_observation_requirements': frozen_observations}, self.client)
         self.assertEqual(collected['state'], 'completed', collected.get('issues'))
         with (
             patch('capabilities.dataset_authoring.production.load_policy', return_value=self.policy),
             patch('capabilities.dataset_authoring.production.SceneReceipts', return_value=self.receipts),
         ):
-            output = produce({'evidence': collected['evidence'], 'selections': selections, 'split': 'test', 'seed': 42,
+            output = produce({'evidence': collected['evidence'], 'selections': selections, 'seed': 42,
                               '_workspace': str(self.root), '_service_config': 'fixture',
                               '_template_observation_requirements': frozen_observations}, self.root)
         self.assertEqual(output['accepted'], len(records))
@@ -416,7 +416,7 @@ class ComposedAdmission(TestCase):
         collected = validate_collection(
             {'evidence': str(source), 'scene_sources': [{'task_id': 'scene', 'revision': 0}]},
             self.root, {'inputs': {'service_config': 'fixture', 'selections': [
-                {'template_ids': [template['id']], 'count': 1}], 'split': 'test'}}, self.client)
+                {'template_ids': [template['id']], 'count': 1}]}}, self.client)
         self.assertEqual(collected['state'], 'completed', collected.get('issues'))
 
         predictions = self.root / 'portable_predictions.jsonl'

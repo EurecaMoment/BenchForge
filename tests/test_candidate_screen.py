@@ -25,17 +25,17 @@ class CandidateScreenTests(TestCase):
         with access_context(self.fixture.owner):
             return task_code_request(self.fixture.root / 'private', {**self.request, **arguments})
 
-    def test_same_ledger_is_screened_again_for_a_different_partition(self):
-        row = {**self.fixture.record, 'split': 'dev'}
+    def test_screening_is_independent_of_external_source_labels(self):
+        row = {**self.fixture.record, 'split': 'first'}
         jsonl(self.source, [row])
         plan = self.fixture.workspace / 'screen-plan.json'
         def check(split):
             plan.write_text(json.dumps({'schema': 'benchforge.pipeline/v1', 'inputs': {'split': split}}))
             with access_context(self.fixture.owner):
                 return task_code_request(self.fixture.root / 'private', {**self.request, 'plan': str(plan)})
-        self.assertEqual(check('dev')['keep_records'], [1])
-        self.assertEqual(check('test')['keep_records'], [])
-        self.assertEqual(check('dev')['keep_records'], [1])
+        for label in ('first', 'second', 'first'):
+            with self.subTest(label=label):
+                self.assertEqual(check(label)['keep_records'], [1])
 
     def test_draft_collisions_preserve_a_replacement_with_a_valid_answer(self):
         invalid = deepcopy(self.fixture.record)

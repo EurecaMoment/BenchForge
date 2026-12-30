@@ -196,7 +196,7 @@ def test_shortfall_spec_uses_the_frozen_sensor_requirements(tmp_path):
     from capabilities.dataset_authoring.production import _write_production_spec
     specification = tmp_path / 'production_spec.json'
     _write_production_spec(specification, {'example': {'id': 'example'}},
-                           {'example': 3}, {'example': 1}, preserve=False, split='test',
+                           {'example': 3}, {'example': 1},
                            observation_requirements={'example': {'channels': ['imu', 'rgb']}})
     template = json.loads(specification.read_text())['templates'][0]
     assert template['missing_items'] == 2

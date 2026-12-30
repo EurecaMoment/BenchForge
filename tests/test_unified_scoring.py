@@ -205,10 +205,10 @@ def test_audited_training_consumes_s5_bank_and_dev_receipts_without_reusing_scen
             path.mkdir(parents=True, exist_ok=True)
 
     bank, train_item, _ = _audited_fixture(tmp_path / 'train', purpose='training', group='train')
-    dev, _, _ = _audited_fixture(tmp_path / 'dev', purpose='evaluation', group='dev')
+    curriculum, _, _ = _audited_fixture(tmp_path / 'curriculum', purpose='evaluation', group='curriculum')
     selection, _, _ = _audited_fixture(tmp_path / 'selection', purpose='evaluation', group='selection')
     solver = Solver()
-    settings = {'dataset': bank, 'curriculum_dataset': dev, 'selection_dataset': selection,
+    settings = {'dataset': bank, 'curriculum_dataset': curriculum, 'selection_dataset': selection,
                 'model': 'fixture', 'windows': 1, 'steps_per_window': 1}
     measured = run({key: str(value) if hasattr(value, 'as_posix') else value
                     for key, value in settings.items()}, tmp_path / 'run', solver)
@@ -216,7 +216,7 @@ def test_audited_training_consumes_s5_bank_and_dev_receipts_without_reusing_scen
     assert solver.trained == [train_item['item_id']]
     assert measured['sealed_test_used'] is False
     with pytest.raises(ValueError, match='disjoint evidence sources'):
-        run({**settings, 'selection_dataset': dev}, tmp_path / 'conflict', Solver())
+        run({**settings, 'selection_dataset': curriculum}, tmp_path / 'conflict', Solver())
 
 
 def test_local_training_uses_declared_image_and_calibration_only(tmp_path):

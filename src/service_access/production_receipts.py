@@ -9,12 +9,14 @@ from service_access.scene_service import service_call
 _CORPUS_FIELDS = frozenset({
     'split', 'partition', 'partition_isolation', 'preserve_source_splits', 'split_policy',
     'requested_split', 'source_split', 'split_counts', 'per_partition', 'per_template_partitions',
-    'sft_split', 'partitions', 'splits', 'scene_partition', 'scene_split',
+    'sft_split', 'partitions', 'splits', 'scene_partition', 'scene_split', 'inherited_split',
+    'partition_conflicts', 'partition_counts', 'preserve_splits',
 })
 _SOURCE_FIELDS = frozenset({
     'scene_selection', 'scene_sources', 'sources', 'selected', 'scene_design',
     'scenes', 'designs', 'provenance', 's3_provenance', 'selected_scenes', 'dataset',
-    'scene_brief', 'scene_source_receipt', 'retained_frames', 'native_episodes',
+    'scene_brief', 'scene_source_receipt', 'retained_frames', 'native_episodes', 'frames',
+    'selections', 'source_scenes', 'used_scene_sources', 'scene_receipts',
 })
 
 

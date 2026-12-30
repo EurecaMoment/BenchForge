@@ -210,6 +210,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         raise ValueError(f'Unknown pipeline {recipe}')
     from service_access.production_receipts import production_fields
 
+    selections = production_fields(selections)
     inputs = deepcopy(args.get('inputs', {}))
     if new_user_round or append_request or (request_action == 'new' and request_seq == prior_seq
                                             and not args.get('_plan_edit') and not args.get('applies_edit')):
@@ -236,6 +237,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     pipeline = deepcopy(definitions[recipe])
     if args.get('steps'):
         pipeline['steps'] = deepcopy(args['steps'])
+        if assessment:
+            for step in pipeline['steps']:
+                if isinstance(step, dict) and 'arguments' in step:
+                    step['arguments'] = production_fields(step['arguments'])
     candidates = []
     if recipe == 'data.capability' and not args.get('steps'):
         if not selections and selectors:

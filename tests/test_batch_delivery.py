@@ -28,7 +28,7 @@ class BatchDeliveryTests(TestCase):
                 published, authority = [], []
                 for item in range(3):
                     name = f'item_{group * 3 + item:08}'
-                    published.append({'item_id': name, 'template_id': tid, 'split': 'test',
+                    published.append({'item_id': name, 'template_id': tid,
                                       'question_presentation': {'stem': 'Measure the distance.',
                                                                 'context': [], 'conditions': []}})
                     authority.append({'item_id': name, 'template_id': tid, 'parameters': {},
@@ -133,7 +133,7 @@ class BatchDeliveryTests(TestCase):
         questions, answers = [], {}
         for index, value in enumerate((2, 3, 2)):
             item = str(index)
-            questions.append({'item_id': item, 'template_id': tid, 'split': 'dev'})
+            questions.append({'item_id': item, 'template_id': tid})
             row = {'template_id': tid, 'provenance': {
                 'task_id': 'scene', 'revision': index, 'path': f'/accepted/{index}.json'}}
             answers[item] = {'item_id': item, 'template_id': tid, 'parameters': {'measurement': index},
@@ -151,7 +151,7 @@ class BatchDeliveryTests(TestCase):
         record = {'template_id': tid, 'provenance': {'task_id': 'scene', 'revision': 0, 'path': 'source.json'}}
         gold = {'item_id': item, 'template_id': tid, 'quality_input': {'record': record, 'base': '.'},
                 'answer': {'label': 'less than'}}
-        questions = [{'item_id': item, 'template_id': tid, 'split': 'test'}]
+        questions = [{'item_id': item, 'template_id': tid}]
         interventions = {'changed': ('changed', 'query', ['b', 'a']),
                          'invariant': ('invariant', 'facts', [['a', 'b']])}
 
@@ -165,8 +165,8 @@ class BatchDeliveryTests(TestCase):
                 questions, {item: gold}, {tid: template}, None, {}, None)
         self.assertEqual(early['issues'], [])
         self.assertEqual(early['pairs'][item], dict.fromkeys(interventions, record))
-        self.assertEqual(verify.call_args.args[2:6], (
-            'test', early['pairs'][item], dict.fromkeys(interventions, Path('.')), interventions))
+        self.assertEqual(verify.call_args.args[2:], (
+            early['pairs'][item], dict.fromkeys(interventions, Path('.')), interventions))
         with TemporaryDirectory() as directory:
             root = Path(directory)
             write(root / 'question_controls.json', early)
@@ -253,7 +253,7 @@ class BatchDeliveryTests(TestCase):
         template = next(row for row in all_templates() if row['id'] == tid)
         questions, answers = [], {}
         for item in ('A', 'C'):
-            questions.append({'item_id': item, 'template_id': tid, 'split': 'dev'})
+            questions.append({'item_id': item, 'template_id': tid})
             parameters = {'history': [{'time': 0, 'A': 'west', 'B': 'east', 'C': 'west'}], 'object': item}
             record = {'item_id': item, 'template_id': tid, 'parameters': parameters,
                       'question_spec': {'stem': f'Where did {item} go?'},
@@ -265,9 +265,9 @@ class BatchDeliveryTests(TestCase):
             questions[:1], answers, {tid: template}, projections=projections, candidate_questions=questions[1:])
         self.assertEqual(controls['A']['invariant']['item_id'], 'C')
         self.assertEqual(projections, {'A': {'changed': ('changed', 'object', 'B')}})
-        questions[1]['split'] = 'test'
+        other = {**questions[1], 'split': 'external'}
         self.assertEqual(question_controls.question_controls(
-            questions[:1], answers, {tid: template}, projections={}, candidate_questions=questions[1:]), {})
+            questions[:1], answers, {tid: template}, projections={}, candidate_questions=[other]), controls)
 
     def test_mixed_automatic_and_submitted_controls_keep_their_own_bases(self):
         with TemporaryDirectory() as folder:
@@ -301,7 +301,7 @@ class BatchDeliveryTests(TestCase):
 
             preflight = {'changed': control('certified-changed'), 'invariant': control('certified-invariant')}
             write(root / 'question_controls.json', {'baseline': preflight})
-            questions = [{'item_id': 'baseline', 'template_id': 'T', 'split': 'test'}]
+            questions = [{'item_id': 'baseline', 'template_id': 'T'}]
             authored = control('new')
             gold = {'template_id': 'T', 'quality_input': {'record': control('baseline'), 'base': str(root)}}
             templates = {'T': {'id': 'T'}}
@@ -370,7 +370,7 @@ class BatchDeliveryTests(TestCase):
                              {'item': {'changed': changed, 'invariant': invariant}})
 
     def test_challenge_uses_program_controls_with_redundant_public_observations(self):
-        question = {'item_id': 'challenge', 'template_id': 'T', 'split': 'test',
+        question = {'item_id': 'challenge', 'template_id': 'T',
                     'media': ['front', 'side', 'rear'], 'question_presentation': {'options': []}}
         gold = {'parameters': {}, 'difficulty': {'structural_band': 'Challenge'}}
         template = {'reasoning_contract': {'shortcuts': [{'id': 'omit_spatial_fact'}]}}
@@ -552,7 +552,7 @@ class BatchDeliveryTests(TestCase):
             write(dataset / 'authority/sources/source.json', {'answer': {'choice_id': 'A'}})
             question = {
                 'item_id': 'i', 'template_id': 'x', 'protocol_id': 'x', 'output_kind': 'choice',
-                'output_schema': {'type': 'object'}, 'split': 'dev',
+                'output_schema': {'type': 'object'},
                 'question_presentation': {'options': ['A: first', 'B: second']}, 'media': [], 'assets': [],
             }
             truth = {**question, 'answer': {'choice_id': 'A'}, 'source': 'authority/sources/source.json'}
@@ -560,7 +560,7 @@ class BatchDeliveryTests(TestCase):
             jsonl(dataset / 'authority.jsonl', [truth])
             write(dataset / 'protocols.json', {'templates': []})
             write(dataset / 'quality_report.json', {'shortfall': {}, 'requested_per_template': {'x': 1},
-                                                    'requested': 1, 'accepted': 1, 'split': 'dev'})
+                                                    'requested': 1, 'accepted': 1, 'purpose': 'evaluation'})
             release = base / 'package'
             release.mkdir()
             archive = production.archive_bundle
@@ -628,7 +628,7 @@ class BatchDeliveryTests(TestCase):
         self.assertEqual(internal_reference_mentions(presentation, parameters), ('desk_1',))
         normal = {**presentation, 'stem': 'Which side is the chair near the wooden table?'}
         self.assertEqual(internal_reference_mentions(normal, parameters), ())
-        questions = [{'item_id': item, 'template_id': 'T', 'split': 'test', 'question_presentation': value}
+        questions = [{'item_id': item, 'template_id': 'T', 'question_presentation': value}
                      for item, value in [('a', normal), ('b', presentation), ('c', normal)]]
         answers = {row['item_id']: {'parameters': parameters} for row in questions}
         with patch.object(delivery_quality, 'requires_wording_review', return_value=False):

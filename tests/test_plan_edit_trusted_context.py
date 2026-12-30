@@ -32,7 +32,7 @@ class PlanEditTrustedContextTests(TestCase):
                      {'id':'package_1','uses':'data.package','arguments':{'dataset':'$question_1.dataset'}},
                      {'id':'package_2','uses':'data.package','arguments':{'dataset':'$question_2.dataset'}}]
             prior = {'assessment':original_assessment,'pipeline_id':'data.capability',
-                     'selections':selections,'inputs':{'selections':selections,'split':'dev'},
+                     'selections':selections,'inputs':{'selections':selections},
                      'steps':steps}
             write(folder/'plan.json',prior)
             write(folder/'request.json',{'context':{'session_id':session}})

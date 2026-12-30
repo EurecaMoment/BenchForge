@@ -300,7 +300,7 @@ class PlanReviewRevisionTests(unittest.TestCase):
         review(self.root, self.session, 'continue')
         with self.assertRaisesRegex(ValueError, 'structured S1 assessment'):
             plan({'objective': 'Continue the reviewed benchmark', 'template_ids': ['C43-T01'],
-                  'target_items': 10, 'split': 'dev', 'seed': 5,
+                  'target_items': 10, 'seed': 5,
                   '_dsh_context': {'session_id': self.session, 'production_request_seq': 120,
                                    'production_request_action': 'append'}},
                  self.root / 'operations' / 'incomplete')

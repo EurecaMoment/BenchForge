@@ -151,7 +151,7 @@ class GroupedRunner(TestCase):
             item = f'item_{number:08}'
             presentation = {'stem': 'Measure the distance.', 'context': [], 'conditions': []}
             jsonl(folder / 'questions.jsonl', [{
-                'item_id': item, 'template_id': tid, 'split': 'test', 'question_presentation': presentation,
+                'item_id': item, 'template_id': tid, 'question_presentation': presentation,
             }])
             jsonl(folder / 'authority.jsonl', [{
                 'item_id': item, 'template_id': tid, 'parameters': {}, 'answer': {'value': 1},

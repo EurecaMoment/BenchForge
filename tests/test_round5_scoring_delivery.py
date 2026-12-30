@@ -14,7 +14,7 @@ from capabilities.evaluation.spatial.evaluation import evaluate
 from capabilities.task_catalog.registry import contract_reference
 from pipelines.spatial_learning.curriculum import curriculum
 from storage.artifacts import jsonl, read, rows, write
-from test_question_bank_publication import QuestionBankPublicationTests as _BankFixture
+from tests.test_question_bank_publication import QuestionBankPublicationTests as _BankFixture
 
 
 class FrozenScoringTests(TestCase):
@@ -47,7 +47,7 @@ class FrozenScoringTests(TestCase):
             dataset, package = root / 'dataset', root / 'package'
             package.mkdir()
             question = {'item_id': 'i', 'template_id': 'x', 'protocol_id': 'x', 'output_kind': 'choice',
-                        'output_schema': {'type': 'object'}, 'split': 'dev', 'media': [], 'assets': [],
+                        'output_schema': {'type': 'object'}, 'media': [], 'assets': [],
                         'question_presentation': {'options': ['A: first', 'B: second']}}
             truth = {**question, 'answer': {'choice_id': 'A'}, 'source': 'authority/sources/source.json',
                      'source_provenance': {'task_id': 'scene', 'revision': 0}}
@@ -56,7 +56,7 @@ class FrozenScoringTests(TestCase):
             jsonl(dataset / 'authority.jsonl', [truth])
             write(dataset / 'protocols.json', {'templates': []})
             write(dataset / 'quality_report.json', {'shortfall': {}, 'requested_per_template': {'x': 1},
-                  'requested': 1, 'accepted': 1, 'split': 'dev', 'execution_mode': 'production',
+                  'requested': 1, 'accepted': 1, 'purpose': 'evaluation', 'execution_mode': 'production',
                   'source_scenes': [{'task_id': 'scene', 'revision': 0}]})
             quality = package / 'item_quality.json'
             write(quality, {'state': 'passed'})

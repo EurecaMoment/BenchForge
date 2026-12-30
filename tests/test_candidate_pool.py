@@ -83,15 +83,15 @@ class CandidateSupplyTests(TestCase):
             'validation_contract': 'benchforge.observation-collection/v1', 'evidence_template': 'pair'}}
         plan = {'steps': [step], 'assessment': True}
         source = {'task_id': 'scene', 'revision': 0}
-        selection = {**source, 'view_indices': [2, 0], 'split': 'test'}
+        selection = {**source, 'view_indices': [2, 0]}
         with TemporaryDirectory() as root:
             def bind(refs):
                 supplied = {'evidence_by_step': {'capture': refs}}
                 result = step_evidence_bindings(plan, {'steps': {}}, supplied, {}, root, None, source_policy={})
                 return list(map(json.loads, Path(result['evidence_by_step']['capture']).read_text().splitlines()))
 
-            pair, single = bind([selection, {**source, 'view_index': 1}, selection])
-            self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0], 'split': 'test'})
+            pair, single = bind([selection, {**source, 'view_index': 1}, {**selection, 'split': 'external'}])
+            self.assertEqual(pair, {'template_id': 'pair', 'provenance': source, 'view_indices': [2, 0]})
             self.assertEqual(single['view_indices'], [1])
             for change in ({'revision': False}, {'view_indices': [0, 0]}, {'answer': 2}, {'view_index': 3},
                            {'view_indices': []}, {'view_indices': [False]}, {'task_id': ''}):
@@ -349,7 +349,7 @@ class CandidateAdmissionTests(TestCase):
         jsonl(old, [bad])
         (directory / fixture.copy.name).write_bytes(fixture.copy.read_bytes())
         jsonl(second, [good])
-        jsonl(third, [good])
+        jsonl(third, [{**good, 'split': 'external', 'provenance': {**good['provenance'], 'partition': 'other'}}])
         saved = {'evidence_by_step': {'collect': str(old), 'sibling': 'untouched.jsonl'}}
         bindings = {'evidence_by_step': {'collect': ['worker/second.jsonl', str(third)]}}
         policy = candidate_bindings(plan, bindings)['collect']
@@ -364,6 +364,8 @@ class CandidateAdmissionTests(TestCase):
             ledger = merged['evidence_by_step']['collect']
             merged_rows = list(rows(ledger))
             self.assertEqual(len(merged_rows), 2)
+            self.assertNotIn('split', merged_rows[1])
+            self.assertNotIn('partition', merged_rows[1]['provenance'])
             self.assertEqual(merged_rows[1]['media'], [str(directory / fixture.copy.name)])
             self.assertEqual(bind({'steps': {}}, merged), merged)
             result = validate_collection_step(step, {**step['arguments'], 'evidence': ledger,

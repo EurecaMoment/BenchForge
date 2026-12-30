@@ -79,7 +79,7 @@ class ProgramProduction(TestCase):
                 resolve_template(tid)
             cases = ['boundary', 'control', 'changed', 'invariant']
             scenes = [program_scene(root, task, 0) for task in sources]
-            rows = [dict(world_observation(template, scene), item_id=name, split='test')
+            rows = [dict(world_observation(template, scene), item_id=name)
                     for name, scene in zip(cases, scenes)]
             evidence = root / 'observations.jsonl'
             evidence.write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -140,7 +140,7 @@ class ProgramProduction(TestCase):
         draft['scoring']['metrics'][0].update(metric='world_replay', tolerance=0)
         request = {'objective': 'Integrate local visits to plan minimum cost routes',
                    'selections': [{'template_ids': [tid], 'count': 2, 'reason': 'Route planning'}],
-                   'assessment': draft, 'inputs': {'purpose': 'evaluation', 'split': 'test',
+                   'assessment': draft, 'inputs': {'purpose': 'evaluation',
                                                    'service_config': 'fixture'}}
         with (access_context(access),
               patch('pipelines.benchmark.execution.runner.load_policy', return_value=policy),

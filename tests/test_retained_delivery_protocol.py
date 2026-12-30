@@ -184,7 +184,7 @@ def test_retained_public_projection_and_review_submission_agree():
 
 def test_retained_s5_sampling_reuses_native_controls():
     presentation = {'options': [], 'context': []}
-    question = {'item_id': 'one', 'template_id': 'C81-T01', 'split': 'test',
+    question = {'item_id': 'one', 'template_id': 'C81-T01',
                 'question_presentation': presentation}
     gold = {'parameters': {}, 'retained_interaction': {'schema': 'retained'}}
     template = {'id': 'C81-T01'}

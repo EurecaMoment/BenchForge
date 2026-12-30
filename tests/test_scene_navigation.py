@@ -113,7 +113,7 @@ class SceneNavigationTests(unittest.TestCase):
         recipe = {**self.derivation, 'schema': 'benchforge.native-derivation/v1',
                   'oracle': 'c77-t01/v1', 'turn': 0}
         frozen = {'row_id': 'source', 'template_id': template['id'], 'parameters': self.params,
-                  'split': 'dev', 'media': [], 'provenance': {'task_id': 't', 'revision': 1,
+                  'media': [], 'provenance': {'task_id': 't', 'revision': 1,
                   'native_episode_id': 'episode', 'derivation': recipe}}
         query = {'evidence_row_id': 'source', 'derive_answer': True}
         episode = {'id': 'episode', 'path': str(self.trajectory.path), 'succeeded': True}

@@ -1185,7 +1185,7 @@ class FixedTemplatePrograms(unittest.TestCase):
                           'answer_selector': '/answer', 'admission_selector': '/admission',
                           'parameters': parameters, 'media': media, 'provided_information': ['control interface'],
                           'scene_group_id': 'fixture', 'oracle_version': oracle, 'reference_frame': 'episode',
-                          'history_access_mode': 'previous_observations', 'split': 'test',
+                          'history_access_mode': 'previous_observations',
                           'question_spec': {'stem': 'Complete the control task.', 'context': [],
                                             'conditions': ['Respect the action budget.'],
                                             'options': [], 'response': 'Submit actions.', 'media_labels': ['Initial position', 'Target reference'][:len(media)],
@@ -1203,10 +1203,10 @@ class FixedTemplatePrograms(unittest.TestCase):
         jsonl(evidence, records)
         selections = [{'template_ids': [tid], 'count': 1} for tid in cases]
         receipt = {**self.receipt, 'authority': 'production-service-task-record', 'state': 'accepted',
-                   'task_id': 'fixture', 'revision': 0, 'scene_group_id': 'fixture', 'split': 'test'}
+                   'task_id': 'fixture', 'revision': 0, 'scene_group_id': 'fixture'}
         collection = validate_collection(
             {'evidence': str(evidence), 'scene_sources': [{'task_id': 'fixture', 'revision': 0}]},
-            self.root, {'inputs': {'service_config': 'fixture', 'selections': selections, 'split': 'test'}},
+            self.root, {'inputs': {'service_config': 'fixture', 'selections': selections}},
             lambda *_: {'scenes': [receipt]},
         )
         self.assertEqual(collection['state'], 'completed', collection.get('issues'))
@@ -1218,7 +1218,7 @@ class FixedTemplatePrograms(unittest.TestCase):
             patch('capabilities.dataset_authoring.production.SceneReceipts', return_value=service_receipts),
         ):
             output = produce({'evidence': collection['evidence'], 'selections': selections,
-                              'split': 'test', '_workspace': str(self.root), '_service_config': 'fixture'}, self.root)
+                              '_workspace': str(self.root), '_service_config': 'fixture'}, self.root)
         self.assertEqual(output['accepted'], len(cases), output['rejections'])
         self.assertNotIn('per_partition', output)
         dataset = self.root / 'dataset'

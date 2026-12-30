@@ -96,7 +96,7 @@ class ItemSupplyTests(unittest.TestCase):
     def test_replan_only_on_verified_exhaustion_of_closed_inventory(self):
         from pipelines.benchmark.execution.source_collection import closed_attribute_shortage
 
-        env = {'accepted_scenes': {'state': 'completed'}, 'inputs': {'split': 'test'}}
+        env = {'accepted_scenes': {'state': 'completed'}, 'inputs': {}}
         gap = {'example': 3}
         dep = {'kind': 'native_scene_geometry', 'attribute': 'front_axis', 'source_count': 0, 'unverified': 0}
         rows = [{'template_id': 'example', 'dependency': dep}]

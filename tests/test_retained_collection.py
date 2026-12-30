@@ -55,7 +55,7 @@ class RetainedCollectionTests(unittest.TestCase):
         for path in (self.source, self.scene / 'capture/report.json', self.scene / 'program.json'):
             versions[path.relative_to(self.scene).as_posix()] = [path.stat().st_size, path.stat().st_mtime_ns]
         acceptance = {'passed': True, 'enforced': True, 'capture_token': 'capture', 'evidence_versions': versions}
-        task = {'id': self.task_id, 'state': 'SUCCEEDED', 'unit': {'revision': 0, 'intent': {'split': 'dev'}},
+        task = {'id': self.task_id, 'state': 'SUCCEEDED', 'unit': {'revision': 0, 'intent': {}},
                 'result': {'scene_review': {'passed': True, 'production_acceptance': acceptance}}}
         self.store = SimpleNamespace(root=self.scene.parents[1], snapshot=lambda run: {'tasks': [task]},
                                      repo=SimpleNamespace(engine=None))
@@ -86,7 +86,7 @@ class RetainedCollectionTests(unittest.TestCase):
         self.archive = self.workspace / 'camera-00.zip'
         self.export(self.frame, self.copy.read_bytes())
         self.scene_ref = {'task_id': self.task_id, 'revision': 0}
-        self.record = {'template_id': template['id'], 'split': 'dev', 'parameters': sample['parameters'],
+        self.record = {'template_id': template['id'], 'parameters': sample['parameters'],
                        'provided_information': sample['provided_information'], 'oracle_version': 'native',
                        'reference_frame': sample['reference_frame'], 'media': [self.copy.name],
                        'provenance': {**self.scene_ref, 'kind': 'simulation', 'path': str(self.source),
@@ -94,7 +94,7 @@ class RetainedCollectionTests(unittest.TestCase):
                                       'frame_source_archive': str(self.archive)},
                        'answer_selector': '/answer', 'admission_selector': '/admission',
                        'question_spec': parameter_spec(template, {**sample, 'media': [self.copy]})}
-        self.environment = {'inputs': {'service_config': 'fixture', 'split': 'dev', 'selections': [
+        self.environment = {'inputs': {'service_config': 'fixture', 'selections': [
             {'template_ids': [template['id']], 'count': 1}]}}
         self.calls = []
 
@@ -117,7 +117,7 @@ class RetainedCollectionTests(unittest.TestCase):
     def test_camera_ledger_resolves_native_receipts_and_rejects_forged_view(self):
         from capabilities.isaac_sim.retained_views import _publish_collection
 
-        request = {'template_id': self.record['template_id'], 'split': 'dev'}
+        request = {'template_id': self.record['template_id']}
         view = {'s3_provenance': {**self.scene_ref, 'kind': 'simulation',
                                   'retained_frames': [{**self.claim, 'zip_path': 'staging/camera.zip'}]}}
         result = _publish_collection(self.workspace, request, [view, view])
@@ -137,7 +137,7 @@ class RetainedCollectionTests(unittest.TestCase):
             {**good, 'provenance': 'bad'},
             {**good, 'provenance': {**good['provenance'], 'retained_frames': 'bad'}},
             {**good, 'template_id': ['unhashable']},
-            {**good, 'split': 'test', 'non_production': True, 'provenance': {**good['provenance'],
+            {**good, 'non_production': True, 'provenance': {**good['provenance'],
                 'capture_batch': 'trajectory-' + 'a' * 32}},
             {**good, 'production_eligible': False},
         ]

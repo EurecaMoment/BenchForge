@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
+from service_access.production_receipts import production_fields
 from storage.file_versions import changed_sources, file_version, matches_version
 
 
@@ -190,11 +191,11 @@ def _candidate_file(base, key, path):
 
 
 def _candidate_line(line, base):
-    """Normalize only file references whose meaning depends on the shard directory."""
+    """Compare rows by production fields after resolving shard-relative files."""
     from capabilities.dataset_authoring.collection_recovery import _absolute_references
 
     try:
-        record = json.loads(line)
+        record = production_fields(json.loads(line))
     except json.JSONDecodeError:
         # The ordinary S3 reader reports syntax errors at their actual merged positions.
         return line.strip()

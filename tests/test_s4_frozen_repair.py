@@ -100,7 +100,7 @@ def test_versioned_frozen_recovery_and_interrupted_commit(tmp_path):
     ledger = tmp_path / 'ledger.jsonl'
     ledger.write_text('{}')
     name = 'steps/q/request.json'
-    original = {'question_evidence': 'original.jsonl', 'seed': 42, 'split': 'dev'}
+    original = {'question_evidence': 'original.jsonl', 'seed': 42}
     docs.save(name, original)
     docs.save('receipt.json', {'state': 'completed', 'submitted_evidence': 'original.jsonl',
                                'validation_contract': COLLECTION_VALIDATION,

@@ -195,7 +195,7 @@ class ProductionContractTests(unittest.TestCase):
             file.write_text('{}')
             versions[name] = [file.stat().st_size, file.stat().st_mtime_ns]
         receipt = {'passed': passed, 'enforced': True, 'evidence_versions': versions, 'scene_id': 'room'}
-        task = {'id': 'sf_example.scene0', 'state': 'SUCCEEDED', 'unit': {'revision': 0, 'intent': {'split': 'train'}},
+        task = {'id': 'sf_example.scene0', 'state': 'SUCCEEDED', 'unit': {'revision': 0, 'intent': {'split': 'external'}},
                 'result': {'scene_review': {'passed': passed, 'production_acceptance': receipt}}}
         class Store:
             root = self.root

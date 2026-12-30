@@ -92,6 +92,7 @@ SERVICE_ROUTES = {'benchforge.start': '/start', 'benchforge.capture': '/capture'
 def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, *, source_policy=None):
     """Apply isolated ledger updates to unfinished steps without replacing their siblings."""
     from service_access.access_scope import current_access, workspace_path
+    from service_access.production_receipts import production_fields
 
     bindings = {}
     for field, operations in (('evidence_by_step', COLLECTION_OPERATIONS),
@@ -115,6 +116,7 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
                 if incremental and isinstance(name, dict):
                     from pipelines.benchmark.execution.camera_pairs import CAMERA_TEMPLATES, camera_episode_candidates
 
+                    name = production_fields(name)
                     spec = next(row for row in plan['steps'] if row['id'] == step)
                     template = spec.get('arguments', {}).get('evidence_template')
                     if 'view_index' in name or 'view_indices' in name:

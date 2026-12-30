@@ -151,8 +151,7 @@ class SceneLayoutIdentityTests(unittest.TestCase):
 
     def test_s3_checks_independent_sources_sharing_one_layout(self):
         sources = [{'task_id': f'sf_room.scene{index}', 'revision': 0} for index in range(2)]
-        records = [{'provenance': source, 'split': split, 'template_id': 'C43-T01'}
-                   for source, split in zip(sources, ('train', 'dev'))]
+        records = [{'provenance': source, 'template_id': 'C43-T01'} for source in sources]
         environment = {'inputs': {'selections': [{'template_ids': ['C43-T01'], 'count': 2}]}}
         subject = 'pipelines.benchmark.execution.production_stages'
         with (

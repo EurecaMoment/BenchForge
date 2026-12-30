@@ -69,17 +69,16 @@ class ScenePlanContractTests(TestCase):
             {'member_id': 'base', 'state_key': 'base'},
             {'member_id': 'contrast', 'state_key': 'moved', 'answer_relation': 'changed'},
         ]}
-        def receipt(task, state, layout, split):
-            return {'task_id': task, 'revision': 0, 'split': split, 'scene_group_id': layout,
+        def receipt(task, state, layout):
+            return {'task_id': task, 'revision': 0, 'scene_group_id': layout,
                     'layout_id': layout, 'state_id': f'{layout}:{state}', 'state_key': state,
                     'state_fingerprint': state, 'capture_token': task, 'state': 'accepted',
                     'authority': 'production-service-task-record'}
-        baseline = receipt('source-1', 'base', 'layout-a', 'dev')
+        baseline = receipt('source-1', 'base', 'layout-a')
         for other, complete in (
-            (receipt('source-2', 'moved', 'layout-b', 'dev'), False),
-            (receipt('source-2', 'moved', 'layout-a', 'test'), True),
-            (receipt('source-2', 'moved', 'layout-a', 'dev'), True),
-            ({**receipt('source-2', 'moved', 'layout-a', 'dev'), 'state_fingerprint': 'base'}, False),
+            (receipt('source-2', 'moved', 'layout-b'), False),
+            (receipt('source-2', 'moved', 'layout-a'), True),
+            ({**receipt('source-2', 'moved', 'layout-a'), 'state_fingerprint': 'base'}, False),
         ):
             selected = [{key: row[key] for key in ('task_id', 'revision')} for row in (baseline, other)]
             with self.subTest(other=other), patch(
@@ -90,10 +89,10 @@ class ScenePlanContractTests(TestCase):
             self.assertEqual('question_group_plan_gaps' not in report, complete)
 
     def test_scene_supply_ignores_obsolete_source_labels(self):
-        selected = [{'task_id': 'first', 'revision': 0, 'split': 'test'},
-                    {'task_id': 'second', 'revision': 2, 'split': 'test'}]
-        receipts = [{'task_id': 'first', 'revision': 0, 'split': 'dev', 'scene_group_id': 'layout-a'},
-                    {'task_id': 'second', 'revision': 2, 'split': 'test', 'scene_group_id': 'layout-b'}]
+        selected = [{'task_id': 'first', 'revision': 0, 'split': 'other'},
+                    {'task_id': 'second', 'revision': 2, 'split': 'other'}]
+        receipts = [{'task_id': 'first', 'revision': 0, 'split': 'external', 'scene_group_id': 'layout-a'},
+                    {'task_id': 'second', 'revision': 2, 'split': 'other', 'scene_group_id': 'layout-b'}]
         for allow_new in (False, True):
             with self.subTest(allow_new=allow_new), patch(
                 'pipelines.benchmark.design.scene_supply.read_scene_candidates', return_value=receipts

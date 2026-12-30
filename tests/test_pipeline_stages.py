@@ -47,7 +47,7 @@ class PipelineStageTests(unittest.TestCase):
                                      'derivation': self.derivation},
                       'answer_selector': '/answer', 'admission_selector': '/admission',
                       'oracle_version': 'test-controlled-receipt', 'reference_frame': sample['reference_frame'],
-                      'scene_group_id': 'author-chosen-name', 'split': 'train',
+                      'scene_group_id': 'author-chosen-name',
                       'question_spec': parameter_spec(template, sample)}
         self.evidence = self.root / 'evidence.jsonl'
         jsonl(self.evidence, [self.record])
@@ -95,7 +95,7 @@ class PipelineStageTests(unittest.TestCase):
             for source in args['scene_sources']:
                 directory = native_source.parents[1]
                 scenes.append({**source, 'state': 'accepted', 'authority': 'production-service-task-record',
-                               'split': 'train', 'scene_group_id': 'scene-v1:' + source['task_id'],
+                               'scene_group_id': 'scene-v1:' + source['task_id'],
                                'source_directory': str(directory),
                                'artifacts': [str(native_source.resolve())]})
             return {'scenes': scenes}
@@ -553,7 +553,7 @@ def test_verified_artifact_index_is_reused_only_for_one_service_receipt(tmp_path
     first, second = tmp_path / 'first.json', tmp_path / 'second.json'
     source = {'task_id': 'scene', 'revision': 1}
     authority = {**source, 'state': 'accepted', 'authority': 'production-service-task-record'}
-    call = Mock(side_effect=[{'scenes': [{**authority, 'artifacts': [str(first)], 'split': 'dev'}]},
+    call = Mock(side_effect=[{'scenes': [{**authority, 'artifacts': [str(first)], 'split': 'external'}]},
                              {'scenes': [{**authority, 'artifacts': [str(second)]}]}])
     receipts = SceneReceipts('test-service', call)
     initial = receipts.require([source])[0]
