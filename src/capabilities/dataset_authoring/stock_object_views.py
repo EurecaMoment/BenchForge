@@ -3,7 +3,7 @@ import re
 
 import numpy as np
 
-from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
 from capabilities.dataset_authoring.fixed_native import entity
 from capabilities.dataset_authoring.native_primitives import visible
@@ -52,22 +52,38 @@ def bind_view_count_population(parameters, spec):
         spec['context'] = [*retained, roster]
 
 
-def count_views(capture, p):
-    indices = p['views']
-    if (not isinstance(indices, list) or not 2 <= len(indices) <= 5
-            or len(set(indices)) != len(indices)):
-        raise ValueError('Select two to five distinct image indices')
-    rule = p['condition']
-    if not isinstance(rule, dict) or set(rule) != {'category'} or not isinstance(rule['category'], str):
-        raise ValueError('Specify a measured object category')
+def view_count_query(capture, p):
+    """Check supplied parameters even when the remaining author choices are still open."""
+    if 'views' in p:
+        indices = p['views']
+        if (not isinstance(indices, list) or not 2 <= len(indices) <= 5
+                or any(type(index) is not int or index < 0 for index in indices)
+                or len(set(indices)) != len(indices)):
+            raise ParameterError('views', 'Select two to five distinct zero-based image indices')
+        if hasattr(capture, 'media') and max(indices) >= len(capture.media):
+            raise ParameterError('views', f'Index the {len(capture.media)} bound images starting at zero')
     entities = capture.entities()
     candidates = view_count_population(p)
     if candidates is not None and any(key not in entities or entities[key].get('id') != key for key in candidates):
-        raise ValueError('Every public candidate must identify a persistent object in the accepted scene')
-    if not any(row['kind'] == rule['category'] for row in entities.values()):
-        raise ValueError('The category must exist in the accepted scene')
+        raise ParameterError('candidates', 'Every public candidate must identify a persistent object in the accepted scene')
+    if 'condition' in p:
+        rule = p['condition']
+        categories = sorted({row['kind'] for row in entities.values()})
+        if (not isinstance(rule, dict) or set(rule) != {'category'}
+                or not isinstance(rule['category'], str) or rule['category'] not in categories):
+            raise ParameterError('condition', 'Use exactly {"category": "<entity kind>"}. '
+                                 'Choose an accepted entity kind from ' + ', '.join(categories[:20]))
+    return entities, candidates
+
+
+def count_views(capture, p):
+    for field in ('views', 'condition'):
+        if field not in p:
+            raise ParameterError(field, 'Required for multiview counting')
+    entities, candidates = view_count_query(capture, p)
+    rule = p['condition']
     seen = set()
-    for index in indices:
+    for index in p['views']:
         view = capture.view(index)
         for row in view['objects']:
             if row['mask']['area_px'] <= 0:
@@ -413,3 +429,6 @@ PROGRAMS = {
     'C11-T03': count_views, 'C14-T02': part_marker, 'C14-T03': part_center,
     'C27-T02': corresponding_part, 'C27-T03': match_objects,
 }
+
+# Optional checks keyed by executable program, shared by its parameter variants.
+QUERY_CHECKS = {count_views: view_count_query}

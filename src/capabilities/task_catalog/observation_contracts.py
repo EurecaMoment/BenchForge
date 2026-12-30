@@ -10,6 +10,7 @@ SENSOR_CHANNELS = frozenset({'imu', 'contact', 'rgbd_point_cloud'})
 # Minimum physical views per item for fixed answer programs using separate cameras.
 # A variant inherits the physical minimum of its executable base.
 _FIXED_PUBLIC_VIEWS = {
+    'C11-T03': 2,
     'C20-T01': 2, 'C21-T01': 2,
     'C27-T01': 2, 'C27-T02': 2, 'C27-T03': 2,
     'C28-T03': 2,

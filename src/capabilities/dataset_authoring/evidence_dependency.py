@@ -1,6 +1,15 @@
 """A certified measurement cannot resolve a specific observation dependency."""
 
 
+class ParameterError(ValueError):
+    """A deterministic contract violation with a machine-addressable correction."""
+
+    def __init__(self, field, expected):
+        self.field = 'parameters.' + field
+        self.expected = expected
+        super().__init__(f'{self.field}: {expected}')
+
+
 class EvidenceDependencyError(ValueError):
     def __init__(self, message, kind, **parameters):
         super().__init__(message)

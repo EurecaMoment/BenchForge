@@ -7,7 +7,7 @@ import re
 from urllib.error import HTTPError
 
 from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection, navigation_instance
-from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, PublicInputGap
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError, PublicInputGap
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
@@ -22,6 +22,7 @@ from capabilities.dataset_authoring.source_binding import (
 from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
 from capabilities.dataset_authoring.stock_object_views import (
     NATIVE_SEMANTIC_USD, SEMANTIC_ATTRIBUTES, SEMANTIC_PART_TEMPLATES, SEMANTIC_REQUIREMENTS,
+    PROGRAMS as OBJECT_PROGRAMS, QUERY_CHECKS,
     semantic_part_targets,
 )
 from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
@@ -196,6 +197,13 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     parameters = record.get('parameters')
     origin = record['provenance']
     recipe = origin.get('derivation')
+    if (parameters and isinstance(parameters, dict) and 'operator_program' not in template
+            and (validate_query := QUERY_CHECKS.get(OBJECT_PROGRAMS.get(base_id)))):
+        from capabilities.dataset_authoring.fixed_native import Capture
+
+        capture = Capture(record, base, receipt)
+        validate_query(capture, parameters)
+        dependencies.update(capture.dependencies)
     if (base_id in ('C77-T02', 'C77-T03') and isinstance(recipe, dict) and 'native_goal' in recipe
             and 'operator_program' not in template):
         from capabilities.dataset_authoring.scene_navigation_goals import validate_goal
@@ -1080,6 +1088,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 issue['certified_observation'] = reusable_observation
             if isinstance(error, EvidenceDependencyError):
                 issue['dependency'] = error.dependency
+            if isinstance(error, ParameterError):
+                issue.update(field=error.field, next=error.expected)
             if (check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError)
                     and error.dependency.get('kind') in ('native_scene_geometry', 'native_container_geometry')):
                 from capabilities.task_catalog.execution_support import execution_template_id

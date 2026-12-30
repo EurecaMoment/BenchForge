@@ -6,6 +6,7 @@ import re
 import numpy as np
 
 from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.evidence_dependency import ParameterError
 from capabilities.dataset_authoring.legacy_answers import CENTER_DESCRIPTION, canonical_parameter
 from capabilities.dataset_authoring.fixed_constraints import labeled_values, unique_choice
 from capabilities.dataset_authoring.fixed_native import (
@@ -115,15 +116,6 @@ def complete_box_set(capture, p):
 
 
 WORLD_LEFT = 'world XYZ, left is -X'
-
-
-class ParameterError(ValueError):
-    """A deterministic contract violation with a machine-addressable correction."""
-
-    def __init__(self, field, expected):
-        self.field = 'parameters.' + field
-        self.expected = expected
-        super().__init__(f'{self.field}: {expected}')
 
 
 def world_left_frame(value):
