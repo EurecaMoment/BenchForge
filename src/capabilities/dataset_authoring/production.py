@@ -20,9 +20,9 @@ from storage.artifacts import select
 from storage.file_versions import file_version, matches_version
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.benchmark import document
-from capabilities.dataset_authoring.adapters import BUILTINS
+from capabilities.dataset_authoring.adapters import PARAMETER_GENERATORS
 from capabilities.dataset_authoring.adapters import generate
-from capabilities.dataset_authoring.question_writing import builtin_spec
+from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.dataset_authoring.question_writing import contract
 from capabilities.dataset_authoring.question_writing import normalize_authored_options, question_text
 from capabilities.dataset_authoring.question_writing import validate_difficulty, validate_spec, requires_wording_review, validate_public_metadata
@@ -660,7 +660,8 @@ def collection_replay_contract(template):
             'id', 'protocol_id', 'protocol', 'parameters', 'output_kind', 'output_schema',
             'operator_program', 'reasoning_contract', 'candidate_tolerance',
         )},
-        **{key: template[key] for key in ('composition_anchor', 'controller_id', 'evidence_roles') if key in template},
+        **{key: template[key] for key in ('composition_anchor', 'controller_id', 'evidence_roles',
+                                          'world_program', 'program_version') if key in template},
     }
 
 
@@ -673,7 +674,7 @@ def generator_dependencies(template, execution):
         'schema': GENERATOR_CONTRACT,
         'oracle': collection_replay_contract(template),
         'input_contract': execution.get('native_derivation'),
-        'builtin_generator': 'builtin-template/v1' if execution.get('program_generator') else None,
+        'generator': execution['native_derivation']['oracle'] if execution.get('program_generator') else None,
         'scorer': {
             'kind': SCORERS.get(template['output_kind']),
             'version': 'benchforge.answer-scoring/v1',
@@ -683,10 +684,6 @@ def generator_dependencies(template, execution):
 
 
 def generator_contract_changed(frozen, template, execution):
-    # Older plans froze build metadata. Their independent replay contract and
-    # item-quality audit still enforce answer, scorer and source correctness.
-    if frozen.get('schema') == 'benchforge.generator-dependencies/v1':
-        return False
     current = generator_dependencies(template, execution)
     if 'operator_program' in template:
         # Shortcut field descriptions are authoring guidance. The actual programs
@@ -833,11 +830,8 @@ def produce(args, directory, config=None, *, prepare_controls=None):
         raise ValueError('Planned question groups require formal production evidence')
     receipts = SceneReceipts(service_config)
     canonical = {}
-    reviewed = {tid for tid, template in templates.items() if 'candidate_design' in template}
-    variant_origins = [row['provenance'] for row in records if row['template_id'] in reviewed]
-    if variant_origins:
-        receipts.require(variant_origins)
-    if policy.get('enforce_realism') and records:
+    require_receipts = policy.get('enforce_realism') or policy['execution_mode'] == 'production'
+    if require_receipts and records:
         receipts.require([record.get('provenance', {}) for record in records])
     if evidence_path:check_source(policy,source_path=evidence_path)
     for record in records:
@@ -847,7 +841,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                      scene_group=record.get('scene_group_id'), source_path=source.get('path'))
         accepted = check_evidence(args['_workspace'], record, evidence_path, service_config,
                                   receipts=receipts, policy=policy)
-        if record['template_id'] in reviewed and not accepted:
+        if require_receipts and not accepted:
             accepted = receipts.for_record(record)
         if accepted:
             check_source(policy, task_id=accepted['task_id'], run_id=accepted.get('run_id'),
@@ -878,10 +872,12 @@ def produce(args, directory, config=None, *, prepare_controls=None):
         offset = args.get('_template_offsets', {}).get(tid, 0)
         candidates = by_template[tid][offset:offset + count] if ('_template_offsets' in args or collection is not None) else by_template[tid]
         total_count = args.get('_template_totals', counts).get(tid, count)
-        using_source = bool(candidates) or tid not in BUILTINS
+        program_id = execution_template_id(template)
+        using_source = (bool(candidates) or collection is not None or require_receipts
+                        or program_id not in PARAMETER_GENERATORS)
         if using_source and len(candidates) < count:
             rejected.append({'template_id': tid, 'reason': 'source_record_shortfall', 'requested': count, 'available': len(candidates)})
-        if not candidates and tid not in BUILTINS:
+        if not candidates and using_source:
             rejected.append({'template_id': tid, 'reason': 'task_specific_evidence_required', 'requested': count,
                              'next': 'Use task code / official source / existing Isaac queue; write evidence JSONL with exact parameters, media and source selectors.'})
             continue
@@ -964,7 +960,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     continue
             else:
                 world_seed = seed+attempts-1
-                sample = generate(tid, world_seed, media_dir)
+                sample = generate(program_id, world_seed, media_dir)
                 if sample is None:
                     continue
                 # All variants derived from the same task world stay in one partition.
@@ -975,7 +971,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                 missing = {p['name'] for p in template['parameters']}-set(sample['parameters'])
                 if missing:
                     raise ValueError(f'{tid} parameters missing: {sorted(missing)}')
-                spec = sample.get('question_spec') if using_source else builtin_spec(template, sample)
+                spec = sample.get('question_spec') if using_source else parameter_spec(template, sample)
                 if item_id in repairs:
                     addressed_repairs.add(item_id)
                     if repairs[item_id].get('navigation_public_projection'):
@@ -1133,7 +1129,11 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             interaction = None
             from capabilities.task_catalog.interactive_programs import controller_id
 
-            if retained_interaction or (using_source and controller_id(template) in INTERACTIVE_PROGRAM_IDS):
+            if template.get('world_program'):
+                from capabilities.dataset_authoring.world_replay import world_interaction
+
+                interaction = world_interaction(template, sample['parameters'])
+            elif retained_interaction or (using_source and controller_id(template) in INTERACTIVE_PROGRAM_IDS):
                 from capabilities.dataset_authoring.retained_interaction import published_interaction
 
                 interaction = published_interaction(template, retained_interaction, sample['parameters'],
@@ -1269,7 +1269,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
             raise ValueError('S4 calibration requires certified development production evidence')
         pilot = Path(directory) / 'development-pilots' / uuid4().hex
         candidate = str(logical_path(pilot / 'question-bank.json'))
-        publish_bank(pilot, root, public, source='formal', templates=templates, calibration_stage={
+        publish_bank(pilot, root, public, layout='dataset', templates=templates, calibration_stage={
             'run': args['_measurement_pilot_run'], 'step': args['_production_step_id'], 'bank': candidate,
         }, controls=measurement_controls(physical_path(question_groups), audited=False) if question_groups else ())
         report['calibration_candidate'] = candidate
@@ -1291,7 +1291,7 @@ def _write_production_spec(specification, templates, counts, usage, *, preserve,
                         'question_authoring': contract(requirements)})
     write(specification, {'templates': missing,
                          'common_protocol': document()['common_protocol'], 'question_authoring': contract(),
-                         'evidence_record': {'template_id': 'exact imported template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed', 'split': 'explicit immutable source partition: train/dev/test/sealed' if preserve else split},
+                         'evidence_record': {'template_id': 'registered template ID', 'parameters': 'all prompt parameters; answers and hidden state excluded', 'media': 'public observation paths', 'provided_information': 'explicit public information list', 'provenance': {'kind': 'program|simulation|official', 'path': 'source JSON path'}, 'answer_selector': 'JSON Pointer into source oracle result', 'oracle_version': 'implemented oracle version', 'reference_frame': 'explicit axes/units', 'scene_group_id': 'underlying scene/history/trajectory group, not just per-question seed', 'split': 'explicit immutable source partition: train/dev/test/sealed' if preserve else split},
                          'admission_receipt': 'BenchForge records replay, media and presentation checks from S3; S5 audits delivery',
                          'interactive_addition': 'episode_executed=true with recorded real action/observation/terminal trace; history tasks freeze history_access_mode',
                          'next': 'Use the registered answer program for each selected template and bind its public parameters and accepted observations in evidence JSONL.'})
@@ -1796,7 +1796,7 @@ def package(args, directory, config=None, *, audit=None):
             from capabilities.dataset_authoring.question_group_receipts import measurement_controls
 
             templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
-            bank = publish_bank(release, root, questions, source='formal', templates=templates, audited=True,
+            bank = publish_bank(release, root, questions, layout='dataset', templates=templates, audited=True,
                                 batch_run=args.get('_batch_run'),
                                 projection=stage / 'question-bank.json', expected_sources=frozen_sources,
                                 controls=measurement_controls(group_quality))

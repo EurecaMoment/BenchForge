@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {inside} from '../../host/session_scope.mjs';
 
-const BUILTIN_STEPS = {
+const PARAMETER_STEPS = {
   'C01-T01': ['p, q = objects[0].center, objects[1].center', 'answer_m = math.dist(p, q)'],
   'C01-T02': ['p, q = objects[0], objects[1]', 'answer_m = max(0, math.dist(p.center, q.center) - p.radius - q.radius)'],
   'C01-T03': ['distance_m = math.dist(objects[0].center, objects[1].center)', 'answer = distance_m * (100 if requested_unit == "cm" else 1)'],
@@ -98,8 +98,8 @@ async function referenceValues(inputs, versions, artifacts, provenance, signal) 
 export async function answerDerivation({authority, directory, root, jsonLines, artifacts, signal}) {
   const provenance=objectValue(authority.source_provenance) ? authority.source_provenance : {};
   const derivation=objectValue(provenance.derivation) ? provenance.derivation : {};
-  const builtin=derivation.oracle === 'builtin-template/v1' || provenance.generator === 'pipeline-program-v1';
-  const steps=builtin ? BUILTIN_STEPS[authority.template_id] || BUILTIN_STEPS[authority.template_id.split('-')[0]] :
+  const parameterOracle=derivation.oracle === 'parameter-oracle/v1' || provenance.generator === 'pipeline-program-v1';
+  const steps=parameterOracle ? PARAMETER_STEPS[authority.template_id] || PARAMETER_STEPS[authority.template_id.split('-')[0]] :
     NATIVE_STEPS[derivation.oracle] || (provenance.answer_selector ? [
       'answer = JSON_POINTER(receipt, ' + JSON.stringify(provenance.answer_selector) + ')'
     ] : undefined);

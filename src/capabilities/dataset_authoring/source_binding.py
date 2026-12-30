@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from capabilities.dataset_authoring.legacy_answers import canonical_answer
-from capabilities.dataset_authoring.adapters import BUILTINS, oracle
+from capabilities.dataset_authoring.adapters import PARAMETER_GENERATORS, oracle
 from capabilities.dataset_authoring.evidence_contract import (
     ReplayMismatch, NativeInputError, MissingNativeDerivation, MissingObservation,
     open_workspace_source, _matches_rgb, _certificate, observation_sources, retained_artifact,
@@ -35,12 +35,17 @@ def executable_replay(template, derivation):
     from capabilities.dataset_authoring.fixed_temporal import PROGRAMS as TEMPORAL_PROGRAMS
     from capabilities.dataset_authoring.historical_views import PROGRAMS as HISTORY_PROGRAMS
 
+    if template.get('world_program'):
+        from capabilities.task_catalog.registry import world_program
+
+        return (derivation.get('oracle') == 'world.v1'
+                and world_program(template['world_program']) == template['world_program'])
     if 'operator_program' in template:
         return bool(template['operator_program']) and derivation.get('program') == template['operator_program']
     tid = template.get('base_template_id') or template['id']
     oracle_id = derivation['oracle']
-    if oracle_id == 'builtin-template/v1':
-        return tid in BUILTINS
+    if oracle_id == 'parameter-oracle/v1':
+        return tid in PARAMETER_GENERATORS
     if oracle_id != tid.lower() + '/v1':
         # Named calibrated measurements have dedicated replay branches.
         return oracle_id == fixed_program(tid)
@@ -214,6 +219,8 @@ def _replay_episode(record, template, receipt):
 
 def prepare_certified_answer(record, template, base, receipt):
     """Use the registered oracle when the author supplies no separate answer file."""
+    if template.get('world_program'):
+        return record.get('derive_answer') is True and 'answer_selector' not in record
     if execution_template_id(template) == 'C47-T01':
         return False
     if 'answer_selector' in record:
@@ -336,6 +343,8 @@ def derive_source_answer(template, record, base, receipt):
     """Run a registered answer program on a declared set of existing observations."""
     binding = template_program_binding(template)
     base_id = execution_template_id(template)
+    if template.get('world_program'):
+        return validate_source_binding(template, record, base, receipt, _DERIVE_ANSWER)
     if template['protocol']['interaction_required']:
         episode = _replay_episode(record, template, receipt)
         if record['provenance'].get('path') != episode['path']:
@@ -361,6 +370,21 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
         derivation = {}
     elif not isinstance(derivation, dict):
         raise NativeInputError('provenance.derivation must be an object')
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_program import verify_world_observation
+        from capabilities.dataset_authoring.world_replay import world_answer
+
+        program_file = verify_world_observation(template, record, receipt, base)
+        # S4 freezes the derived value in a separate answer ledger. S5 verifies
+        # that value by replaying the accepted program with the same parameters.
+        if answer is _DERIVE_ANSWER and source != program_file:
+            raise MissingNativeDerivation('Bind the answer to the accepted world program')
+        replayed = world_answer(template, record['parameters'])
+        if answer is _DERIVE_ANSWER:
+            return replayed, {program_file}
+        if json.dumps(replayed, sort_keys=True, allow_nan=False) != json.dumps(answer, sort_keys=True, allow_nan=False):
+            raise ReplayMismatch('World answer differs from the replayed program')
+        return {source, program_file}
     if 'operator_program' in template:
         from capabilities.task_catalog.composed_templates import program_binding
 
@@ -632,7 +656,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             return replayed, dependencies | sources
         return dependencies | result
 
-    if binding != 'builtin-template/v1':
+    if binding != 'parameter-oracle/v1':
         view_oracles = {'C03-T01': 'native-camera-distance/v1', 'C06-T01': 'native-pixel-depth-groups/v1'}
         if template['id'] in view_oracles and derivation.get('oracle') == view_oracles[template['id']]:
             from capabilities.dataset_authoring.native_view_measurements import validate_native_view
@@ -649,8 +673,8 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             return include_native(validate_mesh_size_order(template, record, receipt, answer, derive=derive))
     native_count = template['id'] == 'C11-T01' and derivation.get('oracle') == NATIVE_CENTER_COUNT
     camera_depth_order = template['id'] == 'C05-T01' and derivation.get('oracle') == 'native-camera-depth-order/v1'
-    builtin = template['id'] in BUILTINS and derivation.get('oracle') == 'builtin-template/v1'
-    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (builtin or native_count or camera_depth_order):
+    parameter_oracle = template['id'] in PARAMETER_GENERATORS and derivation.get('oracle') == 'parameter-oracle/v1'
+    if derivation.get('schema') != 'benchforge.native-derivation/v1' or not (parameter_oracle or native_count or camera_depth_order):
         raise MissingNativeDerivation(
             'Answer source is not covered by the service acceptance and has no supported native derivation. '
             'Set provenance.derivation on the evidence record with schema=benchforge.native-derivation/v1, '
@@ -718,7 +742,7 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             native_inputs = {'camera': resolve(camera, expected_camera.name),
                              'objects': native_object_centers(derivation['inputs']['objects'])}
             replayed = _camera_depth_order(native_inputs, record['parameters'])
-        elif native_count or builtin:
+        elif native_count or parameter_oracle:
             native_inputs = None
             binding_inputs = certified_center_inputs(template, record, base, receipt)
             if binding_inputs is not None:

@@ -21,6 +21,7 @@ class TrustedAccess:
     scene_assignment: dict | None = field(default=None, repr=False, compare=False)
     template_review: dict | None = field(default=None, repr=False, compare=False)
     parent_session_id: str | None = field(default=None, repr=False, compare=False)
+    template_store: object | None = field(default=None, repr=False, compare=False)
 
 
 _current = ContextVar("benchforge_access", default=None)
@@ -123,7 +124,7 @@ def resolve_ticket(engine, ticket, secret):
         root = connection.execute(select(workspaces.c.root_path).where(
             workspaces.c.workspace_id == scope.workspace_id)).scalar_one()
     return TrustedAccess(scope, root, secret, access.scene_assignment, access.template_review,
-                         access.parent_session_id)
+                         access.parent_session_id, template_store=engine)
 
 
 # Resolve task files relative to the trusted session root, rejecting out-of-bounds paths and mutable links within paths.

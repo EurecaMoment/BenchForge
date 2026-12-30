@@ -1,13 +1,13 @@
 """A shared observation must have one trajectory and consistent geometric facts."""
 
-from capabilities.dataset_authoring.spatial.generation import _item_identity, make_item
+from capabilities.dataset_authoring.spatial.generation import GENERATOR_REVISION, _item_identity, make_item
 from capabilities.dataset_authoring.spatial.task_generators.motion import task as motion_task
-from capabilities.task_catalog.registry import synthetic_selection
+from capabilities.task_catalog.registry import generation_profiles
 
 
 def test_turning_questions_reuse_the_same_trajectory_as_the_first_render():
     for capability in ('N05', 'N14'):
-        templates = [row for row in synthetic_selection(capability=capability) if row['scene_profile'] == 'turning']
+        templates = [row for row in generation_profiles(capability=capability) if row['scene_profile'] == 'turning']
         assert len(templates) == 12
         for seed in range(42000, 42020):
             _, shared = make_item(templates[0], seed, 2, 'same-world')
@@ -18,7 +18,7 @@ def test_turning_questions_reuse_the_same_trajectory_as_the_first_render():
 
 
 def test_equal_center_coordinates_are_neither_right_nor_below():
-    for template in synthetic_selection(capability='N12'):
+    for template in generation_profiles(capability='N12'):
         if template['query'] != 'scene_facts':
             continue
         for seed in range(42000, 42020):
@@ -32,7 +32,7 @@ def test_equal_center_coordinates_are_neither_right_nor_below():
 
 def test_contact_cannot_have_positive_intersection_area():
     expected = {'touching': True, 'overlapping': False, 'intersection_area': 0}
-    for template in synthetic_selection(capability='N08'):
+    for template in generation_profiles(capability='N08'):
         if template['query'] in expected:
             for seed in range(42001, 42020, 5):
                 _, gold = make_item(template, seed, 2, 'same-world')
@@ -40,9 +40,8 @@ def test_contact_cannot_have_positive_intersection_area():
 
 
 
-def test_modified_generators_do_not_reuse_old_item_identities():
-    affected = next(row for row in synthetic_selection(capability='N12') if row['query'] == 'scene_facts')
-    unaffected = next(row for row in synthetic_selection(capability='N12') if row['query'] == 'distance_fact')
-    for condition in ('natural', 'text_only'):
-        assert _item_identity(affected, 42001, condition) != f"{affected['id']}.42001.{condition}"
-        assert _item_identity(unaffected, 42001, condition) == f"{unaffected['id']}.42001.{condition}"
+def test_item_identity_pins_every_generator_revision():
+    for profile in generation_profiles():
+        for condition in ('natural', 'text_only'):
+            expected = f"{profile['id']}.{GENERATOR_REVISION}.42001.{condition}"
+            assert _item_identity(profile, 42001, condition) == expected

@@ -3,12 +3,13 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from capabilities.task_catalog.benchmark import builtin_templates, catalog
+from capabilities.task_catalog.benchmark import catalog_definitions, catalog
 from capabilities.task_catalog.composed_templates import V3_SCHEMA
 from capabilities.task_catalog.execution_support import fixed_program, supports
 from capabilities.task_catalog.template_admission import (
-    CANDIDATE_DIR, _sign, approval_contract, candidate_id, design_for, planned_template_scope, resolve_anchor,
+    approval_contract, candidate_id, design_for, planned_template_scope, publish_definition, resolve_anchor,
 )
 from capabilities.task_catalog.template_program import ROLE_PROGRAM_SCHEMA
 from database.access import AccessScope
@@ -83,18 +84,18 @@ class OptionalParentComposition(TestCase):
         value['reasoning_contract']['critical_steps'] = ['baseline']
         response = review_design(request)
         self.assertEqual(response['state'], 'design_ready')
-        self.assertEqual(response['template_id'], 'C01-X-trial_1')
+        self.assertEqual(response['template_id'], 'C01-T-trial_1')
         self.assertEqual(response['candidate_design'], value)
 
     def test_reasoning_note_is_preserved_without_changing_compiled_evidence(self):
         value = proposal({'task_id': 'C01'})
-        original = design_for(value, builtin_templates())
+        original = design_for(value, catalog_definitions())
         value['reasoning_contract']['required_reasoning_note'] = 'Compare the two camera positions.'
         request = {'candidate_key': 'noted', 'design': value}
         result = review_design(request)
         self.assertEqual(result['state'], 'design_ready')
         self.assertEqual(result['candidate_design'], value)
-        compiled = design_for(value, builtin_templates())
+        compiled = design_for(value, catalog_definitions())
         self.assertEqual(compiled['reasoning_contract'], original['reasoning_contract'])
         self.assertEqual(compiled['reasoning_profile'], original['reasoning_profile'])
         value['reasoning_contract']['critical_steps'] = ['resolve_source_identity']
@@ -129,10 +130,10 @@ class OptionalParentComposition(TestCase):
         self.assertEqual(guide['static_answer_fields']['choice'], {'choice_id': 'string'})
 
     def test_task_anchor_can_compile_without_a_parent(self):
-        bases = builtin_templates()
+        bases = catalog_definitions()
         design = proposal({'task_id': 'C01'})
         template = design_for(design, bases)
-        self.assertEqual(candidate_id(template, 'views'), 'C01-X-views')
+        self.assertEqual(candidate_id(template, 'views'), 'C01-T-views')
         self.assertNotIn('base_template_id', template)
         self.assertEqual(template['observation_requirements'], {'channels': ['rgb']})
         self.assertEqual(template['reasoning_profile']['critical_steps'], ['baseline'])
@@ -146,12 +147,12 @@ class OptionalParentComposition(TestCase):
         design = proposal({'task_id': 'C01'})
         design['prompt_template'] = 'Are views {start} and the other view less than {limit} metres apart?'
         with self.assertRaisesRegex(ValueError, 'visible in the public question: end'):
-            design_for(design, builtin_templates())
+            design_for(design, catalog_definitions())
 
     def test_closed_loop_adapter_can_be_selected_without_a_parent(self):
         design = proposal({'task_id': 'C70'})
         with self.assertRaisesRegex(ValueError, 'Interactive task proposals require controller_id'):
-            design_for(design, builtin_templates())
+            design_for(design, catalog_definitions())
         design.update(
             controller_id='C70-T01',
             prompt_template='On the board {environment}, connect the pipes within {budget} moves using {actions}.',
@@ -173,7 +174,7 @@ class OptionalParentComposition(TestCase):
         )
         design.pop('output_kind')
         design.pop('output_schema')
-        template = design_for(design, builtin_templates())
+        template = design_for(design, catalog_definitions())
         self.assertEqual(template['controller_id'], 'C70-T01')
         self.assertTrue(template['protocol']['interaction_required'])
         self.assertNotIn('base_template_id', template)
@@ -203,10 +204,10 @@ class OptionalParentComposition(TestCase):
                                step('done', 'episode_done', {'role': 'trace'}),
                            ], 'result': {'success': 'done'}}}],
         }
-        bases = builtin_templates()
+        bases = catalog_definitions()
         declaration = {'design': design, 'candidate_key': 'retained'}
         with planned_template_scope([declaration], bases) as pending:
-            tid = 'C81-X-retained'
+            tid = 'C81-T-retained'
             optional = supports(tid)
             planned = supports(tid, observation_requirements={
                 'long_horizon_controller': MULTI_ROOM_CONTROLLER_VERSION,
@@ -228,33 +229,32 @@ class OptionalParentComposition(TestCase):
 
     def test_capability_anchor_survives_signed_resolution_and_catalog(self):
         design = proposal({'capability_id': 'N01'})
-        bases = builtin_templates()
+        bases = catalog_definitions()
         template = design_for(design, bases)
         template_id = candidate_id(template, 'direct')
-        self.assertEqual(template_id, 'N01-X-direct')
+        self.assertEqual(template_id, 'N01-T-direct')
         self.assertIsNone(fixed_program(template_id))
         with TemporaryDirectory() as workspace:
             scope = AccessScope('host', 'session', 'workspace', 'owner', 1, 1)
-            access = TrustedAccess(scope, workspace, 'fixture-signing-key')
-            contract = approval_contract(resolve_anchor(design, bases))
-            payload = json.dumps({'id': template_id, 'design': design, 'base_contract': contract}).encode()
-            directory = Path(workspace) / CANDIDATE_DIR
-            directory.mkdir(parents=True)
-            (directory / (template_id + '.json')).write_text(json.dumps({
-                'payload': payload.decode(), 'signature': _sign(access, payload),
-            }))
-            with access_context(access):
+            access = TrustedAccess(scope, workspace, 'fixture-signing-key', template_store=object())
+            record = {'id': template_id, 'design': design, 'tolerance': None,
+                      'base_contract': approval_contract(resolve_anchor(design, bases))}
+            with patch('storage.template_definitions.publish') as publish:
+                publish_definition(access, 'N01', record)
+            definition = {'template_id': template_id, 'contract': publish.call_args.args[4]}
+            with access_context(access), patch('storage.template_definitions.definitions', return_value=[definition]):
                 self.assertEqual(fixed_program(template_id), template_id + '/program-v1')
                 capability, = catalog({'section': 'capabilities', 'item_id': 'N01'})['items']
                 self.assertIn('N01', capability['linked_tasks'])
                 task, = catalog({'section': 'tasks', 'item_id': 'N01'})['items']
-                self.assertEqual(task['executable_template_ids'], [template_id])
+                self.assertIn(template_id, task['executable_template_ids'])
+                self.assertIn('N01.distance', task['executable_template_ids'])
                 row, = catalog({'section': 'templates', 'template_ids': [template_id]})['items']
                 self.assertEqual(row['evidence_roles'], design['evidence_roles'])
 
     def test_planner_freezes_roles_and_merges_required_channels(self):
         design = proposal({'task_id': 'C01'})
-        name = 'C01-X-two-views'
+        name = 'C01-T-two-views'
         with TemporaryDirectory() as workspace:
             args = {
                 'objective': f'Measure {name}',
@@ -285,7 +285,7 @@ class OptionalParentComposition(TestCase):
                                              {'role': 'first'}, {'parameter': 'pixel'})
         design['reasoning_contract']['required_reasoning'] = ['depth_measurement']
         with TemporaryDirectory() as workspace:
-            result = plan({'objective': 'Measure depth', 'template_ids': ['C01-X-depth'],
+            result = plan({'objective': 'Measure depth', 'template_ids': ['C01-T-depth'],
                            'inputs': {'template_candidates': [{'design': design, 'candidate_key': 'depth'}]}}, workspace)
             contract, = json.loads(Path(result['plan']).read_text())['template_contracts']
         self.assertEqual(contract['observation_requirements']['channels'], ['rgb', 'rgbd_point_cloud'])
@@ -294,7 +294,7 @@ class OptionalParentComposition(TestCase):
 
     def test_plan_cannot_add_live_sensors_without_episode_roles(self):
         design = proposal({'task_id': 'C01'})
-        template_id = 'C01-X-two-views'
+        template_id = 'C01-T-two-views'
         args = {'objective': 'Measure depth', 'template_ids': [template_id], 'inputs': {
             'template_candidates': [{'design': design, 'candidate_key': 'two-views'}],
             'observation_requirements': {template_id: {'retained_sensor_channels': ['imu']}},
@@ -308,5 +308,5 @@ class OptionalParentComposition(TestCase):
         with TemporaryDirectory() as workspace:
             result = plan({'objective': 'Measure C01', 'task_ids': ['C01'],
                            'inputs': {'template_candidates': [{'design': design, 'candidate_key': 'draft'}]}}, workspace)
-        self.assertNotIn('C01-X-draft', result['selections'][0]['template_ids'])
+        self.assertNotIn('C01-T-draft', result['selections'][0]['template_ids'])
         self.assertIn('C01-T01', result['selections'][0]['template_ids'])

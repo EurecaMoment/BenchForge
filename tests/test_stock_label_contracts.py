@@ -7,12 +7,12 @@ from capabilities.dataset_authoring.label_domains import native_domain
 from capabilities.dataset_authoring.quality import AnswerInstructionError, validate_choice
 from capabilities.dataset_authoring.question_writing import question_text, validate_spec
 from capabilities.task_catalog.execution_support import template_program_binding
-from capabilities.task_catalog.registry import formal_templates
+from capabilities.task_catalog.registry import catalog_definitions
 
 
 class StockLabelContracts(unittest.TestCase):
     def setUp(self):
-        self.templates = {row['id']: row for row in formal_templates()}
+        self.templates = {row['id']: row for row in catalog_definitions()}
         self.template = self.templates['C26-T01']
         self.parameters = {
             'order_axis': {'name': 'horizontal', 'lower': 'left', 'upper': 'right'},

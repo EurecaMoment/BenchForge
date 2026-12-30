@@ -412,13 +412,14 @@ test('authorized cross-stage tools are discoverable, callable and pinned until s
 });
 
 test('reuse only intact read receipts with the same session, authorization and revision', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(),'bf-read-'));
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'bf-read-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const directory = path.join(root,'operations','test');
   await fs.mkdir(directory,{recursive:true});
   const artifact = path.join(directory,'result.json');
   await fs.writeFile(artifact,'{}');
-  const read = catalogReader();
+  let revision = [];
+  const read = catalogReader(async () => revision);
   const exec = {agent:{session:{id:'one'}}, signal:new AbortController().signal};
   const access = {session_id:'one',root_path:root,policy_epoch:1};
   const focus = rev => stageFocus(exec.agent,{active:true,stage:'S1',decision:{state_rev:rev}});
@@ -468,10 +469,12 @@ test('reuse only intact read receipts with the same session, authorization and r
     const args = {section,item_id:'example'};
     const fresh = await lookup(args);
     assert.equal((await lookup(args)).runs, fresh.runs);
-    const registry = path.join(root,'.benchforge','approved-templates');
-    await fs.mkdir(registry,{recursive:true});
+    revision = [[section, 'owner-published']];
     assert.equal((await lookup(args)).reused_operation_id,undefined);
-    await fs.rmdir(registry);
+    assert.equal((await lookup(args)).reused_operation_id,'test');
+    revision = undefined;
+    assert.equal((await lookup(args)).reused_operation_id,undefined);
+    revision = [];
   }
   await fs.unlink(artifact);
   assert.equal((await request()).reused_operation_id,undefined);

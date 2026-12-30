@@ -1,17 +1,36 @@
 """Read and query the benchmark measurement catalog."""
 import json
 import re
-from capabilities.task_catalog.spatial import graph
+from capabilities.task_catalog.registry import contract_reference, generation_profiles, graph, registered_templates, resolve_template
 from service_access.tool_names import NAMES
 
-from capabilities.task_catalog.catalog_source import ROOT, builtin_templates, document
+from capabilities.task_catalog.catalog_source import ROOT, catalog_definitions, document
 
 
 def all_templates():
-    from capabilities.task_catalog.template_admission import approved_templates, planned_templates
-    bases = builtin_templates()
-    approved = {row['id']: row for row in approved_templates(bases)}
-    return bases + list((planned_templates() | approved).values())
+    return registered_templates()
+
+
+def approved_catalog(view):
+    """Return a scoped cache revision or public metadata for the workbench."""
+    from capabilities.task_catalog.template_admission import approved_templates
+    from service_access.access_scope import current_access
+    from storage.template_definitions import revision
+
+    access = current_access()
+    if not access or not access.template_key or access.template_store is None:
+        raise PermissionError('Template lookup requires the trusted template store')
+    if view == 'revision':
+        return {'revision': revision(access.template_store, access.scope)}
+    if view != 'templates':
+        raise ValueError('Unknown catalog view')
+    fields = ('id', 'task_id', 'title', 'prompt_template', 'measurement_variant',
+              'effective_measurement_conditions', 'output_kind', 'task_name')
+    return {'items': [
+        {**{key: template[key] for key in fields},
+         'capabilities': [link['id'] for link in template['catalog_capability_links']]}
+        for template in approved_templates(catalog_definitions())
+    ]}
 
 
 # Read the baseline capability overview directory.
@@ -40,8 +59,7 @@ def selected_templates(args):
     if args.get('capability'):
         caps.append(capability_id(args['capability']))
     known = {r['id'] for r in rows}
-    if set(ids) - known:
-        raise ValueError('Unknown template IDs: ' + ', '.join(sorted(set(ids) - known)))
+    ids = {tid if tid in known else resolve_template(tid)['contract_id'] for tid in ids}
     if set(tasks) - {r['task_id'] for r in rows}:
         raise ValueError('Unknown task ID')
     if ids:
@@ -90,6 +108,41 @@ def page(rows, args):
     }
 
 
+def template_page(rows, args):
+    """Return canonical identities plus any explicitly selected generation configuration."""
+    include_profiles = args.get('include_generation_profiles', False)
+    if type(include_profiles) is not bool:
+        raise ValueError('include_generation_profiles must be a boolean')
+    requested = args.get('item_id') or args.get('query')
+    reference = None
+    if requested and not any(row['id'] == requested for row in rows):
+        try:
+            reference = resolve_template(requested)
+        except ValueError:
+            pass
+        if reference:
+            args = {**args, 'item_id': reference['contract_id']}
+            if requested == args.get('query'):
+                args.pop('query')
+    result = page(rows, args)
+    visible = {row['id']: row for row in result['items']}
+    if reference and reference['contract_id'] in visible:
+        visible[reference['contract_id']].update(requested_identity=requested,
+                                                  generation_config=reference['generation_config'])
+    if include_profiles:
+        programs = {item['world_program'] for item in visible.values() if item.get('world_program')}
+        if programs:
+            by_program = {}
+            for profile in generation_profiles(template_ids=programs):
+                config = resolve_template(profile['id'])
+                by_program.setdefault(config['world_program'], []).append(
+                    {'id': profile['id'], **config['generation_config']})
+            for row in visible.values():
+                if row.get('world_program'):
+                    row['generation_configurations'] = by_program[row['world_program']]
+    return result
+
+
 # Return protocol, capability, task, or template catalogs with corresponding filtering and pagination.
 def catalog(args, *, binding_issue=None):
     section = args.get('section', 'templates')
@@ -98,14 +151,10 @@ def catalog(args, *, binding_issue=None):
                 'source_status': document()['meta']['evidence_status']}
     if section == 'capabilities':
         linked_tasks = {}
-        for task in document()['tasks']:
-            for link in task['catalog_capability_links']:
-                linked_tasks.setdefault(link['id'], []).append(task['id'])
-        direct_capabilities = {row['task_id'] for row in all_templates()
-                               if 'capability_id' in row.get('composition_anchor', {})}
-        rows = [{**node, 'linked_tasks': linked_tasks.get(node['id'], [])
-                 + ([node['id']] if node['id'] in direct_capabilities else [])}
-                for node in graph()['nodes']]
+        for template in all_templates():
+            for link in template['catalog_capability_links']:
+                linked_tasks.setdefault(link['id'], {})[template['task_id']] = None
+        rows = [{**node, 'linked_tasks': list(linked_tasks.get(node['id'], {}))} for node in graph()['nodes']]
     elif section == 'tasks':
         from capabilities.task_catalog.execution_support import supports
 
@@ -132,7 +181,9 @@ def catalog(args, *, binding_issue=None):
         ]
     elif section == 'templates':
         from capabilities.task_catalog.execution_support import supports
-        rows = [{**row, 'execution': supports(row['id'])} for row in selected_templates(args)]
+        rows = [{**template, 'execution': supports(template['id']),
+                 **contract_reference(template['id'], template=template)} for template in selected_templates(args)]
+        return {'section': section, **template_page(rows, args), 'source': document()['meta']['version']}
     else:
         raise ValueError('section must be capabilities, tasks, templates or protocol')
     return {'section': section, **page(rows, args), 'source': document()['meta']['version']}

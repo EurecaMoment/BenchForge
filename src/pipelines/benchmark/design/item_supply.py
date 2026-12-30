@@ -164,7 +164,7 @@ def _calibrated_views(scene, channels, field, object_count):
     return eligible, poses_by_tick
 
 
-def estimate_item_supply(plan, catalog, accepted, planned_new):
+def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_sources=None):
     counts = counts_for(plan['selections'])
     quotas = instance_quotas(plan['selections'])
     assessment = plan['assessment']
@@ -177,6 +177,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
     infeasible_templates = []
     parameter_inventories = {}
     motion_probes = {}
+    program_counts = Counter((program_sources or {}).values())
     from capabilities.dataset_authoring.fixed_geometry import UNIQUE_TARGET_PARAMETERS
     from capabilities.dataset_authoring.fixed_native import has_native_geometry
 
@@ -185,6 +186,27 @@ def estimate_item_supply(plan, catalog, accepted, planned_new):
         observation = template.get('observation_requirements') or {}
         channels = observation_channels(observation.get('channels', ()))
         required = episode_requirements(template, assessment.get('annotations', {}))
+        if template.get('world_program'):
+            program = template['world_program']
+            selected = {row['task_id'] for row in accepted if row.get('world_program') == program}
+            planned = program_counts[tid]
+            available = planned + len(selected - (program_sources or {}).keys())
+            missing = ['formal_question_admission']
+            if planned:
+                missing.append('planned_scene_acceptance')
+            if available < count:
+                missing.append('program_observations')
+            per_template[tid] = {
+                'production_route': {'world_program': program, 'authoring_required': False,
+                                     'pilot_items': min(count, 3)},
+                'required_items': count, 'certified_items': 0, 'planned_new_scenes': planned,
+                'estimated_observation_groups': available, 'instance_quota': quotas.get(tid),
+                'items_without_provisional_candidate': max(0, count - available),
+                'missing_evidence': missing, 'capture_requests': [],
+                'next': ('Select more compatible observations or add authorized program_worlds recipes.'
+                         if available < count else 'Run S2 acceptance and S3 certification on the frozen recipes.'),
+            }
+            continue
         base = execution_template_id(template)
         parameter_options = None
         domain = UNIQUE_TARGET_PARAMETERS.get(base)

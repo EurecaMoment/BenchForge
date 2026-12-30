@@ -13,7 +13,7 @@ from PIL import Image
 import numpy as np
 
 from capabilities.dataset_authoring.adapters import generate
-from capabilities.dataset_authoring.question_writing import builtin_spec
+from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.dataset_authoring.source_binding import validate_source_binding
 from capabilities.scene_library.acceptance import accepted_scenes
 from capabilities.task_catalog.benchmark import all_templates
@@ -90,7 +90,7 @@ class RetainedCollectionTests(unittest.TestCase):
                                       'capture_job_id': 'capture-1', 'capture_batch': 'meeting', 'frame_id': 'view_2',
                                       'frame_source_archive': str(self.archive)},
                        'answer_selector': '/answer', 'admission_selector': '/admission',
-                       'question_spec': builtin_spec(template, {**sample, 'media': [self.copy]})}
+                       'question_spec': parameter_spec(template, {**sample, 'media': [self.copy]})}
         self.environment = {'inputs': {'service_config': 'fixture', 'split': 'dev', 'selections': [
             {'template_ids': [template['id']], 'count': 1}]}}
         self.calls = []
@@ -384,7 +384,7 @@ class RetainedCollectionTests(unittest.TestCase):
         objects = [{'center': [*xy, value('frame.json', '/camera_world/2/3')]},
                    {'center': [*xy, value('annotations.npz', '/depth_m/1/1')],
                     'id': value('labels.json', '/instances/1/semantic_label')}]
-        row['provenance']['derivation'] = {'schema': 'benchforge.native-derivation/v1', 'oracle': 'builtin-template/v1',
+        row['provenance']['derivation'] = {'schema': 'benchforge.native-derivation/v1', 'oracle': 'parameter-oracle/v1',
                                            'inputs': {'objects': objects}}
         template = {'id': 'C04-T02'}
         paths = validate_source_binding(template, row, self.workspace, receipt, {'sequence': ['Chair']})

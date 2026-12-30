@@ -214,6 +214,7 @@ def render(scene, path, frame=None, hide_labels=False):
         x=offset+i*scale;d.line((x,offset,x,620),fill='#dfdcd5');d.line((offset,x,620,x),fill='#dfdcd5')
         d.text((x+2,4),str(i),fill='#554f49');d.text((2,x),str(i),fill='#554f49')
     if frame is not None:d.text((25,625),f't = {scene["motion"]["times"][frame]} s',fill='#222222')
+    foreground = None
     for i,obj in enumerate(scene['objects']):
         o=dict(obj)
         if frame is not None and i==0:o['position']=scene['motion']['positions'][frame]
@@ -236,6 +237,9 @@ def render(scene, path, frame=None, hide_labels=False):
             d.polygon([(cx+x*rx,cy+y*ry) for x,y in points],fill=color)
         # An explicit heading marker makes otherwise symmetric objects observable.
         dx,dy=rotate([min(rx,ry)*.8,0],o['heading'])
+        if o['id'] == scene.get('foreground_heading'):
+            foreground = cx, cy, dx, dy
+            continue
         d.line((cx,cy,cx+dx,cy+dy),fill='white',width=3);d.ellipse((cx+dx-2,cy+dy-2,cx+dx+2,cy+dy+2),fill='black')
     # Labeled wireframes make every queried bounding rectangle observable even
     # in containment scenes. Labels belong to the rectangle, not its draw order.
@@ -246,6 +250,12 @@ def render(scene, path, frame=None, hide_labels=False):
             label=str(i);lx=x0;ly=max(20,y0-13)
             d.rectangle((lx-1,ly-1,lx+9,ly+11),fill='white')
             d.text((lx,ly),label,fill='#222222')
+    # Draw the queried marker above overlapping fills and labels. A containing
+    # region can otherwise hide every pixel that encodes the target's heading.
+    if foreground:
+        cx, cy, dx, dy = foreground
+        d.line((cx, cy, cx + dx, cy + dy), fill='white', width=3)
+        d.ellipse((cx + dx - 2, cy + dy - 2, cx + dx + 2, cy + dy + 2), fill='black')
     if scene.get('show_gravity'):
         dx,dy=rotate([0,45],scene['gravity_angle']);d.line((565,75,565+dx,75+dy),fill='#222222',width=3)
         d.ellipse((561,71,569,79),fill='#222222');d.ellipse((558+dx,68+dy,572+dx,82+dy),fill='#9b8042')

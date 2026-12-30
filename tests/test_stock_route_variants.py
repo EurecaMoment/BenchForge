@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from capabilities.dataset_authoring.question_controls import apply_public_control, projected_controls
 from capabilities.dataset_authoring.stock_route_variants import local_instruction, minimum_cost_route
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 
 
 class StockRouteTests(TestCase):
@@ -59,7 +59,7 @@ class StockRouteTests(TestCase):
             local_instruction({**self.local, 'actions': actions})
 
     def test_changed_and_preserved_controls_recompute_from_the_projected_parameters(self):
-        templates = {row['id']: row for row in builtin_templates()}
+        templates = {row['id']: row for row in catalog_definitions()}
         for tid, parameters, program in [('C53-T02', self.weighted, minimum_cost_route),
                                          ('C53-T03', self.local, local_instruction)]:
             template = templates[tid]
@@ -78,9 +78,9 @@ class StockRouteTests(TestCase):
 class PublicGridRouteBindingTests(TestCase):
     def test_distinct_grid_queries_render_different_public_questions(self):
         from capabilities.dataset_authoring.collection_recovery import candidate_identity, prepare_parameters
-        from capabilities.task_catalog.catalog_source import builtin_templates
+        from capabilities.task_catalog.catalog_source import catalog_definitions
 
-        template = next(row for row in builtin_templates() if row['id'] == 'C71-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C71-T01')
         params = {'grid': [[0, 0], [1, 0]], 'start': [0, 0], 'goal': [0, 1]}
         spec = {'stem': 'Find a shortest route.', 'context': ['Use the given map.'],
                 'conditions': ['Use four-neighbor moves.'], 'options': [], 'media_labels': [],

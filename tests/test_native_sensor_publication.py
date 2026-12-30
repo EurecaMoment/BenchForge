@@ -259,7 +259,7 @@ def test_sparse_detection_replays_the_registered_dense_source(tmp_path):
     from capabilities.dataset_authoring.sparse_detections import sparse_detections
     from capabilities.dataset_authoring.answer_scoring import score
     from capabilities.scene_library.sensor_publication import publish_sensors, validate_public_request
-    from capabilities.task_catalog.benchmark import builtin_templates
+    from capabilities.task_catalog.benchmark import catalog_definitions
 
     def artifact(path):
         stat = path.stat()
@@ -290,7 +290,7 @@ def test_sparse_detection_replays_the_registered_dense_source(tmp_path):
     answer = sparse_detections(capture, params)
     assert answer == {'detections': [{'center': [-.375, -.375, 2.5], 'size': [2.25, 2.25, 1.],
                                       'class': 'red', 'confidence': 1.}]}
-    template = next(row for row in builtin_templates() if row['id'] == 'C66-T03')
+    template = next(row for row in catalog_definitions() if row['id'] == 'C66-T03')
     assert score({'answer': answer, 'parameters': params}, answer, template)['success']
     assert sparse_detections(capture, {**params, 'classes': ['blue']}) == {'detections': []}
     rgb.write_bytes(b'changed')

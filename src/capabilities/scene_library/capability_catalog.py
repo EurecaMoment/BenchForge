@@ -119,6 +119,43 @@ def scene_asset_versions(artifact_root, program, acceptance, owner, engine):
             bound[asset_id] = {'status': 'unresolved', 'reason': str(error)}
     return bound
 
+
+def register_program_scene(scene, owner, *, database_url=None):
+    """Register a service-verified program instance in the same graph as captured scenes."""
+    if owner is None:
+        return scene
+    from capabilities.scene_library.program_scenes import program_recipe
+    from capabilities.task_catalog.registry import resolve_template
+    from service_access.access_scope import access_context
+    from storage.question_groups import ProductionGraph
+
+    if (scene.get('authority') != 'production-service-task-record' or scene.get('state') != 'accepted'
+            or type(scene.get('revision')) is not int or scene['revision'] != 0 or scene.get('native_episodes')
+            or not scene.get('capture_token') or not scene.get('world_integrity')):
+        raise ValueError('A program scene requires service acceptance and frozen evidence')
+    parameters, split = program_recipe(scene['task_id'])
+    binding = resolve_template(parameters['profile_id'])
+    if (parameters != scene.get('world_parameters') or split != scene.get('split')
+            or binding['world_program'] != scene.get('world_program')):
+        raise ValueError('Accepted world parameters must match the registered program and profile')
+
+    # Physical output paths can move on replay. Bind identity to the program,
+    # source group, parameters and service-verified evidence instead.
+    snapshot = {key: scene[key] for key in (
+        'scene_id', 'scene_group_id', 'world_program', 'world_parameters', 'world_integrity', 'capture_token', 'split',
+    )}
+    snapshot['contract_version'] = binding['contract_version']
+    acceptance = {'passed': True, 'enforced': True, 'authority': scene['authority'],
+                  'capture_token': scene['capture_token'], 'scene_id': scene['scene_id']}
+    capabilities = scene_capabilities(snapshot, {'truth_domain': 'parameterized_world'}, acceptance)
+    capabilities.update(world_program=scene['world_program'], input_mode=binding['input_mode'])
+    with access_context(owner):
+        graph = ProductionGraph(owner.root_path, session_id=owner.scope.session_id, database_url=database_url)
+        registered = graph.register_scene(scene['task_id'], scene['revision'], snapshot,
+                                          capabilities=capabilities, acceptance=acceptance)
+    return {**scene, 'scene_version_id': registered['scene_version_id'], 'capabilities': capabilities}
+
+
 def register_accepted_scene(scene, task, owner, *, database_url=None):
     """Publish a scene in the plan owner's graph after service acceptance succeeds."""
     if owner is None:

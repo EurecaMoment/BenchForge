@@ -11,7 +11,7 @@ from PIL import Image
 
 from capabilities.dataset_authoring.production import produce
 from capabilities.evaluation.benchmark.protocol_scores import evaluate
-from capabilities.task_catalog.benchmark import all_templates, builtin_templates, selected_templates
+from capabilities.task_catalog.benchmark import all_templates, catalog_definitions, selected_templates
 from capabilities.task_catalog.execution_support import fixed_program
 from database.engine import engine_for
 from pipelines.benchmark.design.planner import plan
@@ -42,7 +42,7 @@ def reasoning(critical, reasoning_type, reduced_steps, result):
 
 
 def proposal(parent, parameters, steps, result, **output):
-    return {'schema': 'benchforge.template-proposal/v1', 'base_template_id': parent,
+    return {'schema': 'benchforge.template-proposal/v2', 'base_template_id': parent,
             'title': 'New measurement', 'prompt_template': 'Solve the public case.',
             'measurement_gap': 'A distinct standard observable from the supplied data.',
             'evidence_requirements': 'Use the stated inputs and native observations.',
@@ -74,7 +74,7 @@ class ComposedAdmission(TestCase):
         self.engine = engine_for(use_postgres(self))
         scope = register_session_workspace(self.engine, host_id='host', session_id='session',
                                            owner_id='owner', root_path=self.root)
-        self.enterContext(access_context(TrustedAccess(scope, str(self.root), 'fixture-key')))
+        self.enterContext(access_context(TrustedAccess(scope, str(self.root), 'fixture-key', template_store=self.engine)))
         self.enterContext(patch('service_access.production_receipts.SceneReceipts', return_value=self.receipts))
         self.enterContext(patch('capabilities.scene_library.source_policy.load_policy', return_value=self.policy))
 
@@ -237,7 +237,7 @@ class ComposedAdmission(TestCase):
         if not (dataset / 'question-bank.json').exists():
             claim_partition(self.root, 'scene', 'test')
             templates = {row['id']: row for row in read(dataset / 'protocols.json')['templates']}
-            publish_bank(dataset, dataset, rows(dataset / 'questions.jsonl'), source='formal',
+            publish_bank(dataset, dataset, rows(dataset / 'questions.jsonl'), layout='dataset',
                          templates=templates, audited=True)
         return evaluate(request, self.root)
 
@@ -253,7 +253,6 @@ class ComposedAdmission(TestCase):
             step('meters', 'distance_m', {'parameter': 'A'}, {'parameter': 'B'}),
             step('fits', 'lte', {'step': 'meters'}, {'parameter': 'radius'}),
         ], {'value': 'fits'}, output_kind='boolean', output_schema={'value': 'boolean'})
-        design['schema'] = 'benchforge.template-proposal/v2'
         design['prompt_template'] = 'Is {A} within {radius} meters of {B}?'
         design['reasoning_contract'] = {
             'schema': 'benchforge.reasoning-contract/v1',
@@ -264,9 +263,9 @@ class ComposedAdmission(TestCase):
                                step('baseline', 'lte', {'value': 0}, {'parameter': 'radius'}),
                            ], 'result': {'value': 'baseline'}}}],
         }
-        tid = 'C01-T01-X-planned'
+        tid = 'C01-T01-T-planned'
         self.assertIsNone(fixed_program(tid))
-        with planned_template_scope([{'design': design, 'candidate_key': 'planned'}], builtin_templates()):
+        with planned_template_scope([{'design': design, 'candidate_key': 'planned'}], catalog_definitions()):
             self.assertEqual(fixed_program(tid), tid + '/program-v1')
             self.assertEqual(selected_templates({'template_ids': [tid]})[0]['id'], tid)
         self.assertIsNone(fixed_program(tid))
@@ -279,7 +278,6 @@ class ComposedAdmission(TestCase):
             step('meters', 'distance_m', {'step': 'a'}, {'step': 'b'}),
             step('fits', 'lte', {'step': 'meters'}, {'parameter': 'radius'}),
         ], {'value': 'fits'}, output_kind='boolean', output_schema={'value': 'boolean'})
-        design['schema'] = 'benchforge.template-proposal/v2'
         design['prompt_template'] = 'Is {A} within {radius} meters of {B}? Case {variant}.'
         design['reasoning_contract'] = reasoning('meters', 'spatial_relation', [
             step('baseline', 'lte', {'value': 1}, {'parameter': 'radius'}),
@@ -337,12 +335,12 @@ class ComposedAdmission(TestCase):
         template, = read(output / 'protocols.json')['templates']
         self.assertEqual(template['observation_requirements'], {'channels': ['calibration', 'rgb']})
         authority = rows(output / 'authority.jsonl')
-        self.assertEqual({row['template_id'] for row in authority}, {'N01-X-r1'})
+        self.assertEqual({row['template_id'] for row in authority}, {'N01-T-r1'})
         predictions = self.root / 'portable_predictions.jsonl'
         jsonl(predictions, [{'item_id': row['item_id'], 'answer': row['answer']} for row in authority])
         with patch('capabilities.task_catalog.template_admission.approved_templates', return_value=[]):
             report = self.score_portable({'dataset': str(output), 'predictions': str(predictions)})
-            self.assertEqual(report['per_template']['N01-X-r1']['success_rate'], 1.0)
+            self.assertEqual(report['per_template']['N01-T-r1']['success_rate'], 1.0)
 
     def test_closed_loop_proposal_scores_executed_trajectories(self):
         self.check_closed_loop_proposal(v3=False)
@@ -367,7 +365,6 @@ class ComposedAdmission(TestCase):
             step('order', order_op, *trace_argument, {'parameter': 'first'}, {'value': 'east'}),
             step('solved', 'and', {'step': 'within'}, {'step': 'order'}),
         ], {'success': 'solved'})
-        design['schema'] = 'benchforge.template-proposal/v2'
         design['prompt_template'] = 'Reach the target within {limit} steps, taking {first} before east. Case {note}.'
         design['reasoning_contract'] = reasoning('order', 'temporal_state', [
             step('steps', steps_op, *trace_argument),

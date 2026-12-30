@@ -273,6 +273,22 @@ def accepted_scenes(store, sources, *, read_grants=None):
     for source in sources:
         task_id = source.get('task_id') if isinstance(source, dict) else None
         revision = source.get('revision') if isinstance(source, dict) else None
+        if isinstance(task_id, str) and task_id.startswith('pw1.'):
+            from capabilities.scene_library.program_scenes import program_scene
+            from capabilities.scene_library.capability_catalog import register_program_scene
+
+            caller = current_access()
+            if caller and caller.scene_assignment:
+                raise PermissionError('A scene worker may only access its assigned capture')
+            if set(source) != {'task_id', 'revision'}:
+                raise ValueError('Program scenes cannot claim external frames or native trajectories')
+            scene = program_scene(store.root, task_id, revision)
+            engine = getattr(getattr(store, 'repo', None), 'engine', None)
+            if caller and engine is not None:
+                scene = register_program_scene(scene, caller,
+                    database_url=engine.url.render_as_string(hide_password=False))
+            receipts.append(scene)
+            continue
         if not isinstance(task_id, str) or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.scene\d+', task_id):
             raise ValueError('Production scenes require a service-issued task_id; local labels are not acceptance')
         if type(revision) is not int or revision < 0:

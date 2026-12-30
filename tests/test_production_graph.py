@@ -33,6 +33,51 @@ class ProductionGraphTests(TestCase):
         self.graph.bind_certified_members('certified', scene, [('question', 'view', [spec], [])])
         self.assertEqual(len(self.graph.snapshot()['requests']), 1)
 
+    def test_verified_program_scene_reuses_the_same_s3_request_in_s4(self):
+        from capabilities.dataset_authoring.question_group_receipts import register_collection_evidence
+        from capabilities.scene_library.capability_catalog import register_program_scene
+        from capabilities.scene_library.program_scenes import program_scene, program_sources
+        from database.engine import engine_for
+        from service_access.access_scope import TrustedAccess, access_context
+        from storage.access_identity import register_session_workspace
+
+        workspace = self.root / 'plan'
+        workspace.mkdir()
+        scope = register_session_workspace(
+            engine_for(self.url), host_id='host', session_id='plan', owner_id='owner', root_path=workspace)
+        owner = TrustedAccess(scope, str(workspace))
+        spec = {'template_id': 'N23.route', 'profile_id': 'N23.route.ring.v1', 'seed': 12345, 'difficulty': 2}
+        task_id, = program_sources([spec], 'dev', {'N23.route': {'world_program': 'N23.route'}})
+        scene = program_scene(workspace, task_id, 0)
+        parameters = scene['world_parameters']
+        scene = register_program_scene(scene, owner, database_url=self.url)
+        version = scene['scene_version_id']
+        relocated = register_program_scene({**scene, 'source_directory': str(workspace / 'copy')},
+                                          owner, database_url=self.url)
+        self.assertEqual(relocated['scene_version_id'], version)
+        self.assertEqual(scene['capabilities']['truth_domain'], 'parameterized_world')
+        self.assertEqual(scene['capabilities']['views'], [])
+        with self.assertRaisesRegex(ValueError, 'frozen scene'):
+            register_program_scene({**scene, 'world_integrity': {'program.json': 'changed'}}, owner,
+                                   database_url=self.url)
+        for replacement in ({'state': 'pending'}, {'world_program': 'N23.replan'}, {'split': 'train'},
+                            {'native_episodes': ['unverified']}, {'authority': 'local'}):
+            with self.assertRaises(ValueError):
+                register_program_scene({**scene, **replacement}, owner, database_url=self.url)
+        with access_context(owner):
+            record = {'provenance': {'task_id': scene['task_id'], 'revision': 0}, 'media': []}
+            receipts = register_collection_evidence([(record, scene)], workspace, {'_run_key': 'batch'})
+            self.assertEqual(receipts['deferred_scene_versions'], [])
+            request, = receipts['request_ids']
+            graph = ProductionGraph(workspace, run_id='batch')
+            self.assertEqual(graph.scene_version(version)['snapshot']['world_parameters'], parameters)
+            template = graph.freeze_template('N23.route', 1, {'world_program': 'N23.route'})
+            graph.ensure_group('route', template['template_version_id'], version)
+            spec = {'kind': 'accepted_scene_state', 'capture_token': scene['capture_token']}
+            graph.bind_certified_members('route', version, [('item', 'member', [spec], [])])
+            snapshot = graph.snapshot()
+            self.assertEqual([row['request_id'] for row in snapshot['requests']], [request])
+
     def test_many_to_many_subscriptions_share_one_request_and_one_lease(self):
         second = self.graph.freeze_template('direction', 1, {'task_id': 'T2', 'oracle': 'direction'})
         other_scene = self.graph.register_scene('scene-b', 0, {'objects': ['sofa', 'lamp']})

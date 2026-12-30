@@ -56,9 +56,9 @@ class SpatialScoreBoundaryTests(unittest.TestCase):
 
     def test_a_successful_plan_cannot_include_a_precondition_violation(self):
         from capabilities.dataset_authoring.spatial.generation import make_item
-        from capabilities.task_catalog.spatial import templates
+        from capabilities.task_catalog.registry import profile_templates
 
-        template = next(row for row in templates() if row['id'] == 'N22.plan.reliable.v1')
+        template = next(row for row in profile_templates() if row['id'] == 'N22.plan.reliable.v1')
         _, authority = make_item(template, 500, 1, 'scene')
         self.assertTrue(score(authority, authority['answer'])['success'])
         self.assertFalse(score(authority, [{'action': 'release'}] + authority['answer'])['success'])
@@ -122,9 +122,9 @@ class SpatialEvaluationTests(unittest.TestCase):
 
     def test_invalid_sensor_action_cannot_abort_a_valid_interactive_peer(self):
         from capabilities.dataset_authoring.spatial.generation import make_item
-        from capabilities.task_catalog.spatial import templates
+        from capabilities.task_catalog.registry import profile_templates
 
-        template = next(row for row in templates()
+        template = next(row for row in profile_templates()
                         if row['id'] == 'N26.budget_query.delayed_feedback.v1')
         question, authority = make_item(template, 33001, 2, 'scene')
         self.questions = [{**question, 'id': key, 'partition': 'curriculum_dev'}

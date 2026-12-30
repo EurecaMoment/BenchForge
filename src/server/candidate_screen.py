@@ -239,11 +239,12 @@ def screen_candidates(value):
         if (not isinstance(plan, dict) or plan.get('schema') != 'benchforge.pipeline/v1'
                 or not isinstance(plan.get('inputs'), dict)):
             raise ValueError('Screen plan must be a BenchForge pipeline plan with inputs')
-    from capabilities.task_catalog.catalog_source import builtin_templates
+    from capabilities.task_catalog.catalog_source import catalog_definitions
     from capabilities.task_catalog.template_admission import planned_template_scope
 
     declarations = plan.get('inputs', {}).get('template_candidates', [])
-    scope = planned_template_scope(declarations, builtin_templates()) if declarations else nullcontext()
+    scope = (planned_template_scope(declarations, catalog_definitions())
+             if declarations else nullcontext())
     keep, duplicates, collisions, issues, per_template = [], [], [], [], defaultdict(Counter)
     seen = {}
     with scope:

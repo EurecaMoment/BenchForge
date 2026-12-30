@@ -431,6 +431,11 @@ def apply_native_control(record, field, value):
 
 def projected_controls(gold, template, replay_trial=None, receipt_for=None, view_pool=()):
     """Propose only registered interventions over already accepted evidence."""
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_replay import world_control_trials
+
+        yield from world_control_trials(gold, template)
+        return
     record = gold['quality_input']['record']
     tid = execution_template_id(template)
     if replay_trial is not None:
@@ -703,7 +708,8 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
         template = templates.get(question['template_id'])
         group = (question['template_id'], question['split'])
         if (not template or group in covered or 'quality_input' not in gold
-                or template['protocol']['interaction_required'] or gold.get('retained_interaction')):
+                or (template['protocol']['interaction_required'] and not template.get('world_program'))
+                or gold.get('retained_interaction')):
             continue
         record = gold['quality_input']['record']
         origin = record['provenance']
@@ -712,6 +718,20 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
     controls = {}
     for (tid, _), candidates in groups.items():
         template = templates[tid]
+        if template.get('world_program'):
+            # Different recipes are never controls for one another. Replay both
+            # interventions on the exact same registered source observation.
+            if projections is not None:
+                for gold, _, _ in candidates:
+                    item = gold['item_id']
+                    if item not in local:
+                        continue
+                    choices = {trial[0]: trial for trial in projected_controls(gold, template)}
+                    if len(choices) == 2:
+                        controls[item] = {}
+                        projections[item] = choices
+                        break
+            continue
         public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
         labels = {json.dumps(gold['answer'], sort_keys=True) for gold, _, _ in candidates}
         # Even a single answer class can supply the invariant half of a

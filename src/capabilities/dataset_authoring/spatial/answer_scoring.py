@@ -1,25 +1,33 @@
-"""Scoring rules for frozen synthetic answer and interaction contracts."""
+"""Scoring rules for frozen program answer and interaction contracts."""
 import json
 import math
 from capabilities.dataset_authoring.spatial.task_generators.graph import path_cost
 from capabilities.dataset_authoring.spatial.environments import environment
 
 
-# Compare structures recursively, enforcing finite numbers, absolute tolerance and strict boolean types.
-def _close_v1(actual,expected,atol=.08):
-    if isinstance(expected,bool):return type(actual) is bool and actual==expected
-    if expected is None or isinstance(expected,str):return actual==expected
-    if isinstance(expected,(int,float)):
-        return type(actual) in (int,float) and math.isfinite(actual) and abs(actual-expected)<=atol
-    if isinstance(expected,list):return isinstance(actual,list) and len(actual)==len(expected) and all(_close_v1(a,b,atol) for a,b in zip(actual,expected))
-    if isinstance(expected,dict):return isinstance(actual,dict) and set(actual)==set(expected) and all(_close_v1(actual[k],v,atol) for k,v in expected.items())
-    return actual==expected
+def _compare_program(actual, expected, atol=.08):
+    """Compare structures with finite numbers and strict booleans."""
+    if isinstance(expected, bool):
+        return type(actual) is bool and actual == expected
+    if isinstance(expected, (int, float)):
+        if type(actual) not in (int, float):
+            return False
+        try:
+            return math.isfinite(actual) and abs(actual - expected) <= atol
+        except OverflowError:
+            return False
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(_compare_program(a, b, atol) for a, b in zip(actual, expected)))
+    if isinstance(expected, dict):
+        return (isinstance(actual, dict) and actual.keys() == expected.keys()
+                and all(_compare_program(actual[key], value, atol) for key, value in expected.items()))
+    return actual == expected
 
 
-close = _close_v1
-_SYNTHETIC_COMPARATORS = {'1': _close_v1}
-
-
+# Registered scores are bound to their contract even if a caller overrides
+# the generic comparator for a stand-alone answer.
+close = _compare_program
 _REFERENCE_FIELDS = ('contract_id', 'contract_version')
 
 
@@ -28,20 +36,20 @@ def _template_reference(authority, question):
     question = question or {}
     identity = authority.get('template_id') or question.get('template_id')
     bound = any(field in row for row in (authority, question) for field in _REFERENCE_FIELDS)
-    if not bound and authority['scorer'] != 'environment':
+    if not identity and not bound and authority['scorer'] != 'environment':
         return None
     if not identity or (question.get('template_id') and question['template_id'] != identity):
-        raise ValueError('Synthetic score requires a matching template identity')
+        raise ValueError('Program scoring requires a matching template identity')
     from capabilities.task_catalog.registry import resolve_template
 
     reference = resolve_template(identity)
-    if reference['adapter'] != 'synthetic':
-        raise ValueError('The synthetic score requires a synthetic template')
+    if not reference.get('world_program'):
+        raise ValueError('The selected contract has no executable world program')
     for row in (authority, question):
         if any(field in row for field in _REFERENCE_FIELDS) and any(
             row.get(field) != reference[field] for field in _REFERENCE_FIELDS
         ):
-            raise ValueError('Synthetic score requires the frozen registered contract version')
+            raise ValueError('Program scoring requires the frozen registered contract version')
     return reference
 
 
@@ -54,7 +62,7 @@ def open_environment(authority, question):
 
 
 def _open_environment(authority, reference):
-    capability, objective = reference['execution_key'].split('.', 1)
+    capability, objective = reference['world_program'].split('.', 1)
     return environment(authority['scene'], capability, objective)
 
 
@@ -98,27 +106,26 @@ def score(authority, prediction, *, question=None):
             success=success and (not rule.get('waypoint') or rule['waypoint'] in prediction)
             success=success and not any(n in prediction for n in rule.get('avoid',[]))
             success=success and (rule.get('budget') is None or cost<=rule['budget'])
-    elif kind=='plan':
-        env=environment(authority['scene'],'N22',authority.get('objective','insert'))
-        if isinstance(prediction,list):
+    elif kind in ('plan', 'minimum_plan'):
+        minimum = authority.get('minimum_actions')
+        if kind == 'minimum_plan' and (type(minimum) is not int or not isinstance(expected, list)
+                                       or minimum != len(expected)):
+            raise ValueError('A minimum plan requires its frozen reference action count')
+        if isinstance(prediction, list) and (minimum is None or len(prediction) == minimum):
+            env = environment(authority['scene'], 'N22', authority['objective'])
             try:
                 for action in prediction:
                     if env.success():
                         break
                     env.step(action)
                 else:
-                    minimum_actions = authority.get('minimum_actions')
-                    if minimum_actions is None and '.remove_redundancy.' in authority.get('template_id',''):
-                        from capabilities.dataset_authoring.spatial.environments import demonstration
-                        minimum_actions = len(demonstration(environment(
-                            authority['scene'],'N22',authority.get('objective','insert')))['trajectory'])
-                    success=(env.success() and env.state['violations']==0
-                             and (minimum_actions is None or len(prediction)==minimum_actions))
-            except (KeyError,ValueError,TypeError):success=False
+                    success = env.success() and env.state['violations'] == 0
+            except (KeyError, ValueError, TypeError, OverflowError):
+                success = False
     elif kind=='constraints':
         if expected is None:success=prediction is None
         elif isinstance(prediction,dict) and set(prediction)==set(expected):
-            success=all(type(x) in (int,float) and math.isfinite(x) for x in prediction.values())
+            success = all(type(x) is int for x in prediction.values())
             if success:success=all(prediction[a]<prediction[b] for a,relation,b in authority['facts'] if relation=='left_of')
     elif kind=='ordering':
         if expected is None:success=prediction is None
@@ -128,11 +135,6 @@ def score(authority, prediction, *, question=None):
             positions={n:i for i,n in enumerate(prediction)}
             success=all(positions[a]<positions[b] for a,relation,b in authority['facts'] if relation=='left_of')
     else:
-        if reference is None:
-            comparator = close
-        else:
-            comparator = _SYNTHETIC_COMPARATORS.get(reference['contract_version'])
-            if comparator is None:
-                raise ValueError('No scorer is registered for the frozen synthetic contract version')
-        success = comparator(prediction, expected, authority.get('tolerance', .08 if kind == 'numeric' else 0))
+        compare = _compare_program if reference else close
+        success = compare(prediction, expected, authority.get('tolerance', .08 if kind == 'numeric' else 0))
     return {'success':bool(success),'score':float(success),'parse_ok':True,'error':None if success else 'task_mismatch'}

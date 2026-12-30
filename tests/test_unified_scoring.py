@@ -1,4 +1,4 @@
-"""Production and synthetic task records share a dispatcher and keep their rules."""
+"""Frozen item and world program records share a dispatcher and keep their rules."""
 import json
 
 import pytest
@@ -6,47 +6,36 @@ import pytest
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.spatial.generation import make_item
 from capabilities.evaluation.spatial.evaluation import grade_saved_answer
-from capabilities.task_catalog.benchmark import builtin_templates
-from capabilities.task_catalog.registry import contract_reference, resolve_template, synthetic_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
+from capabilities.task_catalog.registry import contract_reference, resolve_template, profile_templates
 
 
-ALIASES = {
-    'N22.alternate_plan': 'N22.plan',
-    'N23.alternate_optimum': 'N23.route',
-    'N25.avoid_blockage': 'N25.replan',
-    'N25.recover_closed_door': 'N25.replan',
-}
+def test_program_and_frozen_item_scoring_agree_on_each_profile_and_four_seeds():
+    from capabilities.dataset_authoring.world_replay import world_answer
 
-
-def test_legacy_alias_pairs_share_scoring_on_all_profiles_and_four_seeds():
-    templates = {template['id']: template for template in synthetic_templates()}
+    templates = {row['id']: row for row in catalog_definitions()}
     reviewed = 0
-    for alias, canonical in ALIASES.items():
-        for original, template in templates.items():
-            if not original.startswith(f'{alias}.'):
-                continue
-            replacement = canonical + original[len(alias):]
-            binding = contract_reference(original)
-            assert binding == contract_reference(replacement)
-            for seed in (24, 33001, 42018, 105120):
-                question, gold = make_item(template, seed, 2, 'source')
-                other_q, other_gold = make_item(templates[replacement], seed, 2, 'source')
-                question.update(binding)
-                other_q.update(binding)
-                gold.update(binding, template_id=original)
-                other_gold.update(binding, template_id=replacement)
-                if gold['scorer'] == 'environment':
-                    answer = [step['action'] for step in gold['demonstration']['trajectory']]
-                    wrong = [{'action': 'move', 'destination': 'outside'}]
-                else:
-                    answer, wrong = json.dumps(gold['answer']), '{}'
-                actual = grade_saved_answer(question, gold, answer)
-                assert actual['success'], (original, seed, actual)
-                assert actual == grade_saved_answer(other_q, other_gold, answer)
-                rejected = grade_saved_answer(question, gold, wrong)
-                assert not rejected['success'], (original, seed, rejected)
-                assert rejected == grade_saved_answer(other_q, other_gold, wrong)
-                reviewed += 1
+    for profile in profile_templates():
+        binding = contract_reference(profile['id'])
+        canonical = binding['contract_id']
+        if canonical not in ('N22.plan', 'N23.route', 'N25.replan'):
+            continue
+        template = templates[canonical]
+        for seed in (24, 33001, 42018, 105120):
+            question, gold = make_item(profile, seed, 2, 'source')
+            question.update(binding)
+            gold.update(binding, template_id=profile['id'])
+            parameters = {'profile_id': profile['id'], 'seed': seed, 'difficulty': 2}
+            reference = world_answer(template, parameters)
+            frozen = {**binding, 'template_id': canonical, 'oracle_version': 'world.v1',
+                      'parameters': parameters, 'answer': reference}
+            wrong = [{'action': 'move', 'destination': 'outside'}]
+            for value, expected in ((reference['answer'], True), (wrong, False)):
+                prediction = value if gold['scorer'] == 'environment' else json.dumps(value)
+                saved = grade_saved_answer(question, gold, prediction)
+                formal = score(frozen, {'answer': value}, template)
+                assert saved['success'] == formal['success'] == expected, (profile['id'], seed)
+            reviewed += 1
     assert reviewed == 160
 
 
@@ -66,8 +55,8 @@ def test_normal_navigation_and_shortest_navigation_are_distinct_contracts():
         assert score(authority, route, protocol='spatial', question=question)['success'] is valid
 
 
-def test_formal_training_package_retains_units_and_frozen_scoring_contract():
-    template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+def test_audited_training_package_retains_units_and_frozen_scoring_contract():
+    template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
     question = {'template_id': template['id'], **contract_reference(template['id'], template=template)}
     authority = {**question, 'answer': {'value': 1, 'unit': 'm'}, 'scoring_template': template,
                  'tolerance': {'absolute': .125, 'relative': 0}}
@@ -80,7 +69,7 @@ def test_formal_training_package_retains_units_and_frozen_scoring_contract():
                            {**authority, 'contract_version': '0'}, authority['answer'])
 
 
-def test_synthetic_scoring_refuses_stale_and_mismatched_contract_refs():
+def test_program_scoring_refuses_stale_and_mismatched_contract_refs():
     template_id = 'N01.distance.grid.v1'
     reference = contract_reference(template_id)
     public = {'template_id': template_id, **reference}
@@ -92,14 +81,14 @@ def test_synthetic_scoring_refuses_stale_and_mismatched_contract_refs():
         grade_saved_answer({**public, 'template_id': 'N01.distance.ring.v1'}, gold, 1)
 
 
-def _formal_fixture(root, *, partition, group, answer=1):
+def _audited_fixture(root, *, partition, group, answer=1):
     from capabilities.dataset_authoring.answer_contracts import scorer_for
     from capabilities.dataset_authoring.dataset_bank import publish_bank
     from capabilities.dataset_authoring.production import training_rows
     from storage.artifacts import jsonl, write
 
     dataset = root / 'dataset'
-    template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+    template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
     template = {**template, 'observation_requirements': {'fixture': 'frozen source'}}
     from PIL import Image
 
@@ -125,27 +114,79 @@ def _formal_fixture(root, *, partition, group, answer=1):
     jsonl(dataset / 'authority.jsonl', [record])
     jsonl(dataset / 'sft.jsonl', training_rows([q], {q['item_id']: record['answer']}))
     write(dataset / 'protocols.json', {'templates': [template]})
-    bank = publish_bank(root, dataset, [q], source='formal', templates={template['id']: template}, audited=True)
+    bank = publish_bank(root, dataset, [q], layout='dataset', templates={template['id']: template}, audited=True)
     return bank, q, record
 
 
-def test_formal_evaluation_reads_frozen_bank_and_respects_held_out_purpose(tmp_path):
+def test_program_item_eligibility_follows_the_frozen_receipt_and_partition(tmp_path):
+    from capabilities.dataset_authoring.dataset_bank import open_bank, publish_bank, select_items
+    from storage.artifacts import jsonl
+
+    template_id = 'N23.route.ring.v1'
+    template = next(row for row in profile_templates() if row['id'] == template_id)
+    public, truth = make_item(template, 42000, 1, 'source')
+    public.update(id='q', partition='curriculum_dev', **contract_reference(template_id))
+    truth.update(id='q', template_id=template_id, **contract_reference(template_id))
+    folder = tmp_path / 'dataset' / public['partition']
+    jsonl(folder / 'questions.jsonl', [public])
+    jsonl(folder / 'authority.jsonl', [truth])
+    for status, grants, expected in [
+        ('draft', {}, []),
+        ('replay', {'replayed': True}, ['replay_evaluation']),
+        ('audit', {'audited': True}, ['evaluation']),
+    ]:
+        receipt = publish_bank(tmp_path / status, folder.parent, [public], layout='partitioned', **grants)
+        bank, _ = open_bank(receipt)
+        assert bank['items'][0]['purposes'] == expected
+        assert bool(select_items(bank, purpose='evaluation', template_ids=['N23.route'])) == (status == 'audit')
+        assert not select_items(bank, purpose='training')
+        if status == 'replay':
+            assert select_items(bank, purpose='replay_evaluation') == bank['items']
+            bank['items'][0]['purposes'].append('evaluation')
+            assert not select_items(bank, purpose='evaluation')
+    bank['items'][0]['condition'] = 'assisted'
+    assert not select_items(bank, purpose='evaluation')
+    bank['items'][0].update(condition='natural', partition='train')
+    assert not select_items(bank, purpose='evaluation')
+
+
+def test_audited_receipt_requires_current_schema_layout_and_evidence(tmp_path):
+    from capabilities.dataset_authoring.dataset_bank import open_bank, select_items
+    from storage.artifacts import read, write
+
+    path, public, _ = _audited_fixture(tmp_path / 'release', partition='test', group='sample')
+    bank, _ = open_bank(path)
+    assert bank['layout'] == 'dataset'
+    assert 'source' not in bank
+    selected = select_items(bank, purpose='evaluation', template_ids=[public['template_id']])
+    assert [row['id'] for row in selected] == [public['item_id']]
+    assert not select_items(bank, purpose='training')
+    original = read(path)
+    for field, message in (
+            ('schema', 'publication'), ('layout', 'layout'), ('acceptance', 'acceptance'),
+            ('evidence_files', 'evidence closure')):
+        write(path, {key: value for key, value in original.items() if key != field})
+        with pytest.raises(ValueError, match=message):
+            open_bank(path)
+
+
+def test_audited_evaluation_reads_frozen_bank_and_respects_held_out_purpose(tmp_path):
     from capabilities.evaluation.benchmark.protocol_scores import evaluate
     from storage.artifacts import jsonl
 
-    bank, q, gold = _formal_fixture(tmp_path / 'test', partition='test', group='test')
+    bank, q, gold = _audited_fixture(tmp_path / 'test', partition='test', group='test')
     predictions = tmp_path / 'predictions.jsonl'
     jsonl(predictions, [{'item_id': q['item_id'], 'answer': gold['answer']}])
     out = tmp_path / 'scores'
     measured = evaluate({'dataset': bank, 'predictions': predictions}, out)
     report = json.loads(open(measured['report'], encoding='utf8').read())
     assert report['per_template'][q['template_id']]['success_rate'] == 1
-    bank, _, _ = _formal_fixture(tmp_path / 'training', partition='train', group='train')
+    bank, _, _ = _audited_fixture(tmp_path / 'training', partition='train', group='train')
     with pytest.raises(ValueError, match='Authority dataset must contain at least one item'):
         evaluate({'dataset': bank, 'predictions': predictions}, out)
 
 
-def test_formal_training_consumes_s5_bank_and_dev_receipts_without_reusing_scenes(tmp_path):
+def test_audited_training_consumes_s5_bank_and_dev_receipts_without_reusing_scenes(tmp_path):
     from pipelines.spatial_learning.training import run
 
     class Solver:
@@ -163,9 +204,9 @@ def test_formal_training_consumes_s5_bank_and_dev_receipts_without_reusing_scene
         def save(self, path):
             path.mkdir(parents=True, exist_ok=True)
 
-    bank, train_item, _ = _formal_fixture(tmp_path / 'train', partition='train', group='train')
-    dev, _, _ = _formal_fixture(tmp_path / 'dev', partition='dev', group='dev')
-    selection, _, _ = _formal_fixture(tmp_path / 'selection', partition='dev', group='selection')
+    bank, train_item, _ = _audited_fixture(tmp_path / 'train', partition='train', group='train')
+    dev, _, _ = _audited_fixture(tmp_path / 'dev', partition='dev', group='dev')
+    selection, _, _ = _audited_fixture(tmp_path / 'selection', partition='dev', group='selection')
     solver = Solver()
     settings = {'dataset': bank, 'curriculum_dataset': dev, 'selection_dataset': selection,
                 'model': 'fixture', 'windows': 1, 'steps_per_window': 1}
@@ -179,7 +220,7 @@ def test_formal_training_consumes_s5_bank_and_dev_receipts_without_reusing_scene
 
 
 def test_local_training_uses_declared_image_and_calibration_only(tmp_path):
-    from pipelines.spatial_learning.training import _formal_observations
+    from pipelines.spatial_learning.training import _public_observations
     from storage.artifacts import write
 
     (tmp_path / 'images').mkdir()
@@ -191,7 +232,7 @@ def test_local_training_uses_declared_image_and_calibration_only(tmp_path):
                     {'source': 'assets', 'index': 0, 'label': 'Calibration', 'representation': 'public_json'},
                     {'source': 'media', 'index': 1, 'label': 'Front', 'representation': 'image'},
                 ]}}
-    inputs, images = _formal_observations(question, tmp_path)
+    inputs, images = _public_observations(question, tmp_path)
     assert inputs['observations'][0]['data'] == {'focal_length_mm': 24}
     assert inputs['observations'][1]['attachments'][0]['image'] == 1
     assert images == [str(tmp_path / 'images' / 'visible.png')]
@@ -220,11 +261,10 @@ def test_curriculum_catalog_uses_one_generation_profile_per_contract():
     catalog = allocate({}, 16)
     entries = catalog['sampling']['eligible_ids']
     assert len(entries) == 3210
-    assert not any('alternate_plan' in entry for entry in entries)
-    assert any('alternate_optimum' in entry for entry in entries)
-    legacy_id = next(row['id'] for row in synthetic_templates() if row['id'].startswith('N22.alternate_plan.'))
-    legacy = allocate({}, 1, eligible_ids=[legacy_id])
-    assert legacy['allocation'][0]['template_id'] == legacy_id
+    assert set(entries) == {row['id'] for row in profile_templates()}
+    for profile in ('N23.route.ring.v1', 'N23.route.integrated_map.ring.v1'):
+        chosen = allocate({}, 1, eligible_ids=[profile])
+        assert chosen['allocation'][0]['template_id'] == profile
 
 
 def test_scoped_training_fails_before_launch_for_external_data(tmp_path, monkeypatch):

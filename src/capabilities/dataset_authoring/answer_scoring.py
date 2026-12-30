@@ -156,7 +156,7 @@ def score(
 
         return score_spatial(gold, prediction, question=question)
     if protocol != 'benchmark' or template is None:
-        raise ValueError('Scoring requires an explicit synthetic protocol or a benchmark template')
+        raise ValueError('Scoring requires a registered template or an explicit scoring protocol')
     if 'contract_id' in gold or 'contract_version' in gold:
         from capabilities.task_catalog.registry import contract_reference
 
@@ -219,6 +219,10 @@ def _score_benchmark(gold, prediction, template, *, revision):
     if gold.get('scorer_id') not in (None, scorer):
         raise ValueError(f"Scorer mismatch for {template['id']}: {gold['scorer_id']} != {scorer}")
     validate_answer(template, gold['answer'])
+    if scorer == 'world_replay':
+        from capabilities.dataset_authoring.world_replay import score_world
+
+        return score_world(gold, prediction, template)
     if scorer != 'executed_actions':
         validate_answer(template, prediction)
     task_id = template.get('base_template_id', template['id'])

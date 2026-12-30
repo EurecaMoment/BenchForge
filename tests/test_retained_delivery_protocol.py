@@ -130,7 +130,7 @@ def test_retained_s5_replay_uses_control_receipts_with_optional_separate_capture
               'oracle': {'action': 'wait'}, 'assets': []}
     receipt = {'scene_group_id': 'group'}
     template = {
-        'id': 'C81-X-grasp', 'composition_anchor': {'task_id': 'C81'}, 'controller_id': 'C81-T01',
+        'id': 'C81-T-grasp', 'composition_anchor': {'task_id': 'C81'}, 'controller_id': 'C81-T01',
         'protocol': {'interaction_required': True},
         'observation_requirements': {'retained_sensor_channels': ['imu']},
     }

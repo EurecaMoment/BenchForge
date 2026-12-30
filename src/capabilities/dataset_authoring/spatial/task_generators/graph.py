@@ -53,7 +53,7 @@ def reachable(graph,start,feasible=False):
 
 
 # Generate mapping or path planning tasks based on graph structure, traversability conditions, and local access observations.
-def task(scene,nid,op):
+def task(scene, nid, op, *, evidence_variant=None):
     g=scene['graph'];start,goal=g['start'],g['goal'];adj=adjacency(g);route,cost=shortest(g)
     edge_list=sorted([e['a'],e['b']] for e in g['edges'])
     inputs={'directed':g['directed'],'start':start,'goal':goal,'body_width':g['body_width'],'budget':g['budget']}
@@ -89,15 +89,32 @@ def task(scene,nid,op):
         'reachable':('Is the goal reachable by this body?',route is not None),
         'blocked_edges':('List blocked or too-narrow edges as sorted endpoint pairs.',sorted(blocked)),
         'detour':('Return feasible minimum cost minus unconstrained minimum cost; null if either is unreachable.',cost-plain_cost if cost is not None and plain_cost is not None else None),
-        'alternate_optimum':('Return any shortest feasible route. Equivalent shortest paths are accepted.',route),
         'feasible_subgraph':('List all traversable edges as sorted endpoint pairs.',sorted([e['a'],e['b']] for e in g['edges'] if e['open'] and e['width']>=g['body_width']))}
-    if op=='waypoint':
+    if op == 'route':
+        if evidence_variant == 'local_visits':
+            inputs.pop('map')
+            visits = {node: [] for node in g['nodes']}
+            for edge in g['edges']:
+                attributes = {key: edge[key] for key in ('cost', 'width', 'open')}
+                visits[edge['a']].append({'to': edge['b'], **attributes})
+                if not g['directed']:
+                    visits[edge['b']].append({'to': edge['a'], **attributes})
+            inputs['visits'] = [{'node': node, 'outgoing': edges} for node, edges in visits.items()]
+            values[op] = ('Integrate these local visits, account for body width and open doors, '
+                          'and return a minimum-cost feasible start-goal path, or null.', route)
+        elif evidence_variant != 'integrated_map':
+            raise ValueError('Select a registered route observation variant')
+    elif op=='waypoint':
         a,ca=shortest(g,goal=g['waypoint']);b,cb=shortest(g,start=g['waypoint'])
         answer=a+b[1:] if a is not None and b is not None else None
         rules.update(waypoint=g['waypoint'],optimal_cost=ca+cb if answer else None)
         values[op]=(f'Return a minimum feasible route via {g["waypoint"]}, or null.',answer)
     elif op=='avoid_node':
-        avoid=g['nodes'][1];answer,c=shortest(g,avoid=[avoid]);rules.update(avoid=[avoid],optimal_cost=c)
+        # Endpoint roles vary by seed. Excluding an endpoint makes the answer
+        # independent of every edge, even when a valid bypass is available.
+        avoid = next(node for node in g['nodes'] if node not in (start, goal))
+        answer, c = shortest(g, avoid=[avoid])
+        rules.update(avoid=[avoid], optimal_cost=c)
         values[op]=(f'Return minimum feasible route avoiding {avoid}, or null.',answer)
     elif op=='budget_route':
         values[op]=('Return a shortest feasible route only if cost fits the given budget; otherwise null.',route if cost is not None and cost<=g['budget'] else None)
@@ -135,7 +152,7 @@ def task(scene,nid,op):
         inputs['map']=modified;rules.update(optimal_cost=c)
         values[op]=('The map includes an observed closed edge. Replan a minimum feasible route.',answer)
     text,answer=values[op]
-    kind='path' if op in ['route','alternate_optimum','waypoint','avoid_node','budget_route','reverse_route','replan'] else 'exact'
+    kind='path' if op in ['route','waypoint','avoid_node','budget_route','reverse_route','replan'] else 'exact'
     return result(text,answer,kind,inputs=inputs,path_rule=rules if kind=='path' else None)
 
 

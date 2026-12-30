@@ -11,14 +11,14 @@ from capabilities.dataset_authoring.spatial.task_generators.geometry import rela
 from capabilities.dataset_authoring.spatial.task_generators.graph import shortest
 from capabilities.dataset_authoring.spatial.task_generators.motion import task as motion_task
 from capabilities.dataset_authoring.spatial.answer_scoring import score
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 from capabilities.task_catalog.composed_templates import composed_candidate
-from capabilities.task_catalog.spatial import templates
+from capabilities.task_catalog.registry import profile_templates
 from pipelines.benchmark.execution.template_review import validate_boolean_omissions
 
 
 def test_critical_steps_reject_identity_and_unrelated_omission():
-    base = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+    base = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
     def step(name, op, *args):
         return {'id': name, 'op': op, 'args': list(args)}
     def program(*steps):
@@ -102,7 +102,7 @@ def test_direction_reversal_survives_stationary_frames():
 
 
 def test_manipulation_public_feedback_and_action_contract():
-    template = next(t for t in templates() if t['id'] == 'N22.remove_redundancy.delayed_feedback.v1')
+    template = next(t for t in profile_templates() if t['id'] == 'N22.remove_redundancy.delayed_feedback.v1')
     for seed in range(300, 310):
         public, truth = make_item(template, seed, 1, 'regression')
         if any(action['action'] == 'wait' for action in truth['answer']):
@@ -117,13 +117,27 @@ def test_manipulation_public_feedback_and_action_contract():
     next(a for a in equivalent if a['action'] == 'rotate')['degrees'] += 360
     assert score(truth, equivalent)['success']
     detour = truth['answer'][:-1] + [{'action': 'move', 'destination': loc} for loc in ['home', 'slot']] + truth['answer'][-1:]
-    assert not score({**truth, 'minimum_actions': None}, detour)['success']
+    assert not score(truth, detour)['success']
     no_wait = [a for a in truth['answer'] if a['action'] != 'wait']
-    assert not score({**truth, 'minimum_actions': None}, no_wait)['success']
+    assert not score(truth, no_wait)['success']
+    for invalid in (None, len(detour), True):
+        with pytest.raises(ValueError, match='frozen reference action count'):
+            score({**truth, 'minimum_actions': invalid}, truth['answer'])
+
+
+def test_constraint_solutions_require_integer_coordinates_and_respect_all_horizontal_facts():
+    template = next(t for t in profile_templates() if t['query'] == 'constraint_solution')
+    _, truth = make_item(template, 101, 1, 'regression')
+    translated = {name: value - 7 for name, value in truth['answer'].items()}
+    assert score(truth, translated)['success']
+    assert not score(truth, {key: value + .5 for key, value in translated.items()})['success']
+    assert not score(truth, {key: -value for key, value in translated.items()})['success']
+    first = next(iter(truth['answer']))
+    assert not score(truth, {**truth['answer'], first: False})['success']
 
 
 def test_manipulation_validation_requires_more_than_rotate():
-    template = next(t for t in templates() if t['id'] == 'N22.valid_plan.reliable.v1')
+    template = next(t for t in profile_templates() if t['id'] == 'N22.valid_plan.reliable.v1')
     matches = Counter()
     for seed in range(310, 410):
         public, truth = make_item(template, seed, 1, 'regression')
@@ -134,7 +148,7 @@ def test_manipulation_validation_requires_more_than_rotate():
 
 
 def test_box_correction_cannot_be_inverted_with_fixed_edge_offsets():
-    template = next(t for t in templates() if t['id'] == 'N11.correction.scatter.v1')
+    template = next(t for t in profile_templates() if t['id'] == 'N11.correction.scatter.v1')
     recovered = 0
     for seed in range(410, 510):
         public, truth = make_item(template, seed, 1, 'regression')
@@ -145,7 +159,7 @@ def test_box_correction_cannot_be_inverted_with_fixed_edge_offsets():
 
 
 def test_replan_requires_feasible_strict_detour_across_profiles():
-    examples = [row for row in templates() if row['id'].startswith('N23.replan.')]
+    examples = [row for row in profile_templates() if row['id'].startswith('N23.replan.')]
     for template in examples:
         for seed in range(400, 410):
             public, truth = make_item(template, seed, 1, 'regression')

@@ -1,75 +1,63 @@
-from collections import Counter
-
 import pytest
 
-from capabilities.task_catalog.catalog_source import builtin_templates, document
+from capabilities.task_catalog.catalog_source import catalog_definitions, document
 from capabilities.task_catalog.registry import (
     contract_reference,
+    profile_templates,
     resolve_template,
-    synthetic_selection,
+    generation_profiles,
     template_contracts,
 )
 from capabilities.task_catalog.spatial import catalog as spatial_catalog
 from capabilities.task_catalog.spatial import templates
 
 
-def test_every_legacy_profile_is_unchanged_and_resolves_to_a_single_contract():
-    legacy = templates()
-    assert {len(templates(capability)) for capability in {row['primary_capabilities'][0] for row in legacy}} == {120}
-    resolved = {row['id']: resolve_template(row['id'], purpose='training') for row in legacy}
-    assert len(resolved) == 3240
-    assert len({ref['contract_id'] for ref in resolved.values()}) == 320
-    alias_counts = Counter()
-    for row in legacy:
-        reference = resolved[row['id']]
+def test_profile_configurations_are_unique_and_resolve_to_their_measurements():
+    profiles = profile_templates()
+    assert len(profiles) == len({row['id'] for row in profiles}) == 3210
+    assert {row['world_program'] for row in profiles} == {
+        row['id'] for row in catalog_definitions() if 'world_program' in row
+    }
+    for row in profiles:
+        reference = resolve_template(row['id'])
         assert reference['contract_version'] == str(row['version'])
+        assert reference['contract_id'] == row['world_program']
         config = reference['generation_config']
         assert config['scene_family'] == row['scene_family']
         assert config['scene_profile'] == row['scene_profile']
-        legacy_key = row['oracle'].removesuffix('.v1')
-        if reference['contract_id'] != legacy_key:
-            alias_counts[legacy_key, reference['contract_id']] += 1
-    assert alias_counts == {
-        ('N22.alternate_plan', 'N22.plan'): 10,
-        ('N23.alternate_optimum', 'N23.route'): 10,
-        ('N25.avoid_blockage', 'N25.replan'): 10,
-        ('N25.recover_closed_door', 'N25.replan'): 10,
-    }
+        assert config.get('evidence_variant') == row.get('evidence_variant')
 
 
 def test_template_registry_discovery_is_independent_of_purpose():
-    assert len(builtin_templates()) == 267
+    assert len(catalog_definitions()) == len(templates()) == 587
     assert 'synthetic' not in document()
     assert len(template_contracts()) == 587
-    assert len(template_contracts(purpose='training')) == 587
-    assert template_contracts(purpose='evaluation') == template_contracts()
-    assert resolve_template('C01-T01', purpose='evaluation')['adapter'] == 'formal'
+    assert all('adapter' not in contract and 'adapter' not in contract['scoring_contract']
+               for contract in template_contracts())
+    for row in catalog_definitions():
+        assert not {'status', 'generator_implementation', 'oracle_implementation'} & row.keys()
+        assert 'status' not in row['protocol']
     assert contract_reference('N25.navigate') != contract_reference('N25.shortest_navigation')
     assert contract_reference('N22.plan') != contract_reference('N22.recovery_plan')
     assert contract_reference('N11.bbox') != contract_reference('N11.correction')
-    alias = 'N25.recover_closed_door.ring.v1'
-    assert resolve_template(alias, purpose='evaluation') == resolve_template(alias, purpose='training')
     with pytest.raises(ValueError, match='Unknown template ID'):
-        resolve_template('N25.recover_closed_door.unregistered.v1')
+        resolve_template('N25.replan.unregistered.v1')
 
 
-def test_synthetic_selection_deduplicates_aliases_and_keeps_explicit_legacy_ids():
-    assert len(synthetic_selection()) == 3210
-    legacy, canonical = [next(row['id'] for row in templates('N22') if row['query'] == query)
-                         for query in ('alternate_plan', 'plan')]
-    assert [row['id'] for row in synthetic_selection(template_ids=[legacy])] == [legacy]
-    assert [row['id'] for row in synthetic_selection(template_ids=[legacy, canonical])] == [canonical]
-    selected = synthetic_selection(template_ids=['N22.alternate_plan.v1'], exclude_template_ids=[legacy])
+def test_generation_profiles_select_specific_instances_and_exclude_exact_ids():
+    exact = 'N22.plan.reliable.v1'
+    assert [row['id'] for row in generation_profiles(template_ids=[exact])] == [exact]
+    selected = generation_profiles(template_ids=['N22.plan'], exclude_template_ids=[exact])
     assert len(selected) == 9
-    assert canonical not in {row['id'] for row in selected}
+    assert exact not in {row['id'] for row in selected}
 
 
-def test_formal_reference_uses_exact_frozen_definition_and_accepts_admitted_candidates():
+def test_contract_reference_uses_exact_frozen_definition_and_accepts_admitted_candidates():
     from capabilities.dataset_authoring.question_group_receipts import _identity
 
-    builtin = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+    builtin = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
     assert contract_reference('C01-T01') == {'contract_id': 'C01-T01', 'contract_version': _identity(builtin)}
-    candidate = {**builtin, 'id': 'C01-X-variant', 'effective_oracle': 'candidate program'}
+    candidate = {**builtin, 'id': 'C01-T-variant', 'effective_oracle': 'candidate program'}
     assert contract_reference(candidate['id'], template=candidate) == {
         'contract_id': candidate['id'], 'contract_version': _identity(candidate),
     }
@@ -81,9 +69,9 @@ def test_n23_preserves_two_observation_variants_for_one_route_contract():
     from capabilities.dataset_authoring.spatial.conditions import apply_condition
     from capabilities.dataset_authoring.spatial.generation import make_item
 
-    local, integrated = 'N23.route.ring.v1', 'N23.alternate_optimum.ring.v1'
+    local, integrated = 'N23.route.ring.v1', 'N23.route.integrated_map.ring.v1'
     assert contract_reference(local) == contract_reference(integrated)
-    rows = {row['id']: row for row in synthetic_selection(template_ids=['N23.route.v1'])}
+    rows = {row['id']: row for row in generation_profiles(template_ids=['N23.route'])}
     assert len(rows) == 20
     evidence = {key: apply_condition(*make_item(rows[key], 42, 2, 'probe'), 'natural')[0]
                 for key in (local, integrated)}
@@ -91,24 +79,39 @@ def test_n23_preserves_two_observation_variants_for_one_route_contract():
     assert 'map' in evidence[integrated]['inputs'] and 'visits' not in evidence[integrated]['inputs']
     assert resolve_template(local)['generation_config']['evidence_variant'] == 'local_visits'
     assert resolve_template(integrated)['generation_config']['evidence_variant'] == 'integrated_map'
-    prior = synthetic_selection(template_ids=['N23.alternate_optimum.v1'], exclude_template_ids=[integrated])
-    assert len(prior) == 9 and all(row['query'] == 'alternate_optimum' for row in prior)
+    remaining = generation_profiles(template_ids=['N23.route'], exclude_template_ids=[integrated])
+    assert len(remaining) == 19 and all(row['query'] == 'route' for row in remaining)
 
 
-def test_dsh_catalog_projections_report_purpose_and_exact_contract_identity():
+def test_catalog_projections_expose_the_same_executable_templates_and_versions():
     from pipelines.catalog import catalog as pipeline_catalog
+    from capabilities.task_catalog.execution_support import supports
+    from capabilities.task_catalog.measurement_claims import driver_kind
 
-    evaluation = pipeline_catalog({'section': 'templates', 'template_ids': ['C01-T01']})
-    assert evaluation['purpose'] == 'evaluation'
-    assert len(evaluation['items']) == 1
-    item, = evaluation['items']
-    assert item['contract_version'] == contract_reference(item['id'])['contract_version']
+    inventory = pipeline_catalog({'section': 'template_inventory', 'executable_only': True, 'limit': 1000})
+    expected = {row['id'] for row in inventory['items']}
+    assert len(expected) == inventory['canonical_contracts'] == inventory['workbench_executable_contracts'] == 587
+    assert {row['binding_status'] for row in inventory['items']} == {'bindings_ready'}
+    assert expected == {row['id'] for row in spatial_catalog({'section': 'templates', 'limit': 1000})['templates']}
+    assert expected == {row['id'] for row in pipeline_catalog(
+        {'section': 'templates', 'executable_only': True, 'limit': 1000})['items']}
+    for row in catalog_definitions():
+        if 'world_program' not in row:
+            continue
+        assert row['id'] == row['world_program']
+        assert row['output_schema'] == {'answer': 'json'}
+        assert row['output_kind'] == 'world_result'
+        assert [entry['name'] for entry in row['parameters']] == ['profile_id', 'seed', 'difficulty']
+        assert supports(row['id'])['native_derivation']['oracle'] == 'world.v1'
+        assert driver_kind(row) == ('feedback_steps' if row['input_mode'] == 'interactive' else 'one_shot')
+        assert contract_reference(row['id'], template=row) == contract_reference(row['id'])
 
-    training = spatial_catalog({'section': 'templates', 'capability': 'N23',
-                                'query': 'N23.alternate_optimum.ring.v1'})
-    assert training['purpose'] == 'training'
-    item, = training['templates']
-    assert item['id'] == 'N23.alternate_optimum.ring.v1'
-    assert item['contract_id'] == 'N23.route'
+    item, = spatial_catalog({'section': 'templates', 'capability': 'N23',
+                             'query': 'N23.route.integrated_map.ring.v1'})['templates']
+    assert item['id'] == item['contract_id'] == 'N23.route'
+    assert item['requested_identity'] == 'N23.route.integrated_map.ring.v1'
     assert item['generation_config']['evidence_variant'] == 'integrated_map'
-    assert spatial_catalog({'section': 'templates', 'limit': 2})['total'] == 3210
+    assert item['contract_version'] == contract_reference(item['id'])['contract_version']
+    item, = pipeline_catalog({'section': 'templates', 'item_id': 'N23.route',
+                              'include_generation_profiles': True})['items']
+    assert len(item['generation_configurations']) == 20

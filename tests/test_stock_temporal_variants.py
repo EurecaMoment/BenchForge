@@ -9,7 +9,7 @@ import numpy as np
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.fixed_temporal import Trajectory, PROGRAMS
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 
 
@@ -29,7 +29,7 @@ def actions(*names):
 
 class TemporalTests(TestCase):
     def setUp(self):
-        self.catalog = {t['id']: t for t in builtin_templates()}
+        self.catalog = {t['id']: t for t in catalog_definitions()}
 
     def episode(self, rows):
         tmp = TemporaryDirectory()

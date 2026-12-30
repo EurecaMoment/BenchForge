@@ -30,14 +30,14 @@ _SCENE_WRITES = {"/start", "/capture", "/layout", "/refine", "/extend", "/retry"
 
 
 _ROUTES = set(_ROUTE_FIELDS) | _START | {
-    '/session-search/query', '/session-search/replace', '/stage-review/read', '/catalog',
+    '/session-search/query', '/session-search/replace', '/stage-review/read', '/catalog', '/production/template-catalog',
     '/scene/first-build-review', '/scene-preflight', '/task-code', '/capture/retained-view',
     '/production/register-trajectory', '/production/scene-progress', '/production/acceptance', '/production/cancel-session',
 }
 
 
 def request_limit(route):
-    if route in WORKBENCH_QUERIES or route == '/stage-review/read':
+    if route in WORKBENCH_QUERIES or route in ('/stage-review/read', '/production/template-catalog'):
         return 4096
     if route == '/session-search/replace':
         return 32 * 1024 * 1024
@@ -61,6 +61,12 @@ def creates_run(route):
 # Validate runs, queries, and input references before domain processors read files, injecting context and idempotency keys via host identity.
 def authorize_request(store, route, value, *, read_grants=None):
     access = current_access()
+    if route == '/production/template-catalog':
+        if access is None:
+            raise PermissionError('Template lookup requires a verified conversation identity')
+        if value not in ({'view': 'revision'}, {'view': 'templates'}):
+            raise ValueError('Select a registry view: revision or templates')
+        return value
     if access is None:
         if route == '/task-code':
             raise PermissionError('Task code requires a verified conversation identity')

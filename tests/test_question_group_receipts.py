@@ -17,7 +17,7 @@ from storage.question_groups import template_version_id
 
 class QuestionGroupPlanTests(TestCase):
     def test_retained_group_reports_missing_cross_state_execution(self):
-        template = {'id': 'C81-X-grasp', 'composition_anchor': {'task_id': 'C81'},
+        template = {'id': 'C81-T-grasp', 'composition_anchor': {'task_id': 'C81'},
                     'output_kind': 'interactive_actions'}
         gold = {'retained_interaction': {'schema': 'benchforge.retained-interaction/v2'},
                 'quality_input': {'record': {'parameters': {}, 'provenance': {'derivation': {}}}}}
@@ -135,7 +135,7 @@ class QuestionGroupPlanTests(TestCase):
             self.assertEqual([row['question_group']['id'] for row in saved], ['ready', 'ready'])
             self.assertTrue(all(row['_collection_admission']['oracle_executed'] for row in saved))
 
-    def test_generator_receipt_freezes_semantics_and_migrates_legacy_versions(self):
+    def test_generator_receipt_freezes_semantics_and_rejects_obsolete_versions(self):
         from capabilities.dataset_authoring.production import generator_contract_changed, generator_dependencies
         from capabilities.task_catalog.benchmark import all_templates
         from capabilities.task_catalog.execution_support import supports
@@ -143,12 +143,12 @@ class QuestionGroupPlanTests(TestCase):
         template = next(row for row in all_templates() if row['id'] == 'C01-T01')
         execution = supports(template['id'])
         contract = generator_dependencies(template, execution)
-        self.assertEqual(contract['builtin_generator'], 'builtin-template/v1')
+        self.assertEqual(contract['generator'], 'parameter-oracle/v1')
         self.assertTrue(contract['scorer']['kind'])
         self.assertEqual(contract['scorer']['version'], 'benchforge.answer-scoring/v1')
         self.assertFalse(generator_contract_changed(contract, template, execution))
         self.assertTrue(generator_contract_changed(contract, {**template, 'effective_scoring': 'new'}, execution))
-        self.assertFalse(generator_contract_changed(
+        self.assertTrue(generator_contract_changed(
             {'schema': 'benchforge.generator-dependencies/v1'}, template, execution))
 
 

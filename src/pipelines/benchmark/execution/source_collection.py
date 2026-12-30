@@ -267,7 +267,8 @@ def _observation_parts(record, base):
     origin = collection_capture_origin(record)
     frames = frame_keys(origin)
     observed = frames if frames and all(frames) else _file_paths(record, 'media', base)
-    if not frames and not origin.get('native_episode_id') and not observed:
+    if (not frames and not origin.get('native_episode_id') and not observed
+            and (origin.get('derivation') or {}).get('oracle') != 'world.v1'):
         observed = [{'view_index': index} for index in static_view_indices(record, origin)]
     return [record.get('template_id'), origin.get('task_id'), origin.get('revision'),
             observed, origin.get('native_episode_id'), _file_paths(record, 'assets', base)]
@@ -658,6 +659,11 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     policy = environment.get('_source_policy', {})
     check_source(policy, source_path=source)
     records, syntax = collection_rows(source, environment)
+    if automatic := environment.get('_program_observations'):
+        present = {(row.get('template_id'), row['provenance'].get('task_id'))
+                   for _, row in records if isinstance(row, dict) and isinstance(row.get('provenance'), dict)}
+        extra = [row for row in automatic if (row['template_id'], row['provenance']['task_id']) not in present]
+        records = [*records, *enumerate(extra, start=max((i for i, _ in records), default=0) + 1)]
     candidate_pool = environment.get('_candidate_pool')
     selections = environment['inputs'].get('selections', [])
     counts = counts_for(selections)
@@ -846,7 +852,16 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 template['id'], template.get('observation_requirements', {}))
             template = {**template, 'observation_requirements': requirements}
             raw = resolve_pair_media(raw, origin)
-            observation = capture_observation({**raw, 's3_provenance': origin}, source.parent, receipt)
+            if receipt.get('world_program'):
+                from capabilities.dataset_authoring.world_program import verify_world_observation, world_observation
+
+                defaults = world_observation(template, receipt)
+                origin = {**defaults['provenance'], **origin}
+                raw = {**defaults, **raw, 'provenance': origin}
+                verify_world_observation(template, raw, receipt, source.parent)
+                observation = {'media': raw['media']}
+            else:
+                observation = capture_observation({**raw, 's3_provenance': origin}, source.parent, receipt)
             record = {**raw, **observation, 'provenance': origin,
                       'media': [str((source.parent / path).resolve()) for path in observation['media']]}
             files, dependencies = observation_sources(record, source.parent, receipt)

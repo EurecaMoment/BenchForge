@@ -9,7 +9,7 @@ class CurriculumSamplingReceiptTests(TestCase):
     def test_stage_probabilities_zero_weight_costs_and_fixed_seed(self):
         pool = [{'id': kind, 'primary_capabilities': ['N1']}
                 for kind in ('single', 'joint', 'interactive')]
-        with patch('pipelines.spatial_learning.curriculum.synthetic_selection', return_value=pool):
+        with patch('pipelines.spatial_learning.curriculum.generation_profiles', return_value=pool):
             result = allocate({}, 10000, 'A', seed=7, categories={t['id']: t['id'] for t in pool}, stage='S1')
             self.assertEqual([row['probability'] for row in result['allocation']], [.85, .15, 0])
             self.assertEqual(result['allocation'][-1]['count'], 0)

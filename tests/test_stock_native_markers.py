@@ -8,7 +8,7 @@ import numpy as np
 from capabilities.dataset_authoring.fixed_native import Capture
 from capabilities.dataset_authoring.fixed_geometry import PROGRAMS
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 
 
@@ -40,7 +40,7 @@ class MarkerTests(TestCase):
                                {'source_directory': root, 'artifacts': list(directory.iterdir())})
 
     def test_fact_and_graph_bindings(self):
-        for t in builtin_templates():
+        for t in catalog_definitions():
             if t['id'] in ('C32-T02', 'C32-T03', 'C60-T03'):
                 self.assertIsNone(production_binding_issue(t, supports(t['id'])))
         scene = {'objects': ['a', 'b'], 'views': [0, 1]}

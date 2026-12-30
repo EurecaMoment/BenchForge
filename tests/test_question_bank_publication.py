@@ -38,19 +38,19 @@ class QuestionBankPublicationTests(TestCase):
         first, first_access = self.workspace('first')
         second, second_access = self.workspace('second')
         with access_context(first_access):
-            legacy_range = generate({**args, 'seed': 42000, 'groups_per_profile': 19}, first)
-            analysis, _ = open_bank(legacy_range['question_bank'])
-            self.assertIn(group, {row['scene_group'] for row in select_items(analysis, purpose='synthetic_evaluation')})
+            initial_batch = generate({**args, 'seed': 42000, 'groups_per_profile': 19}, first)
+            analysis, _ = open_bank(initial_batch['question_bank'])
+            self.assertIn(group, {row['scene_group'] for row in select_items(analysis, purpose='replay_evaluation')})
         with access_context(second_access):
             replay = generate({**args, 'seed': 42018, 'groups_per_profile': 1}, second)
             bank, dataset = open_bank(replay['question_bank'])
             self.assertEqual(bank['partitions'], {'sealed': 1})
             self.assertEqual(select_items(bank, purpose='training'), [])
             self.assertEqual(select_items(bank, purpose='evaluation'), [])
-            self.assertEqual(select_items(bank, purpose='synthetic_evaluation')[0]['scene_group'], group)
+            self.assertEqual(select_items(bank, purpose='replay_evaluation')[0]['scene_group'], group)
             validate_spatial_partition(dataset, 'sealed_test')
             with self.assertRaises(PermissionError):
-                open_bank(legacy_range['question_bank'])
+                open_bank(initial_batch['question_bank'])
             reconcile_partitions(second, {group: ['sealed', 'train']})
             with self.assertRaisesRegex(ValueError, 'conflicting or unverified'):
                 validate_spatial_partition(dataset, 'sealed_test')
@@ -59,10 +59,10 @@ class QuestionBankPublicationTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'conflicting or unverified'):
                 export({'dataset': dataset}, second / 'export')
         with access_context(first_access):
-            changed = Path(legacy_range['dataset']) / 'train' / 'authority.jsonl'
+            changed = Path(initial_batch['dataset']) / 'train' / 'authority.jsonl'
             changed.write_text('{}\n', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
-                open_bank(legacy_range['question_bank'])
+                open_bank(initial_batch['question_bank'])
 
 
     def test_scoped_operation_projects_a_readable_receipt(self):
@@ -77,7 +77,7 @@ class QuestionBankPublicationTests(TestCase):
             self.assertEqual(len(select_items(bank, purpose='training')), 1)
 
 
-    def test_managed_synthetic_projection_removal_cannot_change_purpose_or_supervision(self):
+    def test_managed_partitioned_projection_removal_cannot_change_purpose_or_supervision(self):
         from capabilities.evaluation.spatial.evaluation import evaluate
         from pipelines.spatial_learning.training import _learning_source
 
@@ -98,15 +98,15 @@ class QuestionBankPublicationTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
                 resolve_bank(dataset)
 
-    def test_managed_formal_directory_and_copy_keep_frozen_purpose(self):
+    def test_managed_audited_directory_and_copy_keep_frozen_purpose(self):
         from capabilities.evaluation.benchmark.protocol_scores import evaluate
-        from test_unified_scoring import _formal_fixture
+        from test_unified_scoring import _audited_fixture
         from storage.dataset_partitions import claim_partition
 
-        root, access = self.workspace('formal-purpose')
+        root, access = self.workspace('audited-purpose')
         with access_context(access):
             claim_partition(root, 'sample', 'train')
-            receipt, _, _ = _formal_fixture(root / 'release', partition='train', group='sample')
+            receipt, _, _ = _audited_fixture(root / 'release', partition='train', group='sample')
             directory = root / 'release' / 'dataset'
             detached = root / 'copy'
             copytree(directory, detached)
@@ -143,32 +143,48 @@ class QuestionBankPublicationTests(TestCase):
             path.write_bytes(original)
             self.assertEqual(resolve_bank(dataset)[0], bank)
 
-    def test_exact_profile_alias_and_core_have_distinct_selection(self):
+    def test_profile_and_program_selection_preserve_distinct_evidence(self):
+        from storage.artifacts import read_jsonl
+
         root, access = self.workspace('selectors')
-        exact = 'N23.route.ring.v1'
-        alias = 'N23.alternate_optimum'
+        local = 'N23.route.ring.v1'
+        integrated = 'N23.route.integrated_map.ring.v1'
+        profiles = [local, 'N23.route.chain.v1', integrated]
         with access_context(access):
-            release = generate({'template_ids': [exact, 'N23.route.chain.v1', alias],
-                                'seed': 42000, 'groups_per_profile': 1, 'render': False}, root)
-            bank, _ = open_bank(release['question_bank'])
+            release = generate({'template_ids': profiles, 'seed': 42000, 'groups_per_profile': 1,
+                                'conditions': ['natural', 'supplied_intermediate', 'isolated'],
+                                'render': False}, root)
+            bank, dataset = open_bank(release['question_bank'])
+            self.assertEqual(bank['layout'], 'partitioned')
+            self.assertNotIn('source', bank)
+
             def ids(*templates):
                 return {row['template_id'] for row in select_items(bank, purpose='training', template_ids=templates)}
 
-            self.assertEqual(ids(exact), {exact})
-            self.assertIn('N23.alternate_optimum.ring.v1', ids(alias))
-            self.assertNotIn(exact, ids(alias))
-            self.assertEqual(ids('N23.route.v1'), ids())
+            self.assertEqual(ids(local), {local})
+            self.assertEqual(ids(integrated), {integrated})
+            self.assertEqual(ids('N23.route'), set(profiles))
             self.assertEqual(ids('N23.route.v9', 'unrecognized-template'), set())
-
+            rows = read_jsonl(dataset / 'train' / 'questions.jsonl')
+            by_condition = {(row['template_id'], row['condition']): row for row in rows}
+            natural = by_condition[local, 'natural']
+            self.assertIn('visits', natural['inputs'])
+            self.assertNotIn('map', natural['inputs'])
+            self.assertIn('N17', natural['capabilities'])
+            supplied = by_condition[local, 'supplied_intermediate']
+            self.assertNotIn('visits', supplied['inputs'])
+            self.assertEqual(supplied['inputs'], by_condition[integrated, 'natural']['inputs'])
+            self.assertNotIn('N17', by_condition[integrated, 'natural']['capabilities'])
+            self.assertEqual(by_condition[local, 'isolated']['capabilities'], ['N23'])
 
     def test_managed_development_self_check_requires_an_explicit_verified_partition(self):
         from capabilities.evaluation.benchmark.protocol_scores import evaluate
-        from test_unified_scoring import _formal_fixture
+        from test_unified_scoring import _audited_fixture
         from storage.artifacts import jsonl
         from storage.dataset_partitions import claim_partition
 
-        root, access = self.workspace('formal-dev')
-        _, question, truth = _formal_fixture(root / 'draft', partition='dev', group='development-sample')
+        root, access = self.workspace('development')
+        _, question, truth = _audited_fixture(root / 'draft', partition='dev', group='development-sample')
         dataset = root / 'draft' / 'dataset'
         predictions = root / 'predictions.jsonl'
         jsonl(predictions, [{'item_id': question['item_id'], 'answer': truth['answer']}])

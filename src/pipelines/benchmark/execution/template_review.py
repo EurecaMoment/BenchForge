@@ -8,21 +8,20 @@ from pathlib import Path
 
 from capabilities import legacy_input as historic
 from capabilities.task_catalog.template_admission import (
-    CANDIDATE_DIR, RECORD_LIMIT, _sign, approval_contract, approved_templates, candidate_id,
-    check_tolerance, design_for as registered_design, resolve_anchor,
+    approval_contract, candidate_id,
+    check_tolerance, design_for as registered_design, publish_definition, resolve_anchor,
 )
 from capabilities.dataset_authoring.retained_reasoning import retained_shortcuts
 from capabilities.task_catalog.interactive_programs import controller_id
 from service_access.access_scope import current_access, workspace_path
 from service_access.scene_service import load_service_client_config
-from storage.confined_files import open_write, read_bytes
-from storage.file_lock import file_lock
+from storage.confined_files import read_bytes
 
 def design_for(value):
     from capabilities.dataset_authoring.answer_contracts import validate_contract_declaration
-    from capabilities.task_catalog.benchmark import builtin_templates
+    from capabilities.task_catalog.benchmark import catalog_definitions
 
-    template = registered_design(value, builtin_templates())
+    template = registered_design(value, catalog_definitions())
     if 'operator_program' in template and not template['protocol']['interaction_required']:
         validate_contract_declaration(template)
     return template
@@ -45,7 +44,7 @@ def design_guide():
         'parameter_types': list(PARAMETER_TYPES),
         'one_of': ['task_id', 'capability_id'],
         'optional_fields': sorted(V3_OPTIONAL),
-        'previous_proposal': {'schema': SCHEMA, 'fields': sorted(FIELDS)},
+        'parameterized_proposal': {'schema': SCHEMA, 'fields': sorted(FIELDS)},
         'evidence_roles': {
             'scene': {'kind': 'scene'},
             'view': {'kind': 'view', 'parameter': 'public zero-based view index parameter'},
@@ -57,6 +56,12 @@ def design_guide():
             'episode': {'kind': 'episode'},
         },
         'composition': 'Choose one catalog task or capability. Supply controller_id for interactive tasks. An existing base_template_id is optional lineage.',
+        'world_measurement': (
+            'For a registered world program supply base_template_id, title, prompt_template with '
+            '{profile_id}, {seed}, {difficulty}, measurement_gap, evidence_requirements, difficulty_controls '
+            'and rejection_rules. Keep the public query and replay contract. Preview the accepted observations '
+            'before independent review. For interactive controls provide success, failure and wrong_order action traces.'
+        ),
         'reasoning_contract': {
             'schema': REASONING_SCHEMA,
             'fields': sorted(REASONING_FIELDS),
@@ -81,7 +86,7 @@ def design_guide():
         'static_answer_fields': V3_OUTPUT_FIELDS, 'closed_loop_answer_fields': {'success': 'boolean'},
         'static_fields': ['output_kind', 'output_schema'], 'interactive_fields': ['controller_id'],
         'closed_loop_adapters': sorted(INTERACTIVE_PROGRAM_IDS), 'operators': operator_catalog(),
-        'program': {'schema': ROLE_PROGRAM_SCHEMA, 'legacy_schema': PROGRAM_SCHEMA, 'steps': [
+        'program': {'schema': ROLE_PROGRAM_SCHEMA, 'parameterized_schema': PROGRAM_SCHEMA, 'steps': [
             {'id': 'step identifier', 'op': 'registered operator', 'args': [
                 'one of {parameter: name}, {step: preceding step id}, {value: scalar}, {role: declared evidence role}']},
         ], 'result': 'answer field to step identifier map'},
@@ -90,19 +95,21 @@ def design_guide():
 
 def review_design(request):
     """Report author-correctable input issues without signing or admitting a candidate."""
-    from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, SCHEMA, V3_SCHEMA
+    from capabilities.task_catalog.composed_templates import SCHEMA, V3_SCHEMA
     from capabilities.task_catalog.execution_support import supports
     from capabilities.task_catalog.template_admission import KEY
 
     design = request.get('design')
     key = request.get('candidate_key')
     issues = []
-    if isinstance(design, dict) and design.get('schema') in (LEGACY_SCHEMA, SCHEMA, V3_SCHEMA):
+    if isinstance(design, dict) and design.get('schema') in (SCHEMA, V3_SCHEMA):
         if not isinstance(key, str) or not KEY.fullmatch(key):
             issues.append('Set candidate_key on the design request, outside the proposal. Use 1-80 letters, '
                           'digits, underscores or hyphens starting with a letter or digit.')
     try:
         template = design_for(design)
+        if template.get('world_program') and key is not None:
+            candidate_id(template, key)
     except ValueError as error:
         issues.append(str(error))
     if issues:
@@ -118,7 +125,13 @@ def review_design(request):
               'native_replay_available': bool(supports(template.get('base_template_id', '')).get('native_derivation')),
               'interaction_required': template['protocol']['interaction_required'],
               'next': 'Use accepted evidence for independent review, then select the approved template ID in S1.'}
-    if 'operator_program' in template:
+    if template.get('world_program'):
+        result.update(world_program=template['world_program'], oracle_version='world.v1',
+                      parameters=template['parameters'], output_schema=template['output_schema'],
+                      next='Use the selected generation profile and approved S2/S3 evidence for independent review before S4.')
+        if key is not None:
+            result['template_id'] = candidate_id(template, key)
+    elif 'operator_program' in template:
         from capabilities.task_catalog.composed_templates import program_binding
         template_id = candidate_id(template, request.get('candidate_key'))
         result.update(template_id=template_id, oracle_version=program_binding(template_id),
@@ -301,17 +314,18 @@ def admit(request, service_config):
     base = design_for(design)
     composed = 'operator_program' in base
     interactive = base['protocol']['interaction_required']
-    if interactive and not composed:
-        raise ValueError('Closed-loop admission requires a composed program')
+    world = base.get('world_program')
+    if interactive and not (composed or world):
+        raise ValueError('Closed-loop admission requires an executable interaction program')
     from capabilities.task_catalog.execution_support import supports
     if not composed and not supports(base['base_template_id']).get('native_derivation'):
         raise ValueError('The parent template needs an implemented native oracle for independent replay')
+    index = read_review_rows(source)
     template_id = candidate_id(base, request['candidate_key'])
     template = {**base, 'id': template_id}
-    reviewed_template = template if composed else {**base, 'id': base['base_template_id']}
+    reviewed_template = template if composed or world else {**base, 'id': base['base_template_id']}
     tolerance = request.get('tolerance')
     check_tolerance(template, tolerance)
-    index = read_review_rows(source)
     items = {row['item_id']: row for row in request['items']}
     answers = {row['item_id']: row['answer'] for row in request['answers']}
     blind_ids, holdout_ids = request.get('blind_ids'), request.get('holdout_ids')
@@ -347,7 +361,13 @@ def admit(request, service_config):
         if receipt.get('split') and row.get('split') and row['split'] != receipt['split']:
             raise ValueError('Review evidence must preserve its accepted dataset partition')
         prepare_parameters(reviewed_template, row)
-        sample = bind_record(reviewed_template, row, source.parent, receipt)
+        if world:
+            from capabilities.dataset_authoring.source_binding import derive_source_answer
+
+            answer, _ = derive_source_answer(template, row, source.parent, receipt)
+            sample = bind_record(template, row, source.parent, receipt, derived_answer=answer)
+        else:
+            sample = bind_record(reviewed_template, row, source.parent, receipt)
         retained = None
         if row.get('retained_interaction'):
             from capabilities.dataset_authoring.retained_interaction import validate_control_evidence
@@ -373,7 +393,7 @@ def admit(request, service_config):
         assets = [file.resolve() for file in sample['assets']]
         validate_public_assets(assets, sample['source_provenance']['path'])
         item = items[item_id]
-        if composed and item.get('case_binding') != case_binding(template, row):
+        if (composed or world) and item.get('case_binding') != case_binding(template, row):
             raise ValueError('The reviewed case inputs changed: ' + item_id)
         reviewed = [Path(ref['file']).resolve() for ref in item['attachments']]
         labels = [ref['label'] for ref in item['attachments'][:len(media)]]
@@ -398,7 +418,7 @@ def admit(request, service_config):
         if interactive:
             from capabilities.task_catalog.composed_templates import program_binding
 
-            if gold['oracle_version'] != program_binding(template_id):
+            if gold['oracle_version'] != ('world.v1' if world else program_binding(template_id)):
                 raise ValueError('Review answers must use the candidate version binding')
             if retained and answers[item_id] != {'execution_id': review_execution_id(item['case_binding'])}:
                 raise ValueError('Retained independent answer must identify its sealed review execution')
@@ -434,46 +454,19 @@ def admit(request, service_config):
         raise ValueError('Replayed outcomes must change with the target relation and stay stable under its irrelevant control')
     if shortcut_checks and not interactive and template['output_kind'] == 'boolean':
         validate_boolean_omissions(truth, shortcut_checks, request['holdout_ids'])
-    from capabilities.task_catalog.catalog_source import builtin_templates
+    from capabilities.task_catalog.catalog_source import catalog_definitions
 
-    builtins = builtin_templates()
-    original = resolve_anchor(design, builtins)
+    original = resolve_anchor(design, catalog_definitions())
     record = {'id': template_id, 'design': design, 'base_contract': approval_contract(original),
               'reviewers': reviewers, 'review_authority': {
                   'host_id': access.scope.host_id, 'session_id': access.scope.session_id,
                   'workspace_id': access.scope.workspace_id},
               'replayed_items': len(index), 'tolerance': tolerance,
               'reasoning_profile': template.get('reasoning_profile')}
-    payload = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
-    file = CANDIDATE_DIR / (template_id + '.json')
-    envelope = {'payload': payload.decode(), 'signature': _sign(access, payload)}
-    content = json.dumps(envelope, ensure_ascii=False).encode()
-    if len(content) > RECORD_LIMIT:
-        raise ValueError('Keep the approved template definition within the catalog record limit')
-    with file_lock(CANDIDATE_DIR / '.admission.lock'):
-        if composed:
-            from capabilities.task_catalog.composed_templates import program_definition
-
-            for existing in approved_templates(builtins):
-                if (existing['id'] != template_id and existing['task_id'] == template['task_id']
-                        and 'operator_program' in existing and program_definition(existing) == program_definition(template)):
-                    raise ValueError('This measurement already has an approved program: ' + existing['id'])
-        try:
-            prior = json.loads(read_bytes(access.root_path, file, limit=RECORD_LIMIT))
-        except FileNotFoundError:
-            prior = None
-        if prior is not None:
-            import hmac
-
-            previous = json.loads(prior['payload'])
-            if (not hmac.compare_digest(_sign(access, prior['payload'].encode()), prior['signature'])
-                    or any(previous.get(field) != record[field] for field in ('design', 'base_contract', 'tolerance'))):
-                raise ValueError('A published candidate version is immutable. Use a new revision key')
-        else:
-            with open_write(access.root_path, file) as stream:
-                stream.write(content)
+    publish_definition(access, template['task_id'], record, template=template)
     return {'state': 'approved', 'template_id': template_id, 'task_id': template['task_id'],
             'reviewed_items': len(index), 'quality_basis': 'blind_review_and_native_replay',
+            **({'oracle_version': 'world.v1'} if world else {}),
             **({'oracle_version': template_id + '/program-v1'} if composed else {})}
 
 
@@ -491,14 +484,15 @@ def preview(request, service_config):
     source = workspace_path(request['evidence'])
     policy = load_policy(current_access().root_path, service_config)
     template = design_for(request['design'])
-    if 'operator_program' not in template:
-        raise ValueError('Preview is for composed templates')
+    world = template.get('world_program')
+    if 'operator_program' not in template and not world:
+        raise ValueError('Preview requires an executable program')
     tolerance = request.get('tolerance')
     if tolerance is not None:
         check_tolerance(template, tolerance)
         template['candidate_tolerance'] = tolerance
-    template['id'] = candidate_id(template, request['candidate_key'])
     index = read_review_rows(source)
+    template['id'] = candidate_id(template, request['candidate_key'])
     ids = request.get('item_ids') or list(index)
     if not isinstance(ids, list) or not 1 <= len(ids) <= 32 or set(ids) - index.keys():
         raise ValueError('Select up to 32 evidence item IDs in one review batch')
@@ -520,6 +514,21 @@ def preview(request, service_config):
         observation_sources(row, source.parent, receipt)
         prepare_parameters(template, row)
         parameters = row['parameters']
+        if world:
+            from capabilities.dataset_authoring.source_binding import derive_source_answer
+            from capabilities.dataset_authoring.question_writing import question_text, validate_spec
+
+            answer, _ = derive_source_answer(template, row, source.parent, receipt)
+            spec = validate_spec(row['question_spec'], parameters, len(row.get('media', ())), ())
+            packet = {'question': question_text({**spec, 'options': []})}
+            if request.get('packets'):
+                packet['case_binding'] = case_binding(template, row)
+                if interactive:
+                    packet.update(template=template, parameters=parameters)
+            else:
+                packet['answer'] = answer
+            result[row['item_id']] = packet
+            continue
         from capabilities.task_catalog.composed_templates import render_prompt
 
         question = render_prompt(template, parameters)
@@ -579,7 +588,7 @@ def preview(request, service_config):
             )
         result[row['item_id']] = packet
     return {'state': 'replayed', 'template_id': template['id'],
-            'oracle_version': program_binding(template['id']), 'items': result}
+            'oracle_version': 'world.v1' if world else program_binding(template['id']), 'items': result}
 
 
 def search_public_prefix(observe_prefix, initial, query, *, navigation):
@@ -671,6 +680,13 @@ def play(packet, actions, *, config=None, execution_id=None, step_index=None, ex
     from capabilities.evaluation.benchmark.review_packet_codec import expand_symbolic_review_packet
 
     packet = expand_symbolic_review_packet(packet)
+    if packet.get('template', {}).get('world_program'):
+        from capabilities.dataset_authoring.world_replay import WorldEpisode
+
+        if not packet['template']['protocol']['interaction_required'] or any(
+                value is not None for value in (execution_id, step_index, expected_state_version, answers, prefixes)):
+            raise ValueError('World review requires a single full action prefix for the assigned interactive item')
+        return WorldEpisode.from_parameters(packet['template'], packet['parameters']).review(actions)
     search_query = None
     if (isinstance(actions, list) and len(actions) == 1 and isinstance(actions[0], dict)
             and set(actions[0]) == {'public_search'}):
@@ -771,6 +787,12 @@ def play(packet, actions, *, config=None, execution_id=None, step_index=None, ex
 
 
 def review_episode(template, gold, submission, *, config=None):
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_replay import score_world
+
+        if not isinstance(submission, dict) or set(submission) != {'actions'}:
+            raise ValueError('Submit the independent sequence of world actions')
+        return score_world(gold, {'answer': submission['actions']}, template)
     if gold.get('retained_interaction'):
         from capabilities.dataset_authoring.retained_interaction import score_execution
 
@@ -816,7 +838,8 @@ def validate_episode_controls(template, truth, cases, controls):
     reordered = replay('control', wrong_order)
     if (not accepted['success'] or changed['success'] or not invariant['success']
             or failure['success'] or reordered['success']
-            or not any(result['base_success'] and not result['success'] for result in (changed, failure, reordered))):
+            or ('operator_program' in template and not any(
+                result['base_success'] and not result['success'] for result in (changed, failure, reordered)))):
         raise ValueError('Closed-loop controls must isolate the proposed goal using executed trajectories')
 
 

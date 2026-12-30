@@ -8,13 +8,11 @@ from capabilities.task_catalog.template_program import (
     NAME, OPERATORS, REASONING_TAGS, SPATIAL_REASONING_TAGS, compile_program, program_profile,
 )
 
-LEGACY_SCHEMA = 'benchforge.template-proposal/v1'
 SCHEMA = 'benchforge.template-proposal/v2'
 V3_SCHEMA = 'benchforge.template-proposal/v3'
 REASONING_SCHEMA = 'benchforge.reasoning-contract/v1'
 BASE_FIELDS = {'schema', 'base_template_id', 'title', 'prompt_template', 'measurement_gap',
                'evidence_requirements', 'difficulty_controls', 'rejection_rules', 'parameters', 'program'}
-LEGACY_FIELDS = BASE_FIELDS
 FIELDS = BASE_FIELDS | {'reasoning_contract'}
 V3_FIELDS = (FIELDS - {'base_template_id'}) | {'evidence_roles'}
 PARAMETER_TYPES = ('string', 'number', 'integer', 'boolean', 'vector3', 'object', 'array')
@@ -82,18 +80,6 @@ def require_prompt_matches(template, spec, parameters):
         raise ValueError(
             'question_spec.stem must match the approved template prompt after parameter substitution'
         )
-
-
-def _ancestors(program):
-    by_id = {step['id']: step for step in program['steps']}
-    result = {}
-    for step in program['steps']:
-        parents = [arg['step'] for arg in step['args'] if 'step' in arg]
-        ancestors = set(parents)
-        for parent in parents:
-            ancestors.update(result[parent])
-        result[step['id']] = ancestors
-    return result
 
 
 class _Expressions:
@@ -202,7 +188,7 @@ def _validate_reduced_program(expressions, program, original, original_outputs, 
 
 
 def _validate_reasoning_contract(contract, program, types, result_fields, *, interactive, prompt_fields,
-                                 strict=True, evidence_roles=None):
+                                 evidence_roles=None):
     if not isinstance(contract, dict):
         raise ValueError(f'reasoning_contract must be an object with fields {sorted(REASONING_FIELDS)}')
     problems = []
@@ -230,30 +216,29 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
                          'Set reasoning_contract.critical_steps to a nonempty array of exact program step ID strings. '
                          f'Available step IDs and reasoning tags: {available}. '
                          'Use the same IDs in shortcuts[].omits, one omission per reduced program.')
-    if strict:
-        expressions = _Expressions()
-        original, original_outputs, effective = expressions.program(program)
-        live = expressions.reachable(original_outputs)
-        live_parameters = {expressions.nodes[value][2] for value in live
-                           if expressions.nodes[value][0] == 'parameter'}
-        if evidence_roles is not None:
-            live_parameters.update((evidence_roles[expressions.nodes[value][2]].get('parameter')
-                                    for value in live if expressions.nodes[value][0] == 'role'))
-            for value in live:
-                if expressions.nodes[value][0] != 'role':
-                    continue
-                role = evidence_roles[expressions.nodes[value][2]]
-                if role['kind'] == 'event':
-                    live_parameters.update(role['contract'][key].split('.', 1)[0]
-                                           for key in ('subject_role', 'other_role') if key in role['contract'])
-            live_parameters.discard(None)
-        hidden = live_parameters - prompt_fields
-        if hidden:
-            raise ValueError('Answer program parameters must be visible in the public question: ' + ', '.join(sorted(hidden)))
-        if any(name not in effective or original[name] not in live for name in critical_steps):
-            raise ValueError('Identity, constant and bypassed operations cannot count as critical reasoning steps')
-        if len({original[name] for name in critical_steps}) != len(critical_steps):
-            raise ValueError('Duplicated operator expressions cannot count as distinct critical reasoning steps')
+    expressions = _Expressions()
+    original, original_outputs, effective = expressions.program(program)
+    live = expressions.reachable(original_outputs)
+    live_parameters = {expressions.nodes[value][2] for value in live
+                       if expressions.nodes[value][0] == 'parameter'}
+    if evidence_roles is not None:
+        live_parameters.update((evidence_roles[expressions.nodes[value][2]].get('parameter')
+                                for value in live if expressions.nodes[value][0] == 'role'))
+        for value in live:
+            if expressions.nodes[value][0] != 'role':
+                continue
+            role = evidence_roles[expressions.nodes[value][2]]
+            if role['kind'] == 'event':
+                live_parameters.update(role['contract'][key].split('.', 1)[0]
+                                       for key in ('subject_role', 'other_role') if key in role['contract'])
+        live_parameters.discard(None)
+    hidden = live_parameters - prompt_fields
+    if hidden:
+        raise ValueError('Answer program parameters must be visible in the public question: ' + ', '.join(sorted(hidden)))
+    if any(name not in effective or original[name] not in live for name in critical_steps):
+        raise ValueError('Identity, constant and bypassed operations cannot count as critical reasoning steps')
+    if len({original[name] for name in critical_steps}) != len(critical_steps):
+        raise ValueError('Duplicated operator expressions cannot count as distinct critical reasoning steps')
     required_reasoning = contract['required_reasoning']
     if (not isinstance(required_reasoning, list) or not required_reasoning
             or any(not isinstance(value, str) for value in required_reasoning)
@@ -297,31 +282,25 @@ def _validate_reasoning_contract(contract, program, types, result_fields, *, int
         shortcut_ids_in_program = {step['id'] for step in shortcut['program']['steps']}
         if set(omitted) & shortcut_ids_in_program:
             raise ValueError('A shortcut program cannot retain a step it claims to omit')
-        if strict:
-            _, reduced_outputs, _ = expressions.program(shortcut['program'])
-            reduced_reachable = expressions.reachable(reduced_outputs)
-            _validate_reduced_program(expressions, program, original, original_outputs, shortcut, reduced_outputs,
-                                      reduced_reachable)
-            if expressions.reasoning_count(reduced_reachable) >= expressions.reasoning_count(live):
-                raise ValueError('A shortcut program must reduce the number of answer-contributing reasoning steps')
+        _, reduced_outputs, _ = expressions.program(shortcut['program'])
+        reduced_reachable = expressions.reachable(reduced_outputs)
+        _validate_reduced_program(expressions, program, original, original_outputs, shortcut, reduced_outputs,
+                                  reduced_reachable)
+        if expressions.reasoning_count(reduced_reachable) >= expressions.reasoning_count(live):
+            raise ValueError('A shortcut program must reduce the number of answer-contributing reasoning steps')
         covered.update(omitted)
         shortcut_ids.add(shortcut['id'])
     if covered != set(critical_steps):
         raise ValueError('Every critical reasoning step must have an omission check')
-    if strict:
-        ancestors = {name: set(expressions.reachable({'step': original[name]})) - {original[name]}
-                     for name in critical_steps}
-        step_expressions = original
-    else:
-        ancestors = _ancestors(program)
-        step_expressions = {name: name for name in critical_steps}
+    ancestors = {name: set(expressions.reachable({'step': original[name]})) - {original[name]}
+                 for name in critical_steps}
     critical_depths = {}
     for step in program['steps']:
         step_id = step['id']
         if step_id in critical_steps:
             critical_depths[step_id] = 1 + max(
                 (depth for parent, depth in critical_depths.items()
-                 if step_expressions[parent] in ancestors[step_id]),
+                 if original[parent] in ancestors[step_id]),
                 default=0,
             )
     critical_depth = max(critical_depths.values(), default=0)
@@ -386,16 +365,15 @@ def _validate_static_schema(schema, result_fields):
             raise ValueError(f'output_schema.{field} must document the required {expected} program result')
 
 
-def composed_candidate(base, design, *, allow_legacy=False):
+def composed_candidate(base, design):
     interactive = base['protocol']['interaction_required']
     if not isinstance(design, dict):
         raise ValueError('Template proposal must be an object')
     schema = design.get('schema')
-    legacy = schema == LEGACY_SCHEMA
+    if schema not in (SCHEMA, V3_SCHEMA):
+        raise ValueError('Template proposals require an executable reasoning contract in v2 or v3')
     v3 = schema == V3_SCHEMA
-    if legacy and not allow_legacy:
-        raise ValueError('New template proposals must include the executable reasoning contract in v2 or v3')
-    fields = LEGACY_FIELDS if legacy else FIELDS
+    fields = FIELDS
     if v3:
         fields = V3_FIELDS | base['composition_anchor'].keys()
         if interactive:
@@ -481,16 +459,16 @@ def composed_candidate(base, design, *, allow_legacy=False):
             raise ValueError('Live sensor roles require the native multi-room manipulation controller (C81-T01)')
     compile_program(design['program'], types, result_fields, interactive=interactive,
                     **({'evidence_roles': roles} if v3 else {}))
-    if not interactive and not allow_legacy:
+    if not interactive:
         _validate_static_schema(output_schema, result_fields)
         if kind in ('choice', 'label'):
             composed_answer_domain(design['program'], next(iter(result_fields)))
     if v3 and program_roles(design['program']) != set(roles):
         unused = sorted(set(roles) - program_roles(design['program']))
         raise ValueError(f'Each declared evidence role must be used by the answer program. Unused: {unused}')
-    profile = None if legacy else _validate_reasoning_contract(
+    profile = _validate_reasoning_contract(
         design['reasoning_contract'], design['program'], types, result_fields, interactive=interactive,
-        prompt_fields=prompt_fields, strict=v3 or not allow_legacy, evidence_roles=roles,
+        prompt_fields=prompt_fields, evidence_roles=roles,
     )
     template = {
         **base, 'title': design['title'], 'prompt_template': design['prompt_template'],
@@ -502,16 +480,17 @@ def composed_candidate(base, design, *, allow_legacy=False):
         'effective_oracle': 'Published operator program ' + design['program']['schema'],
         'operator_program': design['program'],
     }
+    # A new operator program replaces any generator inherited through its lineage.
+    template.pop('world_program', None)
+    template.pop('program_version', None)
     if v3:
         template['evidence_roles'] = roles
         if requirements:
             template['observation_requirements'] = requirements
-    if profile is not None:
-        # Preserve author annotations in candidate_design only. Runtime and replay
-        # consume the same four executable fields as previously admitted versions.
-        template['reasoning_contract'] = {key: value for key, value in design['reasoning_contract'].items()
-                                          if key in REASONING_FIELDS}
-        template['reasoning_profile'] = profile
+    # Keep explanatory notes outside the executable reasoning contract.
+    template['reasoning_contract'] = {key: value for key, value in design['reasoning_contract'].items()
+                                      if key in REASONING_FIELDS}
+    template['reasoning_profile'] = profile
     return template
 
 

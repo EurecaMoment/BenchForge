@@ -34,7 +34,6 @@ from capabilities.dataset_authoring.source_binding import (
 from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
 from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.answer_scoring import score
-from capabilities.task_catalog.template_admission import _sign
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read, rows, select, write
 from storage.confined_files import open_read, open_write, read_bytes
@@ -45,7 +44,12 @@ REVIEW_FOLDER = Path('.benchforge/item-quality')
 QUALITY_POLICY = 'benchforge.delivery-quality/batch-v5'
 
 
-def quality_work(questions, answers, templates, admitted_controls=(), variants=None, *, review_variants=None,
+def _sign(access, data):
+    domain = b'benchforge.delivery-review/v1\0' + access.scope.workspace_id.encode() + b'\0'
+    return hmac.digest(access.template_key.encode(), domain + data, 'sha256').hex()
+
+
+def quality_work(questions, answers, templates, *, variants=None, review_variants=None,
                  review_fraction=0):
     """Choose reproducible samples within each template and dataset split."""
     groups = defaultdict(list)
@@ -68,11 +72,11 @@ def quality_work(questions, answers, templates, admitted_controls=(), variants=N
     for (tid, split), rows in groups.items():
         items = sorted(item for item, _ in rows)
         rng = Random(f'{QUALITY_POLICY}:{tid}:{split}')
-        legacy = [item for item in items if not answers[item].get('retained_interaction')]
-        eligible = [item for item in legacy if valid_control_pair(variants.get(item), tid)]
-        if tid not in admitted_controls and legacy:
-            prior = [item for item in legacy if valid_control_pair(review_variants.get(item), tid)]
-            original = rng.choice(prior or legacy)
+        paired_items = [item for item in items if not answers[item].get('retained_interaction')]
+        eligible = [item for item in paired_items if valid_control_pair(variants.get(item), tid)]
+        if paired_items:
+            prior = [item for item in paired_items if valid_control_pair(review_variants.get(item), tid)]
+            original = rng.choice(prior or paired_items)
             # New reusable controls must not move any existing blind sample.
             control = original if original in eligible or not eligible else eligible[0]
             work[control]['control'] = True
@@ -220,6 +224,7 @@ def _review_item(root, question, omitted, *, _signed_text=None):
     return {'item_id': question['item_id'], 'question': text,
             'options': presentation['options'],
             'attachments': [file for i, file in enumerate(files) if i != omitted],
+            **({'output_kind': 'world_result'} if question.get('output_kind') == 'world_result' else {}),
             'output_schema': question.get('output_schema'),
             'provided_information': question.get('provided_information'),
             'reference_frame': question.get('reference_frame'),
@@ -428,7 +433,13 @@ def validate_review_answer(question, result):
     answer = result['answer']
     if question.get('interaction') is not None:
         contract = question['interaction']
-        if 'action_contract' in contract:
+        if question.get('output_kind') == 'world_result':
+            validate_answer(question, answer)
+            actions = answer['answer']
+            if (not isinstance(actions, list) or not 0 < len(actions) <= contract['max_actions']
+                    or any(not isinstance(step, dict) or not isinstance(step.get('action'), str) for step in actions)):
+                raise AnswerContractError('Submit the executed action objects in the answer array within max_actions')
+        elif 'action_contract' in contract:
             if (not isinstance(answer, dict) or set(answer) != {'execution_id'}
                     or not isinstance(answer['execution_id'], str) or not answer['execution_id']):
                 raise AnswerContractError('Submit the execution_id returned by the independent native review')
@@ -640,6 +651,12 @@ def item_review(request, seal=False, *, config=None):
                 'review_scope': {**asdict(access.scope), 'root_path': access.root_path},
             }}
         if template['protocol']['interaction_required']:
+            if template.get('world_program'):
+                from capabilities.dataset_authoring.world_replay import world_interaction
+
+                if question.get('interaction') != world_interaction(template, authority['parameters']):
+                    raise ValueError('Review requires the initial observation of the frozen world')
+                return {**public, '_episode_packet': {'template': template, 'parameters': authority['parameters']}}
             from capabilities.dataset_authoring.pipeline_interaction import initial_observation
 
             from capabilities.task_catalog.interactive_programs import controller_id
@@ -690,6 +707,10 @@ def item_review(request, seal=False, *, config=None):
     answer_error = None
     try:
         validate_review_answer(question, result)
+        if template.get('world_program') and question.get('interaction') and result['status'] == 'answerable':
+            # Reject malformed action prefixes now. A well-formed failed solution
+            # remains an independent observation for the disagreement check.
+            review_score(authority, result['answer'], template, config)
     except AnswerContractError as error:
         # A malformed answer cannot pass. Preserve a concrete finding about
         # the frozen public packet so a format retry cannot hide the defect.
@@ -807,7 +828,7 @@ def replay(template, record, base, receipts, policy, *, require_registered=False
         if not validated_truth or admitted != CONTROL_EVIDENCE_VERSION:
             validate_control_evidence(record, template, receipt, sample['oracle'], config)
     elif derived_dependencies is None and (
-            not validated_truth or execution_template_id(template) in CERTIFIED_CENTER_PROGRAMS
+            not validated_truth or template.get('world_program') or execution_template_id(template) in CERTIFIED_CENTER_PROGRAMS
             or (template.get('base_template_id', template['id']) == 'C15-T01' and 'segment' in record['parameters'])
             or (template['id'] in ('C77-T01', 'C74-T01') and
                 (template.get('observation_requirements') or {}).get('require_physical_interaction'))):
@@ -1045,7 +1066,12 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
                                       tolerance=template.get('candidate_tolerance'), dependencies=dependencies, config=config)
     from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_IDS, controller_id
 
-    if authority.get('retained_interaction') or controller_id(template) in INTERACTIVE_PROGRAM_IDS:
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_replay import world_interaction
+
+        if question.get('interaction') != world_interaction(template, source['parameters']):
+            raise ValueError('Published interaction differs from the accepted world')
+    elif authority.get('retained_interaction') or controller_id(template) in INTERACTIVE_PROGRAM_IDS:
         from capabilities.dataset_authoring.retained_interaction import published_interaction
 
         expected_interaction = published_interaction(
@@ -1099,7 +1125,8 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
                                  **({'public_intervention': {'parameter': projections[role][1],
                                                              'value': projections[role][2]}}
                                     if role in (projections or {}) and projections[role][1] in (
-                                        NATIVE_CONTROL_FIELDS | {'margin', 'opening', 'step', 'box_size'}) else {})}
+                                        NATIVE_CONTROL_FIELDS | {'margin', 'opening', 'step', 'box_size',
+                                                                 'world_intervention'}) else {})}
                           for role in ('changed', 'invariant')})
     full_review = review_receipt(root, published_question, None, authority)
     if _review_needs_format_repair(question, full_review):
@@ -1232,6 +1259,10 @@ def try_control_receipt(receipts, record):
 
 
 def control_preserves(gold, template, variant, config):
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_replay import world_preserves
+
+        return world_preserves(gold, template, variant['world_intervention'])
     if not template['protocol']['interaction_required']:
         return review_agrees(gold, variant['oracle'], template, config)
     actions = gold['quality_input']['record']['provenance']['derivation']['actions']
@@ -1255,6 +1286,23 @@ def verify_control_pair(gold, template, split, source, pair, bases, projections,
     for role in ('changed', 'invariant'):
         record = pair[role]
         try:
+            if template.get('world_program'):
+                from capabilities.dataset_authoring.world_program import verify_world_observation
+
+                projection = projections.get(role)
+                if (role in authored or record != frozen['record']
+                        or record.get('parameters') != gold['parameters']
+                        or source['parameters'] != gold['parameters']
+                        or baseline.get('split') != split or record.get('split') != split
+                        or not isinstance(projection, (tuple, list)) or len(projection) != 3
+                        or tuple(projection[:2]) != (role, 'world_intervention')):
+                    raise ValueError('Use both registered controls on the frozen world and item split')
+                dependencies.add(verify_world_observation(template, record, baseline, bases[role]))
+                variant = {'world_intervention': projection[2]}
+                if control_preserves(gold, template, variant, config) != (role == 'invariant'):
+                    raise ValueError(f'The {role} control does not have the expected effect on the world objective')
+                evidence.append((control_identity(record), projection[2]))
+                continue
             variant = replay(template, deepcopy(record), bases[role], receipts, policy, config=config,
                              public_projection=projections.get(role), **episode)
             if role in authored:
@@ -1567,21 +1615,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                              candidate_questions=candidates, replay_trial=replay_trial,
                                              receipt_for=control_receipt, control_issues=control_issues,
                                               validate_trial=validate_trial)
-    from capabilities.task_catalog.catalog_source import builtin_templates
-    from capabilities.task_catalog.composed_templates import SCHEMA as COMPOSED_SCHEMA
-    from capabilities.task_catalog.template_admission import approved_templates
-
-    # Composed v2 admission already executed the changed and invariant controls.
-    admitted = {template['id'] for template in approved_templates(builtin_templates())
-                if template.get('candidate_design', {}).get('schema') == COMPOSED_SCHEMA
-                and template['id'] in templates
-                and all(templates[template['id']].get(field) == template.get(field) for field in (
-                    'operator_program', 'reasoning_contract', 'candidate_tolerance'
-                ))}
-    frozen = read(root / 'quality_report.json').get('generator_dependencies', {})
-    legacy_templates = {tid for tid, value in frozen.items()
-                        if value.get('schema') == 'benchforge.generator-dependencies/v1'}
-    work = quality_work(questions, answers, templates, admitted, variants, review_variants=review_variants)
+    work = quality_work(questions, answers, templates, variants=variants, review_variants=review_variants)
     batch_work = args.get('_batch_work') or {}
     if batch_work:
         for item, checks in work.items():
@@ -1664,8 +1698,6 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 if mapped_detection:
                     # Older S3 receipts used geometry kinds even for explicit instance-to-class dictionaries.
                     verified = None
-                if template['id'] in legacy_templates:
-                    verified = None  # Recompute after migration from deployment metadata to semantic versions.
                 from capabilities.dataset_authoring.observation_inputs import (
                     required_rgbd_roles, required_named_attachment_files,
                 )

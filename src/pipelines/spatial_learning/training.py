@@ -17,7 +17,7 @@ from pipelines.spatial_learning.curriculum import allocate, curriculum_settings,
 from pipelines.spatial_learning.curriculum import update_state
 from capabilities.dataset_authoring.dataset_bank import select_items, validate_spatial_partition
 from capabilities.evaluation.spatial.evaluation import (
-    grade_saved_answer, open_source, read_rows, synthetic_selection,
+    grade_saved_answer, open_source, partition_selection, read_rows,
 )
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import unique
@@ -61,7 +61,7 @@ def resolve_media(rows,dataset):
     return [{**row,'images':[str((dataset/p).resolve()) for p in row.get('images',[])]} for row in rows]
 
 
-def _formal_observations(question, root):
+def _public_observations(question, root):
     from capabilities.dataset_authoring.observation_inputs import image_type, references
     from capabilities.dataset_authoring.production import observation_bundles
 
@@ -98,8 +98,8 @@ def _formal_observations(question, root):
     return {'observations': observations} if observations else {}, images
 
 
-def _formal_examples(bank, root, partition, template_ids):
-    """Adapt accepted formal static questions to the local text/image solver."""
+def _dataset_examples(bank, root, partition, template_ids):
+    """Adapt audited static questions with frozen observation protocols to the local text/image solver."""
     from capabilities.evaluation.benchmark.protocol_scores import evaluation_templates
 
     training = partition == 'train'
@@ -119,7 +119,7 @@ def _formal_examples(bank, root, partition, template_ids):
         template = source_templates[contract['template_id']]
         if question.get('interaction') or template['protocol']['interaction_required']:
             continue
-        observations = _formal_observations(question, root)
+        observations = _public_observations(question, root)
         if observations is None:
             continue
         inputs, images = observations
@@ -127,7 +127,7 @@ def _formal_examples(bank, root, partition, template_ids):
         gold = {**truth[item_id], **binding, 'scoring_template': template}
         from capabilities.task_catalog.measurement_claims import claim_evidence
 
-        claim = claim_evidence(template, verified=bank.get('acceptance') == 'formal_s5')
+        claim = claim_evidence(template, verified=bank.get('acceptance') == 's5_audited')
         difficulty = gold.get('difficulty') or {}
         from capabilities.task_catalog.composed_templates import normalize_band
         level = {'Basic': 1, 'Intermediate': 2, 'Advanced': 3, 'Challenge': 3}.get(normalize_band(difficulty.get('structural_band')), 1)
@@ -173,12 +173,11 @@ def _check_training_sources(rows, questions):
 def _learning_source(bank, dataset, partition, template_ids):
     if bank is None and partition == 'train' and current_access() is not None:
         raise ValueError('Managed training requires an accepted question bank')
-    if bank is not None and bank['source'] == 'formal':
-        return _formal_examples(bank, dataset, partition, template_ids)
-    purpose = 'training' if partition == 'train' else 'synthetic_evaluation'
+    if bank is not None and bank['layout'] == 'dataset':
+        return _dataset_examples(bank, dataset, partition, template_ids)
     validate_spatial_partition(dataset, partition)
     folder = dataset / partition
-    selected = synthetic_selection(bank, partition, purpose, template_ids)
+    selected = partition_selection(bank, partition, template_ids)
     rows = read_rows(folder / ('sft.jsonl' if partition == 'train' else 'questions.jsonl'))
     if partition == 'train' and (bank is not None or current_access() is not None):
         _check_training_sources(rows, read_rows(folder / 'questions.jsonl'))
@@ -225,7 +224,7 @@ def _resume_contract(config, sources):
     for bank, root in sources:
         if bank is not None:
             evidence.append({'dataset': str(root.resolve()), 'files': bank['files'],
-                             'evidence_files': bank.get('evidence_files', {})})
+                             'evidence_files': bank['evidence_files']})
             continue
         if root in scanned:
             evidence.append(scanned[root])
@@ -291,18 +290,7 @@ def run(config,run_directory,solver=None):
     if config.get('resume'):
         resume = Path(config['resume']).resolve()
         saved = json.loads((resume / 'run-state.json').read_text(encoding='utf8'))
-        previous = saved.get('resume_contract')
-        if previous is None:
-            # Old runs recorded effective settings in their run directory.
-            prior = next((parent / 'config.json' for parent in resume.parents
-                          if (parent / 'config.json').is_file()), None)
-            if prior is None:
-                raise ValueError('Legacy checkpoint has no original run configuration')
-            settings = json.loads(prior.read_text(encoding='utf8'))
-            previous = {'settings': {key: value for key, value in settings.items()
-                                     if key not in {'resume', 'windows'}}}
-        if (previous['settings'] != frozen_resume['settings']
-                or previous.get('sources', frozen_resume['sources']) != frozen_resume['sources']):
+        if saved.get('resume_contract') != frozen_resume:
             raise ValueError('Training resume requires the original configuration and dataset versions')
         if windows < saved['next_window']:
             raise ValueError('Training resume cannot roll back completed windows')

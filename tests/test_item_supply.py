@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 from database.access import AccessScope
 from pipelines.benchmark.design.item_supply import estimate_item_supply
 from service_access.access_scope import TrustedAccess, access_context
@@ -22,7 +22,7 @@ def scene(ticks):
 
 class ItemSupplyTests(unittest.TestCase):
     def setUp(self):
-        self.catalog = {row['id']: row for row in builtin_templates()}
+        self.catalog = {row['id']: row for row in catalog_definitions()}
         self.tid = 'C29-T01'
         self.plan = {'assessment': {}, 'inputs': {}, 'template_contracts': [{'id': self.tid}],
                      'selections': [{'count': 4, 'template_ids': [self.tid]}]}

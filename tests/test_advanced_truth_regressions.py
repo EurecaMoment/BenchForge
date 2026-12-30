@@ -12,8 +12,8 @@ from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.spatial.environments import environment
 from capabilities.dataset_authoring.spatial.generation import make_item
 from capabilities.task_catalog.allocation import match_instances
-from capabilities.task_catalog.benchmark import builtin_templates
-from capabilities.task_catalog.spatial import templates
+from capabilities.task_catalog.benchmark import catalog_definitions
+from capabilities.task_catalog.registry import profile_templates
 from database.access import AccessScope
 from pipelines.benchmark.execution import template_review
 from service_access.access_scope import TrustedAccess, access_context, decode_ticket, sign_ticket
@@ -21,7 +21,7 @@ from service_access.access_scope import TrustedAccess, access_context, decode_ti
 
 class AdvancedTruthRegressions(TestCase):
     def test_decimal_absolute_boundaries_and_neighboring_rejections(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
         for index in range(1000):
             truth = Decimal(index) / 1000
             tolerance = Decimal('0.1')
@@ -34,7 +34,7 @@ class AdvancedTruthRegressions(TestCase):
                 self.assertFalse(score(gold, outside, template)['success'])
 
     def test_relative_decimal_boundary_and_zero_tolerance(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
         gold = {'answer': {'value': .7, 'unit': 'm'},
                 'tolerance': {'absolute': 0, 'relative': .1}}
         self.assertTrue(score(gold, {'value': .77, 'unit': 'm'}, template)['success'])
@@ -49,7 +49,7 @@ class AdvancedTruthRegressions(TestCase):
         self.assertFalse(score(gold, {'value': 1e308, 'unit': 'm'}, template)['success'])
 
     def test_finite_extreme_numeric_answers_publish_strict_json(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
         gold = {'answer': {'value': -1e308, 'unit': 'm'},
                 'tolerance': {'absolute': .1, 'relative': 0}}
         result = score(gold, {'value': 1e308, 'unit': 'm'}, template)
@@ -58,7 +58,7 @@ class AdvancedTruthRegressions(TestCase):
         self.assertEqual(Decimal(str(published['absolute_error'])), Decimal('2e308'))
 
     def test_extreme_angles_keep_periodic_equivalence_and_finite_diagnostics(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C17-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C17-T01')
         gold = {'answer': {'degrees': 1e308}, 'tolerance': {'absolute': .02}}
         equivalent = {'degrees': 1e308 % 360}
         self.assertTrue(score(gold, equivalent, template)['success'])
@@ -68,7 +68,7 @@ class AdvancedTruthRegressions(TestCase):
         json.dumps(actual, allow_nan=False)
 
     def test_extreme_vector_error_keeps_wrong_answer_and_serializable_diagnostic(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C60-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C60-T01')
         gold = {'answer': {'vector': [-1e308, 0, 0], 'unit': 'm', 'frame': 'worldXYZ'},
                 'tolerance': {'absolute': .02}}
         result = score(gold, {'vector': [1e308, 0, 0], 'unit': 'm', 'frame': 'worldXYZ'}, template)
@@ -81,7 +81,7 @@ class AdvancedTruthRegressions(TestCase):
         from capabilities.evaluation.benchmark.protocol_scores import evaluate
         from storage.artifacts import jsonl, rows
 
-        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
         common = {key: template[key] for key in
                   ('protocol_id', 'output_kind', 'output_schema')}
         common.update(template_id=template['id'], scorer_id=scorer_for(template['output_kind']),
@@ -122,7 +122,7 @@ class AdvancedTruthRegressions(TestCase):
         self.assertLess(observations.visits, size * 12)
 
     def test_delayed_inquiry_replays_every_hidden_hypothesis_within_budget(self):
-        template = next(row for row in templates() if row['id'] == 'N26.budget_query.delayed_feedback.v1')
+        template = next(row for row in profile_templates() if row['id'] == 'N26.budget_query.delayed_feedback.v1')
         public, authority = make_item(template, 33001, 2, 'regression')
         self.assertTrue(authority['demonstration']['success'])
         actions = []
@@ -137,7 +137,7 @@ class AdvancedTruthRegressions(TestCase):
         self.assertTrue(all(action == actions[0] for action in actions))
 
     def test_inquiry_reuses_a_paid_unconfirmed_observation_within_tighter_budget(self):
-        template = next(row for row in templates()
+        template = next(row for row in profile_templates()
                         if row['id'] == 'N26.budget_query.delayed_feedback.v1')
         _, authority = make_item(template, 0, 3, 'regression')
         costs = []
@@ -154,7 +154,7 @@ class AdvancedTruthRegressions(TestCase):
         self.assertEqual(max(costs), 10)
 
     def test_inquiry_policy_respects_reveal_and_confirmation_cost(self):
-        candidates = [row for row in templates() if row['id'].startswith('N26.')
+        candidates = [row for row in profile_templates() if row['id'].startswith('N26.')
                       and any('.' + profile + '.' in row['id']
                               for profile in ('multi_stage', 'blocked_route', 'delayed_feedback'))]
         for template in candidates:

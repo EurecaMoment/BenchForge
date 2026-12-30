@@ -7,7 +7,7 @@ from capabilities.dataset_authoring.collection_recovery import prepare_parameter
 from capabilities.dataset_authoring.fixed_constraints import history_location
 from capabilities.dataset_authoring.production import bind_record
 from capabilities.dataset_authoring.question_controls import apply_public_control, projected_controls
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 
 
 def test_lookup_uses_timestamp_and_object_and_never_guesses_a_duplicate():
@@ -23,7 +23,7 @@ def test_lookup_uses_timestamp_and_object_and_never_guesses_a_duplicate():
 
 
 def test_time_query_replaces_wrong_choice_contract_and_checks_public_card(tmp_path):
-    template = next(t for t in builtin_templates() if t['id'] == 'C72-T01')
+    template = next(t for t in catalog_definitions() if t['id'] == 'C72-T01')
     card = {'schema': SCHEMA, 'role': 'identity_card', 'object_id': 'cup',
             'positions': [{'time': 0, 'location': 'desk'}, {'time': 3, 'location': 'tray'}]}
     params = {'object': 'cup', 'time': 3, 'history': [{'time': 0, 'cup': 'desk'}, {'time': 3, 'cup': 'tray'}]}

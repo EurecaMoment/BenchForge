@@ -10,7 +10,7 @@ from capabilities import legacy_input as historic
 from database.access import AccessScope
 from service_access.access_scope import TrustedAccess, access_context
 from capabilities.dataset_authoring.adapters import generate
-from capabilities.dataset_authoring.question_writing import builtin_spec
+from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.task_catalog.benchmark import all_templates
 from pipelines.benchmark.execution.production_stages import validate_collection
 from capabilities.dataset_authoring.native_axis import validate_mesh_size_order
@@ -162,13 +162,13 @@ class NativeAuthoringContracts(unittest.TestCase):
         admission.update(template_id=tid, protocol_id=template["protocol_id"])
         private.write_text(json.dumps({"answer": sample["oracle"], "admission": admission}))
         identity = {"task_id": "test.scene0", "revision": 0}
-        recipe = {"schema": "benchforge.native-derivation/v1", "oracle": "builtin-template/v1",
+        recipe = {"schema": "benchforge.native-derivation/v1", "oracle": "parameter-oracle/v1",
                   "inputs": {key: {"path": str(self.evidence), "selector": "/" + key} for key in ("distance", "speed")}}
         row = {"item_id": "valid", "template_id": tid, "parameters": sample["parameters"], "media": [],
                "provenance": {**identity, "kind": "program", "path": str(private), "derivation": recipe},
-               "answer_selector": "/answer", "admission_selector": "/admission", "oracle_version": "builtin-template/v1",
+               "answer_selector": "/answer", "admission_selector": "/admission", "oracle_version": "parameter-oracle/v1",
                "provided_information": sample["provided_information"], "reference_frame": sample["reference_frame"],
-               "question_spec": builtin_spec(template, sample), "split": "train"}
+               "question_spec": parameter_spec(template, sample), "split": "train"}
         receipt = {**identity, **self.receipt, "state": "accepted", "authority": "production-service-task-record",
                    "split": "train", "scene_group_id": "scene-v1:test", "layout_id": "layout-v1:test"}
         source = self.root / "batch.jsonl"

@@ -11,7 +11,8 @@ from capabilities.dataset_authoring.spatial.task_generators.geometry import dist
 # Construct temporal observations or transformed views required for tasks, preserving cross-view object correspondences.
 def observed_scenes(scene,nid):
     if nid=='N09':
-        rng=random.Random(scene['seed']+19);permutation=list(range(len(scene['objects'])));rng.shuffle(permutation)
+        view_seed = scene.get('view_seed', scene['seed'])
+        rng=random.Random(view_seed+19);permutation=list(range(len(scene['objects'])));rng.shuffle(permutation)
         second=deepcopy(scene);second['objects']=[]
         angle=rng.choice([90,180,270]);removed=set(rng.sample(permutation,rng.randrange(3)))
         permutation=[i for i in permutation if i not in removed or i==0]
@@ -19,7 +20,7 @@ def observed_scenes(scene,nid):
             obj=deepcopy(scene['objects'][original]);obj['id']=f'object_{local}'
             obj['position']=[x+5 for x in rotate([v-5 for v in obj['position']],angle)];obj['heading']=(obj['heading']+angle)%360
             second['objects'].append(obj)
-        for extra in range(scene['seed']%2):
+        for extra in range(view_seed%2):
             obj=deepcopy(scene['objects'][0]);obj.update(id=f'object_{len(second["objects"])}',color='black',shape='diamond',position=[8.8,8.8])
             second['objects'].append(obj)
         return [scene,second],{f'object_{original}':f'object_{local}' for local,original in enumerate(permutation)}
@@ -113,7 +114,7 @@ def task(scene,nid,op):
           'event_after':('Recall the position immediately after marked_event_time.',positions[event_index+1])}
     elif nid=='N09':
         frames,matches=observed_scenes(scene,nid);target='object_0';local=matches[target];b=next(o for o in frames[1]['objects'] if o['id']==local)
-        inputs={'view_A_target':target,'labels':'Numeric labels are independent within each view. Match by visible shape and color; no shared entity labels.'}
+        inputs={'target_in_A':target,'labels':'Numeric labels are independent within each view. Match by visible shape and color; no shared entity labels.'}
         values={'target_match':('Which B-local ID is the A target?',local),
           'all_matches':('Give {A-local ID: B-local ID} for every object.',matches),
           'unmatched_a':('List A-local IDs that have no corresponding B object.',sorted(o['id'] for o in scene['objects'] if o['id'] not in matches)),

@@ -8,7 +8,7 @@ SENSOR_CHANNELS = frozenset({'imu', 'contact', 'rgbd_point_cloud'})
 
 
 # Minimum physical views per item for fixed answer programs using separate cameras.
-# An adapted stock template inherits the physical minimum of its executable base.
+# A variant inherits the physical minimum of its executable base.
 _FIXED_PUBLIC_VIEWS = {
     'C20-T01': 2, 'C21-T01': 2,
     'C27-T01': 2, 'C27-T02': 2, 'C27-T03': 2,
@@ -17,7 +17,7 @@ _FIXED_PUBLIC_VIEWS = {
 
 
 def execution_template_id(template):
-    """V3 parents describe lineage. Legacy variants inherit their parent's execution rules."""
+    """V3 parents describe lineage. Parameter variants inherit their parent's execution rules."""
     if 'composition_anchor' in template:
         return template['id']
     return template.get('base_template_id', template['id'])

@@ -15,7 +15,8 @@ import {ApiError, assertSessionDirectory, exists, inside, matchesSession, readJs
   scopeParams, token, workspaceRoots} from '../host/session_scope.mjs';
 import {createDatasetReader, createPublicArtifactProjector, PUBLIC_FIELDS, QUALITY_FIELDS} from './projections/public_artifacts.mjs';
 import {createWorkbenchReadRoutes} from './projections/routes.mjs';
-import {createWorkbenchReviewReader} from './sessions/stage_review.mjs';
+import {createScopedReader, createWorkbenchReviewReader} from './sessions/stage_review.mjs';
+import {createServiceClient, loadServiceConfig} from '../tools/scene/service_client.mjs';
 import {createStageReviewReader} from '../production/reviews.mjs';
 import {createProductionProgress} from './projections/progress.mjs';
 import {createRunReader, operationRunEntries, pipelineSceneIds} from './projections/run_queries.mjs';
@@ -152,23 +153,24 @@ function integer(value, fallback, maximum) {
 }
 
 /** Filter task templates by keywords and capabilities, calculating pagination and capability statistics. */
-async function templateCatalog(url, catalog) {
+async function templateCatalog(url, catalog, approved = []) {
   const query = (url.searchParams.get('q') || '').trim().toLocaleLowerCase();
   const capability = url.searchParams.get('capability') || '';
   const page = integer(url.searchParams.get('page'), 1, 1000000);
   const size = integer(url.searchParams.get('page_size'), 12, 48);
   const templates = catalog.tasks.flatMap((task) => task.templates.map((template) => ({
     ...pick(template, ['id', 'task_id', 'title', 'prompt_template', 'measurement_variant', 'output_kind',
-      'effective_measurement_conditions', 'status']),
-    task_name: task.name, family: task.family,
+      'effective_measurement_conditions']),
+    task_id: task.id, task_name: task.name, family: task.family ?? task.scene_family,
     capabilities: task.catalog_capability_links.map((node) => node.id),
   })));
+  templates.push(...approved);
   const filtered = templates.filter((row) => (!capability || row.capabilities.includes(capability)) &&
     (!query || [row.id, row.title, row.task_name, row.family, ...row.capabilities].join(' ').toLocaleLowerCase().includes(query)));
-  return {source: catalog.meta.version, task_count: catalog.tasks.length, template_count: templates.length,
+  return {source: catalog.meta.version, task_count: new Set(templates.map(row => row.task_id)).size, template_count: templates.length,
     capabilities: [...new Set(templates.flatMap((row) => row.capabilities))].sort(),
     total: filtered.length, page, pages: Math.max(1, Math.ceil(filtered.length / size)),
-    items: filtered.slice((page - 1) * size, page * size), execution_status: 'catalog_design; check adapters before production'};
+    items: filtered.slice((page - 1) * size, page * size), execution_status: 'Check evidence and execution requirements for each selected template.'};
 }
 
 /** Stream statistics for artifact manifest status and truncate returnable entries based on UI budget. */
@@ -461,7 +463,12 @@ function createWorkbenchDispatcher(config, registered, family, synthesisFactory,
       value = await sceneLibrary(limits, roots, url, request.signal, selection);
     }
     else if (view === 'scene_library' || view === 'scene_selection') value = await sceneLibrary(limits, roots, url, request.signal);
-    else if (view === 'catalog') value = await templateCatalog(url, taskTemplates);
+    else if (view === 'catalog') {
+      const workspace = requestedPath || (roots.length === 1 ? roots[0].path : '');
+      const approved = limits._readTemplates && workspace && scope.session_id && !scope.history
+        ? await limits._readTemplates(workspace, scope.session_id, request.signal) : [];
+      value = await templateCatalog(url, taskTemplates, approved);
+    }
     else if (view === 'plan_template') value = await readAssessmentTemplate();
     else if (view === 'run_product' && url.searchParams.get('product') === 'preparation') {
       if (roots.length !== 1 || !scope.session_id || scope.history)
@@ -501,11 +508,18 @@ export function createWorkbenchHandler(config, registered = () => [], family = a
 export async function apply(ctx, config) {
   const launch = launchEnvironmentOf(ctx);
   const environment = await databaseEnvironment(config.productionConfig, launch);
-  const reviews = createStageReviewReader({...config, getEnvironmentValue: name => launch.get(name)?.value});
+  const getEnvironmentValue = name => launch.get(name)?.value;
+  const reviews = createStageReviewReader({...config, getEnvironmentValue});
+  const service = config.productionConfig && createServiceClient(
+    await loadServiceConfig(config.productionConfig, {getEnvironmentValue}));
   const processes = createPythonProcessScope();
   ctx.effect(() => () => processes.dispose(), 'benchforge-workbench: Python process lifecycle');
   config = {...config, productionConfig: config.productionConfig ? path.resolve(config.productionConfig) : '',
     _readStageReview: createWorkbenchReviewReader(ctx.sessionQuery, ctx.benchforgeAccess, reviews),
+    _readTemplates: service && createScopedReader(ctx.sessionQuery, ctx.benchforgeAccess, async (_, __, signal) => {
+      const requestSignal = AbortSignal.any([AbortSignal.timeout(10000), signal]);
+      return (await service('/production/template-catalog', {view: 'templates'}, requestSignal)).items;
+    }),
     /** Merge database and request environments, then execute Python via the process scope held by the current host. */
     _executePython: (python, args, options = {}) => processes.execute(python, args,
       {...options, env: {...environment, ...options.env}})};

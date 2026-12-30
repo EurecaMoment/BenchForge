@@ -8,7 +8,7 @@ from capabilities.dataset_authoring.question_controls import projected_controls,
 from capabilities.dataset_authoring.stock_decision_variants import (
     final_predicates, minimum_turn, nearest_after_move, shortest_candidate,
 )
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 
 
@@ -50,7 +50,7 @@ class DecisionTests(TestCase):
                          {'value': False})
 
     def test_registered_replays_and_controls(self):
-        catalog = {row['id']: row for row in builtin_templates()}
+        catalog = {row['id']: row for row in catalog_definitions()}
         for tid, parameters in [('C52-T03', PLAN), ('C54-T02', TURN), ('C55-T02', MOVE), ('C58-T03', GOAL)]:
             template = catalog[tid]
             self.assertIsNone(production_binding_issue(template, supports(tid)))

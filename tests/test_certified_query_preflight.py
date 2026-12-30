@@ -46,7 +46,7 @@ class CertifiedQueryPreflightTests(TestCase):
     def test_supplied_answer_is_checked_against_implicit_fixed_replay(self):
         from capabilities.dataset_authoring.evidence_contract import ReplayMismatch
         self.scene([4, 5, 1], [5, 6, 2])
-        record = {**self.record, 'oracle_version': 'builtin-template/v1', 'answer_selector': '',
+        record = {**self.record, 'oracle_version': 'parameter-oracle/v1', 'answer_selector': '',
                   'provenance': {'kind': 'simulation', 'path': str(self.evidence)}}
         self.assertFalse(prepare_certified_answer(record, self.template, self.root, self.receipt))
         self.assertEqual(record['answer_selector'], '')
@@ -209,7 +209,7 @@ class CertifiedQueryPreflightTests(TestCase):
         record = {**self.record, 'media': [str(rgb)], 'provenance': {
             'kind': 'simulation', 'path': str(self.evidence),
             'derivation': {'schema': 'benchforge.native-derivation/v1',
-                           'oracle': 'builtin-template/v1', 'inputs': {}}}}
+                           'oracle': 'parameter-oracle/v1', 'inputs': {}}}}
         thin_receipt = {**self.receipt, 'artifacts': [str(rgb)]}
         with self.assertRaisesRegex(ValueError, 'no accepted native entity geometry'):
             _preflight_declared_query(record, self.template, self.root, thin_receipt)

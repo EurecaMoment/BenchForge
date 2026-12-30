@@ -6,7 +6,7 @@ from pathlib import Path
 from storage.artifacts import read
 from storage.artifacts import write
 from capabilities import legacy_input as historic
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.benchmark import capability_id
 from capabilities.task_catalog.benchmark import selected_templates
@@ -155,7 +155,7 @@ def _plan(args, directory, config, authoring_sources):
     active = current(operation_workspace(directory), session) if session else None
     prior = read(active['plan']) if active and not args.get('new_task') else {}
     declarations = args.get('inputs', {}).get('template_candidates', prior.get('inputs', {}).get('template_candidates', []))
-    with planned_template_scope(declarations, builtin_templates()):
+    with planned_template_scope(declarations, catalog_definitions()):
         return _plan_with_templates(args, directory, config, authoring_sources, session, active)
 
 
@@ -187,9 +187,11 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     selections = deepcopy(args.get('selections', []))
     if not selectors and not selections:
         explicit_ids = re.findall(
-            r'(?<![\w-])(?:C\d{2}|P\d{3}|N\d{2})(?:-T\d{2})?(?:-[XV]-[\w-]+|-T\d{2})(?![\w-])',
+            r'(?<![\w-])(?:C\d{2}|P\d{3}|N\d{2})(?:-T\d{2})?(?:-T-[\w-]+|-T\d{2})(?![\w-])',
             objective, re.I)
         ids_by_fold = {tid.casefold(): tid for tid in catalog}
+        explicit_ids.extend(identity for identity in re.findall(r'(?<![\w.])N\d{2}\.[\w-]+', objective, re.I)
+                            if identity.casefold() in ids_by_fold)
         tids = [tid if tid in catalog else ids_by_fold.get(tid.casefold(), tid) for tid in explicit_ids]
         tasks = re.findall(r'\b(?:C\d{2}|P\d{3})\b(?!-T)', objective, re.I)
         caps = re.findall(r'\bN\d{1,2}\b', objective, re.I)
@@ -230,9 +232,9 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             if not selectors.get('template_ids'):
                 from capabilities.task_catalog.template_admission import approved_templates, planned_templates
 
-                pending = {tid for tid, entry in planned_templates().items() if 'composition_anchor' in entry}
+                pending = set(planned_templates())
                 if pending:
-                    approved = {row['id'] for row in approved_templates(builtin_templates())}
+                    approved = {row['id'] for row in approved_templates(catalog_definitions())}
                     chosen = [row for row in chosen if row['id'] not in pending or row['id'] in approved]
                 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
 
@@ -403,6 +405,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         contract.update(execution=execution, replay_contract=collection_replay_contract(template),
                         generator_dependencies=generator_dependencies(template, execution))
         value['template_contracts'].append(contract)
+    program_allocations = {}
     if args.get('assessment') is not None:
         try:
             # Explicit steps need the same allocation as the generated production graph.
@@ -425,6 +428,16 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
             issues = validate_measurement(value['assessment'], kinds)
             if issues:
                 raise AssessmentValidationError(issues)
+            worlds = value['assessment']['scenes'].get('program_worlds')
+            if worlds:
+                from capabilities.scene_library.program_scenes import program_sources
+
+                allocated = {row['id']: {**catalog[row['id']], **row} for row in value['template_contracts']}
+                program_allocations = program_sources(worlds, inputs.get('split'), allocated)
+                for tid in set(program_allocations.values()):
+                    requirements = episode_requirements(allocated[tid], value['assessment']['annotations'])
+                    if requirements['registered_trajectory']:
+                        raise ValueError(f'{tid} requires native evidence. A program world cannot certify it.')
             value['requirement_contract'] = compile_request(value['assessment'], inputs, catalog)
             if not previous or new_user_round:
                 _validate_instance_supply(coverage, value['assessment']['scenes'],
@@ -591,11 +604,12 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
     if (session and not edit and scene_plan and
             (scene_plan.get('selection_path') or scene_plan.get('selected_scenes')
              or scene_plan.get('theme_quotas') or scene_plan.get('target_scene_count') is not None
-             or inputs.get('question_groups'))):
+             or program_allocations or inputs.get('question_groups'))):
         from pipelines.benchmark.design.scene_supply import reconcile_scene_supply
         expected_split = None if inputs.get('preserve_source_splits') else inputs.get('split')
         supply, accepted = reconcile_scene_supply(scene_plan, inputs.get('service_config'),
                                                  include_receipts=True, expected_split=expected_split,
+                                                 program_sources=program_allocations,
                                                  question_groups=inputs.get('question_groups', ()))
         if supply.get('partition_conflicts'):
             return {'state': 'needs_plan_revision', 'issues': supply['issues'],
@@ -618,7 +632,8 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
 
         item_supply = estimate_item_supply(value, catalog, accepted,
                                            len(scene_plan.get('designs') or ())
-                                           if scene_plan.get('allow_new_scenes') else 0)
+                                           if scene_plan.get('allow_new_scenes') else 0,
+                                           program_sources=program_allocations)
         if item_supply.get('infeasible_templates'):
             issues = [f"{row['template_id']} has no admissible {row['parameter']} value in the selected scenes."
                       for row in item_supply['infeasible_templates']]

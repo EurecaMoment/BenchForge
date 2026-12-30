@@ -21,7 +21,7 @@ class Manipulation:
         profile=self.spec['profile']
         if profile=='blocked_route':self.state['container_open']=False
         if profile=='reordered_goals':self.state['gripper']='shelf'
-        if profile=='limited_budget':self.spec['budget']=12
+        if profile=='limited_budget':self.spec['budget']=min(self.spec['budget'], 12)
         if profile=='distractor':self.state['part_location']='inspection'
         if profile=='multi_stage':self.state['support_clear']=False
         self.feedback='ready';self.trace=[]
@@ -134,7 +134,7 @@ class Navigation:
         self.failure_edge=None;self.closed_once=False;self.impossible=False;self.picked_up=False
         self.scanned=set()
         self.initial_optimal=shortest(self.graph,start=self.position,goal=self.goals[0])[1] if self.goals else 0
-        if objective in ['recover_closed_door','replan','avoid_blockage'] and self.graph['edges']:
+        if objective == 'replan' and self.graph['edges']:
             route,_=shortest(self.graph,start=self.position,goal=self.goals[0])
             if route and len(route)>1:
                 edge=next(e for e in self.graph['edges'] if {e['a'],e['b']}==set(route[:2]));self.failure_edge=(edge['a'],edge['b'])
@@ -198,7 +198,7 @@ class Inquiry:
     """Finite hypothesis observations with actual budget and terminal diagnosis."""
     # Construct hidden assumptions, payable sensors, and query budgets, applying noise or staged observation conditions.
     def __init__(self,scene,objective='identify'):
-        rng=random.Random(scene['seed']);self.objective=objective;profile=scene['episode']['profile']
+        rng=random.Random(scene.get('inquiry_seed', scene['seed']));self.objective=objective;profile=scene['episode']['profile']
         profile_index=['reliable','rotation_failure','grasp_failure','blocked_route','reordered_goals','limited_budget','symmetry','distractor','delayed_feedback','multi_stage'].index(profile)
         count=4+scene['difficulty']+profile_index%4
         self.hypotheses=[{'id':i,'location':[rng.randint(0,9),rng.randint(0,9)],'door':rng.choice(['open','closed']),
@@ -232,6 +232,8 @@ class Inquiry:
                 if s['id'].startswith('shape_'):s['cost']=2
         self.goal_field={'hidden_door':'door','hidden_target':'location','discover_edge':'door','locate_change':'location','diagnose_failure':'fault'}.get(objective)
         if objective=='budget_query':self.budget=count*2
+        if scene.get('swap_sensors'):
+            self.sensors[:2] = reversed(self.sensors[:2])
 
     # Expose public query rules for available sensors, remaining hypotheses, budget, and answer fields.
     def observation(self):
@@ -352,25 +354,32 @@ class Goals:
                 'balanced_goal':'reward*(1-risk)-.1*cost','prerequisite_goal':'reward-.1*cost; prerequisite must be true',
                 'delivery_goal':'reward-.1*cost; cost <= deadline','adaptive_goal':'reward*(1-risk)+novelty-.2*cost',
                 'multi_goal':'reward+coverage-.1*cost'}[self.objective],
-            'semantics':'Select a maximum-utility reachable goal within remaining budget and execute a feasible route to it. Finish records arrival; multi_goal repeats this until two goals, or until no further goal fits the remaining budget. If none is reachable, finish without selecting.'}
+            'semantics': ('Select a maximum-utility reachable goal within remaining budget before moving. '
+                          'Commit to that goal until finish records arrival. For multi_goal repeat until two '
+                          'goals or no further feasible goal. If none is feasible initially, finish immediately.')}
 
     # Execute optimal goal selection, legal moves, or completion confirmation, accumulating costs and recording completed goals.
     def step(self,action):
         before=deepcopy(self.observation());self.steps+=1;self.feedback='ok'
         if action['action']=='select':
             utilities=self.utilities();node=action['goal_node']
-            if node not in utilities or utilities[node]<max(utilities.values())-1e-9:self.feedback='suboptimal_or_infeasible'
+            if self.selected is not None:
+                self.feedback = 'finish_selected_goal_first'
+            elif node not in utilities or utilities[node]<max(utilities.values())-1e-9:self.feedback='suboptimal_or_infeasible'
             else:self.selected=node;self.earned=utilities[node]
         elif action['action']=='move':
             node=action['destination'];cost=path_cost(self.graph,[self.position,node])
-            if cost is None or self.cost+cost>self.budget:self.feedback='invalid_or_over_budget'
+            if self.selected is None:
+                self.feedback = 'select_goal_first'
+            elif cost is None or self.cost+cost>self.budget:self.feedback='invalid_or_over_budget'
             else:self.position=node;self.cost+=cost
         elif action['action']=='finish':
             if self.selected==self.position:
                 self.completed.append(self.selected);self.selected=None
                 self.done=len(self.completed)>=self.required_goals or not self.utilities()
                 self.feedback='goal_recorded'
-            elif self.selected is None:self.done=not self.utilities()
+            elif self.selected is None and self.steps == 1 and not self.utilities():
+                self.done = True
             else:self.feedback='goal_not_completed'
         else:raise ValueError('Unknown goal action')
         response={**self.observation(),'done':self.done or self.steps>=40,'success':self.done,'utility':self.earned if self.done else 0}

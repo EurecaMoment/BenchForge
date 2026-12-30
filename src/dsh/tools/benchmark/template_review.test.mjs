@@ -67,6 +67,34 @@ test('delivery status is read-only and bound to the current parent', async t => 
   assert.equal(calls.length,0);
 });
 
+test('world blind reviews use the assigned controller and the published answer array', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'world-review-')));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const item = {item_id: 'q', output_kind: 'world_result', output_schema: {answer: 'json'},
+    interaction: {protocol: 'N26.identify', initial_observation: {actions: ['observe']}, max_actions: 12},
+    attachments: []};
+  const service = {
+    read: async () => ({state: 'not_started'}),
+    start: async ({tasks: [task]}) => {
+      assert.match(task.prompt, /benchforge_template_play\(token="assigned"/);
+      assert.match(task.prompt, /"answer":\[\.\.\.\]/);
+      assert.doesNotMatch(task.prompt, /answer=\{actions:/);
+      const assigned = JSON.parse(await fs.readFile(task.inputFiles[0], 'utf8'));
+      assert.deepEqual(assigned, {...item, episode: 'sealed-test-controller'});
+      return {state: 'running', tasks: [{childId: 'reviewer'}]};
+    },
+  };
+  const verify = async action => {
+    assert.equal(action, 'quality_item');
+    return {item, _episode_token: 'sealed-test-controller'};
+  };
+  const review = createTemplateReview(() => service, verify);
+  const agent = {id: 'parent', session: {header: {id: 'parent', cwd: root}}};
+  const started = await runWithAccessScope({session_id: 'parent', root_path: root},
+    () => review({action: 'quality_start', item_id: 'q', dataset: 'dataset'}, {agent}));
+  assert.equal(started.child_id, 'reviewer');
+});
+
 test('pending candidate review receipts omit absent optional values', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-pending-candidate-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
@@ -267,7 +295,7 @@ test('S1 repeatedly checks the edited proposal and preserves compiler feedback a
   const agent = {id:'parent', session:{header:{id:'parent'}}};
   const scope = {session_id:agent.id, root_path:root};
   const invalid = {state:'needs_template_revision', issues:['Missing candidate_key', 'Unsupported operator'], next:'Check operator inputs.'};
-  const ready = {state:'design_ready', template_id:'C01-X-variant_v1', next:'Prepare independent review.'};
+  const ready = {state:'design_ready', template_id:'C01-T-variant_v1', next:'Prepare independent review.'};
   let checks = 0;
   const review = createTemplateReview(null, async (action, workspace, request) => {
     assert.equal(action,'design');
@@ -312,13 +340,13 @@ test('S1 repeatedly checks the edited proposal and preserves compiler feedback a
   assert.equal(checks,84);
 });
 
-test('legacy non-composed design may omit its key and readable proposals reach the compiler with their original keys', async t => {
+test('the compiler receives the submitted revision key for each measurement design', async t => {
   const f = await fixture(t);
-  const design = 'old.json';
-  const legacy = {base_template_id:'C01-T01'};
-  await fs.writeFile(path.join(f.root,design), JSON.stringify(legacy));
+  const design = 'measurement.json';
+  const proposal = {base_template_id:'C01-T01'};
+  await fs.writeFile(path.join(f.root,design), JSON.stringify(proposal));
   for (const candidate_key of [undefined, '', '-prefix', 'x'.repeat(81)]) {
     await f.invoke({action:'design', design, candidate_key});
-    assert.deepEqual(f.calls.at(-1).request, {design:legacy, candidate_key});
+    assert.deepEqual(f.calls.at(-1).request, {design:proposal, candidate_key});
   }
 });

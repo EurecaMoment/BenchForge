@@ -3,7 +3,7 @@ from unittest import TestCase
 from capabilities.dataset_authoring.question_controls import projected_controls, apply_public_control
 from capabilities.dataset_authoring.stock_finite_rules import PROGRAMS, placement_witness, pose_checks
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 
 
@@ -31,7 +31,7 @@ CASES = {
 
 class FiniteRulesTests(TestCase):
     def test_exact_answers_and_projected_controls(self):
-        catalog = {t['id']: t for t in builtin_templates()}
+        catalog = {t['id']: t for t in catalog_definitions()}
         for tid, (p, expected) in CASES.items():
             template = catalog[tid]
             self.assertIsNone(production_binding_issue(template, supports(tid)))

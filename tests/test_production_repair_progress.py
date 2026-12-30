@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
 from capabilities.dataset_authoring.fixed_geometry import ParameterError, validate_relation, world_left_frame
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
 from pipelines.benchmark.execution.decision_policy import track_repair_progress
@@ -30,7 +30,7 @@ def question(name, parent):
 
 class RepairTests(TestCase):
     def test_planner_requires_matching_oracle_and_inputs(self):
-        template = next(t for t in builtin_templates() if t['id'] == 'C05-T02')
+        template = next(t for t in catalog_definitions() if t['id'] == 'C05-T02')
         execution = supports(template['id'])
         self.assertIsNone(production_binding_issue(template, execution))
         for invalid in ({'oracle': 'unknown'}, {'inputs': ''}, {'inputs': {}}):
@@ -144,7 +144,7 @@ class RepairTests(TestCase):
     def test_roster_intervention_keeps_identifiers_attached_to_their_regions(self):
         from capabilities.dataset_authoring.question_controls import apply_public_control, native_control_trials
 
-        template = next(t for t in builtin_templates() if t['id'] == 'C05-T03')
+        template = next(t for t in catalog_definitions() if t['id'] == 'C05-T03')
         names = ['north', 'west', 'south']
         lines = [f'{name} at image region [{index}, 0, 8, 9]' for index, name in enumerate(names)]
         record = {'parameters': {'objects': names}, 'question_spec': {'context': lines}}

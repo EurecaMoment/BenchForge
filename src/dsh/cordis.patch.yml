@@ -336,7 +336,7 @@
             and interaction evidence in the delivery.
 
             S1 Locate exact versions, executable conditions, and outputs from the
-            user-specified 89 tasks and 267 template directories. Reuse template measurement
+            unified template catalog by capability, task or template ID. Reuse template measurement
             boundaries and native interaction/history protocols. When waiting for
             execution or lacking evidence, read current receipts, fill explicit missing
             items, and restore the original run.

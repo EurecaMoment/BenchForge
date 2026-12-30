@@ -49,9 +49,9 @@ class AssessmentInputContractTests(unittest.TestCase):
                     references({**row, 'scene_group_id': 'native'})
 
     def test_stock_siblings_bind_only_their_explicit_observation_policies(self):
-        from capabilities.task_catalog.benchmark import builtin_templates
+        from capabilities.task_catalog.benchmark import catalog_definitions
 
-        for template in builtin_templates():
+        for template in catalog_definitions():
             tid = template['id']
             with self.subTest(template=tid):
                 bound = bind_presentation({}, tid)
@@ -64,7 +64,7 @@ class AssessmentInputContractTests(unittest.TestCase):
                             project_references({'template_id': tid}, [])
         self.assertNotIn('sensor_data', contract_for_template('C62-T01')['allowed_roles'])
         self.assertIn('sensor_data', contract_for_template('C66-T01')['required_roles'])
-        for unknown in ('C62-T99', 'C66-X-unknown', 'C15-T02-extra'):
+        for unknown in ('C62-T99', 'C66-T-unknown', 'C15-T02-extra'):
             with self.assertRaisesRegex(ValueError, 'No registered'):
                 bind_presentation({}, unknown)
 
@@ -128,13 +128,13 @@ class AssessmentInputContractTests(unittest.TestCase):
                 project_public_json({'T_world_camera_usd': malformed}, 'calibration', contract)
 
     def test_planned_composition_uses_its_own_inputs_only_within_scope(self):
-        from capabilities.task_catalog.benchmark import builtin_templates
+        from capabilities.task_catalog.benchmark import catalog_definitions
         from capabilities.task_catalog.template_admission import planned_template_scope
         from tests.test_template_proposal_v3 import proposal
 
         design = proposal({'task_id': 'C01', 'base_template_id': 'C01-T01'})
-        tid = 'C01-X-views'
-        with planned_template_scope([{'design': design, 'candidate_key': 'views'}], builtin_templates()):
+        tid = 'C01-T-views'
+        with planned_template_scope([{'design': design, 'candidate_key': 'views'}], catalog_definitions()):
             policy = contract_for_template(tid)
             self.assertEqual(policy['template_id'], tid)
             self.assertEqual(policy['required_roles'], ['rgb'])
@@ -149,12 +149,12 @@ class AssessmentInputContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No registered'):
             bind_presentation({}, tid)
         self.assertFalse(contract_required('N06-T01'))
-        self.assertTrue(contract_required('N06-X-imu-peak-delta-v4'))
+        self.assertTrue(contract_required('N06-T-imu-peak-delta-v4'))
 
     def test_registered_wording_version_inherits_only_its_own_parent(self):
         from unittest.mock import patch
 
-        tid = 'C04-T02-V-reworded'
+        tid = 'C04-T02-T-reworded'
         approved = {'id': tid, 'base_template_id': 'C04-T02'}
         with patch('capabilities.task_catalog.template_admission.approved_templates', return_value=[approved]):
             policy = contract_for_template(tid)

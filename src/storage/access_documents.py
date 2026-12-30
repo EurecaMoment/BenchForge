@@ -108,7 +108,7 @@ def summarize_step_result(result):
 
 def document_summary(name, document):
     if name == 'question-bank.json':
-        return {key: document[key] for key in ('dataset', 'source') if key in document}
+        return {key: document[key] for key in ('dataset', 'layout') if key in document}
     if name == 'plan.json':
         summary = {key: document[key] for key in ('schema', 'version', 'stage_review_key',
                    'pipeline_id', 'production_contract', 'steps') if key in document}

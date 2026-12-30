@@ -4,7 +4,7 @@ from unittest import TestCase, skipUnless
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, supports
 from capabilities.dataset_authoring.stock_support_removal import _setup
 
@@ -23,7 +23,7 @@ CASES = {'C47-T02': (SINGLE, {'choice_id': 'fall'}), 'C47-T03': (PAIRED, {'choic
 
 class RemovalTests(TestCase):
     def test_registered_public_physics_inputs(self):
-        catalog = {row['id']: row for row in builtin_templates()}
+        catalog = {row['id']: row for row in catalog_definitions()}
         for tid, (parameters, answer) in CASES.items():
             self.assertIn(tid, PUBLIC_PROGRAM_IDS)
             self.assertIn(tid, PUBLIC_PROGRAMS)

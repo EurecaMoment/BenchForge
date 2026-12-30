@@ -9,9 +9,8 @@ from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from storage.json_io import write_json
-from capabilities.task_catalog.spatial import templates
-from capabilities.task_catalog.registry import contract_reference, synthetic_selection
-from capabilities.dataset_authoring.answer_scoring import score
+from capabilities.task_catalog.registry import contract_reference, generation_profiles, profile_templates
+from capabilities.dataset_authoring.spatial.answer_scoring import score
 from capabilities.dataset_authoring.dataset_bank import publish_bank
 from storage.dataset_partitions import assign_partitions
 from service_access.access_scope import current_access
@@ -33,7 +32,8 @@ def build_task(scene,template):
     nid=template['primary_capabilities'][0];op=template['query']
     if nid in ['N04','N05','N09','N14','N18']:spec=motion_task(scene,nid,op)
     elif nid in ['N15','N16','N19','N20','N21']:spec=reasoning_task(scene,nid,op)
-    elif nid in ['N17','N23']:spec=graph_task(scene,nid,op)
+    elif nid in ('N17', 'N23'):
+        spec = graph_task(scene, nid, op, evidence_variant=template.get('evidence_variant'))
     elif nid in ['N24','N25','N26','N27']:
         env=environment(scene,nid,op);demo=demonstration(env)
         spec={'question':'Complete this interactive objective using observations and action feedback. Return one JSON action at a time.',
@@ -41,9 +41,12 @@ def build_task(scene,template):
     elif nid=='N22':
         nominal = deepcopy(scene)
         nominal['episode']['failure'] = None
-        rng = random.Random(f'{scene["seed"]}:N22:proposal')
+        proposal_seed = scene.get('proposal_seed', scene['seed'])
+        rng = random.Random(f'{proposal_seed}:N22:proposal')
         if rng.randrange(2):
             nominal['episode']['part_angle'] = nominal['episode']['slot_angle']
+        if 'control_part_angle' in scene:
+            nominal['episode']['part_angle'] = scene['control_part_angle']
         env = environment(nominal,nid,'insert')
         demo = demonstration(env)
         actions = [row['action'] for row in demo['trajectory']]
@@ -63,9 +66,9 @@ def build_task(scene,template):
         trial=environment(nominal,nid,'insert')
         for action in proposed:trial.step(action)
         valid=trial.success() and trial.state['violations']==0
-        progress=scene['seed']%min(4,len(actions));partial=environment(nominal,nid,'insert')
+        progress=proposal_seed%min(4,len(actions));partial=environment(nominal,nid,'insert')
         for action in actions[:progress]:partial.step(action)
-        action_name=['grasp','rotate','insert','release'][scene['seed']%4]
+        action_name=['grasp','rotate','insert','release'][proposal_seed%4]
         preconditions={'grasp':['at_part','not_holding'],'rotate':['holding'],'insert':['holding','at_slot','aligned','container_open','support_clear'],'release':['holding','aligned','at_destination','inserted_or_placed']}
         effects={'grasp':{'holding':True},'rotate':{'angle_changed':True},'insert':{'inserted':True},'release':{'holding':False,'released':True}}
         if nominal['episode']['profile'] == 'delayed_feedback':
@@ -73,10 +76,9 @@ def build_task(scene,template):
                 required.append('no_pending_rotation')
             effects['rotate'] = {'rotation_pending': True}
         values={'plan':('Return a valid action sequence reaching insertion and release.',actions,'plan'),
-            'shortest_plan':('Return a minimum-action valid insertion-and-release sequence.',actions,'plan'),
-            'alternate_plan':('Return any valid insertion-and-release sequence.',actions,'plan'),
+            'shortest_plan':('Return a minimum-action valid insertion-and-release sequence.',actions,'minimum_plan'),
             'repair_plan':('The proposed plan is incomplete. Return a repaired insertion-and-release plan.',actions,'plan'),
-            'remove_redundancy':('Remove unnecessary actions. Return a minimum-action valid insertion-and-release plan.',actions,'plan'),
+            'remove_redundancy':('Remove unnecessary actions. Return a minimum-action valid insertion-and-release plan.',actions,'minimum_plan'),
             'valid_plan':('Is the proposed plan executable and successful?',valid,'exact'),
             'next_action':('Give the next action from the current state.',partial.expert_action(),'exact'),
             'preconditions':(f'Which conditions are required for {action_name}? Return sorted names.',sorted(preconditions[action_name]),'exact'),
@@ -85,27 +87,39 @@ def build_task(scene,template):
             'goal_state':('After the proposed plan, is inserted and released true?',trial.success(),'exact'),
             'recovery_plan':(f'Return a complete insertion-and-release plan from this state. The initial part is {alignment}.',actions,'plan')}
         question,answer,kind=values[op];inputs={**demo['initial_observation'],'action_failures':'none'}
+        if op in ('preconditions', 'effects'):
+            inputs['queried_action'] = action_name
         if op in ['valid_plan','plan_cost','goal_state','repair_plan','remove_redundancy']:
             proposal=incomplete if op=='repair_plan' else [{'action':'inspect'},{'action':'inspect'}]+actions if op=='remove_redundancy' else proposed
             inputs={**inputs,'proposed_plan':proposal}
         if op=='next_action':inputs={**partial.observation(),'action_failures':'none'}
         spec={'question':question,'answer':answer,'scorer':kind,'inputs':inputs,'scene':nominal,'objective':'insert'}
-        if op in ['shortest_plan','remove_redundancy']:
+        if kind == 'minimum_plan':
             spec['minimum_actions']=len(actions)
     else:
-        scene['show_gravity']=nid=='N06';scene['show_bounds']=nid in ['N08','N12','N13'];spec=geometry_task(scene,nid,op)
+        scene['show_gravity']=nid=='N06';scene['show_bounds']=nid in ['N08','N12','N13']
+        if nid == 'N12':
+            scene['foreground_heading'] = scene['target_id']
+        spec=geometry_task(scene,nid,op)
     return spec
 
 
 # Generate scenarios, tasks, and optional observation images according to templates, combining public records with private scoring bases.
-def make_item(template,seed,difficulty,group,media_directory=None):
-    scene=create_scene(template,seed,difficulty,group);spec=build_task(scene,template)
+def make_item(template,seed,difficulty,group,media_directory=None, *, intervention=None):
+    scene = create_scene(template, seed, difficulty, group)
+    if intervention is not None:
+        from capabilities.dataset_authoring.world_controls import intervene
+
+        intervene(scene, intervention, template['primary_capabilities'][0])
+    spec = build_task(scene, template)
     nid=template['primary_capabilities'][0];images=[]
     if media_directory is not None and template['input_mode'] in ['image','image_sequence']:
         media_directory=Path(media_directory);media_directory.mkdir(parents=True,exist_ok=True)
         frames,_=observed_scenes(scene,nid) if template['input_mode']=='image_sequence' else ([scene],None)
         for i,frame in enumerate(frames):
             path=media_directory/f'{i}.png'
+            if intervention is not None and path.exists():
+                raise ValueError('World interventions require a separate fresh rendering directory')
             if not path.exists():render(frame,path)
             images.append(str(path.resolve()))
     inputs=spec.get('inputs',{})
@@ -167,21 +181,11 @@ def _world_splits(selected, seed, count, heldout, workspace):
     return {group: groups[group] for group in groups.keys() - excluded}, explicit, excluded, unverified
 
 
-GENERATOR_REVISION = 'world-v2'
+GENERATOR_REVISION = 'world-v3'
 
 
 def _item_identity(template, number, condition):
-    capability = template['primary_capabilities'][0]
-    updated = (
-        capability in ('N05', 'N14') and template['scene_profile'] == 'turning'
-        or capability == 'N08' and template['query'] in ('overlapping', 'intersection_area')
-        or capability == 'N12' and template['query'] in (
-            'horizontal_fact', 'vertical_fact', 'all_pair_facts', 'target_facts',
-            'scene_facts', 'bounded_description',
-        )
-    )
-    version = f'.{GENERATOR_REVISION}' if updated else ''
-    return f"{template['id']}{version}.{number}.{condition}"
+    return f"{template['id']}.{GENERATOR_REVISION}.{number}.{condition}"
 
 
 def _gold_submission(gold):
@@ -194,10 +198,10 @@ def _gold_submission(gold):
 def generate(args,directory,config=None):
     root=Path(directory)/'dataset'
     excluded_ids = args.get('exclude_template_ids') or ()
-    selected=synthetic_selection(capability=args.get('capability'), template_ids=args.get('template_ids'),
+    selected=generation_profiles(capability=args.get('capability'), template_ids=args.get('template_ids'),
                                  exclude_template_ids=excluded_ids)
     if not selected:raise ValueError('No matching templates')
-    profiles=sorted({t['scene_profile'] for t in templates()})
+    profiles=sorted({t['scene_profile'] for t in profile_templates()})
     groups_per_profile=int(args.get('groups_per_profile',20));seed=int(args.get('seed',42000))
     if groups_per_profile < 1:
         raise ValueError('groups_per_profile must be positive')
@@ -234,7 +238,10 @@ def generate(args,directory,config=None):
                 media=root/partition/'media'/family/profile/f'{number:06d}'/template['primary_capabilities'][0]
                 base,truth=make_item(template,row_seed,difficulty,group,media if render_media else None)
                 base['images']=[Path(p).relative_to(root.resolve()).as_posix() for p in base['images']]
-                matched=(template['primary_capabilities'][0],template['query']) in [('N15','future_point'),('N23','route'),('N24','insert'),('N11','center'),('N11','bbox'),('N11','correction')]
+                matched = (template['primary_capabilities'][0], template['query']) in {
+                    ('N15', 'future_point'), ('N24', 'insert'), ('N11', 'center'), ('N11', 'bbox'),
+                    ('N11', 'correction'),
+                } or template.get('evidence_variant') == 'local_visits'
                 chosen_conditions=conditions if matched or args.get('all_controls') else ['natural']
                 if partition == 'sealed_test':
                     chosen_conditions=[condition for condition in chosen_conditions if condition == 'natural']
@@ -244,7 +251,7 @@ def generate(args,directory,config=None):
                     public.update(id=item_id,partition=partition,holdout='structural_profile' if group in explicit else 'world',
                                   **reference)
                     private.update(id=item_id,template_id=template['id'],scene_group=group,**reference)
-                    measured=score(private,_gold_submission(private),protocol='spatial',question=public)
+                    measured=score(private,_gold_submission(private),question=public)
                     if not measured['success']:
                         failures.append({'id':item_id,'reason':'answer_replay_failed', 'error':measured.get('error')})
                         continue
@@ -269,7 +276,7 @@ def generate(args,directory,config=None):
                             handles[partition][2].write(json.dumps(training,ensure_ascii=False)+'\n')
                     counts[partition]+=1;template_counts[template['id']]+=1
                     if condition=='natural':answer_counts[template['id']][json.dumps(private['answer'],sort_keys=True)]+=1
-    bank=publish_bank(root,root,questions,source='synthetic')
+    bank=publish_bank(root, root, questions, layout='partitioned', replayed=True)
     report={'templates':len(selected),'excluded_template_ids':sorted(excluded_ids),'per_capability_templates':dict(Counter(t['primary_capabilities'][0] for t in selected)),
         'items':dict(counts),'scene_groups':len(groups),'group_partitions':groups,'template_counts':dict(template_counts),
         'failed_demonstrations':failures,'source':'program','generator_revision':GENERATOR_REVISION,

@@ -4,18 +4,9 @@ import {receiptKey} from './stage_tools.mjs';
 
 // A production session pins its Python release. Plan schemas and recipes
 // do not depend on a run revision. Workspace-aware queries additionally
-// require the same receipt and an empty custom-template registry.
+// require the same receipt and the current owner-scoped registry revision.
 const releaseSections = new Set(['plan_template', 'pipelines']);
 const workspaceSections = new Set(['capabilities', 'tasks', 'templates']);
-
-async function emptyRegistry(root) {
-  try {
-    await stat(path.join(root, '.benchforge', 'approved-templates'));
-    return false;
-  } catch (error) {
-    return error.code === 'ENOENT';
-  }
-}
 
 async function receiptVersion(directory) {
   try {
@@ -30,7 +21,7 @@ async function receiptVersion(directory) {
 
 // Created per loaded plugin, after native approval and scope activation.
 // Retain serialized values to prevent result rendering mutating future hits.
-export function catalogReader() {
+export function catalogReader(readRevision) {
   const sessions = new WeakMap();
   return async function read(tool, request, exec, access, invoke) {
     if (!access?.root_path || !access.session_id || access.session_id !== exec.agent?.session?.id) return invoke();
@@ -41,7 +32,17 @@ export function catalogReader() {
         !(tool === 'spatial_catalog' && request.section === 'graph')) return invoke();
     exec.signal?.throwIfAborted();
     const receipt = receiptKey(exec.agent);
-    if (!receipt || (registry && !await emptyRegistry(access.root_path))) return invoke();
+    if (!receipt) return invoke();
+    async function currentRevision() {
+      try {
+        const values = await readRevision?.(access, exec.signal);
+        if (Array.isArray(values)) return JSON.stringify(values);
+      } catch {
+        exec.signal?.throwIfAborted();
+      }
+    }
+    const revision = registry ? await currentRevision() : null;
+    if (registry && revision === undefined) return invoke();
     const scope = JSON.stringify(access);
     let cache = sessions.get(exec.agent);
     if (cache?.scope !== scope) {
@@ -57,7 +58,7 @@ export function catalogReader() {
       if (normalized.offset === 0) delete normalized.offset;
       if (normalized.limit === 12) delete normalized.limit;
     }
-    const key = JSON.stringify([stable ? null : receipt, tool, normalized], (_, value) => {
+    const key = JSON.stringify([stable ? null : receipt, revision, tool, normalized], (_, value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
       return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
     });
@@ -72,7 +73,7 @@ export function catalogReader() {
     }
     const prior = entries.get(key);
     if (prior && await receiptVersion(prior.directory) === prior.version &&
-        receiptKey(exec.agent) === receipt && (!registry || await emptyRegistry(access.root_path))) {
+        receiptKey(exec.agent) === receipt) {
       exec.signal?.throwIfAborted();
       return {...JSON.parse(prior.json), reused_operation_id: prior.operation};
     }
@@ -95,8 +96,8 @@ export function catalogReader() {
       const json = JSON.stringify(value);
       if (json.length > 262144) return value;
       const version = await receiptVersion(value.artifact_dir);
-      if (version && receiptKey(exec.agent) === receipt && !exec.signal?.aborted &&
-          (!registry || await emptyRegistry(access.root_path))) {
+      if (registry && revision !== await currentRevision()) return value;
+      if (version && receiptKey(exec.agent) === receipt && !exec.signal?.aborted) {
         if (entries.size >= (stable ? 3 : 8)) entries.delete(entries.keys().next().value);
         entries.set(key, {directory:value.artifact_dir, operation:value.operation_id, version, json});
       }

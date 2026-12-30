@@ -86,7 +86,7 @@ class CandidateScreenTests(TestCase):
 
         record = deepcopy(self.fixture.record)
         record.pop('question_spec')
-        record['template_id'] = 'C01-X-two-views'
+        record['template_id'] = 'C01-T-two-views'
         plan = self.fixture.workspace / 'granted-plan.json'
         plan.write_text(json.dumps({'schema': 'benchforge.pipeline/v1', 'inputs': {
             'template_candidates': [{'candidate_key': 'two-views', 'design': proposal({'task_id': 'C01'})}],

@@ -1,4 +1,4 @@
-"""Reconcile legacy synthetic partition assignments from verified operation roots."""
+"""Reconcile legacy world partition assignments from verified operation roots."""
 
 from collections import defaultdict
 import hashlib
@@ -59,7 +59,7 @@ def reconcile_spatial_history(workspace, *, for_groups=None):
             pipeline_documents.c.workspace_id, pipeline_documents.c.session_id, pipeline_documents.c.run_id,
             pipeline_documents.c.document["dataset"].as_string(),
         ).where(pipeline_documents.c.workspace_id.in_(roots), pipeline_documents.c.name == "question-bank.json",
-                pipeline_documents.c.document["source"].as_string() == "synthetic")).all())
+                pipeline_documents.c.document["layout"].as_string() == "partitioned")).all())
 
     exposures = defaultdict(set)
     unavailable = 0
@@ -153,7 +153,7 @@ def _legacy_assignments(dataset):
     result = {}
     for group, split in groups.items():
         if not WORLD_ID.fullmatch(group):
-            raise ValueError("Legacy manifest contains an invalid synthetic world identity")
+            raise ValueError("Legacy manifest contains an invalid world identity")
         result[group] = canonical_partition(split)
     return digest, result
 

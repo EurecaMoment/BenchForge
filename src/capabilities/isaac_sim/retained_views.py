@@ -127,11 +127,11 @@ def _collection_request(value, count):
 
 def _check_static_candidate(request, store, identity):
     from capabilities.dataset_authoring.stock_object_views import SEMANTIC_ATTRIBUTES
-    from capabilities.task_catalog.catalog_source import builtin_templates
+    from capabilities.task_catalog.registry import registered_templates
     from capabilities.task_catalog.execution_support import episode_requirements, execution_template_id
 
     template_id = request['template_id']
-    template = next((t for t in builtin_templates() if t['id'] == template_id), None)
+    template = next((t for t in registered_templates() if t['id'] == template_id), None)
     if template is None:
         return
     contract = episode_requirements(template, {})

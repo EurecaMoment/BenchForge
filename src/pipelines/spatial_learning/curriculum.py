@@ -4,8 +4,7 @@ import math
 import random
 from collections import defaultdict
 from pathlib import Path
-from capabilities.task_catalog.spatial import graph
-from capabilities.task_catalog.registry import synthetic_selection
+from capabilities.task_catalog.registry import generation_profiles, graph
 from storage.json_io import write_json
 
 DEFAULTS={'promotion_success':.9,'joint_success':.8,'parse_rate':.99,'retention_drop':.03,
@@ -97,7 +96,7 @@ def allocate(state,budget,condition='C',eligible_ids=None,seed=None,categories=N
     validate_allocation(budget, condition, stage)
     cfg=curriculum_settings(state.get('config',{}));mastery=state.get('mastery',{})
     if capability_pool is None:
-        pool = [] if eligible_ids is not None and not eligible_ids else synthetic_selection(template_ids=eligible_ids)
+        pool = [] if eligible_ids is not None and not eligible_ids else generation_profiles(template_ids=eligible_ids)
     else:
         pool = [{'id': identity, 'primary_capabilities': capabilities}
                 for identity, capabilities in capability_pool.items()

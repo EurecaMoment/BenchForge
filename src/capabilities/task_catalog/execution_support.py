@@ -1,11 +1,13 @@
 """Static execution coverage; catalog reads never import dataset generators."""
 
 from capabilities.task_catalog.observation_contracts import execution_template_id
+from capabilities.task_catalog.catalog_source import WORLD_INPUTS
+from capabilities.task_catalog.registry import world_program
 from capabilities.task_catalog.interactive_programs import (
     INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, SYMBOLIC_EPISODES, LONG_HORIZON_STRUCTURED_SCHEMA,
 )
 
-BUILTINS = {
+PARAMETER_GENERATORS = {
     f"{task}-T{i:02}" for task in ("C01", "C04", "C44", "P001", "P002") for i in range(1, 4)
 } | {"C43-T01", "C43-T03"}
 
@@ -392,20 +394,14 @@ def _native_question_hint(template_id):
 
 
 def supports(template_id, *, observation_requirements=None):
-    _, composed, revision = template_id.partition('-X-')
-    if composed:
-        from capabilities.task_catalog.catalog_source import builtin_templates
-        from capabilities.task_catalog.composed_templates import program_binding
-        from capabilities.task_catalog.template_admission import approved_templates, planned_templates
-        import re
+    from capabilities.task_catalog.template_admission import registered_revision
 
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', revision):
-            return {}
-        bases = builtin_templates()
-        rows = approved_templates(bases, template_id)
-        row = rows[0] if rows else planned_templates().get(template_id)
-        if row is None:
-            return {}
+    row = registered_revision(template_id)
+    if row is not None:
+        from capabilities.task_catalog.composed_templates import program_binding
+
+        if 'operator_program' not in row:
+            return supports(execution_template_id(row), observation_requirements=observation_requirements)
         adapter = row.get('controller_id')
         requirements = row.get('observation_requirements') if observation_requirements is None else observation_requirements
         retained = _retained_support(adapter, requirements)
@@ -433,10 +429,20 @@ def supports(template_id, *, observation_requirements=None):
             **({'controller_id': adapter} if adapter else {}),
             **({'retained_interaction': retained} if retained else {}),
         }
-    base_id, separator, _ = template_id.partition('-V-')
-    if separator:
-        return {**supports(base_id, observation_requirements=observation_requirements),
-                'program_generator': False, 'reviewed_variant_of': base_id}
+    if program := world_program(template_id):
+        return {
+            'program_generator': True, 'evidence_binding': True, 'world_program': program,
+            'scope': 'Program-generated world with a frozen profile, seed and difficulty',
+            'collection': (
+                'Enable allow_new_scenes and declare assessment.scenes.program_worlds as a list of '
+                '{template_id, profile_id, seed, difficulty, count}. S2 generates worlds and S3 binds evidence. '
+                'S4 can use the generated prompt or author a revision. Physical evidence requires native capture.'
+            ),
+            'native_derivation': {
+                'schema': 'benchforge.native-derivation/v1', 'oracle': 'world.v1',
+                'inputs': dict(WORLD_INPUTS),
+            },
+        }
     if template_id in NATIVE_EPISODES or template_id == 'C47-T01':
         retained = _retained_support(template_id, observation_requirements)
         return {
@@ -467,7 +473,7 @@ def supports(template_id, *, observation_requirements=None):
         public = template_id in PUBLIC_PROGRAM_IDS
         return {
             **_native_question_hint(template_id),
-            "program_generator": template_id in BUILTINS,
+            "program_generator": template_id in PARAMETER_GENERATORS,
             "evidence_binding": True,
             "scope": "fixed replay from public parameters" if public else "fixed replay from accepted capture",
             "native_derivation": {
@@ -554,17 +560,17 @@ def supports(template_id, *, observation_requirements=None):
         }
     result = {
         **_native_question_hint(template_id),
-        "program_generator": template_id in BUILTINS,
+        "program_generator": template_id in PARAMETER_GENERATORS,
         "evidence_binding": True,
         "scope": "calibrated synthetic geometry / explicit rules"
-        if template_id in BUILTINS
+        if template_id in PARAMETER_GENERATORS
         else "requires task-specific source evidence and oracle; no generic substitute",
         "validation": "adapter tests and generated artifacts; not real-world validity or training transfer",
     }
-    if template_id in BUILTINS:
+    if template_id in PARAMETER_GENERATORS:
         result["native_derivation"] = {
             "schema": "benchforge.native-derivation/v1",
-            "oracle": "builtin-template/v1",
+            "oracle": "parameter-oracle/v1",
             "inputs": "Bind each oracle input to an accepted JSON field or certified retained-frame selector.",
         }
         if template_id == "C01-T02":

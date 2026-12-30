@@ -116,7 +116,7 @@ def test_retained_authority_receipts_and_public_observation(tmp_path, monkeypatc
                                                        'args': [{'role': 'run'}, {'value': 'success'}]}]}}
     source_gold = {**gold, 'item_id': 'control-example', 'parameters': {'target': .28},
                    'oracle_version': source_template['id'] + '/program-v1'}
-    rebound_template = {**source_template, 'id': 'C82-X-admitted-revision', 'protocol_id': 'test/revision'}
+    rebound_template = {**source_template, 'id': 'C82-T-admitted-revision', 'protocol_id': 'test/revision'}
     rebound_gold = {**source_gold, 'item_id': 'admitted-example', 'template_id': rebound_template['id'],
                     'protocol_id': rebound_template['protocol_id'],
                     'oracle_version': rebound_template['id'] + '/program-v1'}

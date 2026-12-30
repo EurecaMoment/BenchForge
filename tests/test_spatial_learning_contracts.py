@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from capabilities.task_catalog.spatial import templates
+from capabilities.task_catalog.registry import profile_templates
 from pipelines.spatial_learning.curriculum import allocate, curriculum, summarize, update_state
 from pipelines.spatial_learning.experiments import experiment
 from pipelines.spatial_learning.training import run
@@ -36,7 +36,7 @@ class FixedSolver:
 
 class CurriculumInputTests(unittest.TestCase):
     def feedback(self, **overrides):
-        return {'template_id': templates()[0]['id'], 'capabilities': ['N01'],
+        return {'template_id': profile_templates()[0]['id'], 'capabilities': ['N01'],
                 'partition': 'curriculum_dev', 'scene_group': 'room',
                 'success': True, 'parse_ok': True, 'cost': 1, **overrides}
 
@@ -67,7 +67,7 @@ class CurriculumInputTests(unittest.TestCase):
                 self.assertEqual(result['average_cost'], value)
 
     def test_budget_is_a_nonnegative_integer_and_total_is_exact(self):
-        eligible = [row['id'] for row in templates()[:3]]
+        eligible = [row['id'] for row in profile_templates()[:3]]
         for budget in (0, 1, 3, 17):
             for condition in ('A', 'B', 'C'):
                 with self.subTest(budget=budget, condition=condition):
@@ -78,7 +78,7 @@ class CurriculumInputTests(unittest.TestCase):
                 allocate({}, budget, eligible_ids=eligible)
 
     def test_unknown_condition_stage_and_category_reject(self):
-        eligible = [templates()[0]['id']]
+        eligible = [profile_templates()[0]['id']]
         for condition in ('Z', '', None, 1):
             with self.subTest(condition=condition), self.assertRaises(ValueError):
                 allocate({}, 1, condition, eligible)
@@ -121,7 +121,7 @@ class TrainingBoundaryTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.dataset = self.root / 'dataset'
-        tid = templates()[0]['id']
+        tid = profile_templates()[0]['id']
         common = {'template_id': tid, 'capabilities': ['N01'], 'scene_group': 'room',
                   'condition': 'natural', 'difficulty': 1, 'input_mode': 'structured',
                   'question': 'Read the distance.', 'inputs': {}, 'images': []}

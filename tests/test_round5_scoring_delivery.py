@@ -18,7 +18,7 @@ from test_question_bank_publication import QuestionBankPublicationTests as _Bank
 
 
 class FrozenScoringTests(TestCase):
-    def test_registered_formal_boolean_preserves_frozen_dispatch(self):
+    def test_registered_boolean_preserves_frozen_dispatch(self):
         template = {'id': 'fixture', 'protocol': {}, 'output_kind': 'boolean',
                     'output_schema': {'value': 'boolean'}}
         truth = {'answer': {'value': True}, **contract_reference('fixture', template=template)}
@@ -26,7 +26,7 @@ class FrozenScoringTests(TestCase):
             result = score(truth, {'value': False}, template)
         self.assertEqual(result, {'success': False, 'metric': 'exact_boolean'})
 
-    def test_registered_synthetic_comparator_preserves_frozen_semantics(self):
+    def test_registered_program_comparator_preserves_frozen_semantics(self):
         identity = 'N01.distance.scatter.v1'
         question = {'template_id': identity, **contract_reference(identity)}
         truth = {**question, 'scorer': 'numeric', 'answer': 1}

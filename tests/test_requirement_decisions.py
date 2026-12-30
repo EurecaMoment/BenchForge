@@ -11,7 +11,7 @@ from capabilities.dataset_authoring.pipeline_interaction import initial_observat
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.evaluation.benchmark.measurement import measurement_report
 from capabilities.evaluation.benchmark.reports import model_eval
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 from capabilities.task_catalog.execution_support import template_program_binding
 from capabilities.task_catalog.measurement_claims import claim_evidence
 from pipelines.benchmark.design.supply_solver import solve_supply, supply_slot
@@ -74,7 +74,7 @@ def test_explicit_capability_requires_an_executable_measurement():
     from capabilities.benchmark_design.requirements import compile_request
 
     tid = 'C01-T01'
-    template = next(row for row in builtin_templates() if row['id'] == tid)
+    template = next(row for row in catalog_definitions() if row['id'] == tid)
     assessment = {'dataset': {}, 'objectives': [{'id': 'distance', 'capability_id': 'N01'}],
                   'coverage': [{'objective_id': 'distance', 'template_id': tid, 'count': 1}]}
     inputs = {'selections': [{'template_ids': [tid], 'count': 1}]}
@@ -299,7 +299,7 @@ def test_model_queue_refills_before_an_earlier_slow_item_finishes(tmp_path):
     from storage.artifacts import read
 
     public = tmp_path / 'questions.jsonl'
-    template = next(row for row in builtin_templates() if row['id'] == 'C12-T01')
+    template = next(row for row in catalog_definitions() if row['id'] == 'C12-T01')
     items = [str(i) for i in range(5)]
     jsonl(public, [{'item_id': item, 'template_id': template['id'], 'question': 'Solve.'} for item in items])
     authority = tmp_path / 'authority.jsonl'
@@ -328,7 +328,7 @@ def test_model_queue_refills_before_an_earlier_slow_item_finishes(tmp_path):
 
 
 def test_protocol_roundtrip_with_real_program_and_public_feedback(tmp_path):
-    templates = {row['id']: row for row in builtin_templates()}
+    templates = {row['id']: row for row in catalog_definitions()}
     choice, pipe = templates['C12-T01'], templates['C70-T01']
     assert 'N11' in claim_evidence(templates['C01-T01'], verified=True)['catalog_only']
     parameters = {'environment': [[[0], [0]], [[], []]], 'budget': 3}

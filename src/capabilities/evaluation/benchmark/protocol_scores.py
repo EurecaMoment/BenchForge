@@ -43,9 +43,9 @@ def _index_records(
 
 def evaluation_templates(dataset, template_ids, *, read_contract=None, frozen=False):
     """Resolve plan-local V3 from the packaged private contract for this dataset."""
-    from capabilities.task_catalog.benchmark import all_templates, builtin_templates
+    from capabilities.task_catalog.benchmark import all_templates, catalog_definitions
     from capabilities.task_catalog.composed_templates import V3_SCHEMA, merge_composition_observations
-    from capabilities.task_catalog.template_admission import candidate_id, check_tolerance, design_for
+    from capabilities.task_catalog.template_admission import check_tolerance, design_for, matches_revision
 
     templates = {template['id']: template for template in all_templates()}
     contract_path = Path(dataset) / 'protocols.json'
@@ -70,7 +70,7 @@ def evaluation_templates(dataset, template_ids, *, read_contract=None, frozen=Fa
                 templates[tid] = entry
             continue
         if bases is None:
-            bases = builtin_templates()
+            bases = catalog_definitions()
         compiled = design_for(design, bases)
         tolerance = entry.get('candidate_tolerance')
         check_tolerance(compiled, tolerance)
@@ -79,7 +79,7 @@ def evaluation_templates(dataset, template_ids, *, read_contract=None, frozen=Fa
             expected['observation_requirements'] = merge_composition_observations(
                 tid, compiled.get('observation_requirements', {}), entry['observation_requirements'],
             )
-        if candidate_id(compiled, tid.partition('-X-')[2]) != tid or entry != expected:
+        if not matches_revision(compiled, tid) or entry != expected:
             raise ValueError(f'Invalid frozen evaluation template: {tid}')
         if tid in templates and templates[tid] != expected:
             raise ValueError(f'Frozen template conflicts with registered template: {tid}')
@@ -97,6 +97,12 @@ def open_interaction(gold, template, *, directory, config, execution_id, capture
 
 def interaction_step(gold, template, actions, *, retained=None, step_index=None, expected_state_version=None,
                      answers=None):
+    if template.get('output_kind') == 'world_result':
+        from capabilities.dataset_authoring.world_replay import WorldEpisode
+
+        if answers is not None or retained is not None or not template['protocol']['interaction_required']:
+            raise ValueError('A world interaction requires an interactive template and an action prefix')
+        return WorldEpisode.from_gold(gold, template).replay(actions)
     if gold.get('retained_interaction'):
         if retained is None or not isinstance(actions, list) or len(actions) > 1:
             raise ValueError('Retained interaction requires an execution ID and at most one action')
@@ -223,15 +229,15 @@ def evaluation_scope(args, *, allow_pilot=False):
     from capabilities.dataset_authoring.dataset_bank import resolve_bank, select_items
     from storage.dataset_partitions import canonical_partition
 
-    bank, dataset = resolve_bank(args['dataset'], source='formal')
+    bank, dataset = resolve_bank(args['dataset'])
     selected = None
     if bank is not None:
-        if bank['source'] != 'formal':
-            raise ValueError('Expected a formal question bank')
+        if bank['layout'] != 'dataset':
+            raise ValueError('Protocol scoring requires a frozen protocols.json and item-indexed authority')
         partition = args.get('partition')
         if partition is not None:
             partition = canonical_partition(partition)
-        purpose = 'calibration' if allow_pilot and bank['acceptance'] == 'formal_s4_pilot' else 'evaluation'
+        purpose = 'calibration' if allow_pilot and bank['acceptance'] == 's4_pilot' else 'evaluation'
         selected = {row['id']: row for row in select_items(
             bank, purpose=purpose, template_ids=args.get('template_ids', ()),
         ) if partition is None or row['partition'] == partition}
@@ -370,12 +376,12 @@ def evaluate(
                 value = {'success': False, 'metric': 'infrastructure_failure', 'scored': False,
                          'infrastructure_error': True, 'failure_detail': str(exc)}
         source = prediction or failure or {}
-        verified = acceptance == 'formal_s5' and value.get('scored', True) and prediction is not None
+        verified = acceptance == 's5_audited' and value.get('scored', True) and prediction is not None
         row = {'item_id': item_id, 'template_id': gold['template_id'],
                'protocol_id': gold['protocol_id'],
                'claim_evidence': claim_evidence(scored_template, verified=verified),
                **({'item_measurement': claim_evidence(scored_template, verified=True)}
-                  if acceptance == 'formal_s5' and not verified else {}),
+                  if acceptance == 's5_audited' and not verified else {}),
                'difficulty': (gold['difficulty'].get('structural_band', 'unmeasured')
                               if isinstance(gold.get('difficulty'), dict) else 'unmeasured'),
                'dataset_acceptance': acceptance,

@@ -5,7 +5,7 @@ from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_I
 from service_access.production_receipts import retained_references
 
 
-# Each built-in template owns its replay inputs. The collection API supplies an
+# Each template declares its replay inputs. The collection API supplies an
 # ordered native clock and any requested keyframe, body or IMU channel per tick.
 TRAJECTORY_REQUIREMENTS = {
     'C48-T02': (3, 'rgb', 3),
@@ -63,8 +63,28 @@ def item_episode_options(template, *, retained=False, require_registered=False, 
 def validate_native_episode(record, receipt, *, required=False, interaction=False, robot_locomotion=False,
                             require_registered=False, required_event=None, template=None,
                             require_physical_interaction=False):
-    template_id = (execution_template_id(template) if template is not None else
-                   record.get('template_id', '').partition('-V-')[0].partition('-X-')[0])
+    if template is None:
+        from capabilities.task_catalog.template_admission import registered_revision
+
+        template = registered_revision(record.get('template_id'))
+    template_id = execution_template_id(template) if template is not None else record.get('template_id', '')
+    if (template or {}).get('world_program'):
+        if (require_registered or robot_locomotion or required_event or require_physical_interaction
+                or required and not interaction):
+            raise ValueError('A world replay cannot supply a measured physical event or registered trajectory')
+        if not interaction:
+            return None
+        from capabilities.dataset_authoring.world_replay import WorldEpisode, world_answer
+
+        answer = world_answer(template, record['parameters'])
+        episode = WorldEpisode.from_gold({'oracle_version': 'world.v1', 'answer': answer,
+                                          'parameters': record['parameters']}, template)
+        initial = episode.observation
+        result = episode.replay(answer['answer'])
+        if not result['success'] or not result['steps']:
+            raise ValueError('World interaction requires an executed successful trajectory')
+        return {'id': receipt['task_id'], 'samples': result['steps'], 'succeeded': True,
+                'decision_instance_key': initial, 'action': 'symbolic_interaction'}
     adapter = controller_id(template) if template is not None else template_id
     from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT, validate_sensor_mount
 

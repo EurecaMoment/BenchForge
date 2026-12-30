@@ -554,8 +554,8 @@ def requires_wording_review(template, presentation, parameters):
             or presentation['response'] != canonical_response or options_need_review)
 
 
-def builtin_spec(template, sample):
-    """Built-in generators use already reviewed public parameters and marked media."""
+def parameter_spec(template, sample):
+    """Parameter generators use already reviewed public parameters and marked media."""
     text = template['prompt_template'].format_map({key: public_value(value) for key, value in sample['parameters'].items()})
     parts = [part.strip() for part in re.split(rf'(?<=[{historic.question_mark}?{historic.period}])', text) if part.strip()]
     stem, *conditions = parts

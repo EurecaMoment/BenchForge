@@ -2,9 +2,7 @@
 from unittest import TestCase
 
 from capabilities.dataset_authoring.quality import AnswerInstructionError, validate_choice
-from capabilities.task_catalog.composed_templates import composed_answer_domain, composed_candidate
-from capabilities.task_catalog.template_admission import resolve_anchor
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.composed_templates import composed_answer_domain
 from pipelines.benchmark.execution.template_review import design_for
 from tests.test_template_proposal_v3 import proposal, step
 
@@ -27,9 +25,6 @@ class ComposedAnswerDomains(TestCase):
             design['output_schema']['label'] = descriptor
             with self.subTest(descriptor=descriptor), self.assertRaisesRegex(ValueError, 'output_schema.label'):
                 design_for(design)
-        base = resolve_anchor(design, builtin_templates())
-        restored = composed_candidate(base, design, allow_legacy=True)
-        self.assertEqual(restored['output_schema'], design['output_schema'])
 
     def test_public_label_set_in_options_or_wording(self):
         template = design_for(comparison())

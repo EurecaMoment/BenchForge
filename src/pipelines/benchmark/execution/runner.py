@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
 from uuid import uuid4
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from urllib.error import HTTPError, URLError
 from storage.artifacts import read
 from storage.artifacts import write
@@ -238,7 +238,7 @@ def validate_collection_step(step, arguments, directory, environment, client, *,
         arguments = {**arguments, 'question_group_ids': step['question_group_ids'],
                      'question_group_count': step['question_group_count'],
                      'question_group_slot_start': step['question_group_slot_start']}
-    with planned_template_scope(environment.get('_template_candidates', []), builtin_templates()):
+    with planned_template_scope(environment.get('_template_candidates', []), catalog_definitions()):
         return validate_collection(arguments, directory, environment, client, legacy=legacy, preflight=preflight)
 
 
@@ -273,8 +273,8 @@ def execute_step(step, arguments, directory, environment, client):
         if environment.get('_template_candidates'):
             from capabilities.task_catalog.template_admission import approved_templates, planned_template_scope
 
-            approved = {row['id']: row for row in approved_templates(builtin_templates())}
-            with planned_template_scope(environment['_template_candidates'], builtin_templates()) as pending:
+            approved = {row['id']: row for row in approved_templates(catalog_definitions())}
+            with planned_template_scope(environment['_template_candidates'], catalog_definitions()) as pending:
                 for tid in counts_for(arguments.get('selections', [])):
                     if tid in pending and approved.get(tid) != pending[tid]:
                         raise ValueError(f'{tid}: complete independent executable template admission before S4')
@@ -2098,7 +2098,7 @@ def pipeline_run(args, directory, config=None):
             arguments['evidence'] = scoped_evidence.get(collections[0], evidence)
         preview_owners = reserved_observations(plan, state, None)
         streamed = streaming_template_ids(plan)
-        with planned_template_scope(plan['inputs'].get('template_candidates', []), builtin_templates()):
+        with planned_template_scope(plan['inputs'].get('template_candidates', []), catalog_definitions()):
             report = ({'state': 'needs_evidence', 'stage': 'S3'} if scoped_only else
                       validate_collection(arguments, directory, env, service_call, preflight=True))
             for steps in grouped.values():

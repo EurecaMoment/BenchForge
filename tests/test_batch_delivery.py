@@ -375,8 +375,8 @@ class BatchDeliveryTests(TestCase):
         gold = {'parameters': {}, 'difficulty': {'structural_band': 'Challenge'}}
         template = {'reasoning_contract': {'shortcuts': [{'id': 'omit_spatial_fact'}]}}
         with patch.object(delivery_quality, 'requires_wording_review', return_value=False):
-            work = delivery_quality.quality_work([question], {'challenge': gold}, {'T': template}, {'T'})
-        self.assertEqual(work, {'challenge': {'review': True, 'ablation': False, 'control': False}})
+            work = delivery_quality.quality_work([question], {'challenge': gold}, {'T': template})
+        self.assertEqual(work, {'challenge': {'review': True, 'ablation': False, 'control': True}})
 
     def test_independent_review_preserves_structured_evidence_and_exact_context_indices(self):
         result = {'evidence': {'observations': ['frame 2']}, 'findings': []}
@@ -632,7 +632,7 @@ class BatchDeliveryTests(TestCase):
                      for item, value in [('a', normal), ('b', presentation), ('c', normal)]]
         answers = {row['item_id']: {'parameters': parameters} for row in questions}
         with patch.object(delivery_quality, 'requires_wording_review', return_value=False):
-            work = delivery_quality.quality_work(questions, answers, {'T': {}}, {'T'})
+            work = delivery_quality.quality_work(questions, answers, {'T': {}})
         self.assertEqual([item for item, flags in work.items() if flags['review']], ['b'])
 
     def test_fixed_selection_survives_option_shuffle_but_partial_overlap_does_not(self):

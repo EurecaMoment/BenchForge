@@ -256,7 +256,11 @@ def validate_assessment(value, selections, inputs, *, validate_scene_ids=True):
     # Accepted revisions carry their own reviewed scene designs.
     scenes = value.get('scenes') if isinstance(value.get('scenes'), dict) else {}
     selected = scenes.get('selected_scenes')
-    if isinstance(selected, list) and selected and all(isinstance(row, dict) for row in selected):
+    worlds = scenes.get('program_worlds')
+    if 'program_worlds' in scenes and (not isinstance(worlds, list)
+                                      or worlds and scenes.get('allow_new_scenes') is not True):
+        issue('assessment.scenes.program_worlds', 'requires a list and permission to create new scenes')
+    if worlds or isinstance(selected, list) and selected and all(isinstance(row, dict) for row in selected):
         if scenes.get('designs') == []:
             outline['scenes']['designs'] = []
     # An empty selection_path is valid when no scene catalog is attached.

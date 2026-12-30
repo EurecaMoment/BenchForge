@@ -70,7 +70,7 @@ _POLICIES = {
     'C62-T03': ('obstacle_aware_grasp',
                 {'rgb', 'marker_image', 'depth', 'validity_mask', 'calibration', 'target_reference'},
                 {'rgb', 'depth', 'calibration'}, {'depth', 'calibration'}, ()),
-    'C62-X-mounted-contact-window-delta-r5': ('contact_sensor_computation',
+    'C62-T-mounted-contact-window-delta-r5': ('contact_sensor_computation',
                 {'rgb', 'sensor_data'}, {'rgb', 'sensor_data'}, {'sensor_data'}, ()),
     'C63-T03': ('multiview_visibility', {'rgb', 'marker_image', 'target_reference'},
                 {'rgb', 'target_reference'}, {'rgb', 'target_reference'}, ()),
@@ -86,7 +86,7 @@ _POLICIES = {
     'C66-T03': ('sparse_point_cloud_detection',
                 {'sensor_data', 'calibration', 'detection_vocabulary'},
                 {'sensor_data'}, {'sensor_data'}, ()),
-    'C66-X-mounted-rgbd-box-delta-r6': ('rgbd_sensor_computation',
+    'C66-T-mounted-rgbd-box-delta-r6': ('rgbd_sensor_computation',
                 {'rgb', 'sensor_data', 'calibration'}, {'rgb', 'sensor_data'}, {'sensor_data'}, ()),
     'C72-T01': ('temporal_visual_target_retrieval', {'rgb', 'identity_card'},
                 {'rgb', 'identity_card'}, {'rgb', 'identity_card'}, ()),
@@ -105,7 +105,7 @@ _POLICIES = {
                 {'rgb'}, {'rgb'}, ()),
     'C80-T01': ('closed_loop_visual_exploration', {'rgb'},
                 {'rgb'}, {'rgb'}, ()),
-    'N06-X-imu-peak-delta-v4': ('imu_signal_computation', {'sensor_data'},
+    'N06-T-imu-peak-delta-v4': ('imu_signal_computation', {'sensor_data'},
                 {'sensor_data'}, {'sensor_data'}, ()),
     'P005-T01': ('interactive_information_request', {'rgb'},
                 set(), {'structured_json'}, ()),
@@ -133,21 +133,13 @@ _ANSWER_BEARING_ROLES = frozenset({
 })
 
 # An individually reviewed composition does not impose its policy on its anchor.
-_CONTRACT_REQUIRED_TASKS = frozenset(tid.split('-', 1)[0] for tid in _POLICIES if '-X-' not in tid)
-_VERSION_ID = re.compile(r'(?:[A-Z][0-9]+(?:-T[0-9]+)?)-(?:X|V)-[A-Za-z0-9][A-Za-z0-9_-]{0,79}')
+_CONTRACT_REQUIRED_TASKS = frozenset(tid.split('-', 1)[0] for tid in _POLICIES if re.fullmatch(r'[A-Z][0-9]+-T[0-9]+', tid))
 
 
 def _registered_version(template_id):
-    if not isinstance(template_id, str) or not _VERSION_ID.fullmatch(template_id):
-        return None
-    from capabilities.task_catalog.catalog_source import builtin_templates
-    from capabilities.task_catalog.template_admission import approved_templates, planned_templates
+    from capabilities.task_catalog.template_admission import registered_revision
 
-    # Both registries are workspace-scoped. Never cache the result by ID across workspaces.
-    planned = planned_templates().get(template_id)
-    if planned is not None:
-        return planned
-    return next(iter(approved_templates(builtin_templates(), template_id)), None)
+    return registered_revision(template_id)
 
 
 def contract_required(template_id):

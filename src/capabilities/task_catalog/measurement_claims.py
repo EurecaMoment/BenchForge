@@ -6,7 +6,7 @@ def driver_kind(template):
     if not template.get('protocol', {}).get('interaction_required'):
         return 'one_shot'
     controller = controller_id(template)
-    if controller in SYMBOLIC_EPISODES:
+    if template.get('world_program') or controller in SYMBOLIC_EPISODES:
         return 'feedback_steps'
     if controller in NATIVE_EPISODES:
         return 'retained_native'

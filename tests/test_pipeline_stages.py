@@ -9,7 +9,7 @@ from tests.database_fixtures import use_postgres
 from unittest.mock import patch
 
 from capabilities.dataset_authoring.adapters import generate
-from capabilities.dataset_authoring.question_writing import builtin_spec
+from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.task_catalog.benchmark import all_templates
 from pipelines.benchmark.design.production_steps import complete_production_steps
 from pipelines.benchmark.execution.runner import run, status
@@ -37,7 +37,7 @@ class PipelineStageTests(unittest.TestCase):
                          information_sufficient=True, oracle_executed=True, media_consistent=True, no_answer_leakage=True)
         write(source, {'answer': sample['oracle'], 'admission': admission})
         self.derivation = {
-            'schema': 'benchforge.native-derivation/v1', 'oracle': 'builtin-template/v1',
+            'schema': 'benchforge.native-derivation/v1', 'oracle': 'parameter-oracle/v1',
             'inputs': {key: {'path': str(self.native_source), 'selector': '/' + key}
                        for key in ('distance', 'speed')},
         }
@@ -48,7 +48,7 @@ class PipelineStageTests(unittest.TestCase):
                       'answer_selector': '/answer', 'admission_selector': '/admission',
                       'oracle_version': 'test-controlled-receipt', 'reference_frame': sample['reference_frame'],
                       'scene_group_id': 'author-chosen-name', 'split': 'train',
-                      'question_spec': builtin_spec(template, sample)}
+                      'question_spec': parameter_spec(template, sample)}
         self.evidence = self.root / 'evidence.jsonl'
         jsonl(self.evidence, [self.record])
         recipe = json.loads((Path(__file__).parents[1] / 'src/pipelines/benchmark/recipes/data.capability.json').read_text(encoding='utf-8'))
@@ -224,7 +224,7 @@ class PipelineStageTests(unittest.TestCase):
 
         bank, source = open_bank(result['outputs']['package']['question_bank'])
         self.assertEqual(str(source), result['outputs']['package']['dataset'])
-        self.assertEqual(bank['acceptance'], 'formal_s5')
+        self.assertEqual(bank['acceptance'], 's5_audited')
         self.assertEqual([row['template_id'] for row in select_items(bank, purpose='training')], ['C43-T01'])
         self.assertEqual(select_items(bank, purpose='evaluation'), [])
         self.assertTrue(all(value == 'test-client.json' for value in self.calls))
@@ -414,7 +414,7 @@ class PipelineStageTests(unittest.TestCase):
         for receipt in ('delivery_receipt', 'item_quality'):
             self.assertEqual(json.loads(Path(shipped[receipt]).read_text())['item_binding_revision'],
                              authored['revision'])
-        self.assertEqual(open_bank(bank_path)[0]['acceptance'], 'formal_s5')
+        self.assertEqual(open_bank(bank_path)[0]['acceptance'], 's5_audited')
         self.assertEqual(self.advance()['state_rev'], complete['state_rev'])
 
     def test_saved_annotation_operation_keeps_its_identity_and_output_path(self):

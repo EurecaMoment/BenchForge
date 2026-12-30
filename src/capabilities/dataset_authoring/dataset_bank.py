@@ -1,4 +1,4 @@
-"""Shared immutable publication records for formal and synthetic question sets."""
+"""Immutable question publications with independent storage and acceptance contracts."""
 
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from capabilities.task_catalog.registry import contract_reference, matching_synthetic_template_ids
+from capabilities.task_catalog.registry import contract_reference, matching_profile_ids
 from database.access import read_transaction
 from database.schema import pipeline_documents
 from database.config import resolve_workspace_url
@@ -24,13 +24,36 @@ from storage.file_versions import file_version
 
 
 MANIFEST = 'question-bank.json'
-SCHEMA = 'benchforge.question-bank/v1'
+SCHEMA = 'benchforge.question-bank/v2'
 SOURCES = ('questions.jsonl', 'authority.jsonl', 'sft.jsonl', 'protocols.json')
 SPATIAL_PARTITIONS = ('train', 'curriculum_dev', 'selection_dev', 'sealed_test')
+_LAYOUTS = ('dataset', 'partitioned')
+
+
+def _require_layout(layout):
+    if layout not in _LAYOUTS:
+        raise ValueError('Unsupported question bank storage layout')
+
+
+def _purposes(partition, condition, acceptance):
+    if partition == 'train':
+        return ['training'] if acceptance in ('s5_audited', 'replayed') else []
+    if acceptance == 's5_audited' and condition == 'natural':
+        return ['evaluation']
+    if acceptance == 's4_pilot' and partition == 'dev' and condition == 'natural':
+        return ['calibration']
+    if acceptance == 'replayed' and (condition == 'natural' or partition in ('curriculum_dev', 'selection_dev')):
+        return ['replay_evaluation']
+    return []
+
+
+def _publication_content(bank):
+    # Physical copies may have different inodes and write times.
+    return {key: value for key, value in bank.items() if key != 'file_versions'}
 
 
 def input_identity(bank):
-    stamps = json.dumps([bank['files'], bank.get('evidence_files', {})], sort_keys=True, separators=(',', ':'))
+    stamps = json.dumps([bank['files'], bank['evidence_files']], sort_keys=True, separators=(',', ':'))
     return hashlib.blake2b(stamps.encode(), digest_size=16).hexdigest()
 
 
@@ -60,8 +83,8 @@ def _evidence_files(items):
     return dependencies
 
 
-def _source_files(dataset, source):
-    if source == 'formal':
+def _source_files(dataset, layout):
+    if layout == 'dataset':
         return [dataset / name for name in SOURCES]
     return [dataset / split / name for split in SPATIAL_PARTITIONS for name in SOURCES[:3]]
 
@@ -80,55 +103,54 @@ def _reference(item, templates):
     return contract_reference(template_id)
 
 
-def _entry(question, source, templates, audited):
-    formal = source == 'formal'
-    partition = canonical_partition(question['split' if formal else 'partition'])
+def _entry(question, layout, templates, acceptance):
+    split = layout == 'partitioned'
+    partition = canonical_partition(question['partition' if split else 'split'])
     condition = question.get('condition', 'natural')
-    purposes = []
-    if partition == 'train' and (audited or not formal):
-        purposes.append('training')
-    if partition != 'train' and (condition == 'natural' or not formal and partition in ('curriculum_dev', 'selection_dev')):
-        if audited:
-            purposes.append('evaluation')
-        elif not formal:
-            purposes.append('synthetic_evaluation')
-    media = question['media' if formal else 'images']
     return {
-        'id': question['item_id' if formal else 'id'],
+        'id': question['id' if split else 'item_id'],
         'template_id': question['template_id'],
         **_reference(question, templates),
         'partition': partition,
         'condition': condition,
-        'scene_group': question['scene_group_id' if formal else 'scene_group'],
+        'scene_group': question['scene_group' if split else 'scene_group_id'],
         **({'layout_id': question['layout_id']} if question.get('layout_id') else {}),
-        'evidence': media,
-        **({'assets': question['assets']} if formal and question.get('assets') else {}),
-        'purposes': purposes,
+        'evidence': question['images' if split else 'media'],
+        **({'assets': question['assets']} if question.get('assets') else {}),
+        'purposes': _purposes(partition, condition, acceptance),
     }
 
 
-def publish_bank(directory, dataset, questions, *, source, templates=None, audited=False,
+def publish_bank(directory, dataset, questions, *, layout, templates=None, audited=False, replayed=False,
                  projection=None, expected_sources=None, historical_receipt=None, batch_run=None,
                  controls=(), calibration_stage=None):
     """Freeze a provenance index after its respective production acceptance."""
     directory, dataset = Path(directory).resolve(), Path(dataset).resolve()
     path = directory / MANIFEST
-    if source not in ('formal', 'synthetic'):
-        raise ValueError('Unsupported question bank source')
-    if historical_receipt is not None and (source != 'formal' or audited
+    _require_layout(layout)
+    if audited and replayed:
+        raise ValueError('Record one acceptance decision for a question bank')
+    if historical_receipt is not None and (layout != 'dataset' or audited or replayed or calibration_stage
             or not isinstance(historical_receipt, dict) or historical_receipt.get('original_s5') is not True):
         raise ValueError('Historical indexing requires an identified original S5 receipt and pending current review')
-    items = [_entry(question, source, templates, audited) for question in questions]
-    if calibration_stage:
-        if (source != 'formal' or audited or batch_run or current_access() is None
-                or not items or any(row['partition'] != 'dev' for row in items)):
-            raise ValueError('A production pilot requires a managed S4 development dataset')
-        for row in items:
-            if row['condition'] == 'natural':
-                row['purposes'].append('calibration')
+    if calibration_stage and (layout != 'dataset' or audited or replayed or batch_run or current_access() is None):
+        raise ValueError('A production pilot requires a managed S4 development dataset')
+    if audited:
+        acceptance = 's5_audited'
+    elif calibration_stage:
+        acceptance = 's4_pilot'
+    elif historical_receipt is not None:
+        acceptance = 'historical_s5_pending_review'
+    elif replayed:
+        acceptance = 'replayed'
+    else:
+        acceptance = 'development'
+    items = [_entry(question, layout, templates, acceptance) for question in questions]
+    if calibration_stage and (not items or any(row['partition'] != 'dev' for row in items)):
+        raise ValueError('A production pilot requires a managed S4 development dataset')
     if len({row['id'] for row in items}) != len(items):
         raise ValueError('Question bank publication has duplicate item identities')
-    documents = [path.relative_to(dataset).as_posix() for path in _source_files(dataset, source)
+    documents = [path.relative_to(dataset).as_posix() for path in _source_files(dataset, layout)
                  if path.is_file()]
     evidence = sorted(_evidence_files(items))
     versions = {}
@@ -139,8 +161,8 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
         stamps[name] = _stamp_version(file, tuple(version), logical_path(file))
         versions[name] = version
     value = {
-        'schema': SCHEMA, 'source': source, 'dataset': str(logical_path(dataset)),
-        'acceptance': 'formal_s5' if audited else ('synthetic_replayed' if source == 'synthetic' else 'development'),
+        'schema': SCHEMA, 'layout': layout, 'dataset': str(logical_path(dataset)),
+        'acceptance': acceptance,
         'items': items, 'partitions': dict(Counter(row['partition'] for row in items)),
         'files': {name: stamps[name] for name in documents},
         'evidence_files': {name: stamps[name] for name in evidence},
@@ -149,11 +171,10 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
     if batch_run:
         value['batch'] = {'run': str(batch_run), 'bank': str(logical_path(path))}
     if calibration_stage:
-        value.update(acceptance='formal_s4_pilot', calibration_stage=calibration_stage)
+        value['calibration_stage'] = calibration_stage
     if controls:
         value['measurement_controls'] = list(controls)
     if historical_receipt is not None:
-        value['acceptance'] = 'historical_s5_pending_review'
         value['historical_receipt'] = historical_receipt
     for file, expected in (expected_sources or {}).items():
         if file_version(file) != list(expected):
@@ -165,17 +186,9 @@ def publish_bank(directory, dataset, questions, *, source, templates=None, audit
         if saved is None:
             write_document(engine, scope, key, MANIFEST, value, expected_revision=0, split_large=True)
         else:
-            # Copied projections legitimately have different inodes and times.
             committed = saved['document']
-            frozen = {'evidence_files': {}, **{k: v for k, v in committed.items() if k != 'file_versions'}}
-            # Already signed banks can be replayed with their original metadata.
-            proposed = {k: v for k, v in value.items() if k != 'file_versions'}
-            if 'measurement_controls' not in committed:
-                proposed.pop('measurement_controls', None)
-            if frozen != proposed:
+            if _publication_content(committed) != _publication_content(value):
                 raise ValueError('Question bank publication already freezes different item versions')
-            if 'measurement_controls' not in committed:
-                value.pop('measurement_controls', None)
             value = committed
     write_json(projection or path, value)
     return path
@@ -199,8 +212,14 @@ def open_bank(path):
 
 
 def _validate_bank(bank, dataset, scope):
-    if bank.get('schema') != SCHEMA or bank.get('source') not in ('formal', 'synthetic'):
+    if bank.get('schema') != SCHEMA:
         raise ValueError('Unsupported question bank publication')
+    _require_layout(bank.get('layout'))
+    if bank.get('acceptance') not in ('s5_audited', 's4_pilot', 'replayed', 'development',
+                                      'historical_s5_pending_review'):
+        raise ValueError('Unsupported question bank acceptance')
+    if (bank['acceptance'] == 's4_pilot') != bool(bank.get('calibration_stage')):
+        raise ValueError('S4 calibration must bind its active production step')
     if pilot := bank.get('calibration_stage'):
         if scope is None:
             raise PermissionError('An S4 pilot belongs to its managed production run')
@@ -227,12 +246,10 @@ def _validate_bank(bank, dataset, scope):
         raise ValueError('Question bank source documents changed since acceptance')
     dependencies = _evidence_files(bank['items'])
     frozen = bank.get('evidence_files')
-    if frozen is None and dependencies:
-        raise ValueError('Legacy question bank has no frozen public evidence versions; republish it')
-    if set(frozen or {}) != dependencies.keys():
+    if not isinstance(frozen, dict) or frozen.keys() != dependencies.keys():
         raise ValueError('Question bank public evidence closure is incomplete')
     changed = set()
-    for name, stamp in (frozen or {}).items():
+    for name, stamp in frozen.items():
         try:
             matches = _matches_input(bank, dataset, name, stamp)
         except (OSError, ValueError):
@@ -242,7 +259,7 @@ def _validate_bank(bank, dataset, scope):
     if changed:
         items = ', '.join(sorted(changed)[:10])
         raise ValueError(f'Question bank public evidence changed since acceptance for {len(changed)} item(s): {items}')
-    if scope is not None and bank['source'] == 'formal':
+    if scope is not None and bank['layout'] == 'dataset':
         from storage.dataset_partitions import read_partitions
 
         groups = {}
@@ -264,7 +281,7 @@ def _matches_input(bank, dataset, name, stamp):
 
 
 def _matches_sources(bank, dataset):
-    expected = {file.relative_to(dataset).as_posix() for file in _source_files(dataset, bank['source'])
+    expected = {file.relative_to(dataset).as_posix() for file in _source_files(dataset, bank['layout'])
                 if file.is_file()}
     try:
         return set(bank['files']) == expected and all(
@@ -273,16 +290,16 @@ def _matches_sources(bank, dataset):
         return False
 
 
-def _directory_items(dataset, source):
-    folders = [dataset] if source == 'formal' else [dataset / split for split in SPATIAL_PARTITIONS]
+def _directory_items(dataset, layout):
+    folders = [dataset] if layout == 'dataset' else [dataset / split for split in SPATIAL_PARTITIONS]
     paths = [folder / name for folder in folders for name in ('questions.jsonl', 'authority.jsonl')]
-    identity = 'item_id' if source == 'formal' else 'id'
+    identity = 'item_id' if layout == 'dataset' else 'id'
     return {row[identity] for path in paths if path.is_file()
             for row in read_jsonl(safe_path(dataset, path.relative_to(dataset).as_posix(), must_exist=True))
             if isinstance(row.get(identity), str)}
 
 
-def resolve_bank(path, *, source=None):
+def resolve_bank(path):
     """Resolve original paths and copies against service registrations."""
     scope, engine = _access_engine()
     path = workspace_path(path, must_exist=False) if scope is not None else Path(path).resolve()
@@ -292,30 +309,25 @@ def resolve_bank(path, *, source=None):
         receipt = path / MANIFEST
         return open_bank(receipt) if receipt.is_file() else (None, path)
 
-    # Synthetic banks use a deterministic database key. The receipt projection may be absent.
-    if source != 'formal':
-        saved = read_document(engine, scope, run_document_key(path / MANIFEST), MANIFEST)
-        if saved is not None:
-            bank = saved['document']
-            return _validate_bank(bank, workspace_path(bank['dataset']), scope)
+    # A colocated receipt may exist in the ledger even when its file projection is absent.
+    saved = read_document(engine, scope, run_document_key(path / MANIFEST), MANIFEST)
+    if saved is not None:
+        bank = saved['document']
+        return _validate_bank(bank, workspace_path(bank['dataset']), scope)
 
     table = pipeline_documents
     dataset_field = table.c.document['dataset'].as_string()
-    source_field = table.c.document['source'].as_string()
     fields = (table.c.workspace_id, table.c.session_id, table.c.run_id, table.c.name)
     filters = (table.c.workspace_id == scope.workspace_id, table.c.session_id == scope.session_id,
                table.c.name == MANIFEST)
-    if source is not None:
-        filters += ((source_field == source) | source_field.is_(None),)
     with read_transaction(engine, scope, enforce_role=False) as connection:
         exact = connection.execute(select(*fields, table.c.document).where(
             *filters, dataset_field == str(path)).order_by(table.c.created_at.desc())).mappings().first()
         if exact is not None:
             bank = _hydrate_bank(connection, exact)
         else:
-            kinds = (source,) if source else ('formal', 'synthetic')
-            submitted = {kind: _directory_items(path, kind) for kind in kinds}
-            bank = _compatible_bank(connection, fields, filters, path, submitted) if any(submitted.values()) else None
+            submitted = {kind: _directory_items(path, kind) for kind in _LAYOUTS}
+            bank = _matching_bank(connection, fields, filters, path, submitted) if any(submitted.values()) else None
     if bank is not None:
         return _validate_bank(bank, path, scope)
     if not path.is_dir() or (path / MANIFEST).is_file():
@@ -328,7 +340,7 @@ def _hydrate_bank(connection, row):
     return hydrate_document(connection, identity, row['document'])
 
 
-def _compatible_bank(connection, fields, filters, path, submitted):
+def _matching_bank(connection, fields, filters, path, submitted):
     table = pipeline_documents
     rows = connection.execute(select(*fields, table.c.document).where(*filters).order_by(
         table.c.created_at.desc())).mappings()
@@ -337,7 +349,9 @@ def _compatible_bank(connection, fields, filters, path, submitted):
         bank = _hydrate_bank(connection, row)
         if bank['dataset'] == str(path):
             return bank
-        if submitted.get(bank['source'], set()).intersection(item['id'] for item in bank['items']):
+        if bank.get('schema') != SCHEMA:
+            continue
+        if submitted.get(bank['layout'], set()).intersection(item['id'] for item in bank['items']):
             if _matches_sources(bank, path):
                 return bank
             matched = matched or bank
@@ -345,16 +359,21 @@ def _compatible_bank(connection, fields, filters, path, submitted):
 
 
 def select_items(bank, *, purpose, template_ids=()):
-    if purpose not in ('training', 'evaluation', 'synthetic_evaluation', 'calibration'):
+    if purpose not in ('training', 'evaluation', 'replay_evaluation', 'calibration'):
         raise ValueError('Use a registered question bank publication purpose')
     wanted = set(template_ids or ())
-    filter_templates = bool(wanted)
-    if wanted and bank['source'] == 'synthetic':
-        exact = wanted.intersection(row['template_id'] for row in bank['items'])
-        selectors = wanted - exact
-        wanted = exact | matching_synthetic_template_ids(selectors, ignore_unknown=True) if selectors else exact
-    return [row for row in bank['items'] if purpose in row['purposes'] and
-            (not filter_templates or row['template_id'] in wanted)]
+    if wanted:
+        wanted.update(matching_profile_ids(wanted, ignore_unknown=True))
+    selected = []
+    for row in bank['items']:
+        if wanted and row['template_id'] not in wanted:
+            continue
+        if purpose not in row['purposes']:
+            continue
+        partition = canonical_partition(row['partition'])
+        if purpose in _purposes(partition, row.get('condition', 'natural'), bank.get('acceptance')):
+            selected.append(row)
+    return selected
 
 
 def validate_spatial_partition(dataset, partition):

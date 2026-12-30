@@ -5,7 +5,7 @@ from pathlib import Path
 
 from capabilities.dataset_authoring.evidence_contract import capture_observation, open_workspace_source, static_view
 from capabilities.dataset_authoring.fixed_native import Capture
-from capabilities.dataset_authoring.question_writing import builtin_spec
+from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.dataset_authoring.replay_cache import cached_file
 from capabilities.task_catalog.execution_support import fixed_program
 from service_access.access_scope import current_access, workspace_path
@@ -194,7 +194,7 @@ def _native_pixel_depth(row, observation, template, base, receipt):
         'provenance': {**observation['provenance'], 'kind': 'simulation', 'path': str(source),
                        'derivation': {'schema': 'benchforge.native-derivation/v1', 'oracle': version}},
     }
-    spec = builtin_spec(template, record)
+    spec = parameter_spec(template, record)
     spec['stem'] = template['prompt_template'].format(
         image='Figure 1', pixel=f'(Row {row_index}, Column {column})')
     spec['conditions'] = ['The top-left corner of the image is the origin; row numbers increase downwards and column numbers increase to the right, both starting from 0.', reference_frame + '.']

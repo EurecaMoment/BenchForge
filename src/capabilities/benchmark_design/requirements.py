@@ -166,6 +166,7 @@ def validate_scene_capacity(scenes, limits, quantity, counts):
     selected = {row.get('task_id', row.get('id')) for row in scenes.get('selected_scenes', ())}
     selected.discard(None)
     new_designs = len(scenes.get('designs', ())) if scenes.get('allow_new_scenes') else 0
+    new_designs += sum(row.get('count', 1) for row in scenes.get('program_worlds', ()))
     n_scenes = len(selected) + new_designs
     if not n_scenes:
         return

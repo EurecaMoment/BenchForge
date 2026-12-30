@@ -48,7 +48,8 @@ from capabilities.task_catalog.execution_support import episode_requirements, ex
 
 
 # Verify that both reused scenes and new collection designs belong to saved evaluation plans, prohibiting bypassing user scene selection.
-def validate_planned_scenes(accepted, assessment, *, plan_family=None, compatible_families=()):
+def validate_planned_scenes(accepted, assessment, *, plan_family=None, compatible_families=(),
+                            approved_worlds=()):
     """Keep reused identities and newly captured designs bound to the saved plan."""
     scenes = assessment.get('scenes', {})
     selected = {(row.get('task_id', row.get('id')), row.get('revision'))
@@ -57,6 +58,10 @@ def validate_planned_scenes(accepted, assessment, *, plan_family=None, compatibl
     families = {plan_family, *compatible_families} if plan_family else set()
     for receipt in accepted:
         identity = (receipt['task_id'], receipt['revision'])
+        if receipt.get('world_program'):
+            if identity not in selected and (receipt['task_id'] not in approved_worlds or receipt['revision'] != 0):
+                raise ValueError('World recipe was not selected by the current plan')
+            continue
         if identity in selected:
             continue
         if scenes.get('allow_new_scenes') is False:
@@ -86,6 +91,16 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
     scene_plan = assessment.get('scenes', {})
     sources = [*({'task_id': row.get('task_id', row.get('id')), 'revision': row['revision']}
                  for row in scene_plan.get('selected_scenes', [])), *sources]
+    allocated_worlds = {}
+    if scene_plan.get('program_worlds'):
+        from capabilities.scene_library.program_scenes import program_sources
+
+        if scene_plan.get('allow_new_scenes') is not True:
+            raise ValueError('The user selection does not allow new program worlds')
+        allocations = counts_for(environment['inputs']['selections'])
+        templates = {row['id']: row for row in all_templates() if row['id'] in allocations}
+        allocated_worlds = program_sources(scene_plan['program_worlds'], environment['inputs']['split'], templates)
+        sources.extend({'task_id': key, 'revision': 0} for key in allocated_worlds)
     config = environment['inputs'].get('service_config')
     scene_receipts = SceneReceipts(config, client)
     unique, rejected = {}, []
@@ -122,7 +137,7 @@ def scene_acceptance(arguments, directory, environment, client, *, preparation=F
                              "Use a matching accepted scene or capture the design under the current plan.")
         if assessment:
             validate_planned_scenes([receipt], assessment, plan_family=plan_family,
-                                    compatible_families=compatible_families)
+                                    compatible_families=compatible_families, approved_worlds=allocated_worlds)
 
     if assessment or expected_split:
         qualified = []
@@ -269,6 +284,40 @@ def validate_collection(arguments, directory, environment, client, *, legacy=Fal
     if conflict := closed_scene_supply_conflict(environment):
         return conflict
     source = arguments.get('evidence')
+    scenes = (environment.get('_assessment') or {}).get('scenes', {})
+    worlds = scenes.get('program_worlds') or []
+    selected_worlds = {row.get('task_id', row.get('id')) for row in scenes.get('selected_scenes', ())
+                       if row.get('revision') == 0 and str(row.get('task_id', row.get('id'))).startswith('pw1.')}
+    if worlds or selected_worlds:
+        from capabilities.scene_library.program_scenes import program_recipe, program_sources
+        from capabilities.task_catalog.registry import world_program
+        from storage.artifacts import jsonl
+
+        inputs = environment['inputs']
+        counts = counts_for(inputs['selections'])
+        templates = {row['id']: row for row in all_templates() if row['id'] in counts}
+        recipes = program_sources(worlds, inputs['split'], templates)
+        selected = arguments.get('evidence_template')
+        available = {row['task_id'] for row in arguments.get('scene_sources', []) if row.get('revision') == 0}
+        automatic = []
+        for key in sorted(available & (selected_worlds | recipes.keys())):
+            parameters, split = program_recipe(key)
+            program = world_program(parameters['profile_id'])
+            for tid, template in templates.items():
+                if template.get('world_program') != program or selected and selected != tid:
+                    continue
+                if key in recipes and recipes[key] != tid:
+                    continue
+                automatic.append({'template_id': tid, 'split': split,
+                                  'provenance': {'kind': 'program', 'task_id': key, 'revision': 0}})
+        if automatic:
+            if not source:
+                source = Path(directory) / 'program-observations.jsonl'
+                jsonl(source, automatic)
+            else:
+                environment = {**environment, '_program_observations': automatic}
+            arguments = {**arguments, 'evidence': str(source),
+                         'validation_contract': 'benchforge.observation-collection/v1'}
     if (source and Path(source).is_file() and (arguments.get('validation_contract') ==
             'benchforge.observation-collection/v1' or requires_question_authoring(source, environment))):
         return certify_collection_sources(arguments, directory, environment, client, preflight=preflight,

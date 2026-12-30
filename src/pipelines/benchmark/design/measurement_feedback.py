@@ -2,7 +2,7 @@
 import re
 
 from capabilities.evaluation.benchmark.calibration import FEEDBACK_PARTITIONS, SCHEMA
-from capabilities.task_catalog.registry import formal_contract_version
+from capabilities.task_catalog.registry import contract_version
 
 
 GUIDANCE = {
@@ -23,7 +23,7 @@ def feedback_for_plan(templates, operation=None):
     if operation is not None and (not isinstance(operation, str) or not re.fullmatch(r'[a-f0-9]{16}', operation)):
         raise ValueError('measurement_feedback_id must name a completed model_eval operation')
     references, priorities = [], {}
-    versions = {tid: formal_contract_version(template) for tid, template in templates.items()}
+    versions = {tid: contract_version(template) for tid, template in templates.items()}
     for source, receipt in load_feedback(operation):
         if receipt.get('schema') != SCHEMA or receipt.get('partition') not in FEEDBACK_PARTITIONS:
             continue
@@ -62,7 +62,7 @@ def feedback_for_plan(templates, operation=None):
 
 def retain_feedback(measurement, templates):
     guidance = {tid: row for tid, row in measurement.get('template_guidance', {}).items()
-                if tid in templates and row.get('contract_version') == formal_contract_version(templates[tid])}
+                if tid in templates and row.get('contract_version') == contract_version(templates[tid])}
     if not guidance:
         return {}
     return {**measurement, 'template_guidance': guidance,
@@ -85,7 +85,7 @@ def selection_guidance(contract, templates, counts, observations, grouped):
         template = templates[tid]
         if tid in observations:
             template = {**template, 'observation_requirements': observations[tid]}
-        if row['protocol_id'] != template['protocol_id'] or row['contract_version'] != formal_contract_version(template):
+        if row['protocol_id'] != template['protocol_id'] or row['contract_version'] != contract_version(template):
             continue
         profile = template.get('reasoning_profile')
         indexed[tid] = {**row, 'observed_source_families': frozenset(row['observed_source_families']),

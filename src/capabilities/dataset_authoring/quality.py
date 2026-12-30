@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from capabilities import legacy_input as historic
-from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, composed_answer_domain
+from capabilities.task_catalog.composed_templates import composed_answer_domain
 
 
 _OPTION_LETTER = re.compile(
@@ -74,9 +74,7 @@ def validate_choice(template, answer, presentation, *, parameters=None):
             'In the world-up observer frame, right is forward crossed with up. '
             'Use that order or describe right as clockwise from forward viewed from above.')
     composed_domain = None
-    if ('operator_program' in template and output in ('label', 'choice')
-            and template.get('candidate_design', {}).get('schema') != LEGACY_SCHEMA):
-
+    if 'operator_program' in template and output in ('label', 'choice'):
         field = 'label' if output == 'label' else 'choice_id'
         try:
             composed_domain = composed_answer_domain(template['operator_program'], field, parameters or {})

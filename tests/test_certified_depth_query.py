@@ -3,12 +3,12 @@ from unittest import TestCase
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.collection_recovery import prepare_parameters
 from capabilities.dataset_authoring.stock_depth import PIXEL_DEPTH_TEMPLATES
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 
 
 class CertifiedDepthQueryTests(TestCase):
     def setUp(self):
-        self.templates = {entry['id']: entry for entry in builtin_templates()
+        self.templates = {entry['id']: entry for entry in catalog_definitions()
                           if entry['id'] in PIXEL_DEPTH_TEMPLATES}
         self.parameters = {
             'image': 'accepted view',

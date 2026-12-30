@@ -61,11 +61,11 @@ def _dataset(step, result):
                    and {row['item_id'] for row in quality['checked']} == set(ids)
                    and bool(result.get('delivery_receipt')))
     if not current:
-        missing.append('current_formal_s5_receipt')
+        missing.append('current_s5_audited_receipt')
     return root, questions, templates, {
         'step_id': step, 'items': len(ids), 'dataset': str(logical_path(root)),
         'original_s5': True, 'bundle_contents_verified': True,
-        'acceptance': 'formal_s5' if current else 'historical_s5_pending_review',
+        'acceptance': 's5_audited' if current else 'historical_s5_pending_review',
         'missing_checks': missing,
     }
 
@@ -131,8 +131,8 @@ def migrate_history(engine, workspace, run, directory=None, *, apply=False):
         for dataset, questions, templates, summary, result in approved:
             output = destination / summary['step_id']
             output.mkdir(exist_ok=True)
-            audited = summary['acceptance'] == 'formal_s5'
-            manifest = publish_bank(output, dataset, questions, source='formal',
+            audited = summary['acceptance'] == 's5_audited'
+            manifest = publish_bank(output, dataset, questions, layout='dataset',
                 templates=templates, audited=audited,
                 historical_receipt=None if audited else {**summary, 'run_id': key})
             summary['bank'] = str(logical_path(manifest))

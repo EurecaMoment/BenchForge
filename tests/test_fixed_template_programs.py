@@ -25,15 +25,15 @@ from capabilities.dataset_authoring.source_binding import MissingNativeDerivatio
 from capabilities.evaluation.benchmark.protocol_scores import evaluate, score
 from service_access.production_receipts import SceneReceipts
 from storage.artifacts import jsonl, rows
-from capabilities.task_catalog.benchmark import builtin_templates, catalog
+from capabilities.task_catalog.benchmark import catalog_definitions, catalog
 from capabilities.task_catalog.execution_support import (
-    BUILTINS, INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, NATIVE_PROGRAM_INPUTS,
+    PARAMETER_GENERATORS, INTERACTIVE_PROGRAM_IDS, NATIVE_EPISODES, NATIVE_PROGRAM_INPUTS,
     PUBLIC_PROGRAM_IDS, TRAJECTORY_PROGRAM_INPUTS, camera_inputs, center_inputs, fixed_program,
     native_interaction_parameters,
 )
 
 
-TEMPLATES = {row['id']: row for row in builtin_templates()}
+TEMPLATES = {row['id']: row for row in catalog_definitions()}
 
 
 def walk(start, finish):
@@ -302,11 +302,11 @@ class FixedTemplatePrograms(unittest.TestCase):
 
     def test_all_tasks_have_an_executable_binding_and_scorer(self):
         chosen = {t['task_id']: t['id'] for t in reversed(list(TEMPLATES.values())) if fixed_program(t['id'])}
-        self.assertEqual(len(chosen), 89)
-        advertised = catalog({'section': 'tasks', 'limit': 89})['items']
+        self.assertEqual(len(chosen), 116)
+        advertised = catalog({'section': 'tasks', 'limit': len(chosen)})['items']
         self.assertEqual({task['id'] for task in advertised if task['executable_template_ids']}, set(chosen))
         self.assertEqual(set(INTERACTIVE_PROGRAM_IDS), set(interaction_cases()))
-        self.assertEqual(PUBLIC_PROGRAM_IDS, (PUBLIC_PROGRAMS.keys() | PROGRAMS.keys()) - BUILTINS)
+        self.assertEqual(PUBLIC_PROGRAM_IDS, (PUBLIC_PROGRAMS.keys() | PROGRAMS.keys()) - PARAMETER_GENERATORS)
         for template_id in chosen.values():
             validate_contract_declaration(TEMPLATES[template_id])
 
@@ -447,7 +447,7 @@ class FixedTemplatePrograms(unittest.TestCase):
                                        'tolerance': {'absolute': 0, 'relative': 0}}, answer, template)['success'])
 
     def test_builtin_replay(self):
-        for template_id in sorted(BUILTINS):
+        for template_id in sorted(PARAMETER_GENERATORS):
             with self.subTest(template_id=template_id):
                 sample = next(result for seed in range(40, 50)
                               if (result := generate(template_id, seed, self.root)))

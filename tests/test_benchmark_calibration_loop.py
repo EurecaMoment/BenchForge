@@ -11,7 +11,7 @@ from capabilities.benchmark_design.assessment import assessment_template
 from capabilities.dataset_authoring.answer_contracts import scorer_for
 from capabilities.dataset_authoring.dataset_bank import publish_bank
 from capabilities.evaluation.benchmark.calibration import calibrate, pilot_design, pilot_sample
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 from database.engine import engine_for
 from pipelines.benchmark.design.measurement_feedback import candidate_priority
 from pipelines.benchmark.design.supply_solver import prefer_certified_supply, solve_supply, supply_slot
@@ -66,7 +66,7 @@ class CalibrationLoop(TestCase):
         } for name in ('reference', 'baseline')}}
         fixture = folder / 'dataset'
         fixture.mkdir()
-        template = next(row for row in builtin_templates() if row['id'] == 'C12-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C12-T01')
         tid = template['id']
         public, gold = [], []
         for index in range(6):
@@ -89,7 +89,7 @@ class CalibrationLoop(TestCase):
 
         with access_context(access):
             claim_partitions(folder, {row['scene_group_id']: row['split'] for row in public})
-            publish_bank(fixture, fixture, public, source='formal', templates={tid: template},
+            publish_bank(fixture, fixture, public, layout='dataset', templates={tid: template},
                          audited=True, controls=controls)
             runtime = Runtime(folder, cfg)
             arguments = {'public_items': str(fixture / 'questions.jsonl'), 'items': str(fixture / 'authority.jsonl'),
@@ -162,7 +162,7 @@ class CalibrationLoop(TestCase):
             run_root = folder / 'native-run'
             pilot = folder / 'pilot-receipt'
             candidate = str(pilot / 'question-bank.json')
-            publish_bank(pilot, dev, public[:5], source='formal', templates={tid: template},
+            publish_bank(pilot, dev, public[:5], layout='dataset', templates={tid: template},
                          calibration_stage={'run': str(run_root), 'step': 'questions', 'bank': candidate})
             pilot_args = {**arguments, 'public_items': str(dev / 'questions.jsonl'),
                           'items': str(dev / 'authority.jsonl'), 'partition': 'dev', 'calibration': {'max_items': 2}}
@@ -174,20 +174,20 @@ class CalibrationLoop(TestCase):
                 documents.save('state.json', {'state': 'waiting', 'steps': {'questions': {'state': 'completed',
                     'result': {'dataset': str(dev), 'calibration_candidate': candidate}}}})
                 pilot_run = runtime.call('model_eval', pilot_args)
-            self.assertEqual(pilot_run['calibration']['acceptance'], 'formal_s4_pilot')
+            self.assertEqual(pilot_run['calibration']['acceptance'], 's4_pilot')
             self.assertEqual(pilot_run['calibration']['diagnostics'][0]['scope'], 'task')
             self.assertEqual(len(calls), 14)
 
             from pipelines.benchmark.design.measurement_feedback import release_measurement
 
             release = folder / 'release'
-            bank = publish_bank(release, dev, public[:5], source='formal', templates={tid: template}, audited=True)
+            bank = publish_bank(release, dev, public[:5], layout='dataset', templates={tid: template}, audited=True)
             evidence = release_measurement([{'question_bank': str(bank)}], [], pilot_requested=True)
             self.assertEqual(evidence['calibrated_items'], 2)
             self.assertEqual(evidence['source_operations'], [pilot_run['operation_id']])
             updated = [{**row, 'question': row['question'] + ' Use the depicted reference frame.'} for row in public[:5]]
             jsonl(dev / 'questions.jsonl', updated)
-            other = publish_bank(folder / 'updated-release', dev, updated, source='formal',
+            other = publish_bank(folder / 'updated-release', dev, updated, layout='dataset',
                                  templates={tid: template}, audited=True)
             evidence = release_measurement([{'question_bank': str(other)}], [], pilot_requested=True)
             self.assertEqual(evidence['status'], 'current_items_uncalibrated')

@@ -4,7 +4,7 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
-from capabilities.task_catalog.execution_support import BUILTINS as BUILTINS, supports as supports
+from capabilities.task_catalog.execution_support import PARAMETER_GENERATORS as PARAMETER_GENERATORS, supports as supports
 PALETTE = [(56, 117, 167), (191, 76, 74), (68, 147, 101), (164, 106, 190), (213, 152, 56), (60, 146, 154)]
 
 
@@ -107,7 +107,7 @@ def oracle(template_id, source):
     raise ValueError(f'No built-in oracle for {template_id}; use source evidence')
 
 
-# Generate private worlds, public observations, and recomputable evidence using built-in templates and random seeds.
+# Generate private worlds, public observations, and recomputable evidence from the registered program and seed.
 def generate(template_id, seed, directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)

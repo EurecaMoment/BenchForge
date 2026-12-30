@@ -11,7 +11,7 @@ import {releaseProcess, releaseProcesses} from './process_cleanup.mjs';
 import {databaseEnvironment} from './database_environment.mjs';
 import {catalogReader} from '../tools/invocation/catalog_reuse.mjs';
 import {currentAccessScope} from '../access/context.mjs';
-import {loadServiceConfig, signAccessScope} from '../tools/scene/service_client.mjs';
+import {createServiceClient, loadServiceConfig, signAccessScope} from '../tools/scene/service_client.mjs';
 import {sceneReviewContext} from '../tools/scene/request_identity.mjs';
 import {pythonHostDirectory, pythonHostEnvironment} from './python_environment.mjs';
 
@@ -108,7 +108,6 @@ function compactReceipt(value) {
 }
 
 export async function registerPythonTools(ctx, config, {definitions, schemas, module}) {
-  const readCatalog = catalogReader();
   const active = new Set();
   const lifetime = new AbortController();
   ctx.effect(() => async () => {
@@ -139,6 +138,11 @@ export async function registerPythonTools(ctx, config, {definitions, schemas, mo
   // is pending. Disposed initialization should complete normally, leaving
   // already-started tool executions governed by their abort signal.
   if (lifetime.signal.aborted) return lifetime.signal;
+  const service = accessService && createServiceClient(accessService);
+  const readCatalog = catalogReader(service && (async (scope, callerSignal) => {
+    const signal = AbortSignal.any([AbortSignal.timeout(3000), ...(callerSignal ? [callerSignal] : [])]);
+    return (await service('/production/template-catalog', {view: 'revision'}, signal, {scope})).revision;
+  }));
   const output = {schema:{type:'object',properties:{},additionalProperties:true},
     /** Serialize tool return values into text results readable by the model. */
     render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]};

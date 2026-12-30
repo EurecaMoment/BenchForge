@@ -6,13 +6,13 @@ from capabilities.dataset_authoring.answer_contracts import (
 )
 from capabilities.dataset_authoring.answer_scoring import score
 from capabilities.dataset_authoring.stock_count_variants import exact_steps, exact_step_trials
-from capabilities.task_catalog.registry import contract_reference, formal_templates
+from capabilities.task_catalog.registry import contract_reference, catalog_definitions
 
 
 class StockCountContracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        templates = {row['id']: row for row in formal_templates()}
+        templates = {row['id']: row for row in catalog_definitions()}
         cls.arrival = templates['C64-T02']
         cls.interval = templates['C35-T03']
 

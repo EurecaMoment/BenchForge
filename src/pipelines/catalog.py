@@ -91,29 +91,27 @@ def production_templates(args):
                 'or use benchforge_template_review to admit a new version.'
             ))
         rows.append({**template, 'execution': execution, 'production_readiness': readiness})
-    result = benchmark.page(rows, args)
+    result = benchmark.template_page(rows, args)
     # Use the unannotated, frozen definition for admitted and planned contract versions.
     result['items'] = [{**row, **contract_reference(row['id'], template=definitions[row['id']])}
                        for row in result['items']]
-    return {'section': 'templates', 'purpose': 'evaluation', **result,
+    return {'section': 'templates', **result,
             'source': benchmark.document()['meta']['version']}
 
 
 def template_inventory(args):
     """Discover every template in one registry, including workspace-scoped versions."""
-    from collections import defaultdict
-
     from capabilities.task_catalog.execution_support import supports
-    from capabilities.task_catalog.registry import resolve_template, synthetic_selection, template_contracts
-    from capabilities.task_catalog.spatial import graph
-    from capabilities.task_catalog.template_admission import planned_templates
+    from capabilities.task_catalog.registry import resolve_template
+    from capabilities.task_catalog.template_admission import approved_templates, planned_templates
 
     executable_only = args.get('executable_only', False)
-    include_profiles = args.get('include_generation_profiles', False)
-    if type(executable_only) is not bool or type(include_profiles) is not bool:
-        raise ValueError('executable_only and include_generation_profiles must be booleans')
+    if type(executable_only) is not bool:
+        raise ValueError('executable_only must be a boolean')
 
-    planned = planned_templates()
+    pending = set(planned_templates())
+    if pending:
+        pending -= {template['id'] for template in approved_templates(benchmark.catalog_definitions())}
     rows = {}
     for template in benchmark.all_templates():
         tid = template['id']
@@ -121,63 +119,26 @@ def template_inventory(args):
         rows[tid] = {
             'id': tid, 'title': template['title'], 'task_id': template['task_id'],
             'capability_ids': [link['id'] for link in template['catalog_capability_links']],
-            'binding_status': 'planned' if tid in planned else ('blocked' if issue else 'bindings_ready'),
+            'binding_status': 'planned' if tid in pending else ('blocked' if issue else 'bindings_ready'),
             **({'binding_issue': issue} if issue else {}),
+            **({'world_program': template['world_program']} if template.get('world_program') else {}),
             **contract_reference(tid, template=template),
         }
     planner_available = sum(row['binding_status'] == 'bindings_ready' for row in rows.values())
-    names = {node['id']: node['name'] for node in graph()['nodes']}
-    for core in template_contracts():
-        if core['contract_id'] in rows:
-            continue
-        tid = core['contract_id']
-        capability = core['capability_id']
-        rows[tid] = {
-            'id': tid, 'title': names[capability] + ' / ' + tid.partition('.')[2],
-            'capability_ids': [capability], 'binding_status': 'generator_ready',
-            'binding_issue': 'Runnable generator; no workbench production plan binding for this contract.',
-            'contract_id': tid, 'contract_version': core['contract_version'],
-        }
-
-    selected = set(args.get('template_ids', []))
-    exact = args.get('item_id')
-    if exact:
-        selected.add(exact)
-    lookup = {}
-    for identifier in selected - rows.keys():
-        try:
-            reference = resolve_template(identifier)
-        except ValueError:
-            continue
-        lookup[identifier] = reference
-    if exact in lookup:
-        reference = lookup[exact]
-        exact = reference['contract_id']
-        rows[exact].update(requested_identity=args['item_id'],
-                           generation_config=reference.get('generation_config'))
-    selected = {lookup.get(identifier, {}).get('contract_id', identifier) for identifier in selected}
-    capability = benchmark.capability_id(args['capability']) if args.get('capability') else None
+    selected = {tid if tid in rows else resolve_template(tid)['contract_id'] for tid in args.get('template_ids', [])}
+    capabilities = {benchmark.capability_id(value) for value in args.get('capabilities', [])}
+    if args.get('capability'):
+        capabilities.add(benchmark.capability_id(args['capability']))
     task_ids = set(args.get('task_ids', []))
     matching = [row for _, row in sorted(rows.items())
                 if (not selected or row['id'] in selected)
                 and (not executable_only or row['binding_status'] == 'bindings_ready')
-                and (not capability or capability in row['capability_ids'])
-                and (not task_ids or row.get('task_id') in task_ids)]
-    page = benchmark.page(matching, {**args, 'item_id': exact})
-    if include_profiles:
-        visible = {row['id']: row for row in page['items']}
-        configurations = defaultdict(list)
-        for profile in synthetic_selection():
-            reference = resolve_template(profile['id'])
-            tid = reference['contract_id']
-            if tid in visible:
-                configurations[tid].append({'id': profile['id'], **reference['generation_config']})
-        for tid, values in configurations.items():
-            visible[tid]['generation_configurations'] = values
+                and (not capabilities or capabilities.intersection(row['capability_ids']))
+                and (not task_ids or row['task_id'] in task_ids)]
     return {
         'section': 'template_inventory', 'source': benchmark.document()['meta']['version'],
         'canonical_contracts': len(rows),
         'workbench_executable_contracts': planner_available,
         'selection_rule': 'For pipeline_plan, choose binding_status=bindings_ready or request executable_only=true.',
-        **page,
+        **benchmark.template_page(matching, args),
     }

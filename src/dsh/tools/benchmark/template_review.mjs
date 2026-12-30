@@ -65,7 +65,7 @@ function checkPublicJson(value) {
   }
 }
 
-async function publicPackage(root, rows, {interactive = false} = {}) {
+async function publicPackage(root, rows, {allowInline = false} = {}) {
   if (!Array.isArray(rows) || !rows.length || new Set(rows.map(row => row?.item_id)).size !== rows.length) {
     throw new Error('Public items require distinct item labels');
   }
@@ -74,7 +74,7 @@ async function publicPackage(root, rows, {interactive = false} = {}) {
   for (const row of rows) {
     if (!text(row?.item_id) || !text(row.question) ||
         !Array.isArray(row.options) || !row.options.every(text) ||
-        !Array.isArray(row.attachments) || (!interactive && !row.attachments.length)) {
+        !Array.isArray(row.attachments) || (!allowInline && !row.attachments.length)) {
       throw new Error('Each public item needs question, options and explicit public attachments');
     }
     const attachments = [];
@@ -179,7 +179,7 @@ export function createTemplateReview(preparation, verify, qualityTarget) {
           example:designExample,
         });
       }
-      // Python diagnoses the key and proposal together. Legacy designs can compile without a key.
+      // Python diagnoses the key and proposal together.
       const result = await verify('design', root, {candidate_key:args.candidate_key, design}, signal);
       return feedback(agent, candidate, result);
     }
@@ -273,7 +273,14 @@ export function createTemplateReview(preparation, verify, qualityTarget) {
     const index = stages.indexOf(stage);
     const designValue = args.design ? await readDesign(root, args.design) : null;
     const composed = composedSchemas.has(designValue?.schema);
-    const publicRows = await publicPackage(root, args.public_items, {interactive: composed && !designValue.output_kind});
+    const binding = !composed && designValue?.base_template_id
+      ? await verify('design', root, {candidate_key: args.candidate_key, design: designValue}, signal)
+      : null;
+    if (binding?.state === 'needs_template_revision') return binding;
+    const world = Boolean(binding?.world_program);
+    const publicRows = await publicPackage(root, args.public_items, {
+      allowInline: world || (composed && !designValue.output_kind),
+    });
     if (publicRows.files.length > (stage === 'contract' ? 28 : 31)) {
       throw new Error('The review batch exceeds the native child input limit');
     }
@@ -317,7 +324,7 @@ export function createTemplateReview(preparation, verify, qualityTarget) {
       await freeze(design, designValue);
       inputFiles.push(report, design, await scopedFile(root, args.private_contract));
       publicRows.items = previous.items;
-    } else if (composed) {
+    } else if (composed || world) {
       const packets = await verify('packets', root, {candidate_key: args.candidate_key, design: designValue,
         evidence: await scopedFile(root, args.evidence), item_ids: publicRows.items.map(item => item.item_id)}, signal);
       publicRows.items = publicRows.items.map(item => ({...item, ...packets[item.item_id]}));
@@ -502,6 +509,17 @@ export async function recoverDeliveryReview(keys, submit, start, defaultKey) {
   return defaultKey ? start(defaultKey) : {state:'not_started', ready:false};
 }
 
+function deliveryInteractionPrompt(item) {
+  if (item.output_kind === 'world_result') {
+    return 'Open the assigned interactive world with benchforge_template_play(token="assigned",actions=[]). ' +
+      'For each next step, replay the full prefix of action objects from the initial observation with the same token. ' +
+      'Choose actions from the public feedback, staying within max_actions. Use "destination" for move, "degrees" for rotate, ' +
+      '"sensor_id" for observe and "goal_node" for select. For inquiry, finish with the indicated hypothesis or value. ' +
+      'In review.json set the outer answer to {"answer":[...]} containing the executed action objects in order. ';
+  }
+  return 'This is a closed-loop interaction. Read the assigned item.json and use benchforge_template_play(token="assigned",actions=[]) for the initial observation. Use token="assigned" for every action. The host resolves the exact frozen episode from this child session. If interaction contains action_contract, submit only one public action at a time, using steps+1 as the native action step_index, or using the high-level decision_index from feedback, and pass state_version. For long-horizon questions, select public skills, and submit answers at the end according to the answer_schema in questions, using the listed IDs for rooms and objects. Set answer.execution_id to the execution_id returned in the feedback. For other interaction protocols, submit the full action prefix before each action; interpret initial coordinates and feedback according to the actual public interface. For deterministic navigation, exploration, and information questions supported by native measurement, use actions=[] and prefixes=[prefix1,prefix2,...] to validate up to 32 self-proposed prefixes at once; each result is equivalent to a single public replay; upon completion, answer={actions:[...]}. ';
+}
+
 async function startDeliveryReview(packet, episodeToken, root, parentId, service, signal, batchKey, formatDetail) {
   const directory = path.join(root, 'synthesis', batchKey);
   const itemFile = path.join(directory, 'item.json');
@@ -523,7 +541,7 @@ async function startDeliveryReview(packet, episodeToken, root, parentId, service
     key: 'solve', label: 'Independent blind answering',
     prompt: (formatDetail ? 'Formatting issues in the previous review submission: ' + formatDetail +
       '. Read the frozen public question package for this run, review it independently, and submit the required fields. ' : '') + (locations ? 'item.json attachment_locations maps each original attachment to a filename in the authorized directory snapshot. Use the mapped actual file for each item. ' : '') +
-      (episodeToken ? 'This is a closed-loop interaction. Read the assigned item.json and use benchforge_template_play(token="assigned",actions=[]) for the initial observation. Use token="assigned" for every action. The host resolves the exact frozen episode from this child session. If interaction contains action_contract, submit only one public action at a time, using steps+1 as the native action step_index, or using the high-level decision_index from feedback, and pass state_version. For long-horizon questions, select public skills, and submit answers at the end according to the answer_schema in questions, using the listed IDs for rooms and objects. Set answer.execution_id to the execution_id returned in the feedback. For other interaction protocols, submit the full action prefix before each action; interpret initial coordinates and feedback according to the actual public interface. For deterministic navigation, exploration, and information questions supported by native measurement, use actions=[] and prefixes=[prefix1,prefix2,...] to validate up to 32 self-proposed prefixes at once; each result is equivalent to a single public replay; upon completion, answer={actions:[...]}. ' : '') +
+      (episodeToken ? deliveryInteractionPrompt(packet.item) : '') +
       'Answer independently using only item.json and its attachments. First, find the shortest feasible solution and check if options, wording, or local clues provide a shortcut. Verify that object names in the question stem uniquely correspond to actual attachments. Existing brief labels on diagrams may be used. If objects can only be identified by unpublished internal labels, submit missing_public_fact or ambiguous_evidence, citing the original text and attachment location. If current materials are insufficient for a unique answer, specify what is missing and which different conclusions remain valid. Do not view other sessions, answers, or files. Submit review.json with status set to answerable or underdetermined, answer as the answer object in the required format or null, and evidence detailing the basis. For critical issues in findings, use {contract, target, evidence, impact}, where contract is one of answer_leakage, duplicate_options, ambiguous_evidence, missing_public_fact, or measurement_mismatch. Target must bind to question, provided_information, reference_frame, interaction, or output_schema in item.json, or to actual entries like attachments.0 or options.0 (zero-indexed). Evidence must cite specific content at that location, and impact must explain the specific effect on the answer or grading. Wording suggestions may be strings. Insufficient materials should be noted in evidence. If no such issues are found, leave findings as an empty list. Write manifest.json in the current output directory, containing at least {"status":"complete","handoff_files":["review.json"]}.',
     outputDirectory: directory, inputFiles: [itemFile, ...files],
   }]};

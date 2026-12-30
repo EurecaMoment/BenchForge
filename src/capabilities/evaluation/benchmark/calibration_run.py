@@ -33,7 +33,7 @@ def prepare_calibration(args, scope, public_path, authority, configs, names):
     bank, dataset, selected, _ = scope
     partitions = {item['partition'] for item in (selected or {}).values()}
     trusted_public = public_path == dataset / 'questions.jsonl'
-    eligible = (bank is not None and bank['acceptance'] in ('formal_s4_pilot', 'formal_s5') and trusted_public
+    eligible = (bank is not None and bank['acceptance'] in ('s4_pilot', 's5_audited') and trusted_public
                 and len(partitions) == 1 and partitions <= FEEDBACK_PARTITIONS)
     if not eligible:
         if explicit:
@@ -69,7 +69,7 @@ def publish_calibration(directory, context, results):
     path = Path(directory) / 'measurement-calibration.json'
     matrix = (row for model in results for row in read_jsonl(model['scores']))
     report = calibrate(matrix, context['items'], context['controls'], context['models'],
-                       context['design'], accepted=context['acceptance'] == 'formal_s5')
+                       context['design'], accepted=context['acceptance'] == 's5_audited')
     report.update({key: context[key] for key in (
         'partition', 'dataset', 'dataset_snapshot', 'input_identity', 'acceptance', 'population_items')})
     report['response_artifacts'] = {model['model']: {
@@ -109,7 +109,7 @@ def prepare_comparison(args, scope, public_path, configs, names):
         raise ValueError('A progress comparison needs two distinct configured model or checkpoint identities')
     bank, dataset, selected, _ = scope
     partitions = {item['partition'] for item in (selected or {}).values()}
-    if (current_access() is None or not bank or bank['acceptance'] != 'formal_s5'
+    if (current_access() is None or not bank or bank['acceptance'] != 's5_audited'
             or len(partitions) != 1 or not partitions <= {'test', 'sealed'}
             or public_path != dataset / 'questions.jsonl'):
         raise ValueError('A progress comparison needs the registered public inputs of one audited held-out partition')

@@ -1,5 +1,6 @@
 """Executable validation and scoring contracts for pipeline answer shapes."""
 
+import json
 import math
 from types import MappingProxyType
 from collections.abc import Mapping
@@ -71,6 +72,7 @@ _SCORERS_V1 = MappingProxyType({
     "speed_and_direction": "gear_speed_direction",
     "state": "exact_state",
     "time_index": "exact_observation_time",
+    "world_result": "world_replay",
 })
 SCORERS = dict(_SCORERS_V1)
 
@@ -424,6 +426,8 @@ def _structured_answer(kind, answer):
 
 
 def _validate_structured_fields(kind, fields):
+    if kind == 'world_result' and fields != {'answer': ('answer', 'json')}:
+        raise AnswerContractError('A world result requires exactly an answer field of type json')
     expected = _STRUCTURED_FIELDS.get(kind)
     if expected is None:
         return
@@ -464,6 +468,15 @@ def validate_answer(template_or_contract: Mapping[str, Any], answer: Any) -> Non
     if unexpected:
         raise AnswerContractError(f"Answer has fields outside output_schema: {sorted(unexpected)}")
 
+    if output_kind == 'world_result':
+        try:
+            encoded = json.dumps(answer, allow_nan=False)
+            valid = json.loads(encoded) == answer
+        except (TypeError, ValueError, RecursionError) as error:
+            raise AnswerContractError('A world answer must be finite JSON') from error
+        if not valid:
+            raise AnswerContractError('A world answer must use JSON arrays and string object keys')
+        return
     if output_kind in _STRUCTURED_FIELDS:
         _structured_answer(output_kind, answer)
         return

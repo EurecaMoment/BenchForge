@@ -10,9 +10,9 @@ from storage.files import safe_path
 
 # Export questions, images, and private scoring records for each fixed partition as Parquet files.
 def export(args,directory,config=None):
-    bank, source = resolve_bank(args['dataset'], source='synthetic')
-    if bank is not None and bank['source'] != 'synthetic':
-        raise ValueError('Formal question banks use the S5 delivery bundles')
+    bank, source = resolve_bank(args['dataset'])
+    if bank is not None and bank['layout'] != 'partitioned':
+        raise ValueError('Spatial Parquet export requires partition folders with public and private records')
     validate_spatial_partitions(source, PARTITIONS)
 
     import pyarrow as pa

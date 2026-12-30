@@ -45,13 +45,17 @@ def open_source(path):
     """Resolve a source dataset or its accepted bank receipt."""
     return resolve_bank(path)
 
-def synthetic_selection(bank, partition, purpose, template_ids=()):
-    """Select published synthetic items, or leave a legacy dataset unfiltered."""
+def partition_selection(bank, partition, template_ids=()):
+    """Read item grants separately from the partitioned files that hold them."""
     if bank is None:
         return None
-    if bank['source'] != 'synthetic':
-        raise ValueError('Expected a synthetic question bank')
+    if bank['layout'] != 'partitioned':
+        raise ValueError('Spatial replay requires partition folders and saved answer programs')
     group = canonical_partition(partition)
+    if group == 'train':
+        purpose = 'training'
+    else:
+        purpose = 'evaluation' if bank['acceptance'] == 's5_audited' else 'replay_evaluation'
     return {row['id'] for row in select_items(bank, purpose=purpose, template_ids=template_ids)
             if row['partition'] == group}
 
@@ -62,7 +66,7 @@ def evaluate(args,directory,config=None):
     partition = args.get('partition', 'curriculum_dev')
     if partition == 'train':
         raise ValueError('Spatial evaluation requires an evaluation partition')
-    selected = synthetic_selection(bank, partition, 'synthetic_evaluation', args.get('template_ids', ()))
+    selected = partition_selection(bank, partition, args.get('template_ids', ()))
     validate_spatial_partition(dataset, partition)
     questions = read_rows(dataset / partition / 'questions.jsonl')
     question_ids = set(unique(questions))

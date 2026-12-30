@@ -3,7 +3,7 @@ from unittest import TestCase
 from capabilities.dataset_authoring.question_controls import projected_controls, apply_public_control
 from capabilities.dataset_authoring.stock_spatial_shapes import PROGRAMS, edge_endpoints, opposite, presentation, rigid_rotation
 from capabilities.dataset_authoring.answer_contracts import production_binding_issue
-from capabilities.task_catalog.catalog_source import builtin_templates
+from capabilities.task_catalog.catalog_source import catalog_definitions
 from capabilities.task_catalog.execution_support import supports
 
 
@@ -29,7 +29,7 @@ CASES = {
 
 class ShapeTests(TestCase):
     def test_replay_and_projections(self):
-        catalog = {row['id']: row for row in builtin_templates()}
+        catalog = {row['id']: row for row in catalog_definitions()}
         for tid, (p, key) in CASES.items():
             template = catalog[tid]
             self.assertIsNone(production_binding_issue(template, supports(tid)))

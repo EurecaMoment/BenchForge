@@ -452,6 +452,9 @@ def main():
                 if self.path in ('/session-search/replace', '/session-search/query'):
                     from storage.session_search import session_search
                     self.reply(session_search(store.repo.engine, self.path.rsplit('/', 1)[1], value))
+                elif self.path == '/production/template-catalog':
+                    from capabilities.task_catalog.benchmark import approved_catalog
+                    self.reply(approved_catalog(value['view']))
                 elif self.path == '/records':
                     from service_access.access_scope import current_access
                     from service_access.runtime_config import environment_value

@@ -793,11 +793,21 @@ def _prefix_prediction(row, gold, template, cfg, url, output, name, root):
     from capabilities.evaluation.benchmark.protocol_scores import interaction_step
     from capabilities.task_catalog.interactive_programs import controller_id
 
-    result = interaction_step(gold, template, [])
     declared = row.get('interaction') or {}
+    world = None
+    if template['output_kind'] == 'world_result':
+        from capabilities.dataset_authoring.world_replay import WorldEpisode
+
+        world = WorldEpisode.from_gold(gold, template)
+        result = world.state()
+        budget = world.max_actions
+        if declared.get('max_actions') != budget:
+            raise ValueError('Published action budget differs from the registered world')
+    else:
+        result = interaction_step(gold, template, [])
+        budget = gold['parameters'].get('budget')
     if declared.get('protocol') != template['id'] or declared.get('initial_observation') != result['observation']:
         raise ValueError('Published initial observation does not match the execution program')
-    budget = gold['parameters'].get('budget')
     if type(budget) is not int or budget < 1:
         raise ValueError('Feedback execution requires a positive declared action budget')
     content, inputs = _model_content(row, root, cfg, interactive=True)
@@ -810,6 +820,9 @@ def _prefix_prediction(row, gold, template, cfg, url, output, name, root):
     instruction = '\nYou may reason as needed. Put exactly one JSON action object in your final answer.'
     from capabilities.task_catalog.interactive_programs import PIPE_IDS
 
+    if world:
+        instruction += (' Use "action" for the verb. For move, put the target in "destination".'
+                        ' For other actions use the named argument from the public action list.')
     if controller in PIPE_IDS:
         instruction += (' Use integer fields row, col, k. Row and col are zero-based. '
                         'Select a cell with at least one port. k is 1, 2 or 3 clockwise quarter turns. '
@@ -817,6 +830,8 @@ def _prefix_prediction(row, gold, template, cfg, url, output, name, root):
         if controller == 'C70-T03':
             instruction += ' After connecting the network, use {"action":"STOP"} as the final action.'
     for step in range(1, budget + 1):
+        if result['state'] == 'completed':
+            break
         feedback = {'observation': result['observation'], 'step': step, 'remaining_actions': budget - step + 1}
         if template['protocol'].get('history_access_required'):
             feedback['history'] = turns
@@ -842,17 +857,15 @@ def _prefix_prediction(row, gold, template, cfg, url, output, name, root):
         meter['normalized_actions'] += int(normalized)
         actions.append(action)
         try:
-            updated = interaction_step(gold, template, actions)
+            updated = world.step(action) if world else interaction_step(gold, template, actions)
         except (KeyError, TypeError, ValueError) as error:
             raise IllegalModelAction(f'Interaction action was rejected: {error}') from error
         turns.append({'step': step, 'observation': result['observation'], 'action': action,
                       'response': updated['observation']})
         result = updated
-        if result['state'] == 'completed':
-            break
     write(output.with_suffix('.json'), {'id': item_id, 'model': name, 'mode': 'feedback_steps',
                                       'turns': turns, 'terminal_state': result['state']})
-    return {'actions': actions}
+    return {'answer': actions} if world else {'actions': actions}
 
 
 # Send only whitelisted public fields to the configured model, recording predictions and failures for subsequent scoring.
@@ -953,12 +966,15 @@ def model_eval(args,directory,config):
                     answer = _retained_prediction(row, gold, template, request_config, config,
                                                   url, response_path, name, items_path.parent, directory)
                 elif gold is not None and (gold.get('scorer_id') == 'executed_actions'
+                                           or (template['output_kind'] == 'world_result'
+                                               and template['protocol']['interaction_required'])
                                            or gold.get('retained_interaction')):
                     mode = 'feedback_steps'
                     from capabilities.task_catalog.interactive_programs import SYMBOLIC_EPISODES, controller_id
 
                     if (gold.get('retained_interaction') or not row.get('interaction')
-                            or controller_id(template) not in SYMBOLIC_EPISODES):
+                            or (template['output_kind'] != 'world_result'
+                                and controller_id(template) not in SYMBOLIC_EPISODES)):
                         raise UnsupportedModelInput('No compatible feedback driver for this public item')
                     answer = _prefix_prediction(row, gold, template, request_config, url,
                                                 response_path, name, items_path.parent)

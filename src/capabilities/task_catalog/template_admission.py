@@ -1,4 +1,4 @@
-"""Load immutable template versions approved in the current workspace."""
+"""Resolve admitted measurements for the active host and owner."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -6,23 +6,20 @@ import hmac
 import json
 import math
 import re
-from pathlib import Path
 
 from capabilities.task_catalog.catalog_source import composition_anchor
 from capabilities.task_catalog.interactive_programs import INTERACTIVE_PROGRAM_IDS, controller_id
 from service_access.access_scope import current_access
-from storage.confined_files import read_bytes
 
-CANDIDATE_DIR = Path('.benchforge/approved-templates')
 RECORD_LIMIT = 65536
 _PLANNED_TEMPLATES = ContextVar("planned_templates", default={})
 
 
-def candidate(base, design, *, allow_legacy=False):
-    from capabilities.task_catalog.composed_templates import LEGACY_SCHEMA, SCHEMA, V3_SCHEMA, composed_candidate
+def candidate(base, design):
+    from capabilities.task_catalog.composed_templates import composed_candidate
 
-    if isinstance(design, dict) and design.get('schema') in {SCHEMA, LEGACY_SCHEMA, V3_SCHEMA}:
-        return composed_candidate(base, design, allow_legacy=allow_legacy)
+    if isinstance(design, dict) and 'schema' in design:
+        return composed_candidate(base, design)
     if not isinstance(design, dict) or set(design) != {
         'base_template_id', 'title', 'prompt_template', 'measurement_gap',
         'evidence_requirements', 'difficulty_controls', 'rejection_rules',
@@ -40,49 +37,72 @@ def candidate(base, design, *, allow_legacy=False):
             'effective_measurement_conditions': base['effective_measurement_conditions'] + '. ' + design['evidence_requirements']}
 
 
-def _sign(access, data):
-    return hmac.digest(access.template_key.encode(), b'benchforge.template/v1\0'
-                       + access.scope.workspace_id.encode() + b'\0' + data, 'sha256').hex()
-
-
 def base_contract(base):
     return {key: base[key] for key in ('protocol_id', 'protocol', 'parameters',
                                       'output_kind', 'output_schema', 'effective_oracle')}
 
 
+def _definition_signature(access, payload):
+    scope = access.scope
+    prefix = f'benchforge.template-admission/v1\0{scope.host_id}\0{scope.owner_id}\0'
+    return hmac.digest(access.template_key.encode(), prefix.encode() + payload, 'sha256').hex()
+
+
+def publish_definition(access, task_id, record, *, template=None):
+    """Share only the signed, replayable definition across this owner's authorized workspaces."""
+    if access.template_store is None or not access.template_key:
+        raise PermissionError('Admission requires the trusted template store')
+    from storage.template_definitions import publish
+
+    definition = {field: record[field] for field in ('id', 'design', 'base_contract', 'tolerance')}
+    payload = json.dumps(definition, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
+    if len(payload.encode()) > RECORD_LIMIT:
+        raise ValueError('Keep the approved template definition within the catalog record limit')
+    proof = {'payload': payload, 'signature': _definition_signature(access, payload.encode())}
+    if template and 'operator_program' in template:
+        from capabilities.task_catalog.composed_templates import program_definition
+
+        proof['measurement'] = json.dumps(program_definition(template), sort_keys=True, separators=(',', ':'))
+    audit = {key: record[key] for key in ('review_authority', 'reviewers', 'replayed_items', 'reasoning_profile')
+             if key in record}
+    publish(access.template_store, access.scope, record['id'], task_id, proof, audit=audit)
+
+
 def approved_templates(bases, template_id=None):
+    from storage.template_definitions import definitions
+
     access = current_access()
-    if access is None or not access.template_key:
+    if access is None or not access.template_key or access.template_store is None:
         return []
-    root = Path(access.root_path)
-    folder = root / CANDIDATE_DIR
-    if not folder.is_dir() or folder.resolve() != folder:
+    if template_id is not None and not revision_match(template_id):
         return []
-    result = []
-    paths = sorted(folder.glob('*.json')) if template_id is None else [folder / (template_id + '.json')]
-    for path in paths:
+    result = {}
+    for record in definitions(access.template_store, access.scope, template_id):
+        identity, proof = record['template_id'], record['contract']
         try:
-            proof = json.loads(read_bytes(root, path, limit=RECORD_LIMIT))
-            payload = proof['payload'].encode()
-            if not hmac.compare_digest(_sign(access, payload), proof['signature']):
+            payload = proof['payload']
+            if not isinstance(payload, str) or len(payload) > RECORD_LIMIT:
+                continue
+            if not hmac.compare_digest(_definition_signature(access, payload.encode()), proof['signature']):
                 continue
             value = json.loads(payload)
-            if value['id'] != path.stem:
+            if value['id'] != identity:
                 continue
             design = value['design']
             base = resolve_anchor(design, bases)
             if value['base_contract'] != approval_contract(base):
                 continue
-            template = candidate(base, design, allow_legacy=True)
-            if 'composition_anchor' in template:
-                _, _, revision = value['id'].partition('-X-')
-                if candidate_id(template, revision) != value['id']:
-                    continue
-            result.append({**template, 'id': value['id'],
-                           'candidate_tolerance': value.get('tolerance')})
+            template = candidate(base, design)
+            check_tolerance(template, value['tolerance'])
+            if not matches_revision(template, identity):
+                continue
+            row = {**template, 'id': identity, 'candidate_tolerance': value.get('tolerance')}
         except (ValueError, KeyError, TypeError, OSError):
             continue
-    return result
+        if identity in result and result[identity] != row:
+            raise ValueError(f'Conflicting approved definitions for {identity}')
+        result[identity] = row
+    return list(result.values())
 
 
 def planned_templates():
@@ -121,12 +141,35 @@ def design_for(value, bases):
     return template
 
 
+_REVISION = re.compile(r'(?P<anchor>[A-Z][0-9]+(?:-T[0-9]+|\.[a-z0-9_]+)?)-T-(?P<key>[A-Za-z0-9][A-Za-z0-9_-]{0,79})')
+
+
+def revision_match(template_id):
+    return _REVISION.fullmatch(template_id) if isinstance(template_id, str) else None
+
+
 def candidate_id(template, key):
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise ValueError('Invalid candidate revision key')
-    separator = '-X-' if 'operator_program' in template else '-V-'
     anchor = template['task_id'] if 'composition_anchor' in template else template['base_template_id']
-    return anchor + separator + key
+    return anchor + '-T-' + key
+
+
+def matches_revision(template, identity):
+    match = revision_match(identity)
+    return bool(match and candidate_id(template, match['key']) == identity)
+
+
+def registered_revision(template_id):
+    """Resolve executable fields from verified declarations, never the spelling of a revision."""
+    if not revision_match(template_id):
+        return None
+    planned = planned_templates().get(template_id)
+    if planned is not None:
+        return planned
+    from capabilities.task_catalog.catalog_source import catalog_definitions
+
+    return next(iter(approved_templates(catalog_definitions(), template_id)), None)
 
 
 def check_tolerance(template, tolerance):
@@ -149,8 +192,8 @@ def planned_template_scope(declarations, bases=()):
             raise ValueError('Template candidates require a design and candidate_key, with optional tolerance')
         template = design_for(declaration.get('design'), bases)
         tid = candidate_id(template, declaration.get('candidate_key'))
-        if 'reasoning_contract' not in template or tid in pending:
-            raise ValueError('Planned candidates must be distinct executable composed templates')
+        if not (template.get('reasoning_contract') or template.get('world_program')) or tid in pending:
+            raise ValueError('Planned candidates must be distinct executable measurements')
         tolerance = declaration.get('tolerance')
         check_tolerance(template, tolerance)
         existing = next(iter(approved_templates(bases, tid)), None)

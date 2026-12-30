@@ -6,14 +6,14 @@ from unittest import TestCase
 from capabilities import legacy_input as historic
 from capabilities.dataset_authoring.answer_contracts import AnswerContractError
 from capabilities.dataset_authoring.answer_scoring import score
-from capabilities.task_catalog.benchmark import builtin_templates
+from capabilities.task_catalog.benchmark import catalog_definitions
 
 
 class AnswerScoringContracts(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.templates = {}
-        for template in builtin_templates():
+        for template in catalog_definitions():
             if template['id'] == 'P003-T01':
                 cls.templates['text'] = template
             else:
@@ -107,7 +107,7 @@ class AnswerScoringContracts(TestCase):
                               self.templates['boxes2d'])['success'])
 
     def test_shortest_path_accepts_alternative_optimum_and_rejects_detour(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C71-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C71-T01')
         parameters = {'grid': [[0, 0], [0, 0]], 'start': [0, 0], 'goal': [1, 1]}
         answer = {'path': [[0, 0], [0, 1], [1, 1]], 'cost': 2}
         gold = {'answer': answer, 'parameters': parameters}
@@ -137,7 +137,7 @@ class AnswerScoringContracts(TestCase):
         self.assertFalse(score(gold, {'value': 1, 'unit': 'unknown'}, template)['success'])
 
     def test_numeric_tolerance_includes_the_boundary(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C01-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C01-T01')
         gold = {'answer': {'value': 1, 'unit': 'm'},
                 'tolerance': {'absolute': .125, 'relative': 0}}
         for value, expected in [(1.124, True), (1.125, True), (1.126, False)]:
@@ -145,7 +145,7 @@ class AnswerScoringContracts(TestCase):
                 self.assertEqual(score(gold, {'value': value, 'unit': 'm'}, template)['success'], expected)
 
     def test_route_without_reported_cost_must_still_be_shortest(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C71-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C71-T01')
         gold = {'answer': {'path': [[0, 0], [0, 1], [1, 1]], 'cost': 2},
                 'parameters': {'grid': [[0, 0], [0, 0]], 'start': [0, 0], 'goal': [1, 1]}}
         self.assertTrue(score(gold, {'path': [[0, 0], [1, 0], [1, 1]]}, template)['success'])
@@ -153,7 +153,7 @@ class AnswerScoringContracts(TestCase):
                                template)['success'])
 
     def test_multiple_choice_requires_the_complete_set(self):
-        template = next(row for row in builtin_templates() if row['id'] == 'C02-T02')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C02-T02')
         gold = {'answer': {'choice_id': ['A', 'B']}}
         self.assertTrue(score(gold, {'choice_id': ['B', 'A']}, template)['success'])
         self.assertFalse(score(gold, {'choice_id': 'A'}, template)['success'])

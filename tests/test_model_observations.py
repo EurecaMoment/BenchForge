@@ -217,10 +217,10 @@ class ModelObservationTests(unittest.TestCase):
     def test_embodied_raw_camera_template_requires_a_native_mount_even_without_sensor_table(self):
         from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
         from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
-        from capabilities.task_catalog.catalog_source import builtin_templates
+        from capabilities.task_catalog.catalog_source import catalog_definitions
         from capabilities.task_catalog.execution_support import episode_requirements
 
-        template = next(row for row in builtin_templates() if row['id'] == 'C02-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C02-T01')
         template = {**template, 'observation_requirements': {
             'channels': ['rgb', 'depth_m'], 'sensor_mount_contract': MOUNT_CONTRACT}}
         self.assertTrue(episode_requirements(template, {})['registered_trajectory'])

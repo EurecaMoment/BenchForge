@@ -265,7 +265,7 @@ class ProductionContractTests(unittest.TestCase):
     def test_native_derivation_requires_an_object(self):
         from capabilities.dataset_authoring.source_binding import NativeInputError, validate_source_binding
 
-        for derivation in (['builtin-template/v1'], 'builtin-template/v1', []):
+        for derivation in (['parameter-oracle/v1'], 'parameter-oracle/v1', []):
             with self.subTest(derivation=derivation), self.assertRaisesRegex(NativeInputError, 'must be an object'):
                 validate_source_binding({'id': 'C01-T01'},
                                         {'provenance': {'path': 'native.json', 'derivation': derivation}},
@@ -336,10 +336,10 @@ class ProductionContractTests(unittest.TestCase):
 
     def test_physical_interaction_requirement_rejects_camera_only_history(self):
         from capabilities.dataset_authoring.trajectory_evidence import item_episode_options
-        from capabilities.task_catalog.catalog_source import builtin_templates
+        from capabilities.task_catalog.catalog_source import catalog_definitions
         from capabilities.task_catalog.execution_support import episode_requirements
 
-        template = next(row for row in builtin_templates() if row['id'] == 'C74-T01')
+        template = next(row for row in catalog_definitions() if row['id'] == 'C74-T01')
         self.assertEqual(episode_requirements(template, {})['motion_source'], 'camera')
         template = {**template, 'observation_requirements': {
             **(template.get('observation_requirements') or {}), 'require_physical_interaction': True}}
