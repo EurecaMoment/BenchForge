@@ -266,6 +266,9 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
     if operation == 'collect_evidence':
         task['dispatch'] = {'tool': 'benchforge_prepare', 'action': 'deficits'}
     if operation == 'supply_counterfactuals':
+        if task['required']:
+            # The compact DSH work packet carries scope, not the full quality report.
+            task['scope']['required_controls'] = task['required']
         task['completion'].update(
             key='item_id',
             value='Map changed and invariant to frozen S4 item references or complete native replay records '
@@ -502,6 +505,11 @@ def step_tasks(step, result, *, plan=None):
         return tasks
     if operation != 'data.package':
         return []
+    return _package_tasks(step, result, findings, plan)
+
+
+def _package_tasks(step, result, findings, plan):
+    """Resolve S5 findings to the narrowest authorized upstream input."""
     roots = binding_roots(step.get('arguments', {}).get('dataset'))
     if len(roots) != 1:
         return []
@@ -691,6 +699,16 @@ def scoped_step_tasks(step, result, plan, state, documents):
         findings = list(_findings(result))
         if (plan.get('evidence_supply') and isinstance(stalled, dict)
                 and stalled.get('reroute_available', True) and (findings or result.get('issue') or _shortfalls(result))):
+            if step['uses'] == 'data.package' and result.get('state') in ('needs_input', 'needs_evidence'):
+                repairs = _package_tasks(step, result, findings, plan)
+                if repairs:
+                    for repair in repairs:
+                        completion = repair['completion']
+                        completion['value'] = (
+                            'Use a different repair on the listed items only. Keep the accepted work and '
+                            'submit through this binding. Repeating the rejected input will end this path. '
+                            + completion.get('value', '')).strip()
+                    return repairs
             task = _task(step, 'revise_execution_plan', result, findings, binding='request_path')
             reason = result.get('issue') or next((row.get('issue') for row in findings if row.get('issue')),
                                                  'The current evidence does not fill the remaining quota.')
@@ -786,6 +804,26 @@ def _collection_recovery(task, plan, state, result):
         completion['value'] = ' '.join(notes + [completion.get('value', '')]).strip()
 
 
+def _question_requirements(task, plan):
+    """Keep the frozen input recipe visible when a repair becomes a plan revision."""
+    missing = task['scope']['missing']
+    if len(missing) != 1:
+        return
+    template = next(iter(missing))
+    supply = (plan.get('evidence_supply') or {}).get(template, {})
+    contract = next((row for row in plan.get('template_contracts', ()) if row.get('id') == template), {})
+    parameters = [row['name'] for row in contract.get('parameters', ()) if row.get('name')]
+    inputs = supply.get('inputs')
+    hints = []
+    if parameters:
+        hints.append('Bind public parameters ' + ', '.join(parameters) + ' to the certified observation.')
+    if isinstance(inputs, str) and inputs:
+        hints.append(inputs)
+    if hints:
+        completion = task['completion']
+        completion['value'] = f"{template}: {' '.join(hints)} " + completion.get('value', '')
+
+
 def readiness_tasks(plan, state, *, documents=None):
     """Preserve per-step action scope independently of the earliest unfinished stage."""
     from pipelines.benchmark.design.evidence_work import attach_source_actions
@@ -806,15 +844,9 @@ def readiness_tasks(plan, state, *, documents=None):
             attach_source_actions(task, plan, state)
             if task['operation'] == 'collect_evidence':
                 _collection_recovery(task, plan, state, result)
-            elif task['operation'] in ('repair_questions', 'author_questions', 'resolve_question_evidence'):
-                contracts = plan.get('evidence_supply') or {}
-                missing = task['scope']['missing']
-                if len(missing) == 1:
-                    template = next(iter(missing))
-                    inputs = contracts.get(template, {}).get('inputs')
-                    if isinstance(inputs, str) and inputs:
-                        completion = task['completion']
-                        completion['value'] = f"{template}: {inputs} " + completion.get('value', '')
+            elif step['uses'] == 'templates.produce' and task['operation'] in (
+                    'repair_questions', 'author_questions', 'resolve_question_evidence', 'revise_execution_plan'):
+                _question_requirements(task, plan)
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source
 

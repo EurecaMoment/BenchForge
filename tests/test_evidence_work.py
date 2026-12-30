@@ -99,6 +99,7 @@ def test_stalled_binding_has_one_replan_until_verified_gain():
     plan = {'steps': [{'id': 'source', 'uses': 'scene.acceptance'}, step],
             'inputs': {'scene_selection': {'allow_new_scenes': False}},
             'evidence_supply': {'custom': {'inputs': 'Use the frozen source.'}},
+            'template_contracts': [{'id': 'custom', 'parameters': [{'name': 'anchor'}, {'name': 'frame'}]}],
             'item_supply': {'per_template': {'custom': {'source_parameter_options': {'sources': [
                 {'task_id': 'given', 'revision': 2, 'values': ['verified_target']},
                 {'task_id': 'given', 'revision': 1, 'values': ['stale_target']},
@@ -125,9 +126,47 @@ def test_stalled_binding_has_one_replan_until_verified_gain():
     assert change['completion']['tool'] == 'benchforge_pipeline_plan'
     assert change['scope']['items'] == ['one']
     assert 'question_evidence_by_step[write]' in change['completion']['value']
+    assert 'anchor, frame' in change['completion']['value']
+    assert 'Use the frozen source.' in change['completion']['value']
     assert 'verified_target' in change['completion']['value']
     assert all(text not in str(change) for text in ('foreign_target', 'stale_target', 'design_compatible_scene'))
     assert readiness_tasks(plan, state) == [change]
     assert submit(7) == []
     assert submit(8) == []
     assert submit(9, items=1)[0]['operation'] == 'repair_questions'
+
+
+def test_stalled_package_keeps_scoped_repairs_and_exhausts_only_on_submission():
+    from pipelines.benchmark.execution.decision_policy import track_repair_progress
+    from pipelines.benchmark.execution.decision_state import recovery_work
+    from pipelines.benchmark.execution.recovery_handles import _expand
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    package = {'id': 'pack', 'uses': 'data.package', 'arguments': {'dataset': '$write.dataset'}}
+    plan = {'steps': [package], 'evidence_supply': {'custom': {'minimum_views': 1}}}
+    state = {'contract_rev': 1, 'steps': {}}
+    controls = {'check': 'template_controls', 'item_id': 'pair', 'required': ['changed', 'invariant']}
+    wording = {'check': 'blind_answer_disagreement', 'item_id': 'text'}
+
+    def submit(findings):
+        result = {'state': 'needs_input', 'quality_findings': findings}
+        track_repair_progress(state, package, result)
+        state['steps']['pack'] = {'state': 'needs_input', 'result': result}
+        return readiness_tasks(plan, state)
+
+    for _ in range(3):
+        tasks = submit([controls, wording])
+    assert state['steps']['pack']['result']['repair_stalled']['reroute_available']
+    assert readiness_tasks(plan, state) == tasks
+    packet = recovery_work(tasks, {}, certified=2, validated=2, packaged=0)
+    patch, pair = packet['tasks']
+    assert patch['operation'] == 'repair_item_presentation'
+    assert patch['scope']['items'] == ['text']
+    assert pair['operation'] == 'supply_counterfactuals'
+    assert pair['scope']['required_controls'] == {'pair': ['changed', 'invariant']}
+    value = {'changed': {'item_id': 'a'}, 'invariant': {'item_id': 'b'}}
+    assert _expand(pair, {'value': value}) == ('question_quality_controls', {'pair': value})
+    with pytest.raises(ValueError, match='only item IDs'):
+        _expand(patch, {'value': {'pair': {'stem': 'Wrong target'}}})
+    assert submit([wording, controls]) == []
+    assert submit([controls])[0]['scope']['items'] == ['pair']
