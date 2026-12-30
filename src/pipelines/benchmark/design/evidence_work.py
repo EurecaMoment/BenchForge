@@ -23,6 +23,28 @@ def _can_design(plan):
             and selection.get('allow_new_scenes', True) is True)
 
 
+def reserve_sources(plan):
+    """Return only exact, unused revisions from the frozen workbench selection."""
+    selection = plan.get('inputs', {}).get('scene_selection') or {}
+    scenes = (plan.get('assessment') or {}).get('scenes') or {}
+    if (not selection.get('selection_path') or selection['selection_path'] != scenes.get('selection_path')
+            or selection.get('schema') != 'benchforge.scene-selection/v1'
+            or type(selection.get('version')) is not int):
+        return []
+    fields = [key for key in ('selected', 'selected_scenes', 'sources') if key in selection]
+    if len(fields) != 1:
+        return []
+    used = {(row.get('task_id', row.get('id')), row['revision']) for row in scenes.get('selected_scenes', [])}
+    reserves = []
+    for row in selection[fields[0]]:
+        task, revision = row.get('task_id', row.get('id')), row.get('revision')
+        if (isinstance(task, str) and task and type(revision) is int and revision >= 0
+                and (task, revision) not in used):
+            reserves.append({'task_id': task, 'revision': revision})
+            used.add((task, revision))
+    return reserves
+
+
 def planning_work(plan, sources, *, supply=None, scene_supply=None):
     """Draft actions have no run handle. They can only inspect or revalidate a draft."""
     missing = (supply or {}).get('infeasible_templates', [])
@@ -91,11 +113,22 @@ def attach_source_actions(task, plan, state):
     templates = list(task['scope']['missing']) or ([tid] if tid else [])
     contracts = [plan['evidence_supply'][key] for key in templates if key in plan['evidence_supply']]
     actions = []
-    if task['operation'] == 'revise_execution_plan':
+    plan_revision = task['operation'] == 'revise_execution_plan' and completion.get('binding') == 'request_path'
+    if plan_revision:
+        reserves = reserve_sources(plan)
+        if reserves:
+            completion['value'] = (
+                'Inspect saved reserves and append compatible id/revision pairs to assessment.scenes.selected_scenes. '
+                'Preserve the existing roster, measurement, quotas and checks. Validate the revised request '
+                'before saving. Resume the same run with the returned plan. ' + completion.get('value', ''))
+            actions.extend(_action('inspect_reserve', 'scene_evidence', **ref) for ref in reserves)
         if _can_design(plan):
             actions.append(_action('design_compatible_scene', 'scene_catalog', section='scene_schema'))
+        tasks = sorted({row['task_id'] for row in plan.get('template_contracts', ())
+                        if row.get('id') in templates and row.get('task_id')})
         actions.append(_action('find_equivalent_measurement', 'pipeline_catalog',
-                               section='template_inventory', executable_only=True))
+                               section='template_inventory', executable_only=True,
+                               **({'task_ids': tasks} if tasks else {})))
     if task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
                              'repair_questions', 'resolve_question_evidence', 'revise_question_evidence',
                              'revise_execution_plan'):
@@ -108,7 +141,7 @@ def attach_source_actions(task, plan, state):
             options = inventory.get(templates[0], {}).get('source_parameter_options') or {}
             domains = {(row['task_id'], row['revision']): row.get('values') for row in options.get('sources', [])}
             minimum = options.get('minimum_distinct_values', 1)
-        if not domains and task['operation'] in ('author_questions', 'repair_questions', 'revise_execution_plan'):
+        if not domains and (plan_revision or task['operation'] in ('author_questions', 'repair_questions')):
             if actions:
                 completion['source_actions'] = actions
             return

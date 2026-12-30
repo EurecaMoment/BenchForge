@@ -22,6 +22,9 @@ def work_reference(state, task):
     """A short lookup key, stable while this run and the actionable scope stay the same."""
     completion = task['completion']
     binding = BINDINGS.get(task['operation'])
+    if (task['operation'] == 'revise_execution_plan'
+            and completion.get('binding') in ('evidence_by_step', 'question_evidence_by_step')):
+        binding = completion['binding']
     if (not binding or not state.get('run_path') or completion.get('binding') != binding
             or completion.get('step') != task['target_step']
             or completion.get('tool') != 'benchforge_pipeline_run'):

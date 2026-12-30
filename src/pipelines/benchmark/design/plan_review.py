@@ -137,6 +137,27 @@ def _preserve_requirements(before, after):
                     raise ValueError('Execution repairs cannot remove required asset identity: ' + role['object_id'])
 
 
+def _approved_source_extension(previous, plan, changed):
+    """Only append exact saved revisions, without replacing any existing evidence."""
+    if changed != ['assessment.scenes.selected_scenes'] or not previous.get('production_contract'):
+        return False
+    from pipelines.benchmark.design.evidence_work import reserve_sources
+
+    original = previous['assessment']['scenes'].get('selected_scenes', [])
+    current = plan['assessment']['scenes'].get('selected_scenes', [])
+    if not original or current[:len(original)] != original or len(current) <= len(original):
+        return False
+    eligible = {(row['task_id'], row['revision']) for row in reserve_sources(previous)}
+    for row in current[len(original):]:
+        if not isinstance(row, dict) or set(row) not in ({'id', 'revision'}, {'task_id', 'revision'}):
+            return False
+        identity = row.get('task_id', row.get('id')), row['revision']
+        if not isinstance(identity[0], str) or type(identity[1]) is not int or identity not in eligible:
+            return False
+        eligible.remove(identity)
+    return True
+
+
 # Domain contracts determine plan lineage and review identity, reusing reviews for equivalent repairs and recording substantive changes.
 def revision_review(plan, target, previous=None, base_plan=None, *, new_task=False, applied_edit=False, draft_edit=False):
     """Return domain-owned lineage and review identity; never accept a caller key."""
@@ -152,9 +173,11 @@ def revision_review(plan, target, previous=None, base_plan=None, *, new_task=Fal
         _preserve_requirements(before, after)
     # applies_edit is trusted only after verification against the active pending
     # workbench edit. It must retain any paused state and saved user instruction.
-    reuse = not new_task and (not changed or applied_edit)
+    extension = not (new_task or applied_edit or draft_edit) and _approved_source_extension(previous, plan, changed)
+    reuse = not new_task and (not changed or applied_edit or extension)
     if reuse:
         key = previous.get('stage_review_key', str(Path(base_plan).resolve()))
     return key, {'kind': 'new_task' if new_task else 'user_edit' if applied_edit
-                 else 'contract_change' if changed else 'execution_repair',
+                 else 'execution_repair' if reuse else 'contract_change',
+                 **({'approved_source_extension': True} if extension else {}),
                  'base_plan': str(base_plan), 'review_reused': reuse, 'changed_fields': changed}

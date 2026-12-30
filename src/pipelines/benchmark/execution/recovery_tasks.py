@@ -709,19 +709,33 @@ def scoped_step_tasks(step, result, plan, state, documents):
                             'submit through this binding. Repeating the rejected input will end this path. '
                             + completion.get('value', '')).strip()
                     return repairs
-            task = _task(step, 'revise_execution_plan', result, findings, binding='request_path')
             reason = result.get('issue') or next((row.get('issue') for row in findings if row.get('issue')),
                                                  'The current evidence does not fill the remaining quota.')
-            task['completion'].update(
-                tool='benchforge_pipeline_plan',
-                value='Stop repeating the rejected input. Keep accepted work. Change the source or strategy '
-                      'within the same measurement contract. Validate with validate_only=true first. '
-                      'Preserve all user constraints and quality checks. Finding: ' + str(reason)[:240])
-            if step['uses'] == 'templates.produce' and result.get('accepted_collection'):
+            # A frozen run can change its execution strategy through a shard
+            # binding. A new S1 request would try to replace the user contract.
+            if step['uses'] in COLLECTION_OPERATIONS:
+                task = _task(step, 'revise_execution_plan', result, findings, binding='evidence_by_step')
                 task['completion']['value'] = (
-                    f'If the frozen sources suffice, pilot a different binding on one rejected row, then '
-                    f'submit the corrected ledger via benchforge_pipeline_run bindings.question_evidence_by_step'
-                    f'[{step["id"]}]. Otherwise revise the execution plan. ' + task['completion']['value'])
+                    'Choose a different authorized scene, view or trajectory for the missing slots. '
+                    'Keep certified rows. Submit new paths in bindings.evidence_by_step.')
+            elif step['uses'] == 'templates.produce':
+                task = _task(step, 'revise_execution_plan', result, findings, binding='question_evidence_by_step')
+                task['completion']['value'] = (
+                    f'Pilot a different binding on a rejected row. Preserve accepted rows and submit the '
+                    f'corrected ledger through bindings.question_evidence_by_step[{step["id"]}].')
+                if (any(row.get('dependency') for row in findings) or
+                        (result.get('selection_witness') or {}).get('deficits')):
+                    source = _collection_source(plan, step['id'])
+                    if source and state['steps'].get(source, {}).get('state') == 'completed':
+                        task['source_replacement'] = {
+                            'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
+                            'step': source, 'requires': ['evidence']}
+                        task['completion']['value'] += (
+                            f' For a source deficit use bindings.replay_deficient_step with step={source} '
+                            'and evidence pointing to the corrected S3 ledger.')
+            else:
+                return []
+            task['completion']['value'] += ' Keep measurement and quality fixed. Finding: ' + str(reason)[:240]
             return [task]
         return []
     if step['uses'] in COLLECTION_OPERATIONS and result.get('state') in ('needs_evidence', 'needs_plan_revision'):
@@ -842,7 +856,7 @@ def readiness_tasks(plan, state, *, documents=None):
         pending = scoped_step_tasks(step, result, plan, state, documents)
         for task in pending:
             attach_source_actions(task, plan, state)
-            if task['operation'] == 'collect_evidence':
+            if task['completion']['binding'] == 'evidence_by_step':
                 _collection_recovery(task, plan, state, result)
             elif step['uses'] == 'templates.produce' and task['operation'] in (
                     'repair_questions', 'author_questions', 'resolve_question_evidence', 'revise_execution_plan'):

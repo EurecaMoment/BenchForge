@@ -123,7 +123,8 @@ def test_stalled_binding_has_one_replan_until_verified_gain():
         assert 'verified_target' in repair['completion']['value']
     change, = submit(6)
     assert change['operation'] == 'revise_execution_plan'
-    assert change['completion']['tool'] == 'benchforge_pipeline_plan'
+    assert change['completion']['tool'] == 'benchforge_pipeline_run'
+    assert change['completion']['binding'] == 'question_evidence_by_step'
     assert change['scope']['items'] == ['one']
     assert 'question_evidence_by_step[write]' in change['completion']['value']
     assert 'anchor, frame' in change['completion']['value']
@@ -170,3 +171,62 @@ def test_stalled_package_keeps_scoped_repairs_and_exhausts_only_on_submission():
         _expand(patch, {'value': {'pair': {'stem': 'Wrong target'}}})
     assert submit([wording, controls]) == []
     assert submit([controls])[0]['scope']['items'] == ['pair']
+
+
+def test_saved_reserves_extend_only_the_scene_roster_and_keep_the_original_run():
+    from copy import deepcopy
+    from pipelines.benchmark.design.plan_review import revision_review
+    from pipelines.benchmark.execution.run_identity import validate_rebinding
+
+    scenes = [{'id': 'a', 'revision': 2}, {'id': 'b', 'revision': 3}]
+    selection = {'schema': 'benchforge.scene-selection/v1', 'selection_path': 'saved', 'version': 4,
+                 'allow_new_scenes': False, 'selected': scenes}
+    base = {'stage_review_key': 'original', 'production_contract': 'benchforge.production-stages/v1',
+            'inputs': {'scene_selection': selection, 'target_items': 10},
+            'steps': [{'id': 's2', 'uses': 'scene.acceptance'}],
+            'assessment': {'scenes': {'selection_path': 'saved', 'allow_new_scenes': False,
+                                      'selected_scenes': scenes[:1]}}}
+    revised = deepcopy(base)
+    revised['assessment']['scenes']['selected_scenes'].append(dict(scenes[1]))
+    key, revision = revision_review(revised, 'new', base, 'original')
+    assert key == 'original' and revision['kind'] == 'execution_repair'
+    assert revision['approved_source_extension']
+    revised['review_revision'] = revision
+    state = {'state': 'needs_evidence', 'source_plan': 'original', 'steps': {'s2': {'state': 'completed'}}}
+    assert validate_rebinding(base, revised, state) == 'scene_supply_append'
+    with pytest.raises(ValueError, match='immutable'):
+        validate_rebinding(base, revised, dict(state, state='completed'))
+    for replacement in (scenes[::-1], scenes[:1] * 2, scenes[:1] + [{'id': 'b', 'revision': 1}],
+                        scenes[:1] + [{'id': 'foreign', 'revision': 3}]):
+        wrong = deepcopy(revised)
+        wrong['assessment']['scenes']['selected_scenes'] = replacement
+        assert revision_review(wrong, 'new', base, 'original')[1]['kind'] == 'contract_change'
+    revised['inputs']['target_items'] = 9
+    assert revision_review(revised, 'new', base, 'original')[1]['kind'] == 'contract_change'
+
+
+def test_replanning_uses_versioned_run_bindings_for_frozen_s3_and_s4():
+    from pipelines.benchmark.execution.recovery_handles import _expand
+    from pipelines.benchmark.execution.recovery_reference import work_reference
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    scene = {'task_id': 'allowed', 'revision': 0}
+    plan = {'steps': [{'id': 's2', 'uses': 'scene.acceptance'},
+                      {'id': 's3', 'uses': 'collection.validate', 'arguments': {'evidence_template': 'custom'}},
+                      {'id': 's4', 'uses': 'templates.produce', 'arguments': {'evidence': '$s3.evidence'}}],
+            'inputs': {'scene_selection': {'allow_new_scenes': False}},
+            'evidence_supply': {'custom': {'inputs': 'Measured position'}}}
+    stalled = {'state': 'needs_evidence', 'repair_stalled': {'reroute_available': True},
+               'shortfall': {'custom': 1}}
+    state = {'run_path': 'run', 'steps': {'s2': {'state': 'completed', 'result': {'scene_sources': [scene]}},
+                                         's3': {'state': 'needs_evidence', 'result': stalled}}}
+    collect, = readiness_tasks(plan, state)
+    assert work_reference(state, collect)
+    assert _expand(collect, {'value': ['a.jsonl']}) == ('evidence_by_step', {'s3': ['a.jsonl']})
+    assert [a['operation'] for a in collect['completion']['source_actions']] == ['inspect_source']
+    state['steps'].update(s3={'state': 'completed'}, s4={'state': 'needs_input', 'result': {
+        **stalled, 'state': 'needs_input', 'selection_witness': {'deficits': {'custom': 1}}}})
+    write, = readiness_tasks(plan, state)
+    assert work_reference(state, write)
+    assert _expand(write, {'value': 'b.jsonl'}) == ('question_evidence_by_step', {'s4': 'b.jsonl'})
+    assert write['source_replacement']['step'] == 's3'

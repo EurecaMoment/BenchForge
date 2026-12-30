@@ -162,6 +162,12 @@ def validate_rebinding(previous, plan, state):
     if same_review and budget_edit(before, after, state):
         return 'budget_edit'
     _, change = revision_review(after, key or 'plan.json', before, key or 'plan.json')
+    if same_review and change.get('approved_source_extension'):
+        if state.get('state') == 'completed' or state.get('release'):
+            raise ValueError('Completed run scene sources are immutable')
+        if any(step['uses'] == 'scene.acceptance' and step['id'] in state.get('steps', {})
+               for step in before['steps']):
+            return 'scene_supply_append'
     if not same_review or not change['review_reused']:
         if scene_supply_append(before, after, state):
             return 'scene_supply_append'

@@ -591,7 +591,7 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         draft_edit=bool(edit))
     if 'requirement_contract' in value:
         prior_rev = (previous or {}).get('requirement_contract', {}).get('revision', 0)
-        changed = bool(value['review_revision']['changed_fields'])
+        changed = bool(value['review_revision']['changed_fields']) and not value['review_revision'].get('approved_source_extension')
         value['requirement_contract']['revision'] = max(1, prior_rev + int(changed))
     if (request_seq is not None and prior_seq >= 0 and not new_user_round and not append_request and not edit and not applied_edit
             and value['review_revision']['kind'] == 'contract_change'):

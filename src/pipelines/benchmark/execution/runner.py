@@ -691,7 +691,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         revisions = state.setdefault('replay_review_revisions', {})
         revision = max([0, *revisions.values(), *(r['revision'] for r in state.get('targeted_replays', []))]) + 1
         for step in previous_plan['steps']:
-            if step['uses'] == 'scene.acceptance':
+            if step['uses'] == 'scene.acceptance' and step['id'] in state['steps']:
                 name = step['id']
                 documents.save(f'scene-supply-revisions/{revision}/{name}.json', {
                     'step_receipt': state['steps'][name], 'request': documents.load(f'steps/{name}/request.json')})
@@ -778,6 +778,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         # Extend only the source ledger. Every already admitted scene remains
         # available to the frozen downstream shard requests.
         rows = [*plan['inputs'].get('scene_sources', []), *bindings.get('scene_sources', [])]
+        if plan['review_revision'].get('approved_source_extension'):
+            rows.extend(state.get('bindings', {}).get('scene_sources', []))
+            rows.extend({'task_id': row.get('task_id', row.get('id')), 'revision': row['revision']}
+                        for row in plan['assessment']['scenes']['selected_scenes'])
         by_source = {(row['task_id'], row['revision']): row for row in rows}
         bindings['scene_sources'] = list(by_source.values())
     if previous_plan == plan and isinstance(bindings.get('scene_sources'), list):
