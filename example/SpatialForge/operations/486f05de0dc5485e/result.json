@@ -57,7 +57,7 @@
         "input_conditions": "Calibrate RGB-D or recoverable-scale multi-view; uniquely mark targets A/B; declare metric units and distance definitions. Single scale-less RGB images are not accepted for absolute distance measurement.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Fix references, camera, and scale; distinguish distances to center, nearest surface point, and target position; report 2D ruler variants separately.",

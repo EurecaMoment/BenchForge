@@ -37,8 +37,7 @@
       "inputs": {
         "selections": "array of template_ids/count/reason",
         "evidence": "optional JSONL",
-        "seed": "integer",
-        "split": "train/dev/test/sealed"
+        "seed": "integer"
       },
       "outputs": {
         "questions": "dataset/report and exact per-template counts",
@@ -51,8 +50,7 @@
           "arguments": {
             "selections": "$inputs.selections",
             "evidence": "$inputs.evidence",
-            "seed": "$inputs.seed",
-            "split": "$inputs.split"
+            "seed": "$inputs.seed"
           }
         },
         {
@@ -67,7 +65,7 @@
     {
       "id": "data.package",
       "version": 1,
-      "description": "Package public question media, private authority, and training answers; preserve protocols, partitions, and quantity gaps.",
+      "description": "Package public question media, private authority, and training answers; preserve protocols, and quantity gaps.",
       "inputs": {
         "dataset": "path"
       },
@@ -122,7 +120,7 @@
       "version": 1,
       "description": "Submit scenario intent and observe completion status; reuse original references, assets, and scenario production workflows.",
       "inputs": {
-        "intents": "array of name/description/split with optional layout/scene_program_path/target_items",
+        "intents": "array of name/description with optional layout/scene_program_path/target_items",
         "service_config": "path"
       },
       "outputs": {

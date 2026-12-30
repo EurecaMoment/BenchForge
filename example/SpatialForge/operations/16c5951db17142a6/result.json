@@ -66,7 +66,7 @@
         "input_conditions": "Given the observation camera and objects; explicitly compare optical axis z or Euclidean center distance; declare tolerance when equality is allowed.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Scale is not required for sorting, but viewpoint and object identity are fixed; pixel size reversal constitutes a distractor.",
@@ -150,7 +150,7 @@
         "input_conditions": "Multiple valid pixel points and reference points in the same calibration image; corresponding surfaces for each point are distinguishable.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Pixel identity is directly given; depth is uniformly defined as z; only the number of target points and front/back depth are changed.",
@@ -244,7 +244,7 @@
         "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
@@ -329,7 +329,7 @@
         "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
@@ -414,7 +414,7 @@
         "input_conditions": "Object local coordinates and specified dimension axes are clear; scale is calibrated; sufficient multi-view information is available under occlusion.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Fixed positioning and units; local dimensions, world-axis bounding box dimensions, and pixel lengths must not be mixed.",
@@ -495,7 +495,7 @@
         "input_conditions": "Room-level floor boundaries and scale are explicit; specify whether to deduct columns, recesses, or fixed unusable areas.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Fixed boundary annotations; total floor area does not equal walkable area, and perspective pixel area cannot be directly scored.",
@@ -584,7 +584,7 @@
         "input_conditions": "True object scale is determinable; clearly compare the same dimension, provide sufficient scale cues.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Separately manipulate camera distance and object size; allow pixel size and real-world size rankings to be inverted.",
@@ -667,7 +667,7 @@
         "input_conditions": "True object scale is determinable; clearly compare the same dimension, provide sufficient scale cues.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Separately manipulate camera distance and object size; allow pixel size and real-world size rankings to be inverted.",
@@ -759,7 +759,7 @@
         "input_conditions": "Rigid body dimensions of objects/actors, channel clearances, degrees of freedom, and safety margins are explicit; allowed rotations or poses are declared.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Test only geometric feasibility; do not infer dynamics, friction, or tool usage when unspecified; pose changes listed separately.",
@@ -859,7 +859,7 @@
         "input_conditions": "Define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs must be persistent in ground truth.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Counting has no independent N node; association capabilities are determined by predicates; detection and conditional filtering are diagnosed separately.",
@@ -955,7 +955,7 @@
         "input_conditions": "Define counting predicates, object universe/visibility range, boundary rules, and cross-view deduplication; object IDs must be persistent in ground truth.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Counting has no independent N node; association capabilities are determined by predicates; detection and conditional filtering are diagnosed separately.",
@@ -1044,7 +1044,7 @@
         "input_conditions": "3D scene with explicit candidate boxes; candidates include coordinate system, dimensions, pose, and category; input is sufficient for judgment.",
         "provided_information_policy": {
           "model_visible": "Display only the prompt, input media/history, public calibration, rules, candidates, and interfaces required by the specific template; explicitly list coordinate-based calculation versions if necessary.",
-          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies, and sealed split information.",
+          "verifier_private": "Complete scene ground truth, hidden object states, future frames, answers, oracle internal intermediate states, reference policies.",
           "conditional_public": "Camera poses, object IDs, and local maps may be provided information in isolated versions; provided_information must be recorded and cannot be mixed with natural visual recovery evaluations."
         },
         "isolation_controls": "Select only from given candidates; do not generate continuous boxes; separate category recognition from box geometry comparison.",

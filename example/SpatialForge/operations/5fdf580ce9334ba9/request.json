@@ -2,7 +2,7 @@
   "tool": "pipeline_plan",
   "arguments": {
     "assessment_path": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/bench-office100/plan/sections/assessment_s1.json",
-    "objective": "Indoor scene spatial understanding evaluation set production (target: 100 questions): 10 questions each for ten precise templates (C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01). Create three new indoor simulation scenes (office workspace, living/guest corner, reading/tea corner). Workflow: S1 Planning → S2 Collection & Acceptance → S3 Annotation → S4 Question Generation → S5 QA & Packaging. Ground Truth (GT) derived solely from official measurements, authored data, or simulation receipts. Public question stems must not leak answers. v13d: Move reading lamp to front-right corner of desk 1 (addressing reviewer occlusion issue) and adjust view_0 camera orientation to better display reading content. Quotas, seeds, splits, scoring, and hard requirements remain unchanged.",
+    "objective": "Indoor scene spatial understanding evaluation set production (target: 100 questions): 10 questions each for ten precise templates (C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01). Create three new indoor simulation scenes (office workspace, living/guest corner, reading/tea corner). Workflow: S1 Planning → S2 Collection & Acceptance → S3 Annotation → S4 Question Generation → S5 QA & Packaging. Ground Truth (GT) derived solely from official measurements, authored data, or simulation receipts. Public question stems must not leak answers. v13d: Move reading lamp to front-right corner of desk 1 (addressing reviewer occlusion issue) and adjust view_0 camera orientation to better display reading content. Quotas, seeds, scoring, and hard requirements remain unchanged.",
     "pipeline_id": "data.capability",
     "seed": 20261105,
     "selections": [
@@ -82,8 +82,7 @@
         "arguments": {
           "evidence": "$inputs.evidence",
           "selections": "$inputs.selections",
-          "seed": "$inputs.seed",
-          "split": "$inputs.split"
+          "seed": "$inputs.seed"
         },
         "id": "questions",
         "uses": "templates.produce"

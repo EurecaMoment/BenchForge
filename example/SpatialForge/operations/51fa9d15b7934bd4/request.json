@@ -27,9 +27,7 @@
         "selected_scenes": [],
         "version": 1
       },
-      "seed": 20261105,
-      "split": "test",
-      "split_policy": "Group by scene: sf_office_work_area→train(34), sf_lounge_meeting_corner→dev(33), sf_study_pantry_corner→test(33); each question's evidence record carries an explicit split, with a one-to-one correspondence between scene groups and splits."
+      "seed": 20261105
     },
     "objective": "Indoor scene spatial understanding evaluation set production (target: 100 questions): Generate 10 questions each for ten precise templates (C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01) across three newly created indoor simulation scenes (office workspace, living/guest corner, reading/tea corner). Execute five stages: S1 Planning → S2 Scene Capture & Acceptance → S3 Annotation & Ground Truth → S4 Template-based Question Generation → S5 QC & Packaging. Scene selection is empty with creation allowed; GT derives solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation receipts. Public questions must not leak answers.",
     "pipeline_id": "data.capability",
@@ -111,8 +109,7 @@
         "arguments": {
           "evidence": "$inputs.evidence",
           "selections": "$inputs.selections",
-          "seed": "$inputs.seed",
-          "split": "$inputs.split"
+          "seed": "$inputs.seed"
         },
         "id": "questions",
         "uses": "templates.produce"

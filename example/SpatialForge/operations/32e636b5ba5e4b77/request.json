@@ -82,8 +82,7 @@
         "arguments": {
           "evidence": "$inputs.evidence",
           "selections": "$inputs.selections",
-          "seed": "$inputs.seed",
-          "split": "$inputs.split"
+          "seed": "$inputs.seed"
         },
         "id": "questions",
         "uses": "templates.produce"
@@ -135,9 +134,7 @@
         "selected_scenes": [],
         "version": 1
       },
-      "seed": 20261105,
-      "split": "test",
-      "split_policy": "Group by scene: sf_office_work_area→train(34), sf_lounge_meeting_corner→dev(33), sf_study_pantry_corner→test(33); each question's evidence record carries an explicit split, with a one-to-one correspondence between scene groups and splits."
+      "seed": 20261105
     }
   },
   "time": "2026-11-05T09:45:55.001368+00:00",

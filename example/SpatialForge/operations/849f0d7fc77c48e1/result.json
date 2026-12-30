@@ -30,8 +30,8 @@
     },
     {
       "key": "dataset",
-      "title": "Dataset scale and partitioning",
-      "guidance": "Declare target question count, random seed, scene grouping/partitioning, deduplication, and distribution balancing strategies."
+      "title": "Dataset scale",
+      "guidance": "Declare target question count, random seed, scene grouping, deduplication, and distribution balancing strategies."
     },
     {
       "key": "scoring",
@@ -41,7 +41,7 @@
     {
       "key": "quality_gates",
       "title": "Quality inspection and acceptance",
-      "guidance": "Provide executable checks, specific thresholds, evidence paths, and failure handling, covering answerability, GT, coverage, partition leakage, and media validity."
+      "guidance": "Provide executable checks, specific thresholds, evidence paths, and failure handling, covering answerability, GT, coverage, answer leakage, and media validity."
     },
     {
       "key": "execution",
@@ -120,7 +120,6 @@
     },
     "dataset": {
       "target_items": null,
-      "split_policy": "",
       "seed": null,
       "grouping": "",
       "deduplication": "",

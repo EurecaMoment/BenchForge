@@ -18,11 +18,10 @@
             "scene_group_id": "scene-v1:sf_cf398a9950d941e8.scene0",
             "capture_token": "attempt_373bbdd8ce1b49c0",
             "source_directory": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/runtime/sf_cf398a9950d941e8.scene0/revision_0",
-            "split": "train",
             "scene_design": {
               "id": "design-office-work",
               "name": "Office work area (sf_office_work_area)",
-              "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing train split questions for C01/C03/C04/C05/C07/C09/C11.",
+              "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing questions for C01/C03/C04/C05/C07/C09/C11.",
               "layout": "6.0×5.0×2.8 m rectangular room with four solid walls, floor, and ceiling; a 3 m modular window embedded in the south wall provides a sense of skylight direction; office desk centered against the north wall, office chair facing the desk with legroom; bookcase against the west wall, filing cabinet against the east wall, water dispenser in the southeast corner, potted plant in the corner by the window, and trash bin within reach beside the desk. Circulation: ≥0.9 m passage from the east circulation band to the desk front.",
               "objects": "office_desk, office_chair, office_monitor, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_water_cooler, office_book×3, mug×2, bin, plus authored wall/floor/ceiling composite and office_window; small objects (mugs, books, pen holders/bins) placed on desk/cabinet top support surfaces, with dynamic mass and friction declared per synthetic priors.",
               "cameras": "view_0 panoramic diagonal camera (covering ≥12 objects), view_1 lateral camera (forming a baseline with view_0 for multi-view scale recovery), view_2 desktop close-up (monitor/mug/books), view_3 bookshelf-file cabinet side close-up; all are calibrated cameras, with horizontal FOV recorded in the capture receipt via focal/aperture. The same native capture adds view_4–view_7 lateral and overhead views to expose object surfaces requiring measurement; each camera reads its actual RenderProduct full optical and readout parameters, K, metric optical axis depth, and instance masks, preserving the original view_0–view_3. Admission is granted only if the target quantities can be reconstructed from public inputs and meet scoring tolerances.",
@@ -31,7 +30,7 @@
               "summary": "This is a simulated room for single-person daily office use, designed to measure model capabilities in distance, size, and counting within an office environment. The room measures 6.0×5.0 meters with a height of 2.8 meters, enclosed by wood flooring (wood_laminate texture), four solid walls, and a ceiling. A 3-meter modular window embedded in the south wall provides directional daylight, combined with top area lighting to ensure all furniture is identifiable in real captures. An office desk is centered against the north wall, with a monitor (centered, facing the chair) and two mugs (left side, front edge) placed on the surface; the monitor is realistically supported by the desk. The official laptop asset appears as a 1.9 cm thin plate in real captures and is indistinguishable, so it has been removed from the soft design (not a hard user requirement). An office chair is positioned in the seating area in front of the desk, facing the monitor screen with legroom preserved; screen orientation corresponds to the office chair, with functional orientations calculated based on the calibrated front of native assets and target positions. A bookshelf stands against the west wall (shelves left empty to accurately reflect verifiable support surfaces); three book items are placed vertically on the left corner of the desk, the front edge of the desk, and the top of the filing cabinet. A filing cabinet is placed on the east wall, with a group of books placed vertically in the center of its top. A desk lamp is moved to the right end of the desk surface for reading and writing illumination. A water dispenser is placed against the wall in the southeast corner, positioned to avoid blocking the window. A potted plant is placed in the corner by the window. A storage bin is placed on the floor beside the desk. A continuous pathway is formed from the east-side circulation band to the front of the desk, with a minimum clear width of 0.9 meters; cabinet door opening directions do not conflict with chair positions. All large items are static; small items have mass and friction priors. Post-settling centers are provided by the simulation receipt, serving as the dual source for public media markers and ground truth.",
               "hard_requirements": [
                 "Indoor scenes with realistic, recognizable assets; replacing furniture with cubes/geometric boxes is prohibited (see deletion list in scene-library policy.json).",
-                "Target question count: 100; this scenario accounts for approximately 34 questions in the train partition",
+                "Target question count: 100; this scenario accounts for approximately 34 questions",
                 "GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation capture receipts; model predictions must not serve as GT",
                 "Public problems do not leak answers; single scale-less RGB images do not generate absolute distance questions"
               ],
@@ -278,11 +277,10 @@
             "scene_group_id": "scene-v1:sf_feebadee63824e46.scene0",
             "capture_token": "attempt_b32c158433514ea1",
             "source_directory": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/runtime/sf_feebadee63824e46.scene0/revision_0",
-            "split": "dev",
             "scene_design": {
               "id": "design-lounge-meeting",
               "name": "Living and reception corner",
-              "purpose": "Meeting/relaxation indoor layout, testing the same batch of templates in spaces dominated by soft furniture; accounts for approximately 33 questions in the dev partition.",
+              "purpose": "Meeting/relaxation indoor layout, testing the same batch of templates in spaces dominated by soft furniture; accounts for approximately 33 questions.",
               "layout": "5.6×4.8×2.8 m room; sofa against the north wall, two armchairs on the east and west sides facing the coffee table, forming a conversational cluster; rug centered to define the activity area, with two mugs and a closed book on the coffee table; bookshelf on the west wall, sideboard on the east wall (file_cabinet reused as sideboard), lamp on the sideboard, potted plant in the south window corner, bin beside the sofa. Circulation: ≥1.0 m clearance from the south entrance to the outer edge of the cluster, ≥0.45 m legroom in front of chairs. Potted plant moved to floor center (1.50,-1.55) m, sized to avoid the east baseboard, sideboard, books on top of the cabinet, and seats; main south circulation path preserved.",
               "objects": "office_sofa, office_armchair×2, office_coffee_table, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_window, mug×2, office_book×2, bin, rug (fabric texture composite, thickness 1.5 cm) + walls/floor/ceiling.",
               "cameras": "Retain all optical parameters, poses, and target points for the original 8 camera positions. view_0 faces north from the south, displaying the seating layout and outer mug handles on left/right. view_1 displays the south window, indoor potted plant, and bookshelf. view_4 displays the south window, two mugs, and table lamp on cabinet top from the side. view_2/view_3/view_5/view_6/view_7 remain unchanged. Accept the entire scene using joint evidence from all camera positions; the south window does not need to appear simultaneously in view_0. Real K, metric depth, and instance masks continue to be recorded by the same native capture.",
@@ -291,7 +289,7 @@
               "summary": "This is a simulated living room space for 3-4 people to converse, drink tea, and read, designed to measure model spatial judgment in soft furniture environments. The room is 5.6×4.8 meters with a 2.8-meter ceiling, enclosed by wood flooring and light-colored walls. A 3-meter modular window on the south wall introduces daylight, illuminating the space alongside ceiling area lights. A dark leather two-seater sofa is placed against the north wall, with four legs on the floor and a 5 cm installation clearance from the wall. Single armchairs are positioned on the east and west sides, facing a rectangular coffee table in the center, with approximately 0.45 meters of legroom between the chairs and the table to form a conversational circulation path. A wool-textured carpet lies flat in the center, with the coffee table on top; two mugs and an upright book are on the table, having passed desktop support and settling checks in the previous native receipt, and remain unchanged this round. A bookshelf stands against the west wall (with empty shelves to ensure verifiable support); a table lamp is on the side cabinet against the east wall, with a height of approximately 1.85 meters within reach. A potted plant is placed at (1.50, -1.55) meters inside the south window, with leaves avoiding the east wall baseboard, side cabinet, and its books. A storage bin is on the floor beside the sofa. Seating faces the coffee table; the sofa faces south with its back to the north wall. A clear path is maintained outside the seating area, with clearance verified by new captures and floor plans; the installation clearance behind the sofa is not considered a passage. Large items are static, while cups and books are dynamic; mass and friction are synthetic priors, with final contact and positions based on simulation capture receipts. Two additional area lights are added to the ceiling to fill shadows on the seats; supplemental lighting must be included in the generation program's light list, with exposure and material identifiability reviewed per image. This round uses real panoramas and side views to add soft lighting to the front of the dark seats, ensuring material details and edges are discernible; the handles of the two native handled mugs face outward and are visible in the main view. The side cabinet table lamp retains the original real fixture and cabinet-top support, with an added warm small light source under the lampshade. The ground outside the window and the exterior wall maintain their original structure with contrasting matte textures; window glass allows appropriate light transmission. Furniture positions, scales, dynamic settling, and the original eight camera positions are retained, with effects subject to new real-shot acceptance. In this round, view_0 simultaneously shows the near-left mug handle facing left and the far-right mug handle facing right; the native final yaw remains +90/-90 degrees; do not change the cups. The south window is displayed by view_1 and view_4, while view_0 is used for seating layout and mug handle observation; scene requirements are jointly accepted by the 8 camera positions. The dark native leather texture and highlights are discernible in view_4; retain the current seat material and the effective front soft lighting and exposure. The window already has actual textures and UV bindings, but the gray haze through the window remains obvious; this round only reduces the native alpha multiplier of the window glass, retaining the window frame, glass shader graph, and outdoor geometric textures, with effects confirmed by new real shots.",
               "hard_requirements": [
                 "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
-                "Handles approximately 33 questions in the dev partition; GT derived solely from official sources/programs/simulations",
+                "Handles approximately 33 questions; GT derived solely from official sources/programs/simulations",
                 "Enclosure orientation and aisle clearance are verifiable in real captures; armchairs must be upright and facing the coffee table.",
                 "Public questions do not leak answers"
               ],
@@ -606,11 +604,10 @@
             "scene_group_id": "scene-v1:sf_4cac06cdb58c40d3.scene0",
             "capture_token": "attempt_0913b82619d44c56",
             "source_directory": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/runtime/sf_4cac06cdb58c40d3.scene0/revision_0",
-            "split": "test",
             "scene_design": {
               "id": "design-study-pantry",
               "name": "View Pantry Corner",
-              "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions in the test partition (sealed for future freezing).",
+              "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions.",
               "layout": "5.4×4.6×2.8m room; two office desks side-by-side along the north wall, 30cm apart, each with a swivel chair facing its respective work target. Two bookcase groups on the east wall open towards the interior; file cabinet on the west wall serves as storage, with only one storage box on top; water cooler is approx. 0.9m north of the cabinet. Two mugs and two book sets are placed on the two desks; desk lamp remains on the right side of the left desk near the user half, with desk front edge defined by south-side chair reference. Reading chair under south window faces into the room; potted plant is 1.2m center-to-center to its east. Side and central areas arranged for passage, with continuous clear width at least 0.75m on the east side; do not treat installation gap behind reading chair as a passage. Side cabinet and top box moved 0.35m south along the west wall together, maintaining the relationship between the water cooler north of the cabinet and the west wall; other object layouts remain unchanged.",
               "objects": "office_desk×2, office_chair×2, office_bookcase×2, office_monitor×1, office_file_cabinet, office_water_cooler, office_lamp, office_plant, office_window, office_armchair (window-side reading chair), mug×2, bin×1, office_books×2.",
               "cameras": "Retain the pose, target points, optical parameters, and readout parameters for all current 8 camera positions. view_0 and view_5 jointly observe the west entrance, dual desks, and floor; view_3 observes the shelves and baseboards of two empty bookcases; view_1, view_2, view_4, view_6, and view_7 remain unchanged and jointly verify all scene requirements. The intrinsic matrix K, metric optical axis depth, and instance masks for each position are still read from the same native capture; no camera adjustments are made in this round.",
@@ -619,7 +616,7 @@
               "summary": "This is a small simulated room combining office, reading, and hydration functions for two to three people, providing conditions for counting and identity deduplication of multiple instances of the same model for evaluation. The room measures 5.4×4.6 meters with a height of 2.8 meters, featuring wooden flooring and light-colored walls, with a 3-meter modular window embedded in the south wall. Two office desks are placed side by side on the north wall with a 30-centimeter gap between them; each desk is equipped with a swivel chair and legroom. The left chair faces its corresponding monitor, with the monitor screen facing the left chair; the right chair faces the right desk workspace, with orientations calculated based on the calibrated front of native assets. There are only two mugs in total, each placed within reach on a desk surface; two groups of books are placed on the left side of each desk. The right desk already contains books and a mug, and occlusion from a single viewpoint does not imply emptiness. 'Front edge' uniformly refers to the user-side facing the south chairs, and 'right' refers to the east. The desk lamp is located in the right-side user half-zone, 0.50 meters east and 0.15 meters south of the left desk center, maintaining a placement validated by native support and offset from the monitor and book group; the base is observed from both side and overhead camera positions. Two bookcases are adjacent on the east wall, with openings facing west into the room and empty shelves; a vertical wide-surface fill light covering the cabinet height is placed in front of the openings to facilitate identification of empty shelves and bottom boards in new real captures. The file cabinet on the west wall is for daily storage, with only one storage box on top; the cabinet top serves as a storage surface, not a food preparation area. The water dispenser is placed against the wall approximately 0.9 meters north of the cabinet. A reading armchair is placed under the window, slightly to the west, with its back facing the south window and front facing the room, leaving approximately 0.3 meters of installation clearance behind it; circulation is arranged on the sides and in the center of the room. The potted plant is moved to the east of the reading chair, with centers 1.2 meters apart, ensuring a continuous east-side passage with a net width of at least 0.75 meters, verified by final capture checks. Large items are static; mugs, books, and storage boxes have synthetic mass and friction, with final contact, pose, and center determined by new simulation settling receipts; public media markers and ground truth are from the same source. Retain the current southwest overview and all 8 camera optical parameters, poses, and associated K, metric depth, and instance mask records; keep the potted plant, reading chair, dual desks/chairs, desk lamp, and mugs. The latest native floor has only one coplanar upper surface, with regular wood grain blocks having no real steps; this round maintains floor geometry, using only the overall image repetition scale of registered wood grain suggestions to reduce the appearance of dense tiling. The side cabinet and top storage box move 0.35 meters south together along the west wall, maintaining local top offset and support; improve local access between the side cabinet and left chair, with the water dispenser remaining north of the cabinet. Maintain the user reference for the left desk lamp, the right-side user half-desk placement, and validated mug/lamp support. New fill light, wood grain, and passage effects still require native real captures and per-image acceptance.",
               "hard_requirements": [
                 "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
-                "Accounts for approximately 33 questions in the test split; questions from the same scenario must remain in the same split, prohibiting cross-split leakage.",
+                "Accounts for approximately 33 questions.",
                 "GT is derived solely from official sources, programs, or simulations; identical dual-desk/dual-chair setups must be distinguishable by persistent IDs.",
                 "Public questions do not leak answers"
               ],
@@ -8762,7 +8759,7 @@
           }
         ],
         "require_native_episode": false,
-        "validation_scope": "accepted scene revisions, collected observations and native episodes where required, annotation source binding, answer schema, public media, allocation and partitions",
+        "validation_scope": "accepted scene revisions, collected observations and native episodes where required, annotation source binding, answer schema, public media, allocation",
         "collection_path": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/bench-office100/work/production-rectified-20261116/steps/collection/collection.json"
       },
       "artifact": {
@@ -8826,67 +8823,6 @@
           "C09-T01": 10,
           "C11-T01": 10
         },
-        "split": "mixed",
-        "requested_split": "train",
-        "preserve_source_splits": true,
-        "per_partition": {
-          "train": 40,
-          "dev": 30,
-          "test": 30
-        },
-        "per_template_partitions": {
-          "C01-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C01-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C01-T03": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C03-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C04-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C04-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C05-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C07-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C09-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C11-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          }
-        },
-        "sft_split": "train",
         "sft_items": 40,
         "public_asset_count": 2194,
         "training_bundle_eligible": false,

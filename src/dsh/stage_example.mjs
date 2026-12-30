@@ -22,7 +22,7 @@ export async function stageExample(source, destination) {
     return info.isDirectory() || included(path.relative(source, file).replaceAll('\\', '/'));
   }});
   await writeFile(path.join(destination, 'PACKAGE-SCOPE.md'),
-    'This package contains the original example conversation, three scene descriptions, public capture images, ' +
+    'This package contains an edited example transcript, three scene descriptions, public capture images, ' +
     'ten evidence records and the complete public 25-question sample. It does not include the heavyweight ' +
     'simulator replay texture/mesh closure or an answer library. Use the repository example for replay.\n');
 }

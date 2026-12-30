@@ -2,7 +2,7 @@
   "schema": "spatialforge.pipeline/v1",
   "version": 1,
   "pipeline_id": "data.capability",
-  "objective": "Production of indoor scene spatial understanding evaluation set (target: 100 questions): Generated 10 questions each for ten precise templates (C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01) across three newly created indoor simulation scenes (office workspace, living/lounge corner, reading/tea corner). Completed five stages: S1 Planning → S2 Scene Collection and Acceptance → S3 Annotation and Ground Truth → S4 Template-based Question Generation → S5 Quality Inspection and Packaging. Scene selection was empty, allowing new creation. Ground truth (GT) is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation receipts. Public questions do not leak answers. v13: Moved the desk lamp to the office desk surface (fixing review ratio defect); other quotas, seeds, splits, scoring, and hard requirements remain unchanged.",
+  "objective": "Production of indoor scene spatial understanding evaluation set (target: 100 questions): Generated 10 questions each for ten precise templates (C01-T01/T02/T03, C03-T01, C04-T01/T02, C05-T01, C07-T02, C09-T01, C11-T01) across three newly created indoor simulation scenes (office workspace, living/lounge corner, reading/tea corner). Completed five stages: S1 Planning → S2 Scene Collection and Acceptance → S3 Annotation and Ground Truth → S4 Template-based Question Generation → S5 Quality Inspection and Packaging. Scene selection was empty, allowing new creation. Ground truth (GT) is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation receipts. Public questions do not leak answers. v13: Moved the desk lamp to the office desk surface (fixing review ratio defect); other quotas, seeds, scoring, and hard requirements remain unchanged.",
   "inputs": {
     "captures": [
       "bench-office100/captures/sf_office_work_area.capture.json",
@@ -28,17 +28,14 @@
       "selected_scenes": [],
       "version": 1
     },
-    "seed": 20261105,
-    "split": "test",
-    "split_policy": "Group by scene: sf_office_work_area→train(34), sf_lounge_meeting_corner→dev(33), sf_study_pantry_corner→test(33); each question's evidence record carries an explicit split, with a one-to-one correspondence between scene groups and splits."
+    "seed": 20261105
   },
   "steps": [
     {
       "arguments": {
         "evidence": "$inputs.evidence",
         "selections": "$inputs.selections",
-        "seed": "$inputs.seed",
-        "split": "$inputs.split"
+        "seed": "$inputs.seed"
       },
       "id": "questions",
       "uses": "templates.produce"
@@ -696,7 +693,7 @@
         {
           "id": "design-office-work",
           "name": "Office work area (sf_office_work_area)",
-          "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing train split questions for C01/C03/C04/C05/C07/C09/C11.",
+          "purpose": "Handles distance, size, camera reference frame, and counting measurements in office scenarios; one project per scene, providing questions for C01/C03/C04/C05/C07/C09/C11.",
           "layout": "6.0×5.0×2.8 m rectangular room, four solid walls + floor + ceiling, south wall features an embedded 3 m modular window for daylight directionality; office desk centered against the north wall, office chair facing the desk with legroom; bookshelf against the west wall, filing cabinet against the east wall, water dispenser in the southeast corner, potted plant in the window-side corner, trash bin within reach of the desk. Circulation: Passage from entrance (east wall opening indicated by door frame clear width) to desk ≥0.9 m.",
           "objects": "office_desk, office_chair, office_monitor, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_water_cooler, office_book×3, mug×2, bin, plus authored wall/floor/ceiling composite and office_window; small objects (mugs, books, pen holders/bins) placed on desk/cabinet top support surfaces, with dynamic mass and friction declared per synthetic priors.",
           "cameras": "view_0 panoramic diagonal camera (covering ≥12 objects), view_1 lateral camera (forming a baseline with view_0 for multi-view scale recovery), view_2 desk close-up (monitor/mug/books), view_3 bookshelf-filing cabinet side close-up; all are calibrated cameras, with horizontal FOV recorded via focal/aperture in the capture receipt.",
@@ -705,7 +702,7 @@
           "summary": "This is a simulation room for single-person daily office work, used to measure model capabilities in distance, size, and counting within an office environment. The room is 6.0×5.0 meters with a 2.8-meter height, featuring wood_oak_floor texture, four solid walls, and a ceiling forming a closed interior. A 3-meter module window embedded in the south wall provides directional skylight, combined with top area lighting to ensure all furniture is identifiable in real captures. The office desk is centered against the north wall, with a monitor (centered, facing the chair) and two mugs (left side, front edge) placed sequentially on the desk; the monitor is supported by the desk surface. The official laptop asset, appearing as an unidentifiable 1.9cm thin plate in real captures, has been removed from the soft design (not a hard user requirement). The office chair is positioned 0.65 meters in front of the desk, facing the surface with legroom, suitable for sitting. A bookcase stands against the west wall (shelves left empty to accurately reflect verifiable support surfaces); three books are placed vertically on the left corner of the desk, the front edge of the desk, and next to the desk lamp on top of the filing cabinet. A filing cabinet is placed against the east wall, with a group of books placed vertically in the center on top. The desk lamp is moved to the right end of the desk surface for reading/writing illumination. A water dispenser is placed against the wall in the southeast corner, positioned to avoid blocking the window. A potted plant is placed in the corner by the window, and a storage bin is on the floor beside the desk. A continuous pathway from the east entrance to the desk area has a clear width of at least 0.9 meters, with cabinet door opening directions not conflicting with the chair position. All large items are static; small items have mass and friction priors. Post-settlement centers are provided by simulation receipts, serving as the dual source for public media markers and ground truth.",
           "hard_requirements": [
             "Indoor scenes with realistic, recognizable assets; replacing furniture with cubes/geometric boxes is prohibited (see deletion list in scene-library policy.json).",
-            "Target question count: 100; this scenario accounts for approximately 34 questions in the train partition",
+            "Target question count: 100; this scenario accounts for approximately 34 questions",
             "GT is derived solely from official asset measurements, SceneProgram authored geometry, and Isaac simulation capture receipts; model predictions must not serve as GT",
             "Public problems do not leak answers; single scale-less RGB images do not generate absolute distance questions"
           ],
@@ -897,7 +894,7 @@
         {
           "id": "design-lounge-meeting",
           "name": "Living meeting corner (sf_lounge_meeting_corner)",
-          "purpose": "Meeting/relaxation indoor layout, testing the same batch of templates in spaces dominated by soft furniture; accounts for approximately 33 questions in the dev partition.",
+          "purpose": "Meeting/relaxation indoor layout, testing the same batch of templates in spaces dominated by soft furniture; accounts for approximately 33 questions.",
           "layout": "5.6×4.8×2.8 m room; long sofa against the north wall, two single armchairs on the east and west sides both facing the coffee table, forming an enclosed conversation area; carpet centered to define the activity area, two mugs and a closed book on the coffee table; bookcase on the west wall, sideboard on the east wall (file_cabinet reused as sideboard), lamp on the sideboard, potted plant in the south window corner, bin beside the sofa. Circulation: ≥1.0 m from south entrance to the outer edge of the enclosed area, ≥0.45 m legroom in front of chairs.",
           "objects": "office_sofa, office_armchair×2, office_coffee_table, office_bookcase, office_file_cabinet, office_lamp, office_plant, office_window, mug×2, office_book×2, bin, rug (fabric texture composite, thickness 1.5 cm) + walls/floor/ceiling.",
           "cameras": "view_0 panorama (south-to-north including enclosed area), view_1 low-angle oblique (enhancing near-far object perspective difference for C09 inversion pairing), view_2 coffee table close-up, view_3 sofa-bookshelf lateral close-up.",
@@ -906,7 +903,7 @@
           "summary": "This is a living room simulation space for three to four people to converse, drink tea, and read books, used to measure model spatial judgment in soft furniture environments. The room is 5.6×4.8 meters with a height of 2.8 meters, enclosed by wooden flooring and light-colored walls. A 3-meter modular window on the south wall introduces daylight, illuminating the entire space along with two ceiling panel lights. A two-seater fabric long sofa is placed against the north wall, resting on four legs with a 5 cm installation clearance from the wall. On the east and west sides, there is one single armchair each, both facing the rectangular coffee table in the center of the room. A leg clearance of approximately 0.45 meters is left between the chairs and the coffee table, forming a circulation path for seated conversation. A wool-textured carpet is laid flat in the center, with the coffee table on top of it. The tabletop holds two mugs and one upright book, both supported by the surface and awaiting settling verification. A bookshelf stands against the west wall (with empty shelves to ensure support verifiability); a table lamp is placed on the sideboard against the east wall, with a lamp height of approximately 1.85 meters within reach. A potted plant is placed in the southeast corner of the south window to soften the boundary. A storage bin is placed on the floor beside the sofa. The access path from the south door bypasses the outer edge of the enclosed area, with a clear width of no less than 1 meter; no chair orientation conflicts with the passage. Large items are static, while cups and books are dynamic; mass and friction are synthetic priors, with final contact and positions subject to simulation capture receipts.",
           "hard_requirements": [
             "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
-            "Handles approximately 33 questions in the dev partition; GT derived solely from official sources/programs/simulations",
+            "Handles approximately 33 questions; GT derived solely from official sources/programs/simulations",
             "Enclosure orientation and aisle clearance are verifiable in real captures; armchairs must be upright and facing the coffee table.",
             "Public questions do not leak answers"
           ],
@@ -1098,7 +1095,7 @@
         {
           "id": "design-study-pantry",
           "name": "Study pantry corner (sf_study_pantry_corner)",
-          "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions in the test partition (sealed for future freezing).",
+          "purpose": "Hybrid study/tea function zone, providing spacing distribution for the third object group; accounts for approximately 33 questions.",
           "layout": "Room dimensions 5.4×4.6×2.8 m; two office desks placed side-by-side along the north wall (30 cm gap), each with an office chair facing the desk; two bookcases adjacent along the east wall (shelves left empty to ensure support verifiability); west wall tea corner: kettle-style ornament on sideboard (file cabinet asset) replaced with bin + two mugs, water dispenser placed beside it; single armchair placed by the south window and under the window; reading circulation path: ≥0.75 m clearance behind chairs; tea access radius ≤1.2 m.",
           "objects": "office_desk×2, office_chair×2, office_bookcase×2, office_monitor×1, office_file_cabinet, office_water_cooler, office_lamp, office_plant, office_window, office_armchair (window-side reading chair), mug×2, bin×1, office_books×2.",
           "cameras": "view_0 panorama, view_1 diagonal high-angle, view_2 tea corner close-up, view_3 bookshelf wall close-up.",
@@ -1107,7 +1104,7 @@
           "summary": "This is a small room combining reading and refreshment functions, serving two to three people for office work, retrieval, and drinking, providing conditions for counting and identity deduplication of multiple instances of the same model for evaluation. The room is 5.4×4.6 meters with a height of 2.8 meters, featuring light-colored walls and wooden flooring. A 3-meter modular window is embedded in the south wall. A single reading armchair is placed under the window, slightly to the west, facing into the room with its back 10 cm from the wall. Two office desks are arranged side by side on the north wall with a 30 cm gap between them, each equipped with an office swivel chair facing the desk surface and leaving legroom. The left desk has a monitor centered and facing the chair position; the right desk holds one of two mugs (the outer one) and documents on the surface, while the other two mugs are placed in accessible locations on both desks. Official laptop assets have been removed from the soft design of both desks due to indistinguishability caused by thin panels (not a hard user requirement). Two sets of bookshelves are adjacent on the east wall (shelf compartments left empty to ensure support verifiability); two sets of books are placed vertically on the left corners of the surfaces of Desk 1 and Desk 2, testing identity distinction and thickness direction for dual desks of the same model. The south side of the west wall is a refreshment corner: a bin and one of two spare cups are on the sideboard counter, with a water dispenser 0.8 m north of it against the wall, within a 1.2 m reach radius; a potted plant stands beside the reading chair under the window. The walkway behind the chair is at least 0.75 m wide, ensuring no conflict between bookshelf door opening and swivel chair rotation. Large items are static, while cups and books are dynamic; final contact positions are based on simulation settlement receipts, with public media markers and ground truth sharing the same source.",
           "hard_requirements": [
             "Indoor scene with realistic, identifiable assets; geometric boxes must not replace furniture.",
-            "Accounts for approximately 33 questions in the test split; questions from the same scenario must remain in the same split, prohibiting cross-split leakage.",
+            "Accounts for approximately 33 questions.",
             "GT is derived solely from official sources, programs, or simulations; identical dual-desk/dual-chair setups must be distinguishable by persistent IDs.",
             "Public questions do not leak answers"
           ],
@@ -1320,7 +1317,7 @@
     },
     "annotations": {
       "authority_source": "Three layers of authority: (1) Official asset measurements—Isaac asset library USD geometric bounds (metric bounding boxes registered in native_assets); (2) SceneProgram authored parameters—precise dimensions and poses of walls/floors/markers and custom composites; (3) Isaac simulation capture receipts—settled_center, world_transform, and camera calibration matrices for each entity in capture/evidence.json. Model predictions (SAM3/DA3/FLUX, etc.) do not enter the annotation pipeline; this dataset does not use any model output as Ground Truth.",
-      "fields": "One annotation record per entity: scene_id, object_id, label (public name), kind, dynamic, size_xyz_m (official/authored dimensions), authored_center_m and settled_center_m (world coordinate system, Z-up, meters), yaw_deg, longest_local_extent_cm, world_aabb, top_z_m, support_chain, collision receipt summary; one record per camera position: camera_id, image path, resolution, focal_length_mm, aperture_mm, view matrix (raw value from collection receipt), projection intrinsic matrix K; one item per question: item_id, template_id, task_id, protocol_id, parameters, media hash, answer, tolerance_config, seed, split, scene_group_id, provenance (program and receipt paths), question_spec.",
+      "fields": "One annotation record per entity: scene_id, object_id, label (public name), kind, dynamic, size_xyz_m (official/authored dimensions), authored_center_m and settled_center_m (world coordinate system, Z-up, meters), yaw_deg, longest_local_extent_cm, world_aabb, top_z_m, support_chain, collision receipt summary; one record per camera position: camera_id, image path, resolution, focal_length_mm, aperture_mm, view matrix (raw value from collection receipt), projection intrinsic matrix K; one item per question: item_id, template_id, task_id, protocol_id, parameters, media hash, answer, tolerance_config, seed, scene_group_id, provenance (program and receipt paths), question_spec.",
       "derivation": "Center distance = L2(settled_center_A, settled_center_B); minimum surface gap = 3D gap of authored AABBs max(0, combined per-axis gap) (horizontal gap for lateral pairs on the same support surface); contact and penetration pairs are excluded; camera distance = norm of settled_center in camera space derived from K⁻¹ back-projection and camera-world transform | Euclidean distance to center | and z-component (corresponding to C03/C05 respectively); longest edge = official max(size_xyz) converted to centimeters (authored local bounding box for composite parts); count = cardinality of the full entity ID set based on predicates. All values are derived by the generation script using frozen formulas and cross-checked against evidence.json; objects with deviations >2cm use the receipt's settled_center as authoritative, with discrepancies recorded.",
       "alignment": "Public media = Programmatic projection annotations overlaid on real captured PNGs: Object green boxes are convex hulls of projected AABB octants from evidence; ID text labels are placed above boxes. Marker point P for C01-T03 is drawn as a cross + label via programmatic projection. Coordinate origin/pixel system and view matrix are from the same source and frame. Verify consistency per question between 'question object name - media annotation - parameters binding'. Use only registered asset labels for object names (e.g., 'Office Desk', 'Bookshelf'); do not invent names.",
       "validation": "Automated validation: GT recalculation consistent (comparison of two independent implementations), media files exist and are PNG, answer does not appear in stem/context/options text for any item, C04 adjacent rank difference >0.12m, C05 |Δz| falls within annotated labels, C11 boundary distance and radius difference >0.15m. Manual spot check: At least 1 item per template verified by humans against real captures for answerability, results recorded in qc/spot_check.md."
@@ -1329,15 +1326,14 @@
       "public_observations": "Public materials = 2–4 real captured views of the same scene (including panoramas and relevant close-ups). Objects are marked with color boxes + persistent IDs. Question conditions declare: metric units, coordinate system definitions for distance/depth, marker points for C01-T03 shown in images, counting predicates and boundary rules for C11, and identical judgment tolerances for C05. Absolute distance questions require at least two views with different baselines or one view with known-size furniture and ground calibration (satisfying 'calibrated multi-view/recoverable scale' admission). Do not publish camera pose values or any coordinate tables.",
       "answerability": "Answerability for each question relies on a closed loop of three elements: (1) the target object has a clear bounding box and ID in public media; (2) scale is recovered via multi-parallax or known furniture dimension cues (for the protocol-permitted computational version, camera calibration is recorded as provided_information); (3) all judgment rules are written into the question conditions. During generation, verify that the target's projection in both views is not completely occluded for each question.",
       "output_contract": "Numerical question: {\"value\": number, \"unit\": \"m|cm\"}; Multiple-choice/label questions: candidate ID or label string; sorting questions: ID array; grouping questions not applicable (C04-T03 not selected); integer questions: non-negative integers. Missing answers/format errors retain the original answer, score 0, and are listed separately.",
-      "difficulty_design": "Distance span 0.3–4.5 m, sizes 18–222 cm, C09 intentionally includes 'near small object vs. far large object' reversal pairs, C04 ranking includes 0.12–0.35 m rank intervals, C11 radius tiers include both dense and sparse distributions around anchors. Ten questions per template are distributed across 4(train)/3(dev)/3(test) scenes to avoid concentration within a single scene for a given template.",
+      "difficulty_design": "Distance span 0.3–4.5 m, sizes 18–222 cm, C09 intentionally includes 'near small object vs. far large object' reversal pairs, C04 ranking includes 0.12–0.35 m rank intervals, C11 radius tiers include both dense and sparse distributions around anchors. Ten questions per template are distributed across 4/3/3 scenes to avoid concentration within a single scene for a given template.",
       "anti_shortcut_checks": "Checklist: Candidate order randomization (correct answer position uniform); 'larger/closer' label balance in both directions; proportion of pixel area vs. real size conflict pairs ≥40% (C09); center distance and surface distance answers from different sources (preventing mutual leakage); question text and media filenames do not contain numeric answers or coordinates; when C01-T01 and C04 reuse pairs within the same scene, answers are independently derived; prohibited from using hidden GT fields (camera pose tables, coordinates) as public conditions.",
       "example": "Example (no ground truth, fields follow question_spec structure): stem='Observe Figure 1 and Figure 2 (two camera views of the same office, with green boxes and IDs marking objects). Estimate the straight-line distance between the geometric centers of the \"Office Desk\" (03) and the \"Bookshelf\" (11) in meters.' context='The two images are from different positions of the same calibrated camera; IDs in the images only identify object identity.' conditions='The answer is the 3D Euclidean distance from center to center, in meters, rounded to one decimal place; do not convert from pixel distance.' options=[] response='Submit a numerical value with the unit m.' media_labels='Figure 1: Panoramic office view (with object ID boxes)', 'Figure 2: Side view (with object ID boxes)'; parameter_bindings are identical to the source parameters."
     },
     "dataset": {
       "target_items": 100,
-      "split_policy": "Split by scene group: design-office-work→train 34 items, design-lounge-meeting→dev 33 items, design-study-pantry→test 33 items; all items per scene (including rewrites and paired samples) in same split, zero cross-split scene overlap; sealed set disabled for now (frozen before formal model evaluation).",
       "seed": 20261105,
-      "grouping": "scene_group_id=scene-v1:<scene_id>; question pairs (same object pair across different templates) share underlying geometry but partitioning is determined by scene; balanced sampling of 4/3/3 per scene within each template.",
+      "grouping": "scene_group_id=scene-v1:<scene_id>; question pairs (same object pair across different templates) share underlying geometry; balanced sampling of 4/3/3 per scene within each template.",
       "deduplication": "The combination of (template_id, object set) is unique across the entire dataset; center distance and surface spacing are allowed to coexist for the same object pair (different measurement definitions); rewritten questions are not generated (template is the protocol, no natural variants masquerading as new questions).",
       "balance": "Template 10×10 strictly evenly divided (remainder 0); scene×template distribution 4/3/3; numerical answer span quantile alignment (distance 0.3–4.5m uniformly bucketed); correct option positions for multiple-choice questions uniformly distributed; C09 reversal pairs ≥4 questions. Gaps recorded truthfully: if a template cannot reach 10 questions due to exclusion rules, report actual production and reasons, do not reallocate quotas across templates."
     },
@@ -1442,7 +1438,7 @@
       },
       {
         "id": "QG-COVERAGE",
-        "check": "Actual question volume: Template×10, Scenarios×(34,33,33), no cross-region splits for the same scenario",
+        "check": "Actual question volume: Template×10, Scenarios×(34,33,33)",
         "threshold": "Target 100; gaps require per-template reason listing",
         "evidence": "dataset/report exact count per template + qc/coverage.csv",
         "on_failure": "If exclusion causes gaps: Report actual production honestly (do not pad across templates), and specify quantity and reason in the S5 report."
@@ -1467,13 +1463,6 @@
         "threshold": "10/10 templates passed",
         "evidence": "qc/spot_check.md (cite real media paths per template)",
         "on_failure": "All questions in this template require redesigned information design; model APIs do not replace manual image review"
-      },
-      {
-        "id": "QG-SPLIT",
-        "check": "scene_group_id corresponds one-to-one with split; derived files contain no cross-region copies",
-        "threshold": "Violations: 0",
-        "evidence": "qc/split_check.json",
-        "on_failure": "Force group move or removal"
       }
     ],
     "execution": [
@@ -1507,10 +1496,10 @@
       },
       {
         "stage": "S5",
-        "action": "Execute all QG-* quality gates (scripts + manual review of representative items per template), generate coverage/leakage/partition/media check reports and final delivery report, open S5 review window",
+        "action": "Execute all QG-* quality gates (scripts + manual review of representative items per template), generate coverage/leakage/media check reports and final delivery report, open S5 review window",
         "inputs": "Package artifacts, QC check scripts, spot-check list",
         "outputs": "qc/*.json|md, report.md Final delivery report (including actual production statistics, gaps, and acceptance evidence paths)",
-        "completion_condition": "QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA/QG-SPLIT all green; QG-COVERAGE reports actual production vs 100; delivery statement based solely on persisted evidence"
+        "completion_condition": "QG-GT-PROVENANCE/QG-NOLEAK/QG-MEDIA all green; QG-COVERAGE reports actual production vs 100; delivery statement based solely on persisted evidence"
       }
     ],
     "delivery": {
@@ -1537,7 +1526,7 @@
           "stage": "S4",
           "path": "bench-office100/questions.csv + evidence/evidence.jsonl + items/sources/*.json",
           "format": "csv+jsonl",
-          "contents": "100-item question ledger (template/scene/split/output contract; answer column exists only in authority-side files, not in the public CSV), protocol binding evidence, and per-question source records."
+          "contents": "100-item question ledger (template/scene/output contract; answer column exists only in authority-side files, not in the public CSV), protocol binding evidence, and per-question source records."
         },
         {
           "stage": "S5",
@@ -1546,7 +1535,7 @@
           "contents": "Public question pack (media + prompts + answer interface), private authority (GT/tolerance/hash), quality gate report, final delivery report"
         }
       ],
-      "acceptance": "Acceptance entry point = stage_review: Display artifacts from the five windows one by one + QG results table in report.md. Declare delivery only if acceptance passes for all 3 scenarios, GT recalculation is 100%, and leak/media/partition scans show 0 violations. Report actual item count (target 100). List any failed items as gaps rather than silently degrading."
+      "acceptance": "Acceptance entry point = stage_review: Display artifacts from the five windows one by one + QG results table in report.md. Declare delivery only if acceptance passes for all 3 scenarios, GT recalculation is 100%, and leak/media scans show 0 violations. Report actual item count (target 100). List any failed items as gaps rather than silently degrading."
     },
     "risks": [
       {
