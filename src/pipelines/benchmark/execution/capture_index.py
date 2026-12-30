@@ -74,6 +74,11 @@ def collection_capture_origin(row):
         if (isinstance(recipe, dict) and recipe.get('schema') == 'benchforge.native-derivation/v1'
                 and recipe.get('oracle') == fixed_program(template)):
             origin['derivation'] = recipe
+    # Collection authors may describe a calculation in prose. Keep the note
+    # in the submitted ledger, never pass it to an executable answer program.
+    # A structured episode recipe still has to pass native replay validation.
+    if isinstance(origin.get('derivation'), str):
+        del origin['derivation']
     if 'frame_indices' in episode:
         frames = episode.get('frames')
         indices = episode['frame_indices']

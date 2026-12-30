@@ -725,14 +725,9 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         if 'parameters' in record and not isinstance(record['parameters'], dict):
             fields.append('parameters must be an object')
         origin = record['provenance']
-        if (record.get('native_question') is True and isinstance(origin.get('derivation'), str)
-                and record.get('evidence_row_id')):
-            # S3 observations may carry a legacy descriptive calculation. A new
-            # native draft always obtains its recipe from the registered program.
-            origin = record['provenance'] = dict(origin)
-            del origin['derivation']
         if 'derivation' in origin and not isinstance(origin['derivation'], dict):
-            fields.append('provenance.derivation must be an object')
+            fields.append('provenance.derivation must be an object. For automatic derivation, omit the '
+                          'description and use evidence_row_id and derive_answer=true.')
         if fields:
             issues.append({**identity, 'check': 'annotation_fields', 'issue': '; '.join(fields)})
             continue

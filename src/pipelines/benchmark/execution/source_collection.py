@@ -456,7 +456,8 @@ def _bind_observation_row(record, frozen, base):
         # Certified ledgers may repeat a measurement task at the top level.
         # Only the nested certified origin determines the capture identity.
         if not isinstance(task, str) or task not in (source['task_id'], frozen.get('task_id')):
-            raise ValueError('task_id conflicts with the referenced S3 observation')
+            raise ValueError('task_id conflicts with the referenced S3 observation. Omit task_id to inherit '
+                             'the scene identity from evidence_row_id. Keep the measurement in template_id.')
         if task != source['task_id']:
             record = {key: value for key, value in record.items() if key != 'task_id'}
     if 's3_provenance' in record:

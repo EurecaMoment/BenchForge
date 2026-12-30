@@ -44,7 +44,8 @@ _CORRECTIONS = {
     'derived_annotation': ('Replay the registered oracle on the frozen inputs. Check provenance.derivation '
                            'against annotation_repair.templates for the indicated template before resubmitting.'),
     'collection_binding': ('Copy evidence_row_id from exactly one accepted observation in this shard. '
-                           'Inherit the original media sequence and put extra public files in question_assets.'),
+                           'Omit task_id, revision and media to inherit the certified source. Keep the measurement '
+                           'in template_id. Put extra public files in question_assets.'),
     'template_parameters': 'Use the allocated template schema to correct only the indicated parameters.',
     'public_observation': ('Align question_spec.observation_inputs with the public media roles in the template. '
                            'Index media and assets separately from zero.'),

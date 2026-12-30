@@ -418,6 +418,25 @@ class ObservationGroupScopeTests(TestCase):
         for field in ('context', 'conditions', 'options', 'media_labels', 'history_access_mode', 'rgb'):
             self.assertIn(field, str(caught.exception))
 
+    def test_collection_notes_cannot_supply_or_shadow_an_executable_recipe(self):
+        from pipelines.benchmark.execution.capture_index import collection_capture_origin
+        from pipelines.benchmark.execution.source_collection import _bind_observation_row
+
+        origin = {'task_id': 'scene', 'revision': 0, 'derivation': 'an author estimate'}
+        ledger = {'row_id': 'slot', 'template_id': 'new-task', 'split': 'test',
+                  'media': ['/accepted/capture/view_0.png'], 'provenance': origin}
+        item = {'evidence_row_id': 'slot', 'derive_answer': True}
+        self.assertNotIn('derivation', collection_capture_origin(ledger))
+        self.assertNotIn('derivation', _bind_observation_row(item, ledger, '.')['provenance'])
+        self.assertEqual(origin['derivation'], 'an author estimate')
+        with self.assertRaisesRegex(ValueError, 'task_id conflicts'):
+            _bind_observation_row(dict(item, task_id='another'), ledger, '.')
+        recipe = {'schema': 'benchforge.native-derivation/v1', 'oracle': 'test.v1', 'turn': 0, 'actions': []}
+        episode = dict(ledger, provenance=dict(origin, native_episode_id='episode', derivation=recipe))
+        self.assertEqual(_bind_observation_row(item, episode, '.')['provenance']['derivation'], recipe)
+        with self.assertRaisesRegex(ValueError, 'frozen native replay'):
+            _bind_observation_row(dict(item, provenance={'derivation': 'rewrite'}), episode, '.')
+
     def test_s4_inherits_certification_despite_authored_source_description(self):
         from pipelines.benchmark.execution.source_collection import _bind_observation_row
 
