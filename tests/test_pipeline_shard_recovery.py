@@ -1,5 +1,6 @@
 """Independent S3 shards resume transient failures without replaying completed work."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,15 @@ from pipelines.benchmark.design.production_steps import complete_production_step
 from pipelines.benchmark.execution.runner import run
 from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from service_access.model_call_telemetry import record_model_call
+
+
+@contextmanager
+def production_runner(execute):
+    with (
+        patch('pipelines.benchmark.execution.runner.load_policy', return_value={'execution_mode': 'production'}),
+        patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
+    ):
+        yield
 
 
 def production_steps(selections):
@@ -82,11 +92,7 @@ class PipelineShardRecoveryTests(TestCase):
                                 'question_evidence': arguments.get('question_evidence')}
                     return {'state': 'completed', 'count': 1}
 
-                with (
-                    patch('pipelines.benchmark.execution.runner.load_policy', return_value={'execution_mode': 'production'}),
-                    patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
-                    patch('pipelines.benchmark.execution.runner.verify_delivery'),
-                ):
+                with production_runner(execute), patch('pipelines.benchmark.execution.runner.verify_delivery'):
                     first = run(args, root)
                     ready = True
                     calls.clear()
@@ -121,10 +127,7 @@ class PipelineShardRecoveryTests(TestCase):
                     return {'state': 'completed', 'dataset': 'certified'}
                 return {'state': 'completed'}
 
-            with (
-                patch('pipelines.benchmark.execution.runner.load_policy', return_value={'execution_mode': 'production'}),
-                patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
-            ):
+            with production_runner(execute):
                 first = run(args, root)
                 calls.clear()
                 second = run({**args, 'bindings': {'inputs': {
@@ -375,11 +378,7 @@ class PipelineShardRecoveryTests(TestCase):
                     return {'state': 'needs_input', 'item_quality': str(report)}
                 return {'state': 'completed'}
 
-            with (
-                patch('pipelines.benchmark.execution.runner.load_policy', return_value={'execution_mode': 'production'}),
-                patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
-                patch('pipelines.benchmark.execution.runner.verify_delivery'),
-            ):
+            with production_runner(execute), patch('pipelines.benchmark.execution.runner.verify_delivery'):
                 first = run(args, root)
                 # A completed sibling's delivery cannot be rolled back.
                 with self.assertRaisesRegex(ValueError, 'undelivered package'):
@@ -478,12 +477,7 @@ class PipelineShardRecoveryTests(TestCase):
 
             args = {'plan': str(plan), 'run': str(root / 'run'), '_workspace': str(root),
                     '_s3_shard_concurrency': 2}
-            with (
-                patch('pipelines.benchmark.execution.runner.load_policy',
-                      return_value={'execution_mode': 'production'}),
-                patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
-                patch('pipelines.benchmark.execution.runner.verify_delivery'),
-            ):
+            with production_runner(execute), patch('pipelines.benchmark.execution.runner.verify_delivery'):
                 final = run(args, root)
             self.assertEqual(final['state'], 'completed')
             self.assertEqual(maximum_collections, 2)
@@ -540,12 +534,7 @@ class PipelineShardRecoveryTests(TestCase):
                 self.fail('Unexpected operation: ' + step['uses'])
 
             args = {'plan': str(plan), 'run': str(root / 'run'), '_workspace': str(root)}
-            with (
-                patch('pipelines.benchmark.execution.runner.load_policy',
-                      return_value={'execution_mode': 'production'}),
-                patch('pipelines.benchmark.execution.runner.execute_step', side_effect=execute),
-                patch('pipelines.benchmark.execution.runner.verify_delivery'),
-            ):
+            with production_runner(execute), patch('pipelines.benchmark.execution.runner.verify_delivery'):
                 final = run(args, root)
             self.assertEqual(final['state'], 'completed')
             self.assertEqual(calls, ['primary', 'fallback'])
@@ -630,11 +619,7 @@ class PipelineShardRecoveryTests(TestCase):
                 return {"state": "completed", "count": 1}
             self.fail("Unexpected execution: " + name)
 
-        with (
-            patch("pipelines.benchmark.execution.runner.load_policy",
-                return_value={"execution_mode": "production"}),
-            patch("pipelines.benchmark.execution.runner.execute_step", side_effect=execute),
-        ):
+        with production_runner(execute):
             first = run(args, root)
             self.assertIn(target, first["waiting_shards"])
             self.assertEqual(first["steps"]["package_2"]["state"], "completed")

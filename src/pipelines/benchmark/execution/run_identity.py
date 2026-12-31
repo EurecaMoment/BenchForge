@@ -53,6 +53,10 @@ def _source_ids(rows):
             if isinstance(row, dict) and row.get('task_id') and type(row.get('revision')) is int}
 
 
+def _except_fields(record, *excluded):
+    return {key: value for key, value in record.items() if key not in excluded}
+
+
 def scene_supply_contract_extension(before, after):
     revision = after.get('review_revision') or {}
     request_seq = revision.get('user_request_seq')
@@ -64,12 +68,11 @@ def scene_supply_contract_extension(before, after):
         if before.get(field) != after.get(field):
             return False
     prior, next_plan = before.get('assessment', {}), after.get('assessment', {})
-    if {k: v for k, v in prior.items() if k != 'scenes'} != {k: v for k, v in next_plan.items() if k != 'scenes'}:
+    if _except_fields(prior, 'scenes') != _except_fields(next_plan, 'scenes'):
         return False
     old_scenes, new_scenes = prior.get('scenes', {}), next_plan.get('scenes', {})
-    supply_fields = {'designs', 'source_policy', 'reuse_constraints', 'target_scene_count'}
-    if {k: v for k, v in old_scenes.items() if k not in supply_fields} != {
-            k: v for k, v in new_scenes.items() if k not in supply_fields}:
+    supply_fields = ('designs', 'source_policy', 'reuse_constraints', 'target_scene_count')
+    if _except_fields(old_scenes, *supply_fields) != _except_fields(new_scenes, *supply_fields):
         return False
     for field in ('source_policy', 'reuse_constraints'):
         old_rule, new_rule = old_scenes.get(field, ''), new_scenes.get(field, '')
@@ -82,13 +85,14 @@ def scene_supply_contract_extension(before, after):
             or len(new_designs) <= len(old_designs) or new_designs[:len(old_designs)] != old_designs):
         return False
     old_inputs, new_inputs = before.get('inputs', {}), after.get('inputs', {})
-    supply_inputs = {'target_scene_count', 'scene_sources'}
-    if {k: v for k, v in old_inputs.items() if k not in supply_inputs} != {
-            k: v for k, v in new_inputs.items() if k not in supply_inputs}:
-        return False
-    if new_inputs.get('target_scene_count') != new_target:
-        return False
-    return True
+    supply_inputs = ('target_scene_count', 'scene_sources')
+    return (_except_fields(old_inputs, *supply_inputs) == _except_fields(new_inputs, *supply_inputs)
+            and new_inputs.get('target_scene_count') == new_target)
+
+
+def _accepted_scene_ids(result):
+    return _source_ids(row for row in result.get('scenes', [])
+                       if row.get('state') == 'accepted' and row.get('authority') == 'production-service-task-record')
 
 
 def scene_supply_append(before, after, state):
@@ -110,17 +114,14 @@ def scene_supply_append(before, after, state):
             # against formally accepted sources before the S2 quota closes.
             # Only an explicit source-supply extension may preserve those
             # exact sources and add more real scene candidates.
-            rows = [row for row in result.get('scenes', [])
-                    if row.get('state') == 'accepted' and row.get('authority') == 'production-service-task-record']
-            identities = _source_ids(rows)
+            identities = _accepted_scene_ids(result)
             if (result.get('state') != 'needs_evidence' or result.get('required') != old_target
                     or result.get('accepted') != len(identities) or not 0 < len(identities) < old_target):
                 return False
             partial = True
         elif saved.get('state') == 'completed':
-            rows = result.get('scene_sources') or [row for row in result.get('scenes', [])
-                        if row.get('state') == 'accepted' and row.get('authority') == 'production-service-task-record']
-            identities = _source_ids(rows)
+            sources = result.get('scene_sources')
+            identities = _source_ids(sources) if sources else _accepted_scene_ids(result)
         else:
             return False
         accepted.update(identities)
@@ -141,22 +142,21 @@ def budget_edit(before, after, state):
                   'template_contracts', 'evidence_supply', 'candidate_supply', 'production_contract'):
         if before.get(field) != after.get(field):
             return False
-    if {key: value for key, value in old_contract.items() if key not in ('budget', 'revision')} != {
-            key: value for key, value in new_contract.items() if key not in ('budget', 'revision')}:
+    if _except_fields(old_contract, 'budget', 'revision') != _except_fields(new_contract, 'budget', 'revision'):
         return False
     old, new = before.get('assessment', {}), after.get('assessment', {})
-    if {key: value for key, value in old.items() if key != 'dataset'} != {
-            key: value for key, value in new.items() if key != 'dataset'}:
-        return False
-    return {key: value for key, value in old.get('dataset', {}).items() if key != 'production_budget'} == {
-        key: value for key, value in new.get('dataset', {}).items() if key != 'production_budget'}
+    return (_except_fields(old, 'dataset') == _except_fields(new, 'dataset')
+            and _except_fields(old.get('dataset', {}), 'production_budget')
+            == _except_fields(new.get('dataset', {}), 'production_budget'))
 
 
-# Only allow continuation of equivalent revisions within the same review lineage; retain old runs when inputs relied upon by executed results change.
 def validate_rebinding(previous, plan, state):
-    if previous is None or logical_value(previous) == logical_value(plan):
+    """Accept equivalent revisions only within the original review lineage."""
+    if previous is None:
         return
     before, after = logical_value(previous), logical_value(plan)
+    if before == after:
+        return
     key = before.get('stage_review_key')
     same_review = bool(key) and key == after.get('stage_review_key')
     if same_review and budget_edit(before, after, state):
@@ -214,10 +214,12 @@ def compatible_incomplete_append(base, candidate, context):
     # Only the reason text is editorial. Counts, template IDs, purpose,
     # service policy, seed and all other execution settings must agree.
     def allocation(rows):
-        return [{key: value for key, value in row.items() if key != 'reason'} for row in rows]
+        return [_except_fields(row, 'reason') for row in rows]
 
-    if (not old.get('selections') or any(allocation(rows) != allocation(old['selections'])
-            for rows in (candidate.get('selections', []), new.get('selections', [])))):
+    if not old.get('selections'):
+        return False
+    expected = allocation(old['selections'])
+    if allocation(candidate.get('selections', [])) != expected or allocation(new.get('selections', [])) != expected:
         return False
     if any(value != old.get(key) for key, value in new.items()
            if key not in ('selections', 'scene_selection_path', 'scene_selection')):

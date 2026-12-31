@@ -423,6 +423,10 @@ def _pilot_rows(candidates, issues, pilots):
 def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False,
                                  selections=None):
     """Validate actual collected sources; this operation does not acquire missing data."""
+    from pipelines.benchmark.execution.source_collection import (
+        collection_counts, collection_rows, require_collection_receipts,
+    )
+
     source = arguments.get('evidence')
     evidence_template = arguments.get('evidence_template')
     group_ids = arguments.get('question_group_ids')
@@ -436,14 +440,15 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     batch_selections = environment['inputs'].get('selections', [])
     if selections is None:
         selections = batch_selections
-    counts = counts_for(selections)
-    if evidence_template:
-        counts = {evidence_template: arguments.get('question_group_count', counts[evidence_template])}
+    counts = collection_counts(arguments, selections)
+    # Historical annotation receipts have their own wire format but use the same validation.
+    schema = 'benchforge.annotation-stage/v1' if legacy else 'benchforge.collection-stage/v1'
+    artifact = 'annotations' if legacy else 'collection'
     if not source or not Path(source).is_file():
         validation = arguments.get('validation_contract')
         observations = validation == 'benchforge.observation-collection/v1'
-        schema = ('benchforge.annotation-stage/v1' if legacy else
-                  'benchforge.observation-collection/v1' if observations else 'benchforge.collection-stage/v1')
+        if observations and not legacy:
+            schema = validation
         instruction = (' For stepped Isaac capture, register the completed import, step, observe and capture jobs '
                        'with benchforge_isaac_sim action=register_trajectory. '
                        'Use the episode ID and certified frame references in evidence provenance.') if require_episode else ''
@@ -462,33 +467,28 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     check_source(policy, source_path=source)
     receipts = SceneReceipts(environment['inputs'].get('service_config'), client)
     allowed = {(row['task_id'], row['revision']) for row in arguments['scene_sources']}
-    issues = []
     collect_issues = preflight or bool(environment.get('_collection_issue_report'))
     candidates = []
-    syntax = []
-    from pipelines.benchmark.execution.source_collection import collection_rows
-
     checked_rows = environment.get('_collected_question_source_rows')
-    parsed, syntax = (collection_rows(source, environment) if checked_rows is None else (checked_rows, []))
-    indexed = {}
-    for index, value in parsed:
-        tid = value.get('template_id') if isinstance(value, dict) else None
-        tid = tid if evidence_template and isinstance(tid, str) else None
-        indexed.setdefault(tid, []).append((index, value))
+    if checked_rows is None:
+        parsed, syntax = collection_rows(source, environment)
+        issues = list(syntax)
+    else:
+        parsed, issues = checked_rows, []
     excluded_sources = list(environment.get('_excluded_question_sources', ()))
     submitted_rows = len(parsed) + len(excluded_sources)
-    issues.extend(syntax)
-    records = deepcopy(indexed.get(None, []))
+    # Keep untagged capture-index rows available to the scoped template. The
+    # following normalization must never mutate a cached or frozen ledger.
     if evidence_template:
-        records.extend(deepcopy(indexed.get(evidence_template, [])))
-        records.sort(key=lambda entry: entry[0])
+        parsed = [(index, row) for index, row in parsed
+                  if not isinstance(row, dict) or row.get('template_id') in (None, evidence_template)]
+        parsed.sort(key=lambda entry: entry[0])
+    records = deepcopy(parsed)
     capture_index_rows = {}
     capture_candidates = []
     outside_scene_revisions = Counter()
     for index, record in records:
         identity = record if isinstance(record, dict) else {}
-        if evidence_template and identity.get('template_id') not in (None, evidence_template):
-            continue
         if group_ids is not None:
             tag = identity.get('question_group')
             group_id = tag.get('id') if isinstance(tag, dict) else None
@@ -554,7 +554,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     candidates.extend(capture_candidates)
     if planned_groups:
         candidates.sort(key=lambda candidate: 'question_group' not in candidate[1])
-    origins = [record['provenance'] for _, record in candidates]
+    claims = [(index, record['provenance']) for index, record in candidates]
     capture_frames = defaultdict(set)
     for index, record in capture_index_rows.items():
         try:
@@ -565,29 +565,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             if frame is not None:
                 capture_frames[frame].add(index)
     rejected_sources = {}
-    try:
-        receipts.require([*arguments['scene_sources'], *origins])
-    except (ValueError, PermissionError, HTTPError) as error:
-        if (not collect_issues and not capture_candidates) or isinstance(error, HTTPError) and error.code not in (400, 403, 404, 409):
-            raise
-        # Keep the base check strict. Bisect failed claims so an invalid frame
-        # does not turn all valid supplemental receipts into per-row requests.
-        receipts.require(arguments['scene_sources'])
-        pending = [(0, len(candidates))]
-        while pending:
-            start, end = pending.pop()
-            if start == end:
-                continue
-            try:
-                receipts.require(origins[start:end])
-            except (ValueError, PermissionError, HTTPError) as failure:
-                if isinstance(failure, HTTPError) and failure.code not in (400, 403, 404, 409):
-                    raise
-                if end - start == 1:
-                    rejected_sources[candidates[start][0]] = str(failure)
-                else:
-                    middle = (start + end) // 2
-                    pending.extend([(middle, end), (start, middle)])
+    require_collection_receipts(receipts, arguments['scene_sources'], claims, rejected_sources,
+                                isolate=collect_issues or bool(capture_candidates))
     quotas = instance_quotas(selections)
     if evidence_template:
         quotas = {tid: quota for tid, quota in quotas.items() if tid == evidence_template}
@@ -1269,7 +1248,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         'coverage': coverage_progress, 'bound_capture_rows': len(bound_index),
         'admitted_group_members': len(admitted_tags),
     }, sort_keys=True, separators=(',', ':'))
-    value = {'schema': 'benchforge.annotation-stage/v1' if legacy else 'benchforge.collection-stage/v1', 'stage': 'S3',
+    value = {'schema': schema, 'stage': 'S3',
              'state': 'completed' if complete else 'needs_evidence', 'evidence': str(source),
              'quantity_status': quantity['quantity_status'],
              **({'selection_witness': witness} if witness is not None else {}),
@@ -1330,6 +1309,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                              'Keep the matched evidence and continue independent scenes during the repair.')
         if issues:
             value.update(issue=issues[0]['issue'], issues=issues)
-    path = Path(directory) / ('annotations.json' if legacy else 'collection.json')
+    path = Path(directory) / f'{artifact}.json'
     write(path, value)
-    return {**value, 'annotations_path' if legacy else 'collection_path': str(path.resolve())}
+    return {**value, f'{artifact}_path': str(path.resolve())}

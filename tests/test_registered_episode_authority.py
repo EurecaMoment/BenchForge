@@ -1,5 +1,7 @@
 """Native episode registration, source identity and scoped receipt regression tests."""
+from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 import json
 import shutil
@@ -47,6 +49,28 @@ def native_sample(index):
     return {role: (native(f'{index * 10 + i:032x}', operation, {'session_id': session, **output}, index * 10 + i + 10),
                    {'session_id': session, **arg})
             for i, ((role, operation), arg, output) in enumerate(zip(ROLES.items(), args, outputs))}
+
+
+def imported_scene():
+    imported_id = 'f' * 32
+    binding = {'path': '/World/Scene', 'session_id': 'native-session'}
+    return imported_id, {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+
+
+@contextmanager
+def episode_registration(folder, batch):
+    scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
+             'source_directory': str(folder / 'scene')}
+    scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
+    access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
+    with (
+        patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
+        patch.object(service, 'NativeResources'),
+        patch.object(service, 'verify_import', return_value={'fixture': True}),
+    ):
+        register = partial(service._register_episode, {}, ['h', 's', 'w', 'u'], scene, None, {},
+                           SimpleNamespace(endpoint='fixture'), lambda: (None, {}), lambda job_id, _: batch[job_id])
+        yield scene, register
 
 
 class RegisteredEpisodeAuthorityTests(unittest.TestCase):
@@ -445,12 +469,8 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
         from capabilities.dataset_authoring.trajectory_evidence import validate_native_episode
 
         folder = Path(self.enterContext(TemporaryDirectory()))
-        scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
-                 'source_directory': str(folder / 'scene')}
         body = '/World/Scene/cup'
-        imported_id = 'f' * 32
-        binding = {'path': '/World/Scene', 'session_id': 'native-session'}
-        batch = {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+        imported_id, batch = imported_scene()
         refs = []
         for index, position in enumerate((0., .2, .4)):
             jobs = native_sample(index)
@@ -466,16 +486,8 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
             refs.append({role: job.job_id for role, (job, _) in selected.items()})
         request = {'task_id': 'scene', 'revision': 0, 'import_job_id': imported_id,
                    'body_path': body, 'samples': refs}
-        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
-        access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
-        with (
-            patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
-            patch.object(service, 'NativeResources'),
-            patch.object(service, 'verify_import', return_value={'fixture': True}),
-        ):
-            receipt = service._register_episode({}, ['h', 's', 'w', 'u'], scene, None, {},
-                                                SimpleNamespace(endpoint='fixture'), lambda: (None, {}),
-                                                lambda job_id, _: batch[job_id], request)
+        with episode_registration(folder, batch) as (_, register):
+            receipt = register(request)
             self.assertEqual(receipt['action'], 'physx_interaction')
             self.assertEqual(len(receipt['executed_body_motion']), 2)
             evidence = receipt['executed_body_motion'][0]
@@ -488,11 +500,7 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
 
     def test_body_motion_registration_requires_only_requested_imu(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
-        scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
-                 'source_directory': str(folder / 'scene')}
-        imported_id = 'f' * 32
-        binding = {'path': '/World/Scene', 'session_id': 'native-session'}
-        batch = {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+        imported_id, batch = imported_scene()
         samples = []
         for index in range(2):
             jobs = native_sample(index)
@@ -501,34 +509,19 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
             samples.append({role: job.job_id for role, (job, _) in selected.items()})
         request = {'task_id': 'scene', 'revision': 0, 'import_job_id': imported_id,
                    'body_path': '/World/Scene/cup', 'samples': samples}
-        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
-        access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
-        with (
-            patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
-            patch.object(service, 'NativeResources'),
-            patch.object(service, 'verify_import', return_value={'fixture': True}),
-        ):
-            registration = ({}, ['h', 's', 'w', 'u'], scene, None, {},
-                            SimpleNamespace(endpoint='fixture'), lambda: (None, {}),
-                            lambda job_id, _: batch[job_id])
-            receipt = service._register_episode(*registration, request, validate_only=True)
+        with episode_registration(folder, batch) as (_, register):
+            receipt = register(request, validate_only=True)
             self.assertEqual(receipt['samples'], 2)
             batch[samples[0]['physics_step']][1]['imu'] = True
             with self.assertRaisesRegex(ValueError, 'IMU reading is missing'):
-                service._register_episode(*registration, request, validate_only=True)
+                register(request, validate_only=True)
 
     def test_v2_registration_replays_native_jobs_and_rejects_a_changed_event_index(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
-        scene = {'task_id': 'scene', 'revision': 0, 'capture_token': 'accepted',
-                 'source_directory': str(folder / 'scene')}
-        scope = AccessScope('h', 's', 'w', 'u', root_generation=1, policy_epoch=1)
-        access = SimpleNamespace(root_path=str(folder / 'workspace'), scope=scope)
         subject = '/World/Scene/cup'
         spec = {'kind': 'body_displacement', 'subject_path': subject, 'threshold_m': .1,
                 'minimum_duration_ticks': 1, 'window': {'before_ticks': 1, 'after_ticks': 1}, 'observations': []}
-        imported_id = 'f' * 32
-        binding = {'path': '/World/Scene', 'session_id': 'native-session'}
-        batch = {imported_id: (native(imported_id, 'asset.import', binding, 1), binding)}
+        imported_id, batch = imported_scene()
         refs = []
         for index, position in enumerate([0, .2, .3]):
             jobs = native_sample(index)
@@ -546,14 +539,8 @@ class RegisteredEpisodeAuthorityTests(unittest.TestCase):
         request = {'task_id': 'scene', 'revision': 0, 'import_job_id': imported_id,
                    'body_path': subject, 'samples': refs, 'event': spec}
         service._validate(request)
-        with (
-            patch('capabilities.scene_library.registered_episode_receipts.current_access', return_value=access),
-            patch.object(service, 'NativeResources'),
-            patch.object(service, 'verify_import', return_value={'fixture': True}),
-        ):
-            receipt = service._register_episode({}, ['h', 's', 'w', 'u'], scene, None, {},
-                                                SimpleNamespace(endpoint='fixture'), lambda: (None, {}),
-                                                lambda job_id, _: batch[job_id], request)
+        with episode_registration(folder, batch) as (scene, register):
+            receipt = register(request)
             self.assertEqual(receipt['event']['ticks'], {'before': 1, 'event': 2, 'after': 3})
             event_path = Path(receipt['event']['evidence']['path'])
             index = json.loads(event_path.read_bytes())

@@ -191,6 +191,12 @@ def requires_input_revision(step, result, attempts):
                 or result.get('issues') or result.get('shortfall') or attempts >= 2)
 
 
+def _resume_waiting(receipt_state, previous):
+    if receipt_state == 'waiting':
+        return not previous or (previous.get('retryable') and previous.get('retry_count', 0) < MAX_RETRIES)
+    return receipt_state in WAITING_STEP_STATES
+
+
 def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_steps=(),
                         recover_running=False, recover_waiting=False, now=None, legacy_resume=False):
     """Reconcile the durable queue with receipts, plan inputs and dependencies."""
@@ -205,6 +211,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
     for step in plan.get('steps', []):
         step_id = step['id']
         previous = previous_items.get(step_id) or {}
+        previous_state = previous.get('state')
         dependencies = [name for name in binding_roots(step.get('arguments', {})) if name != 'inputs']
         input_version = _input_version(step, plan, state, dependencies, plan_path, workspace)
         prior_receipt = state.get('steps', {}).get(step_id) or {}
@@ -214,7 +221,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         waiting_for_inputs = requires_input_revision(step, result, previous.get('input_attempts', 0))
         ledger = state.get('dispatch_budget')
         if (recover_running and ledger and step_id in ledger['reserved']
-                and previous.get('last_attempt_input_version') != input_version):
+                and not same_attempt_inputs):
             # The exclusive runner has recovered with different inputs. The
             # previous attempt counts toward budget but cannot reserve the new one.
             settle_attempt(state, step_id, previous)
@@ -241,51 +248,30 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             status = 'ready' if ready else ('failed' if receipt_state == 'failed' else 'waiting')
             blocked_by = None if ready else 'retry_at'
             resume_requested = bool(ready)
-        elif previous.get('state') == 'running' and recover_running:
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
-        elif previous.get('state') == 'running':
-            status = 'running'
-            blocked_by = None
-        elif previous.get('state') == 'failed' and recover_running and (
+        elif previous_state == 'running':
+            status, blocked_by = ('ready' if recover_running else 'running'), None
+            resume_requested = bool(recover_running)
+        elif previous_state == 'failed' and recover_running and (
                 previous.get('input_attempts', previous.get('attempt', 0)) < MAX_RETRIES):
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
+            status, blocked_by, resume_requested = 'ready', None, True
         elif receipt_state == 'failed' and not previous:
-            # Migrate a failed receipt created before durable queue state existed.
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
+            # A failed receipt can predate the durable queue.
+            status, blocked_by, resume_requested = 'ready', None, True
         elif (step.get('uses') == 'data.package' and receipt_state == 'needs_input'
               and same_attempt_inputs
               and _awaiting_review_receipts(result, workspace, previous.get('finished_at'), moment)):
             status, blocked_by = 'waiting', 'independent_review'
         elif waiting_for_inputs and same_attempt_inputs:
             status, blocked_by = 'waiting', 'unchanged_inputs'
-        elif recover_waiting and receipt_state in WAITING_STEP_STATES - {'waiting'}:
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
-        elif recover_waiting and receipt_state == 'waiting' and (
-                not previous or previous.get('retryable') and previous.get('retry_count', 0) < MAX_RETRIES):
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
-        elif previous.get('state') == 'ready' and previous.get('resume_requested'):
-            status = 'ready'
-            blocked_by = None
-            resume_requested = True
-        elif receipt_state in WAITING_STEP_STATES or previous.get('state') == 'waiting':
-            status = 'waiting' if same_attempt_inputs else 'ready'
-            blocked_by = 'unchanged_inputs' if status == 'waiting' else None
-        elif receipt_state == 'failed' or previous.get('state') == 'failed':
-            status = 'failed' if same_attempt_inputs else 'ready'
-            blocked_by = 'unchanged_inputs' if status == 'failed' else None
+        elif ((recover_waiting and _resume_waiting(receipt_state, previous))
+              or (previous_state == 'ready' and previous.get('resume_requested'))):
+            status, blocked_by, resume_requested = 'ready', None, True
+        elif same_attempt_inputs and (receipt_state in WAITING_STEP_STATES or previous_state == 'waiting'):
+            status, blocked_by = 'waiting', 'unchanged_inputs'
+        elif same_attempt_inputs and (receipt_state == 'failed' or previous_state == 'failed'):
+            status, blocked_by = 'failed', 'unchanged_inputs'
         else:
-            status = 'ready'
-            blocked_by = None
+            status, blocked_by = 'ready', None
 
         if status == 'ready' and (reason := dispatch_reason(state, step_id, moment, input_version=input_version)):
             status, blocked_by = 'blocked', 'budget.' + reason
@@ -308,22 +294,20 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             entry['context_ref'] = previous['context_ref']
         if previous.get('retry_at') and not (legacy_resume and resume_requested):
             entry['retry_at'] = previous['retry_at']
-        if previous.get('started_at'):
-            entry['started_at'] = previous['started_at']
-        if previous.get('finished_at'):
-            entry['finished_at'] = previous['finished_at']
+        for timestamp in ('started_at', 'finished_at'):
+            if previous.get(timestamp):
+                entry[timestamp] = previous[timestamp]
         for metric in ('execution_id', 'last_elapsed_seconds', 'total_elapsed_seconds',
                        'last_queue_wait_seconds', 'total_queue_wait_seconds',
-                       'retry_count', 'retry_exhausted', 'input_attempts'):
+                       'retry_count', 'retry_exhausted'):
             if metric in previous:
                 entry[metric] = previous[metric]
-        if previous.get('state') != status or previous.get('input_version') != input_version:
+        if previous_state != status or previous.get('input_version') != input_version:
             entry['updated_at'] = current_time
         else:
             entry['updated_at'] = previous.get('updated_at', current_time)
         if status == 'ready':
-            entry['ready_at'] = (previous.get('ready_at') if previous.get('state') == 'ready'
-                                 else current_time)
+            entry['ready_at'] = previous.get('ready_at') if previous_state == 'ready' else current_time
         items[step_id] = entry
 
     changed = items != previous_items or previous_queue.get('schema') != QUEUE_SCHEMA

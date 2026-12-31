@@ -11,6 +11,7 @@ import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 const releasedReviewStates = ['elapsed', 'continued'];
 const releasedOrApprovedReviewStates = ['elapsed', 'continued', 'approved'];
 const closedReviewStates = ['paused', 'waiting_user', 'needs_input', 'superseded'];
+const waitingReviewStates = [...closedReviewStates, 'check_failed'];
 
 
 export function actionableRecovery(view, review=view?.review) {
@@ -155,7 +156,7 @@ export function exhaustedProductionRun(view, review=view?.review) {
 
 export const recoverableStageWork = (view, review) => Boolean(view?.plan && view.run &&
   !exhaustedProductionRun(view, review) &&
-  !view.serviceBlock && !['paused','needs_input','waiting_user','superseded'].includes(review?.state) &&
+  !view.serviceBlock && !closedReviewStates.includes(review?.state) &&
   (actionableRecovery(view,review) || ['S3','S4','S5'].includes(review?.stage) && review.state==='check_failed' ||
    ['S3','S4'].includes(view.stage) && ['needs_evidence','needs_repair','failed'].includes(view.state) ||
    ['S4','S5'].includes(view.stage) && view.state==='needs_input' && view.decision?.next_action==='repair'));
@@ -494,6 +495,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(message && releasedReviewStates.includes(review.state))disarm(agent.id);
     return message?{...result,messages:[...messages,message]}:result;
   }
+  function waitingForWork(agent, view) {
+    return waitingForCapture(agent) || waitingForScenes(agent, view) || waitingForPreparation(agent, view);
+  }
+
   function scheduleRetry(agent, view, {restored=false} = {}) {
     // A restored host may have missed the operation's terminal event. Recheck
     // once per outstanding set without using a changing state_rev as a wake-up.
@@ -527,8 +532,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if (disposed || !canDrive(agent) || current.run !== view.run ||
           !current.active || current.review || current.serviceBlock ||
           table.get(agent.id)?.suspended || checks.get(agent.id)?.controller.signal.aborted ||
-          hasPendingWait(agent) || waitingForCapture(agent) || waitingForScenes(agent,current) ||
-          waitingForPreparation(agent,current) || pendingNotice(agent, key) ||
+          hasPendingWait(agent) || waitingForWork(agent, current) || pendingNotice(agent, key) ||
           projection.stateOf(agent.session).notices.includes(key)) return;
       const message = notice('benchforge/production-continue', key, waiting
         ? 'Check the pending receipt for run ' + current.run +
@@ -542,7 +546,27 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     retryTimers.set(agent.id, {key, timer});
     return true;
   }
-  /** Verify actual production and review states before ending the turn, scheduling bounded continuations for recoverable incomplete work. */
+  function recoveryAttempts(notices, key, last, {includeToolCounts = false} = {}) {
+    // Only turn-end recovery used the older tool-count notice keys.
+    const committed = notices.filter(value => value.startsWith(key + ':recovery:') ||
+      (includeToolCounts && value.startsWith(key + ':tools:') && value.includes(':recovery:'))).length;
+    return Math.max(committed, last?.stop === key ? last.attempts || 0 : 0);
+  }
+
+  function recoveryBudget(view, work, rounds, key, attempts, reportOnly = false) {
+    const {submitted, outstanding} = recoveryPriority(view, work, rounds, key);
+    // Submissions consume the work budget. Repeated reminders alone trigger reconciliation.
+    if (work && !reportOnly) {
+      return {
+        submitted, outstanding,
+        quiet: submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress,
+        exhausted: submitted >= maxStopRecoveries,
+      };
+    }
+    const limit = reportOnly || view.state === 'completed' ? 1 : Math.min(maxStopRecoveries, maxStopsWithoutProgress);
+    return {submitted, outstanding, quiet: false, exhausted: attempts >= limit};
+  }
+
   async function stopping({agent,turn,signal}) {
     if(disposed || !canDrive(agent))return;
     signal?.throwIfAborted();
@@ -622,7 +646,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     if (!review && scheduleRetry(agent, view)) return;
     if (view.state !== 'completed' && !review && awaitingReceipt(view)) return;
-    const waiting=['waiting_user','paused','needs_input','check_failed','superseded'].includes(review?.state);
+    const waiting = waitingReviewStates.includes(review?.state);
     const blocked=['needs_input','needs_evidence','needs_plan_revision','blocked','failed','paused','budget_exhausted'].includes(view.state);
     const visible=state.lastResponse?.visible ?? view.lastTextSeq>=0;
     const work=actionableRecovery(view,review);
@@ -642,16 +666,12 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       `${agent.id}:${turn}:${progress || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
     const last=reminders.get(agent.id);
     if(last?.stop===key && last.response===state.lastResponse?.seq)return;
-    // Count retries written by older hosts that keyed the same progress by tool count.
-    const committed=state.notices.filter(value=>value.startsWith(key+':recovery:') ||
-      value.startsWith(key+':tools:') && value.includes(':recovery:')).length;
-    const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
-    if(attempts && pendingNotice(agent,key+':recovery:'+attempts))return;
-    const {submitted,outstanding}=recoveryPriority(view,work,state.recoveryRounds,key);
-    const budget=reportOnly || view.state==='completed' ? 1 : Math.min(maxStopRecoveries,maxStopsWithoutProgress);
-    if (work && !reportOnly && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
-      return reconcileQuiet(agent, view, key, attempts, submitted);
-    if(work && !reportOnly ? submitted>=maxStopRecoveries : attempts>=budget) {
+    const attempts = recoveryAttempts(state.notices, key, last, {includeToolCounts: true});
+    if (attempts && pendingNotice(agent, key + ':recovery:' + attempts)) return;
+    const {submitted, outstanding, quiet, exhausted} =
+      recoveryBudget(view, work, state.recoveryRounds, key, attempts, reportOnly);
+    if (quiet) return reconcileQuiet(agent, view, key, attempts, submitted);
+    if (exhausted) {
       if (work && !reportOnly) onRecoveryExhausted(agent, view);
       if(reportOnly || view.state==='completed' || visible && (repairing || preparingScenes))return;
       throw new ProductionIncompleteError(view.pendingCaptures?.length
@@ -683,8 +703,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
          !view.active || !view.plan || !view.run || interruption!=='disposed')return;
       const delivery=view.state==='completed' && !view.delivered && !(requestSeq>completedSeq);
       const unfinished=view.state==='interrupted' && !view.review && !table.get(agent.id)?.suspended &&
-        !view.pendingCaptures?.length && !hasPendingWait(agent) && !waitingForCapture(agent) &&
-        !waitingForScenes(agent,view) && !waitingForPreparation(agent,view) && !exhaustedCapture(agent,view);
+        !view.pendingCaptures?.length && !hasPendingWait(agent) && !waitingForWork(agent, view) &&
+        !exhaustedCapture(agent,view);
       if(!delivery && !unfinished)return;
       const key=`${agent.id}:${delivery?'delivery':'disposal'}:${interruptionSeq}`;
       if(!pendingNotice(agent,key) && !inbox(agent).some(message=>message.source?.kind==='user'))
@@ -769,8 +789,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const {view,notices,receiptProgressSeq,recoveryRounds}=projection.stateOf(agent.session);
     if (hasPendingWait(agent)) {
       const instruction=independentWork(view);
-      if (!instruction || waitingForCapture(agent) || waitingForScenes(agent,view) ||
-          waitingForPreparation(agent,view)) return;
+      if (!instruction || waitingForWork(agent, view)) return;
       const key=independentKey(view);
       if (!notices.includes(key)) agent.followup(notice('benchforge/production-continue',key,
         'The host is tracking the submitted camera views. Leave them running. '+instruction+
@@ -785,18 +804,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const settled = endedSceneWait && view.active && view.stage==='S2' && view.state==='needs_evidence' &&
       view.plan && view.run && endedSceneWait===JSON.stringify([view.plan,view.run]) &&
       !view.serviceBlock && !view.pendingCaptures?.length && !exhaustedCapture(agent,view) &&
-      !['paused','waiting_user','needs_input','check_failed','superseded'].includes(view.review?.state);
-    if ((!work && !settled) || waitingForCapture(agent) || waitingForScenes(agent,view) || waitingForPreparation(agent,view))
-      return;
+      !waitingReviewStates.includes(view.review?.state);
+    if ((!work && !settled) || waitingForWork(agent, view)) return;
     const key=work ? recoveryKey(agent.id,view,work) :
       JSON.stringify(['benchforge/scene-wait-ended',agent.id,view.plan,view.run,receiptProgressSeq || 0,view.sceneProgress?.accepted || 0]);
     const last=reminders.get(agent.id);
-    const committed=notices.filter(value=>value.startsWith(key+':recovery:')).length;
-    const attempts=Math.max(committed,last?.stop===key?last.attempts||0:0);
-    const {submitted,outstanding}=recoveryPriority(view,work,recoveryRounds,key);
-    if (work && submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress)
-      return reconcileQuiet(agent, view, key, attempts, submitted);
-    if (work ? submitted>=maxStopRecoveries : attempts>=Math.min(maxStopRecoveries,maxStopsWithoutProgress)) {
+    const attempts = recoveryAttempts(notices, key, last);
+    const {submitted, outstanding, quiet, exhausted} = recoveryBudget(view, work, recoveryRounds, key, attempts);
+    if (quiet) return reconcileQuiet(agent, view, key, attempts, submitted);
+    if (exhausted) {
       if (work) onRecoveryExhausted(agent, view);
       return;
     }

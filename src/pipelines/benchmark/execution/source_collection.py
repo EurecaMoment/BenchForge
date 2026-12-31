@@ -723,30 +723,40 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
     return records
 
 
-def _require_collection_receipts(receipts, scene_sources, origins, rejected):
-    # Keep the scene roster strict and isolate bad supplemental claims.
+def require_collection_receipts(receipts, scene_sources, claims, rejected, *, isolate=True):
+    """Require the scene roster, then isolate bad supplemental claims by original row number."""
+    claims = list(claims)
     try:
-        receipts.require([*scene_sources, *origins.values()])
+        receipts.require([*scene_sources, *(origin for _, origin in claims)])
         return
     except (ValueError, PermissionError, HTTPError) as error:
-        if isinstance(error, HTTPError) and error.code not in (400, 403, 404, 409):
+        if not isolate or isinstance(error, HTTPError) and error.code not in (400, 403, 404, 409):
             raise
         receipts.require(scene_sources)
-    pending = [list(origins)]
+
+    pending = [claims] if claims else []
     while pending:
-        indices = pending.pop()
-        if not indices:
-            continue
+        batch = pending.pop()
         try:
-            receipts.require([origins[index] for index in indices])
+            receipts.require([origin for _, origin in batch])
         except (ValueError, PermissionError, HTTPError) as error:
             if isinstance(error, HTTPError) and error.code not in (400, 403, 404, 409):
                 raise
-            if len(indices) == 1:
-                rejected[indices[0]] = str(error)
+            if len(batch) == 1:
+                index, _ = batch[0]
+                rejected[index] = str(error)
             else:
-                middle = len(indices) // 2
-                pending.extend((indices[middle:], indices[:middle]))
+                middle = len(batch) // 2
+                pending.extend((batch[middle:], batch[:middle]))
+
+
+def collection_counts(arguments, selections):
+    """Apply the current question group's quota to a template-scoped ledger."""
+    counts = counts_for(selections)
+    template = arguments.get('evidence_template')
+    if template:
+        return {template: arguments.get('question_group_count', counts[template])}
+    return counts
 
 
 def closed_attribute_shortage(environment, findings, shortfall):
@@ -776,10 +786,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
         records = [*records, *enumerate(extra, start=max((i for i, _ in records), default=0) + 1)]
     candidate_pool = environment.get('_candidate_pool')
     selections = environment['inputs'].get('selections', [])
-    counts = counts_for(selections)
+    counts = collection_counts(arguments, selections)
     selected = arguments.get('evidence_template')
-    if selected:
-        counts = {selected: arguments.get('question_group_count', counts[selected])}
     all_planned = environment.get('_planned_question_groups') or environment['inputs'].get('question_groups', [])
     group_ids = arguments.get('question_group_ids')
     records = [(index, row) for index, row in records
@@ -838,7 +846,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if (index in origins and raw['template_id'] in CAMERA_TEMPLATES
                     and origins[index].get('native_episode_id')):
                 claims[index] = {**origins[index], 'discover_camera_recordings': True}
-    _require_collection_receipts(receipts, arguments['scene_sources'], claims, rejected)
+    require_collection_receipts(receipts, arguments['scene_sources'], claims.items(), rejected)
     # Episode-only bindings have no caller-supplied frames. Select by measured motion
     # first and authorize all selected tuples together before normal S3 verification.
     pairs = {}
@@ -869,7 +877,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             rejected[index] = str(error)
             rejection_checks[index] = 'native_episode'
     if pairs:
-        _require_collection_receipts(receipts, arguments['scene_sources'], pairs, rejected)
+        require_collection_receipts(receipts, arguments['scene_sources'], pairs.items(), rejected)
         for index, claim in pairs.items():
             claim.pop('discover_camera_recordings', None)
             origins[index] = claim
@@ -880,12 +888,11 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
     contracts = {}
     planned = all_planned if group_ids is None else [group for group in all_planned
                                                    if group['id'] in group_ids]
-    admitted, issues, versions, instances = [], list(syntax), {}, defaultdict(list)
+    admitted, versions, instances = [], {}, defaultdict(list)
+    issues = [] if candidate_pool else list(syntax)
     rejected_candidates = list(syntax) if candidate_pool else []
     redundant_observations = []
     navigation_instances = set()
-    if candidate_pool:
-        issues.clear()
     totals, layouts, episodes, identities, tags = Counter(), set(), {}, set(), set()
     cache, media_files, assets_checked = {}, set(), {}
     source_receipts = {}

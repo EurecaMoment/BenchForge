@@ -58,8 +58,10 @@ from pipelines.benchmark.execution.targeted_replay import (
 )
 from service_access.model_call_telemetry import (combine_model_usage, model_call_scope,
     summarize_model_calls)
-from pipelines.benchmark.execution.ready_queue import (build_shard_context, claim_step, incomplete_steps,
-    refresh_ready_queue, requires_input_revision, settle_step, update_shard_context)
+from pipelines.benchmark.execution.ready_queue import (
+    WAITING_STEP_STATES, build_shard_context, claim_step, incomplete_steps, refresh_ready_queue,
+    requires_input_revision, settle_step, update_shard_context,
+)
 
 
 def quarantine_package(result, step_root):
@@ -235,16 +237,16 @@ def check_item_repairs(plan, state, submitted, saved):
     return accepted
 
 
-# Dispatch scenario acceptance, collection validation, nested pipelines, and standard service steps by operation type.
+QUESTION_GROUP_FIELDS = ('question_group_ids', 'question_group_count', 'question_group_slot_start')
+
+
 def validate_collection_step(step, arguments, directory, environment, client, *, preflight=False):
     from capabilities.task_catalog.template_admission import planned_template_scope
     from pipelines.benchmark.execution.production_stages import validate_collection
 
     legacy = step['uses'] != 'collection.validate'
     if 'question_group_ids' in step and not legacy:
-        arguments = {**arguments, 'question_group_ids': step['question_group_ids'],
-                     'question_group_count': step['question_group_count'],
-                     'question_group_slot_start': step['question_group_slot_start']}
+        arguments = {**arguments, **{key: step[key] for key in QUESTION_GROUP_FIELDS}}
     with planned_template_scope(environment.get('_template_candidates', []), catalog_definitions()):
         return validate_collection(arguments, directory, environment, client, legacy=legacy, preflight=preflight)
 
@@ -340,12 +342,10 @@ def execute_step(step, arguments, directory, environment, client):
                                 f'Resume with the authored JSONL in bindings.question_evidence_by_step.{step["id"]}. '
                                 'Set evidence_row_id to the frozen S3 row_id to reuse its provenance and media.'}
             validation = {'evidence': source, 'scene_sources': collection['used_scene_sources'],
-                          **{key: step[key] for key in ('question_group_ids', 'question_group_count',
-                                                       'question_group_slot_start') if key in step}}
-            if len(group_templates := counts) == 1:
-                tid = next(iter(group_templates))
-                validation.update(evidence_template=tid,
-                                  question_group_count=sum(group_templates.values()))
+                          **{key: step[key] for key in QUESTION_GROUP_FIELDS if key in step}}
+            if len(counts) == 1:
+                tid = next(iter(counts))
+                validation.update(evidence_template=tid, question_group_count=sum(counts.values()))
                 validation.setdefault('question_group_slot_start', shard.get('_template_offsets', {}).get(tid, 0))
             prepared_collection = validate_question_collection(validation, Path(directory) / 'question_validation',
                 {**environment, '_allow_question_assets': True,
@@ -1262,8 +1262,24 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         state['bindings'].update(update)
         arguments['evidence'] = inputs['evidence_by_step'][name]
 
-    def claim_shard(candidate, arguments, queue_entry):
+    def ready_shard_arguments(candidate):
         step_id = candidate['id']
+        prior = state['steps'].get(step_id)
+        if prior and prior.get('state') == 'completed':
+            return None
+        if state['ready_queue']['items'][step_id].get('state') != 'ready':
+            return None
+        dependencies = set(binding_roots(candidate.get('arguments', {}))) - {'inputs'}
+        if not dependencies.issubset(environment):
+            return None
+        try:
+            return bound_step_arguments(candidate, environment)
+        except MissingBinding:
+            return None
+
+    def claim_shard(candidate, arguments):
+        step_id = candidate['id']
+        queue_entry = state['ready_queue']['items'][step_id]
         active_context = build_shard_context(
             plan, candidate, state, workspace=args['_workspace'],
             run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
@@ -1292,23 +1308,15 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             if active + len(pending) >= shard_parallelism:
                 break
             step_id = candidate['id']
-            if dispatch_reason(state, step_id):
+            if dispatch_reason(state, step_id) or step_id in precomputed_steps:
                 continue
-            if step_id in precomputed_steps:
+            if (candidate.get('uses') not in COLLECTION_OPERATIONS or stage_of(candidate) != 'S3'
+                    or targeted_collection and step_id not in targeted_collection):
+                continue
+            arguments = ready_shard_arguments(candidate)
+            if arguments is None:
                 continue
             prior = state['steps'].get(step_id)
-            queue_entry = state['ready_queue']['items'][step_id]
-            dependencies = set(binding_roots(candidate.get('arguments', {}))) - {'inputs'}
-            if (candidate.get('uses') not in COLLECTION_OPERATIONS or stage_of(candidate) != 'S3'
-                    or prior and prior.get('state') == 'completed'
-                    or queue_entry.get('state') != 'ready'
-                    or targeted_collection and step_id not in targeted_collection
-                    or any(key not in environment for key in dependencies)):
-                continue
-            try:
-                arguments = bound_step_arguments(candidate, environment)
-            except MissingBinding:
-                continue
             candidate_policy = state.get('candidate_steps', {}).get(step_id)
             if candidate_policy and not prior and not arguments.get('evidence'):
                 seed_collection(candidate, arguments, candidate_policy)
@@ -1317,7 +1325,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     state.get('candidate_progress', {}).get(step_id), prior.get('result'))
                 if cached is not None:
                     continue
-            execution_root, context_ref = claim_shard(candidate, arguments, queue_entry)
+            execution_root, context_ref = claim_shard(candidate, arguments)
             step_environment = worker_environment()
             step_environment['_reserved_observations'] = reserved_observations(plan, state, step_id)
             if candidate_policy:
@@ -1353,18 +1361,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     candidate, environment.get('_allocations', {}),
                     [name for name in authoring_steps if name not in environment], requirement):
                 continue
-            prior = state['steps'].get(step_id)
-            queue_entry = state['ready_queue']['items'][step_id]
-            dependencies = set(binding_roots(candidate.get('arguments', {}))) - {'inputs'}
-            if (prior and prior.get('state') == 'completed'
-                    or queue_entry.get('state') != 'ready'
-                    or any(key not in environment for key in dependencies)):
+            arguments = ready_shard_arguments(candidate)
+            if arguments is None:
                 continue
-            try:
-                arguments = bound_step_arguments(candidate, environment)
-            except MissingBinding:
-                continue
-            execution_root, context_ref = claim_shard(candidate, arguments, queue_entry)
+            execution_root, context_ref = claim_shard(candidate, arguments)
             pending.append((candidate, arguments, execution_root, context_ref,
                             worker_environment(), copy_context()))
         if len(pending) < 2 or shard_parallelism == 1:
@@ -1684,8 +1684,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                                   result_path=str(result_path.resolve()))
             # The new step receipt supersedes the error from a previous attempt.
             state.pop('error', None)
-            if result.get('state') in ('needs_evidence', 'needs_input', 'waiting','waiting_user','paused','check_failed',
-                                       'needs_plan_application', 'needs_plan_revision', 'plan_superseded'):
+            if result.get('state') in WAITING_STEP_STATES:
                 state['steps'][step['id']] = {'state': result['state'], 'result': result, 'artifact': artifact}
                 state['state'] = result['state']
                 state['next'] = result.get('next') or 'Read exact template conditions, generate/source evidence and rerun with bindings.evidence. Completed upstream steps remain reusable.'
@@ -2141,8 +2140,7 @@ def pipeline_run(args, directory, config=None):
                         continue
                     if state.get('steps', {}).get(step['id'], {}).get('state') == 'completed':
                         continue
-                    scope = {key: step[key] for key in ('question_group_ids', 'question_group_count',
-                                                        'question_group_slot_start') if key in step}
+                    scope = {key: step[key] for key in QUESTION_GROUP_FIELDS if key in step}
                     step_arguments = step['arguments']
                     policy = candidate_steps.get(step['id'])
                     scoped_report = validate_collection(
