@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import re
 
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
-from capabilities.dataset_authoring.control_files import CONTROL_ROLES
+from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file
 from pipelines.benchmark.execution.bindings import binding_roots
 from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision, review_requires_evidence_repair
 
@@ -477,9 +477,16 @@ def _candidate_findings(result):
                **({'field': field} if field else {}), 'check': check, 'issue': message, 'next': fix}
 
 
+def awaits_external_input(step, result):
+    """A capture or external service can change its receipt without a new submission."""
+    return bool((step.get('await_terminal') and not result.get('missing_binding')) or result.get('pending_runs')
+                or result.get('wait_for') not in (None, 'input_revision'))
+
+
 def step_tasks(step, result, *, plan=None):
     """Return work whose outputs can be submitted through existing pipeline bindings."""
-    if result.get('repair_stalled') or result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed'):
+    if (result.get('repair_stalled') or awaits_external_input(step, result)
+            or result.get('state') not in ('needs_evidence', 'needs_input', 'check_failed')):
         return []
     operation = step['uses']
     missing = result.get('missing_binding')
@@ -726,7 +733,7 @@ def scoped_step_tasks(step, result, plan, state, documents):
     from pipelines.benchmark.execution.targeted_replay import frozen_track_deficits
 
     stalled = result.get('repair_stalled')
-    if isinstance(stalled, dict) and stalled.get('reroute_available') is False:
+    if awaits_external_input(step, result) or (isinstance(stalled, dict) and stalled.get('reroute_available') is False):
         return []
     if (step['uses'] == 'templates.produce' and result.get('state') in ('needs_input', 'needs_evidence')
             and (source := _collection_source(plan, step['id']))):
@@ -963,7 +970,7 @@ def _question_requirements(task, plan):
         completion['value'] = f"{template}: {' '.join(hints)} " + completion.get('value', '')
 
 
-def _control_preflight(step, result, state):
+def _control_preflight(step, result, state, supplied, cache):
     """Offer work on a frozen shard while siblings and blind review are in flight.
 
     The first real package decision supersedes these local findings. A supplied
@@ -979,14 +986,19 @@ def _control_preflight(step, result, state):
     if receipt.get('state') != 'completed':
         return []
     product = receipt.get('result') or {}
-    supplied = state.get('bindings', {}).get('question_quality_controls') or {}
+    if isinstance(supplied, str):
+        from service_access.access_scope import current_access
+
+        # A submitted batch can cover a sibling without containing this shard's target.
+        access = current_access()
+        try:
+            supplied, _ = read_control_file(access.root_path if access else '.', supplied, cache)
+        except (ValueError, OSError, RuntimeError):
+            supplied = {}
     issues = []
     for row in (product.get('counterfactual_preflight') or {}).get('issues', ()):
         item = row.get('item_id')
         if not item or item not in product.get('item_ids', ()):
-            continue
-        # A batch filename is not an item index. S5 owns verification of every submitted file.
-        if isinstance(supplied, str):
             continue
         proposal = supplied.get(item) if isinstance(supplied, dict) else None
         missing, _ = control_roles(row)
@@ -1014,6 +1026,9 @@ def readiness_tasks(plan, state, *, documents=None):
             or (state.get('stage_review') or {}).get('can_continue') is False):
         return []
     tasks = []
+    controls = state.get('bindings', {}).get('question_quality_controls',
+                                             plan.get('inputs', {}).get('question_quality_controls'))
+    control_files = {}
     for step in plan['steps']:
         entry = state.get('ready_queue', {}).get('items', {}).get(step['id'], {})
         if entry.get('state') in ('completed', 'running', 'failed'):
@@ -1023,7 +1038,7 @@ def readiness_tasks(plan, state, *, documents=None):
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = scoped_step_tasks(step, result, plan, state, documents)
         if step['uses'] == 'data.package' and not pending:
-            pending = _control_preflight(step, result, state)
+            pending = _control_preflight(step, result, state, controls, control_files)
         for task in pending:
             if task.get('source_replacement'):
                 # The DSH projection preserves the completion envelope on resume.

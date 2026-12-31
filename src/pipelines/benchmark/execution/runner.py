@@ -18,7 +18,9 @@ from pipelines.benchmark.execution.artifact_graph import ArtifactGraph
 from pipelines.benchmark.execution.artifact_graph import binding_roots
 from pipelines.benchmark.execution.artifact_graph import make_record
 from pipelines.benchmark.execution.repair import create_plan
-from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks, recovery_guidance, scoped_step_tasks
+from pipelines.benchmark.execution.recovery_tasks import (
+    awaits_external_input, control_feedback, readiness_tasks, recovery_guidance, scoped_step_tasks,
+)
 from capabilities.dataset_authoring.item_bindings import collection_ref, record_binding
 from capabilities.dataset_authoring.production import produce
 from capabilities.dataset_authoring.production import normalize_item_repair, package
@@ -1164,7 +1166,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 return True
             if entry['state'] == 'waiting':
                 receipt = state['steps'].get(name, {}).get('result') or {}
-                if receipt.get('pending_runs') or receipt.get('wait_for') not in (None, 'input_revision'):
+                if awaits_external_input(plan_step_by_id[name], receipt):
                     return True
         return bool(readiness_tasks(plan, state, documents=documents))
 

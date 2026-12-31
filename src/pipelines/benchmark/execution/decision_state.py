@@ -1,13 +1,15 @@
 """Project decisions solely from the same receipts that are about to be committed."""
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 
+from capabilities.dataset_authoring.item_bindings import verify_binding
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.measurement_slots import covered_counts, shard_slots
 from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
 from pipelines.benchmark.execution.recovery_reference import work_reference
-from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, readiness_tasks
 
 
 def recovery_work(tasks, previous, *, certified, validated, packaged):
@@ -38,6 +40,48 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
     return work
 
 
+def _bound_slots(state, step):
+    receipt = state.get('steps', {}).get(step, {})
+    result = receipt.get('result') or {}
+    if receipt.get('state') != 'completed' or not result.get('production_binding') or not state.get('run_path'):
+        return {}
+    try:
+        run = 'pipeline:' + Path(state['run_path']).as_posix()
+        binding = verify_binding(result['dataset'], result['production_binding'], run=run, step=step)
+    except (KeyError, OSError, ValueError):
+        # Keep the finding's explicit item IDs when the previous binding has expired.
+        return {}
+    return binding['scope'].get('slots', {})
+
+
+def _scope_measurements(plan, state, tasks):
+    """Project only the frozen measurement slots of an item-specific S5 correction."""
+    assignments = shard_slots(plan)
+    bindings = {}
+    for task in tasks:
+        step = task['target_step'] if task['target_step'] in assignments else task['step']
+        assignment = assignments.get(step)
+        if not assignment:
+            continue
+        scope = task['scope']
+        items = set(scope.get('items') or ())
+        if not items or scope.get('groups') or scope.get('missing') or scope.get('rows'):
+            scope['measurement_slots'] = assignment
+            continue
+        if step not in bindings:
+            bindings[step] = _bound_slots(state, step)
+        selected = {}
+        matched = []
+        for tid, slots in assignment.items():
+            for slot in slots:
+                link = bindings[step].get(slot, {})
+                if link.get('template_id') == tid and link.get('item_id') in items:
+                    selected.setdefault(tid, []).append(slot)
+                    matched.append(link['item_id'])
+        if len(matched) == len(items) and set(matched) == items:
+            scope['measurement_slots'] = selected
+
+
 def transition(plan, state, *, documents=None):
     contract = plan['requirement_contract']
     expected = counts_for(plan['inputs']['selections'])
@@ -47,6 +91,7 @@ def transition(plan, state, *, documents=None):
     certified = 0
     readiness = Counter()
     retained_items = 0
+    pending_receipt = False
     streamed = streaming_template_ids(plan)
     observations = set()
     queue = state.get('ready_queue', {}).get('items', {})
@@ -84,6 +129,9 @@ def transition(plan, state, *, documents=None):
         if op == 'data.package' and row.get('state') == 'completed':
             delivered += result.get('accepted', 0)
         if row.get('state') != 'completed':
+            if (row.get('state') in ('needs_input', 'needs_evidence', 'waiting')
+                    and (awaits_external_input(step, result) or entry.get('blocked_by') == 'independent_review')):
+                pending_receipt = True
             witness = result.get('selection_witness', {})
             gaps = witness.get('deficits') or result.get('shortfall')
             checks = result.get('issues_by_check', {}) if op == 'data.package' else {}
@@ -106,11 +154,9 @@ def transition(plan, state, *, documents=None):
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
-    assignments = shard_slots(plan) if recovery_tasks else {}
+    if recovery_tasks and plan.get('measurement_slots') is not None:
+        _scope_measurements(plan, state, recovery_tasks)
     for task in recovery_tasks:
-        assignment = assignments.get(task['target_step']) or assignments.get(task['step'])
-        if assignment:
-            task['scope']['measurement_slots'] = assignment
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
             defects = {(dep['template_id'], dep['evidence_row_id']) for dep in task.get('dependencies', ())
@@ -152,6 +198,8 @@ def transition(plan, state, *, documents=None):
         action = 'repair' if state.get('state') == 'needs_input' else 'dispatch_recovery'
     elif retry_times and state.get('state') == 'waiting':
         action = 'wait'
+    elif pending_receipt:
+        action = 'await_receipt'
     elif issues:
         action = 'repair'
     else:

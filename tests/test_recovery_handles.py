@@ -146,6 +146,65 @@ def test_replay_and_affected_items_are_constrained_by_the_receipt(tmp_path):
         resolve_recovery(plan, state, tasks['replay_questions'])
 
 
+def test_pending_capture_does_not_hide_an_actionable_sibling(tmp_path):
+    plan, state = production(tmp_path)
+    pending = deepcopy(state['steps']['collect'])
+    pending['result'].update(pending_runs=['job'], issue='Capture in progress')
+    state['steps']['busy'] = pending
+    plan['steps'].append({**plan['steps'][0], 'id': 'busy'})
+    decision = transition(plan, state)['decision']
+    assert [task['step'] for task in decision['recovery_tasks']] == ['collect']
+    state['steps']['collect'] = {'state': 'completed'}
+    assert transition(plan, state)['decision']['next_action'] == 'await_receipt'
+
+
+def test_preflight_scopes_batch_submissions_by_item_and_role(tmp_path, monkeypatch):
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+
+    monkeypatch.chdir(tmp_path)
+    step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}
+    product = {'item_ids': ['A', 'B'], 'counterfactual_preflight': {'issues': [
+        {'item_id': key, 'check': 'template_controls', 'required': ['changed', 'invariant']} for key in 'AB']}}
+    state = {'steps': {'q': {'state': 'completed', 'result': product}},
+             'bindings': {'question_quality_controls': 'controls.json'}}
+    (tmp_path / 'controls.json').write_text(json.dumps({
+        'A': {'changed': {'item_id': 'D'}, 'invariant': {'item_id': 'E'}}, 'B': {'changed': {'item_id': 'F'}}}))
+    task, = readiness_tasks({'steps': [step]}, state)
+    assert task['scope']['required_controls'] == {'B': ['invariant']}
+    assert task['scope']['items'] == ['B']
+
+
+def test_control_recovery_uses_only_the_verified_item_slot(tmp_path):
+    from capabilities.dataset_authoring.item_bindings import record_binding
+
+    plan, state = production(tmp_path)
+    tid = 'C15-T01'
+    plan['requirement_contract']['bindings'] = [{'objective_id': 'goal', 'template_id': tid, 'target': 2}]
+    plan['measurement_slots'] = {'goal:1': tid, 'goal:2': tid}
+    plan['steps'].extend([
+        {'id': 'draft', 'uses': 'templates.produce', 'arguments': {'selections': '$inputs.selections'}},
+        {'id': 'publish', 'uses': 'data.package', 'arguments': {'dataset': '$draft.dataset'}}])
+    for name in ('questions.jsonl', 'authority.jsonl'):
+        (tmp_path / name).write_text(''.join(json.dumps({'item_id': key, 'source': 'truth'}) + '\n' for key in 'AB'))
+    for name in ('truth', 'protocols.json', 'quality_report.json', 'sft.jsonl'):
+        (tmp_path / name).write_text('{}')
+    scope = {'run': 'pipeline:' + Path(state['run_path']).as_posix(), 'step': 'draft',
+             'slots': {'goal:1': {'template_id': tid, 'item_id': 'A'}, 'goal:2': {'template_id': tid, 'item_id': 'B'}}}
+    binding = record_binding(tmp_path, scope, {})
+    state['steps'].update(collect={'state': 'completed'}, draft={'state': 'completed', 'result': {
+        'dataset': str(tmp_path), 'production_binding': binding}}, publish={'state': 'needs_input', 'result': {
+            'state': 'needs_input', 'quality_findings': [{'item_id': 'B', 'check': 'template_controls',
+                'verified_roles': ['changed'], 'required': ['invariant']}]}})
+    task, = transition(plan, state)['decision']['recovery_work']['tasks']
+    assert task['scope']['measurement_slots'] == {tid: ['goal:2']}
+    assert task['scope']['required_controls'] == {'B': ['invariant']}
+    (tmp_path / 'truth').write_text('replaced')
+    stale, = transition(plan, state)['decision']['recovery_work']['tasks']
+    assert stale['scope']['items'] == ['B']
+    assert 'measurement_slots' not in stale['scope']
+    assert stale['task_id'] != task['task_id']
+
+
 def test_automatic_replay_uses_frozen_target_and_rejects_ambiguous_tasks(tmp_path, monkeypatch):
     from pipelines.benchmark.execution import native_draft
 

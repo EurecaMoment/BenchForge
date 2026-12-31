@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from pipelines.benchmark.execution.candidate_pool import coverage_gap
-from pipelines.benchmark.execution.recovery_tasks import control_roles, package_action
+from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, control_roles, package_action
 
 
 def dispatch_reason(state, step_id, now=None, *, input_version=None):
@@ -94,8 +94,9 @@ def _quality_proofs(result):
         if not isinstance(row, dict) or not isinstance(row.get('item_id'), str):
             continue
         _, verified = control_roles(row)
+        template = row.get('template_id')
         for role in verified:
-            yield role, row.get('template_id') or row['item_id']
+            yield role, template if isinstance(template, str) and template else row['item_id']
     for item in result.get('quality_checked') or ():
         if isinstance(item, str):
             yield 'checked', item
@@ -126,8 +127,7 @@ def track_repair_progress(state, step, result):
         history.pop(name, None)
         return
     if (result.get('state') not in ('needs_input', 'needs_evidence') or result.get('stage_review')
-            or step.get('await_terminal') or result.get('pending_runs')
-            or result.get('wait_for') not in (None, 'input_revision')):
+            or awaits_external_input(step, result)):
         return
     findings = [row for key in ('issues', 'rejections', 'quality_findings')
                 for row in result.get(key) or () if isinstance(row, dict)]

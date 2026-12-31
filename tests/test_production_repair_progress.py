@@ -13,7 +13,7 @@ from pipelines.benchmark.execution.candidate_pool import accepted_view_batch
 from pipelines.benchmark.execution.decision_policy import track_repair_progress
 from pipelines.benchmark.execution.delivery_contract import closed_package_scope, reserved_observations
 from pipelines.benchmark.execution.production_stages import _pilot_rows
-from pipelines.benchmark.execution.recovery_tasks import scoped_step_tasks, step_tasks
+from pipelines.benchmark.execution.recovery_tasks import control_feedback, scoped_step_tasks, step_tasks
 from pipelines.benchmark.execution.source_collection import observation_identity
 from pipelines.benchmark.execution.targeted_replay import prepare_replay
 from storage.file_versions import file_version
@@ -29,6 +29,69 @@ def question(name, parent):
 
 
 class RepairTests(TestCase):
+    def test_only_new_verified_facts_renew_control_repairs(self):
+        state = {'contract_rev': 1}
+        step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}
+        finding = {'item_id': 'base', 'template_id': 't', 'check': 'template_controls',
+                   'required': ['changed', 'invariant']}
+
+        def submit(row, checked=()):
+            result = {'state': 'needs_input', 'quality_findings': [row], 'quality_checked': list(checked)}
+            track_repair_progress(state, step, result)
+            return state['repair_attempts']['p']['without_gain']
+
+        self.assertEqual(submit(finding), 0)
+        partial = dict(finding, required=['changed'])
+        self.assertEqual(submit(partial), 1)
+        verified = dict(partial, verified_roles=['invariant'])
+        self.assertEqual(submit(verified), 0)
+        self.assertEqual(submit(finding), 1)
+        self.assertEqual(submit(dict(verified, item_id='different-sample')), 2)
+        self.assertEqual(submit(verified, ['sibling']), 0)
+        self.assertEqual(submit(verified, ['sibling']), 1)
+
+    def test_control_scope_unions_roles_and_retains_only_public_parameter_paths(self):
+        step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}
+        finding = {'item_id': 'base', 'check': 'template_controls', 'required': ['invariant']}
+        other = dict(finding, required=['changed'])
+        for rows in ([finding, other], [other, finding, other]):
+            task, = step_tasks(step, {'state': 'needs_input', 'quality_findings': rows})
+            self.assertEqual(task['scope']['required_controls'], {'base': ['changed', 'invariant']})
+        feedback = control_feedback(dict(other, verified_roles=['invariant'],
+            issue='changed: C24-T01 has unresolved public parameters: frame. private details'))
+        self.assertEqual(feedback['verified_roles'], ['invariant'])
+        self.assertEqual(feedback['field'], 'parameters.frame')
+        self.assertNotIn('private', str(feedback))
+
+    def test_repeated_rejection_keeps_only_unused_repair_routes(self):
+        state = {'contract_rev': 1}
+        step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}
+        plan = {'steps': [step]}
+
+        def submit(check):
+            result = {'state': 'needs_input', 'quality_findings': [{'check': check, 'item_id': 'A'}]}
+            track_repair_progress(state, step, result)
+            return scoped_step_tasks(step, result, plan, state, None)
+
+        for _ in range(3):
+            self.assertEqual(submit('template_controls')[0]['operation'], 'supply_counterfactuals')
+        self.assertFalse(submit('template_controls'))
+        self.assertEqual(submit('blind_answer_disagreement')[0]['operation'], 'repair_item_presentation')
+        self.assertFalse(submit('template_controls'))
+        self.assertFalse(submit('answer_instructions'))
+        self.assertEqual(state['repair_attempts']['p']['without_gain'], 6)
+
+    def test_external_receipt_waits_do_not_consume_repair_attempts(self):
+        step = collection('s3', 't')
+        for wait in ({'pending_runs': ['job']}, {'wait_for': 'external_service'}):
+            state = {'contract_rev': 1}
+            for _ in range(4):
+                result = {'state': 'needs_evidence', 'issue': 'capture incomplete', **wait}
+                track_repair_progress(state, step, result)
+                self.assertNotIn('repair_stalled', result)
+                self.assertFalse(step_tasks(step, result))
+            self.assertEqual(state['repair_attempts'], {})
+
     def test_planner_requires_matching_oracle_and_inputs(self):
         template = next(t for t in catalog_definitions() if t['id'] == 'C05-T02')
         execution = supports(template['id'])
