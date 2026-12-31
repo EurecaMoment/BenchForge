@@ -208,6 +208,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         dependencies = [name for name in binding_roots(step.get('arguments', {})) if name != 'inputs']
         input_version = _input_version(step, plan, state, dependencies, plan_path, workspace)
         prior_receipt = state.get('steps', {}).get(step_id) or {}
+        same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
         receipt_state = prior_receipt.get('state')
         result = prior_receipt.get('result') or {}
         waiting_for_inputs = requires_input_revision(step, result, previous.get('input_attempts', 0))
@@ -227,11 +228,11 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         elif not _dependencies_ready(dependencies, state, available_steps):
             status = 'blocked'
             blocked_by = 'dependencies'
-        elif prior_receipt.get('infrastructure_block') and previous.get('last_attempt_input_version') == input_version:
+        elif prior_receipt.get('infrastructure_block') and same_attempt_inputs:
             status, blocked_by = 'failed', 'needs_infrastructure'
-        elif previous.get('retry_exhausted') and previous.get('last_attempt_input_version') == input_version:
+        elif previous.get('retry_exhausted') and same_attempt_inputs:
             status, blocked_by = 'failed', 'retry_exhausted'
-        elif (previous.get('retry_at') and previous.get('last_attempt_input_version') == input_version
+        elif (previous.get('retry_at') and same_attempt_inputs
               and not (legacy_resume and 'requirement_contract' not in plan)):
             due = datetime.fromisoformat(previous['retry_at'])
             if due.tzinfo is None:
@@ -258,10 +259,10 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             blocked_by = None
             resume_requested = True
         elif (step.get('uses') == 'data.package' and receipt_state == 'needs_input'
-              and previous.get('last_attempt_input_version') == input_version
+              and same_attempt_inputs
               and _awaiting_review_receipts(result, workspace, previous.get('finished_at'), moment)):
             status, blocked_by = 'waiting', 'independent_review'
-        elif waiting_for_inputs and previous.get('last_attempt_input_version') == input_version:
+        elif waiting_for_inputs and same_attempt_inputs:
             status, blocked_by = 'waiting', 'unchanged_inputs'
         elif recover_waiting and receipt_state in WAITING_STEP_STATES - {'waiting'}:
             status = 'ready'
@@ -277,11 +278,9 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             blocked_by = None
             resume_requested = True
         elif receipt_state in WAITING_STEP_STATES or previous.get('state') == 'waiting':
-            same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
             status = 'waiting' if same_attempt_inputs else 'ready'
             blocked_by = 'unchanged_inputs' if status == 'waiting' else None
         elif receipt_state == 'failed' or previous.get('state') == 'failed':
-            same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
             status = 'failed' if same_attempt_inputs else 'ready'
             blocked_by = 'unchanged_inputs' if status == 'failed' else None
         else:

@@ -8,11 +8,16 @@ import {sameWorkspacePath} from './receipts.mjs';
 import {presentationPatch, recoveryUsage} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
+const releasedReviewStates = ['elapsed', 'continued'];
+const releasedOrApprovedReviewStates = ['elapsed', 'continued', 'approved'];
+const closedReviewStates = ['paused', 'waiting_user', 'needs_input', 'superseded'];
+
+
 export function actionableRecovery(view, review=view?.review) {
   const work=view?.decision?.recovery_work;
   if (!view?.active || !view.plan || !view.run || view.serviceBlock || awaitingReceipt(view) ||
       !['needs_evidence','needs_input','needs_repair','check_failed','needs_plan_revision'].includes(view.state) ||
-      ['paused','waiting_user','needs_input','superseded'].includes(review?.state) ||
+      closedReviewStates.includes(review?.state) ||
       !Number.isSafeInteger(work?.revision) || work.revision<1 || !work.tasks?.length) return null;
   return work;
 }
@@ -219,7 +224,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   function handledRelease(agent,state,record) {
     const {view}=state;
     if (view.state==='interrupted' && state.interruption==='disposed') return false;
-    return view.review?.review_id===record.review.review_id && ['elapsed','continued'].includes(view.review.state) ||
+    return view.review?.review_id===record.review.review_id && releasedReviewStates.includes(view.review.state) ||
       state.notices.includes(record.key) || pendingNotice(agent,record.key);
   }
   /** Generate notifications for review approvals and new failure diagnostics, shared by background refreshes and the current turn. */
@@ -237,7 +242,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return notice('benchforge/production-check-failed',key,
         'Stage self-check failed. '+(diagnostic?.error||'Please read the current check results for benchforge_stage_review')+'. '+action,facts);
     }
-    if(!['elapsed','continued'].includes(review.state) || handledRelease(agent,state,record))return null;
+    if(!releasedReviewStates.includes(review.state) || handledRelease(agent,state,record))return null;
     if(state.notices.includes(key)&&view.state==='interrupted'&&state.interruption==='disposed')
       key+=':disposal:'+state.interruptionSeq;
     if(state.notices.includes(key)||pendingNotice(agent,key))return null;
@@ -318,7 +323,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if(stable(prior)===stable(record))return {...record,reviewReceipt:current};
       await table.put(agent.id,record);
       signal?.throwIfAborted();
-      if (['elapsed','continued'].includes(review?.state) &&
+      if (releasedReviewStates.includes(review?.state) &&
           handledRelease(agent,projection.stateOf(agent.session),record)) disarm(agent.id);
       else arm(agent.id,record);
       return {...record,reviewReceipt:current};
@@ -343,7 +348,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const live=agents.get(id);
       if(!await canDriveId(id,signal) || live && !canDrive(live))return false;
       if(obsolete(live))return retire();
-      if(!force && live && ['elapsed','continued'].includes(record.review.state) &&
+      if(!force && live && releasedReviewStates.includes(record.review.state) &&
         handledRelease(live,projection.stateOf(live.session),record))return false;
       const review=await waitWithSignal(advanceReview(record.workspace,id,record.review.review_id,now(),signal),signal);
       signal.throwIfAborted();
@@ -385,7 +390,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         }
         return false;
       }
-      if(!['elapsed','continued'].includes(review.state))return false;
+      if(!releasedReviewStates.includes(review.state))return false;
       await table.put(id,updated);
       if(['needs_evidence','needs_plan_revision','failed','completed'].includes(view.state))return false;
       await reconcileCaptures(agent,signal);
@@ -421,7 +426,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const messages=decision.messages.filter(message=>{
       const {kind, review:queuedReview, noticeKey}=message.source || {};
       if (kind==='benchforge/production-continue' && message.source.independentWork &&
-          (!independentWork(view) || authoritative && !['elapsed','continued','approved'].includes(authoritative.state) ||
+          (!independentWork(view) || authoritative && !releasedOrApprovedReviewStates.includes(authoritative.state) ||
            noticeKey!==independentKey(view) || state.notices.includes(noticeKey))) return false;
       if(kind==='benchforge/production-progress')return false;
       if (kind==='benchforge/production-continue' && noticeKey?.startsWith('["benchforge/recovery",')) {
@@ -432,8 +437,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if(['benchforge/production-resume','benchforge/production-check-failed'].includes(kind) && queuedReview) {
         if(state.notices.includes(noticeKey) || !currentReviewSnapshot(view.review,queuedReview))return false;
         if(authoritative && (authoritative.review_id!==queuedReview.review_id ||
-            authoritative.state!==queuedReview.state && !(['elapsed','continued'].includes(authoritative.state) &&
-              ['elapsed','continued'].includes(queuedReview.state)) ||
+            authoritative.state!==queuedReview.state && !(releasedReviewStates.includes(authoritative.state) &&
+              releasedReviewStates.includes(queuedReview.state)) ||
             !currentReviewSnapshot(authoritative,queuedReview)))return false;
       }
       return view.state!=='completed' || !productionNotices.has(kind) ||
@@ -486,7 +491,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     if(messages.some(message=>message.source?.review || message.source?.capture))return result;
     if(!reviewChanges(view,reviewNotice(review,view.review)).review)return result;
     const message=reviewAction(agent,state,observed,review);
-    if(message && ['elapsed','continued'].includes(review.state))disarm(agent.id);
+    if(message && releasedReviewStates.includes(review.state))disarm(agent.id);
     return message?{...result,messages:[...messages,message]}:result;
   }
   function scheduleRetry(agent, view, {restored=false} = {}) {
@@ -587,7 +592,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         ['elapsed','continued','check_failed'].includes(changes.review.state)) {
       const message=reviewAction(agent,state,observed,receipt);
       if (message) {
-        if (['elapsed','continued'].includes(changes.review.state)) disarm(agent.id);
+        if (releasedReviewStates.includes(changes.review.state)) disarm(agent.id);
         agent.steer(message);
         return;
       }
@@ -667,7 +672,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     agent.steer(notice('benchforge/production-continue',`${key}:recovery:${attempts+1}`,
       `Final check for this round: current production state=${view.state}. ${evidence}${action}`+
       (waiting||blocked&&!preparingScenes||view.state==='completed'?'':`Issue the real tool call directly in this step; report after receiving the result. Follow the plan ${view.plan || '(to be saved)'}.`+
-        (review && ['elapsed','continued'].includes(review.state)?`${review.stage} review passed. Reuse the original receipt. `:'')+
+        (review && releasedReviewStates.includes(review.state)?`${review.stage} review passed. Reuse the original receipt. `:'')+
         'Execute actions from the previous progress that have not yet been performed. If parameters are missing, use the read tool to obtain them. Handle non-blocking warnings according to task acceptance criteria.'),
       {receiptVersion:receiptVersion(view),...reviewNotice(review,view.review),...(view.state==='completed'?{completedDelivery:true}:{})}));
   }
@@ -809,7 +814,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     recoverDisposedRun(agent);
     const record=table.get(agent.id);
     // agent/created is composition time. Queue after creation, never drive it here.
-    if(record?.review&&!record.suspended && (!['elapsed','continued'].includes(record.review.state) ||
+    if(record?.review&&!record.suspended && (!releasedReviewStates.includes(record.review.state) ||
       !handledRelease(agent,projection.stateOf(agent.session),record)))arm(agent.id,record);
   }
   /** Coordinate persisted review windows immediately after host startup to ensure expired records receive a timely check. */

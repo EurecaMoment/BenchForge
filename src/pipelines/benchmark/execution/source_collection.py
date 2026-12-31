@@ -90,6 +90,12 @@ def _check_visible_targets(capture, record, targets):
     return available
 
 
+def _capture(record, base, receipt):
+    from capabilities.dataset_authoring.fixed_native import Capture
+
+    return Capture(record, base, receipt)
+
+
 def _preflight_declared_query(record, template, base, receipt, *, admission=None):
     """Check complete requests for deterministic truth before spending on question writing."""
     dependencies = set()
@@ -100,9 +106,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     roles = measurement_roles(template)
     validate_parameters(template, record.get('parameters', record.get('params')))
     if roles.get('solid_boxes') and receipt.get('source_directory'):
-        from capabilities.dataset_authoring.fixed_native import Capture
-
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         available = solid_box_targets(capture, roles['solid_boxes'], record.get('parameters') or {})
         dependencies.update(capture.dependencies)
         if admission is not None:
@@ -112,10 +116,9 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     if (family and not record.get('parameters') and len(record.get('media', ())) == 1
             and receipt.get('source_directory') and not record['provenance'].get('native_episode_id')
             and 'operator_program' not in template):
-        from capabilities.dataset_authoring.fixed_native import Capture
         from capabilities.dataset_authoring.spatial_bindings import static_instance
 
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         static_instance(capture, family)
         dependencies.update(capture.dependencies)
     if execution_template_id(template) == 'C53-T02' and 'operator_program' not in template:
@@ -168,9 +171,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
         dependencies.add(episode.path)
     if (base_id in NATIVE_SEMANTIC_USD
             and 'operator_program' not in template and receipt.get('source_directory')):
-        from capabilities.dataset_authoring.fixed_native import Capture
-
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         capture.native_stage_file()
         capture.file('evidence.json')
         if base_id in SEMANTIC_ATTRIBUTES:
@@ -190,16 +191,12 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
                              'Use a compatible native asset or a template for whole-object matching.')
         dependencies.update(capture.dependencies)
     if base_id in CONTAINER_PROGRAMS and 'operator_program' not in template and receipt.get('source_directory'):
-        from capabilities.dataset_authoring.fixed_native import Capture
-
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         require_container_source(base_id, capture.entities())
         dependencies.update(capture.dependencies)
     if (base_id in SPAN_SOURCE_DOMAINS and 'operator_program' not in template
             and receipt.get('source_directory')):
-        from capabilities.dataset_authoring.fixed_native import Capture
-
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         description, minimum = SPAN_SOURCE_DOMAINS[base_id]
         if len(span_source_targets(base_id, capture.entities())) < minimum:
             raise ValueError(f'This capture lacks {minimum} eligible measurement targets: {description}. '
@@ -210,9 +207,7 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     recipe = origin.get('derivation')
     if (parameters and isinstance(parameters, dict) and 'operator_program' not in template
             and (validate_query := QUERY_CHECKS.get(OBJECT_PROGRAMS.get(base_id)))):
-        from capabilities.dataset_authoring.fixed_native import Capture
-
-        capture = Capture(record, base, receipt)
+        capture = _capture(record, base, receipt)
         validate_query(capture, parameters)
         dependencies.update(capture.dependencies)
     if (base_id in ('C77-T02', 'C77-T03') and isinstance(recipe, dict) and 'native_goal' in recipe
