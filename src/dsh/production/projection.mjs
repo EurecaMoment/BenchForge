@@ -71,10 +71,14 @@ export function recoveryAttemptKey(task) {
   const checks = task.checks?.length ? task.checks : (task.corrections || []).map(row => row.check);
   const codes = [...new Set(checks.filter(check => /^[a-zA-Z][\w.-]*$/.test(check)))].sort();
   const templates = Object.keys(scope?.missing || {}).sort();
+  const controls = Object.entries(scope?.required_controls || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([item, roles]) => [item, [...new Set(roles)].sort()]);
   const replay = completion.automatic_bindings?.replay_deficient_step?.question_evidence;
   return JSON.stringify([step, target_step, operation, templates, codes, completion.tool, completion.binding,
     scope?.measurement_slots, scope?.items?.slice().sort(), scope?.groups?.slice().sort(),
-    completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null]);
+    completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null,
+    ...(controls.length ? [controls] : [])]);
 }
 
 // Carry a small binding identity across the call/result boundary. Failed

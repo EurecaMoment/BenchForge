@@ -73,8 +73,16 @@ export function recoveryInstruction(work, view, submitted) {
     if (completion.binding.endsWith('_by_step')) target = 'bindings.'+completion.binding+'['+completion.step+']';
     if (completion.binding === 'item_repairs')
       target = 'bindings.item_repairs[' + completion.step + '][item_id]. ' + presentationPatch;
-    if (completion.binding === 'question_quality_controls')
+    if (completion.binding === 'question_quality_controls') {
+      const roles = Object.entries(scope?.required_controls || {});
       target = 'bindings.question_quality_controls[item_id] with distinct changed and invariant records';
+      if (roles.length) {
+        const examples = roles.slice(0, 4).map(([item, required]) => item+'='+required.join('+'));
+        target += '. Outstanding roles: '+examples.join(', ')+
+          (roles.length > examples.length ? ' (see scope.required_controls for all items)' : '')+
+          '. Keep verified roles. Use a direct pair or a file containing the pair for that item.';
+      }
+    }
     if (completion.binding === 'replay_deficient_step') {
       const replay = {step:completion.step};
       for (const field of completion.requires || []) replay[field] = '<revised JSONL path>';
@@ -109,6 +117,7 @@ export function recoveryInstruction(work, view, submitted) {
     const measurement = example ? ' Pending on '+work.count+' observation(s). Example: '+
       JSON.stringify({row:example.evidence_row_id, template:example.template_id, actions:example.pending,
         public_roles:example.missing_roles, parameters:example.missing_parameters})+
+      (example.missing_parameters?.length ? '. Supply parameters in question_spec.parameter_bindings' : '')+
       '. Inspect the frozen rows for the complete set. Choose supported bindings or replan within the user contract.' : '';
     return operation+' at '+step+(detail ? ' ('+detail+')' : '')+' via '+completion.tool+' '+target+required+guidance+measurement+instructions+automatic+preview;
   });

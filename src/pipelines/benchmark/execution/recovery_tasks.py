@@ -1,7 +1,9 @@
 """Turn committed validation deficits into scoped work on the same run."""
 from collections import Counter, defaultdict
+import re
 
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
+from capabilities.dataset_authoring.control_files import CONTROL_ROLES
 from pipelines.benchmark.execution.bindings import binding_roots
 from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision, review_requires_evidence_repair
 
@@ -142,17 +144,41 @@ def _findings(result):
                 yield issue
 
 
+def control_roles(row):
+    """Normalize a validator finding. A requested role alone proves nothing about its peer."""
+    if row.get('check') not in _CONTROL_CHECKS:
+        return [], []
+    required = row.get('required')
+    verified = row.get('verified_roles')
+    missing = [role for role in CONTROL_ROLES if isinstance(required, (list, tuple)) and role in required]
+    passed = [role for role in CONTROL_ROLES if isinstance(verified, (list, tuple))
+              and role in verified and role not in missing]
+    if len(passed) == len(CONTROL_ROLES):
+        # A rejected pair can never certify the joint effect.
+        passed = []
+    return missing or [role for role in CONTROL_ROLES if role not in passed], passed
+
+
 def control_feedback(row):
     """Expose the failed control and remedy, without relaying sealed review or answer text."""
     if row.get('check') not in _CONTROL_CHECKS:
         return {}
+    required, verified = control_roles(row)
+    facts = {'required': required, **({'verified_roles': verified} if verified else {})}
     detail = row.get('issue')
     if not isinstance(detail, str):
-        return {}
-    roles = [role for role in ('changed', 'invariant') if role + ': ' in detail
+        return facts
+    roles = [role for role in CONTROL_ROLES if role + ': ' in detail
              or role + ' control does not have the expected effect' in detail]
-    if 'distinct evidence or parameter bindings' in detail:
+    parameter = re.search(r'has unresolved public parameters: ([A-Za-z_]\w{0,63})(?=[,. ]|$)', detail)
+    if parameter:
+        field = 'parameters.' + parameter[1]
+        facts['field'] = field
+        reason = f'Bind {field} and question_spec.parameter_bindings.{parameter[1]} to the same public value.'
+    elif 'distinct evidence or parameter bindings' in detail:
         reason = 'The counterfactual repeats the base or the other control.'
+    elif 'Duplicate control field' in detail or 'Unexpected field(s)' in detail or 'nonempty pair' in detail:
+        reason = 'Use a single JSON object keyed by changed and invariant. Check duplicate keys and the target item ID.'
     elif 'expected effect' in detail:
         reason = 'The replay did not produce the required effect.'
     elif 'lineage' in detail:
@@ -169,7 +195,7 @@ def control_feedback(row):
         reason = 'A verified pair of distinct controls is required.'
     if roles:
         reason = 'Recheck ' + ' and '.join(roles) + '. ' + reason
-    return {'issue': reason,
+    return {**facts, 'issue': reason,
             'next': 'Keep three distinct bindings. With the original answer or actions, changed must fail '
                     'and invariant must succeed. Each role can use {"item_id":"<other frozen S4 item>"} or '
                     'a complete native replay. Save large changed/invariant pairs as a workspace JSON file. '
@@ -280,13 +306,20 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
     if operation == 'collect_evidence':
         task['dispatch'] = {'tool': 'benchforge_prepare', 'action': 'deficits'}
     if operation == 'supply_counterfactuals':
-        if task['required']:
-            # The compact DSH work packet carries scope, not the full quality report.
-            task['scope']['required_controls'] = task['required']
+        # One item can have separate findings per role. Preserve both in stable order.
+        required = defaultdict(set)
+        for row in issues:
+            if isinstance(row.get('item_id'), str):
+                missing, _ = control_roles(row)
+                required[row['item_id']].update(missing)
+        task['required'] = {item: [role for role in CONTROL_ROLES if role in required[item]]
+                            for item in task['scope']['items']}
+        task['scope']['required_controls'] = task['required']
         task['completion'].update(
             key='item_id',
-            value='Map changed and invariant to frozen S4 item references or complete native replay records '
-                  'with parameters and question_spec. Place each pair directly under its item ID.',
+            value='Repair scope.required_controls under each item ID. Keep verified roles in the pair. '
+                  'Use frozen S4 item references or native replays with parameters and question_spec. '
+                  'For file inputs, submit the complete updated pair.',
         )
     return task
 
@@ -522,6 +555,23 @@ def step_tasks(step, result, *, plan=None):
     return _package_tasks(step, result, findings, plan)
 
 
+def package_action(result, row):
+    """Classify the validated finding before offering another attempt on its binding."""
+    check = row.get('check')
+    if row.get('recovery') == 'replay_certified_s4':
+        return 'replay_questions', 'replay_deficient_step'
+    if (row.get('recovery') == 'revise_question_evidence' or choice_requires_question_revision(row)
+            or review_requires_evidence_repair(row)
+            or (check in ('program_check', 'public_binding') and result.get('item_quality'))):
+        return 'revise_question_evidence', 'replay_deficient_step'
+    if check in ('source_receipt', 'scene_quota') and result.get('item_quality'):
+        return 'replace_collection_evidence', 'replay_deficient_step'
+    if check in _CONTROL_CHECKS:
+        return 'supply_counterfactuals', 'question_quality_controls'
+    if check in _PRESENTATION_CHECKS and row.get('item_id'):
+        return 'repair_item_presentation', 'item_repairs'
+
+
 def _package_tasks(step, result, findings, plan):
     """Resolve S5 findings to the narrowest authorized upstream input."""
     roots = binding_roots(step.get('arguments', {}).get('dataset'))
@@ -530,19 +580,8 @@ def _package_tasks(step, result, findings, plan):
     source_step = next(iter(roots))
     classified = defaultdict(list)
     for row in _restore_quality_actions(result, findings):
-        check = row.get('check')
-        if row.get('recovery') == 'replay_certified_s4':
-            classified['replay_questions', 'replay_deficient_step'].append(row)
-        elif (row.get('recovery') == 'revise_question_evidence' or choice_requires_question_revision(row)
-              or review_requires_evidence_repair(row)
-              or (check in ('program_check', 'public_binding') and result.get('item_quality'))):
-            classified['revise_question_evidence', 'replay_deficient_step'].append(row)
-        elif check in ('source_receipt', 'scene_quota') and result.get('item_quality'):
-            classified['replace_collection_evidence', 'replay_deficient_step'].append(row)
-        elif check in _CONTROL_CHECKS:
-            classified['supply_counterfactuals', 'question_quality_controls'].append(row)
-        elif check in _PRESENTATION_CHECKS and row.get('item_id'):
-            classified['repair_item_presentation', 'item_repairs'].append(row)
+        if action := package_action(result, row):
+            classified[action].append(row)
     # Source revalidation supersedes presentation-only edits for the same item.
     revision = ('revise_question_evidence', 'replay_deficient_step')
     presentation = ('repair_item_presentation', 'item_repairs')
@@ -686,6 +725,9 @@ def scoped_step_tasks(step, result, plan, state, documents):
     from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
     from pipelines.benchmark.execution.targeted_replay import frozen_track_deficits
 
+    stalled = result.get('repair_stalled')
+    if isinstance(stalled, dict) and stalled.get('reroute_available') is False:
+        return []
     if (step['uses'] == 'templates.produce' and result.get('state') in ('needs_input', 'needs_evidence')
             and (source := _collection_source(plan, step['id']))):
         parent = state['steps'].get(source, {})
@@ -711,18 +753,18 @@ def scoped_step_tasks(step, result, plan, state, documents):
                                     for tid in result['evidence_deficits']}
         task['completion'].update(tool='benchforge_pipeline_plan', value=result['issue'] + '. ' + result['next'])
         return [task]
-    if result.get('repair_stalled'):
+    if stalled:
         # A rejected draft can exhaust its own retries while another acquisition
         # route is still open. Escalate once per unchanged recovery scope.
-        stalled = result['repair_stalled']
         findings = list(_findings(result))
-        if (plan.get('evidence_supply') and isinstance(stalled, dict)
-                and stalled.get('reroute_available', True) and (findings or result.get('issue') or _shortfalls(result))):
+        if (isinstance(stalled, dict) and (plan.get('evidence_supply') or step['uses'] == 'data.package')
+                and (findings or result.get('issue') or _shortfalls(result))):
             if step['uses'] == 'data.package' and result.get('state') in ('needs_input', 'needs_evidence'):
                 repairs = _package_tasks(step, result, findings, plan)
                 if repairs:
                     for repair in repairs:
                         completion = repair['completion']
+                        completion.pop('automatic_bindings', None)
                         completion['value'] = (
                             'Use a different repair on the listed items only. Keep the accepted work and '
                             'submit through this binding. Repeating the rejected input will end this path. '
@@ -742,7 +784,7 @@ def scoped_step_tasks(step, result, plan, state, documents):
                 task['completion']['value'] = (
                     f'Pilot a different binding on a rejected row. Preserve accepted rows and submit the '
                     f'corrected ledger through bindings.question_evidence_by_step[{step["id"]}].')
-                if (any(row.get('dependency') for row in findings) or
+                if (any(row.get('dependency') or row.get('check') == 'duplicate_observation' for row in findings) or
                         (result.get('selection_witness') or {}).get('deficits')):
                     source = _collection_source(plan, step['id'])
                     if source and state['steps'].get(source, {}).get('state') == 'completed':
@@ -941,8 +983,19 @@ def _control_preflight(step, result, state):
     issues = []
     for row in (product.get('counterfactual_preflight') or {}).get('issues', ()):
         item = row.get('item_id')
-        if item and item in product.get('item_ids', ()) and item not in supplied:
-            issues.append(row)
+        if not item or item not in product.get('item_ids', ()):
+            continue
+        # A batch filename is not an item index. S5 owns verification of every submitted file.
+        if isinstance(supplied, str):
+            continue
+        proposal = supplied.get(item) if isinstance(supplied, dict) else None
+        missing, _ = control_roles(row)
+        if proposal and (not isinstance(proposal, dict) or proposal.get('path')):
+            continue
+        if isinstance(proposal, dict):
+            missing = [role for role in missing if role not in proposal]
+        if missing:
+            issues.append({**row, **control_feedback(row), 'required': missing})
     if not issues:
         return []
     task = _task(step, 'supply_counterfactuals', product, issues, source_step=source,

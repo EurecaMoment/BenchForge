@@ -170,6 +170,9 @@ def attach_source_actions(task, plan, state):
     step = next((s for s in plan['steps'] if s['id'] == task['target_step']), {})
     tid = step.get('arguments', {}).get('evidence_template')
     templates = list(task['scope']['missing']) or ([tid] if tid else [])
+    if not templates:
+        templates = sorted({sample['template_id'] for sample in task.get('corrections', ())
+                            if isinstance(sample.get('template_id'), str)})
     contracts = {key: plan['evidence_supply'][key] for key in templates if key in plan['evidence_supply']}
     actions = []
     plan_revision = task['operation'] == 'revise_execution_plan' and completion.get('binding') == 'request_path'
@@ -217,14 +220,12 @@ def attach_source_actions(task, plan, state):
                     'in the public question. Verify visibility on the selected view. Examples: '
                     + ' | '.join(examples)[:260])
             completion['value'] = hint + '. ' + completion.get('value', '')
-            for sample in task.get('corrections', []):
-                if sample['check'] in ('derived_annotation', 'template_parameters', 'query_truth_feasibility'):
-                    sample['fix'] = hint
         if contracts:
             completion['capture_requirements'] = [
                 {'template_id': template, **{key: contract[key] for key in (
-                    'inputs', 'minimum_views', 'channels', 'public_inputs', 'evidence_roles',
-                    'registered_trajectory', 'interactive_episode', 'history_access', 'robot_locomotion',
+                    'inputs', 'answer_program', 'measurement_roles', 'minimum_views', 'channels',
+                    'public_inputs', 'evidence_roles', 'registered_trajectory', 'interactive_episode',
+                    'history_access', 'robot_locomotion',
                     'require_physical_interaction', 'event') if key in contract}}
                 for template, contract in contracts.items()]
     if actions:

@@ -283,6 +283,24 @@ def test_accepted_targets_override_estimates_and_unknown_sources_still_get_a_pil
     assert completion['capture_requirements'] == [{'template_id': 'custom', 'minimum_views': 2}]
 
 
+def test_source_suggestions_preserve_the_exact_parameter_repair():
+    source = {'task_id': 'room', 'revision': 1}
+    roles = {'inputs': ['object', 'frame'], 'types': {'object': 'accepted entity ID'}}
+    plan = {'steps': [{'id': 'scene', 'uses': 'scene.acceptance'}],
+            'evidence_supply': {'custom': {'measurement_roles': roles, 'answer_program': 'registered/v1'}}}
+    state = {'steps': {'scene': {'result': {
+        'scene_sources': [source], 'source_targets': {'custom': [dict(source, values=['desk'])]}}}}}
+    sample = {'template_id': 'custom', 'check': 'template_parameters',
+              'field': 'parameters.frame', 'fix': 'Bind the public frame to the registered axes.'}
+    task = {'operation': 'repair_questions', 'target_step': 'write', 'scope': {'missing': {}},
+            'corrections': [dict(sample)], 'completion': {}}
+    attach_source_actions(task, plan, state)
+    assert task['corrections'] == [sample]
+    assert 'desk' in task['completion']['value']
+    assert task['completion']['capture_requirements'] == [
+        {'template_id': 'custom', 'measurement_roles': roles, 'answer_program': 'registered/v1'}]
+
+
 def test_s2_native_deficit_preserves_quota_and_only_exposes_approved_reserves():
     from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
 

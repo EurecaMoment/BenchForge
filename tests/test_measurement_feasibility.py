@@ -1,18 +1,23 @@
 """S3 proofs and their next actionable S4 obligations."""
 from copy import deepcopy
+from functools import partial
 import json
 
 import pytest
 
 from capabilities.dataset_authoring.assessment_input_contracts import project_references
+from capabilities.dataset_authoring.collection_recovery import prepare_parameters
 from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, PublicInputGap, evidence_finding
 from capabilities.task_catalog.benchmark import all_templates, catalog_definitions
 from capabilities.task_catalog.template_admission import planned_template_scope
 from pipelines.benchmark.execution.measurement_feasibility import (
     evidence_id, measurement_feasibility, measurement_requirements,
 )
+from pipelines.benchmark.execution.production_stages import _pilot_rows, validate_question_collection
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks, step_tasks
-from pipelines.benchmark.execution.source_collection import _bind_observation_row, _require_certified_public_views
+from pipelines.benchmark.execution.source_collection import (
+    _bind_observation_row, _preflight_declared_query, _require_certified_public_views,
+)
 from storage.artifacts import rows
 from tests import test_retained_collection as retained
 from tests.test_template_proposal_v3 import proposal
@@ -47,6 +52,111 @@ def test_custom_baseline_uses_its_program_even_if_anchor_has_no_public_input_pol
         record['media'][1] = 'view1.png'
         _require_certified_public_views(record, template, tmp_path)
         assert measurement_feasibility(record, contract, replayed=True)['status'] == 'ready'
+        with pytest.raises(ValueError, match='declared stock parameters'):
+            prepare_parameters(template, {'question_spec': {}, 'parameter_bindings': record['parameters']})
+
+
+def test_stock_parameter_map_is_normalized_once_and_only_the_real_oracle_can_certify_it(tmp_path):
+    template = next(item for item in all_templates() if item['id'] == 'C10-T03')
+    params = {'scene': {'obstacles_m': []}, 'base': [0, 0, 0], 'target': [1, 0, 0], 'reach': 1.2}
+    draft = {'provenance': {}, 'parameter_bindings': params, 'question_spec': {}}
+    for duplicate in ({}, {'parameter_bindings': deepcopy(params)}):
+        row = {**draft, 'question_spec': duplicate}
+        changes = prepare_parameters(template, row, authored_options=True)
+        assert 'parameter_bindings' in changes and 'parameter_bindings' not in row
+        assert row['parameters'] == row['question_spec']['parameter_bindings'] == params
+        assert prepare_parameters(template, row, authored_options=True) == []
+    for field in ('question_spec', 'parameters'):
+        conflict = dict(params, reach=2)
+        row = {**draft, field: {'parameter_bindings': conflict} if field == 'question_spec' else conflict}
+        with pytest.raises(ValueError, match='Conflicting'):
+            prepare_parameters(template, row, authored_options=True)
+    with pytest.raises(ValueError, match='declared stock parameters'):
+        prepare_parameters(template, {**draft, 'parameter_bindings': dict(params, private=1)})
+
+    evidence = tmp_path / 'capture' / 'evidence.json'
+    evidence.parent.mkdir()
+    evidence.write_text('{}')
+    receipt = {'source_directory': str(tmp_path), 'artifacts': [str(evidence)]}
+    for scene, valid in [('room', False), (params['scene'], True)]:
+        row = {**draft, 'question_spec': {}, 'parameter_bindings': dict(params, scene=scene)}
+        prepare_parameters(template, row, authored_options=True)
+        admission = {}
+        _preflight_declared_query(row, template, tmp_path, receipt, admission=admission)
+        assert admission.get('oracle_replayed', False) is valid
+        if not valid:
+            assert 'scene.obstacles_m' in admission['query_revision']['next']
+
+
+def test_invalid_source_identity_reaches_per_row_validation():
+    candidates = [(i, {'template_id': 't', 'provenance': source})
+                  for i, source in enumerate(['file', {'task_id': ['a']}, {'revision': {}}])]
+    assert list(_pilot_rows(candidates, [], {})) == candidates
+
+
+def test_structural_pilot_failure_is_scoped_to_the_parameter_shape_and_source_protocol():
+    row = {'template_id': 'C10-T03', 'parameters': {'scene': 'room'}, 'provenance': {}}
+    candidates = [row] * 4 + [
+        {**row, 'parameters': {'scene': {'obstacles_m': []}}},
+        {**row, 'provenance': {'native_episode_id': 'episode'}},
+        {**row, 'provenance': {'retained_frames': [{'job_id': 'capture'}]}},
+    ]
+    issues, pilots, executed = [], {}, []
+    for index, candidate in _pilot_rows(enumerate(candidates, 1), issues, pilots):
+        executed.append(index)
+        if index <= 3:
+            issues.append({'check': 'template_parameters', 'field': 'parameters.scene', 'issue': 'Missing boxes'})
+    assert executed == [1, 2, 3, 5, 6, 7]
+    assert pilots['C10-T03']['authored'] == {
+        'tested': 6, 'passed': 3, 'deferred': 1, 'route_count': 4, 'blocked_routes': 1,
+    }
+    assert issues[-1]['pilot_record'] == 1 and issues[-1]['field'] == 'parameters.scene'
+
+
+def test_dependency_failure_cannot_shut_down_later_trials_on_the_same_route():
+    candidates = enumerate([{'template_id': 'custom'}] * 4, 1)
+    issues, pilots, executed = [], {}, []
+    for index, row in _pilot_rows(candidates, issues, pilots):
+        executed.append(index)
+        if index <= 3:
+            finding = {'check': 'derived_annotation', 'issue': 'missing source'}
+            if index == 1:
+                finding['dependency'] = {'kind': 'native_scene_geometry'}
+            issues.append(finding)
+    assert executed == [1, 2, 3, 4]
+
+
+def test_s4_validates_a_new_value_after_identical_failures_in_the_same_layout():
+    template = next(item for item in all_templates() if item['id'] == 'C10-T03')
+    params = {'scene': {'obstacles_m': []}, 'base': [0, 0, 0], 'target': [1, 0, 0]}
+    rows = [{'template_id': template['id'], 'parameters': dict(params, reach=value)}
+            for value in (0, 0, 0, 0, 1)]
+    issues, pilots, executed = [], {}, []
+    for index, row in _pilot_rows(enumerate(rows, 1), issues, pilots):
+        executed.append(index)
+        if not row['parameters']['reach']:
+            issues.append({'check': 'template_parameters', 'field': 'parameters.reach', 'issue': 'invalid reach'})
+    assert executed == [1, 2, 3, 5]
+    pilot = pilots[template['id']]['authored']
+    assert pilot['passed'] == 1 and not pilot.get('blocked')
+
+
+def test_s4_preflight_records_alias_normalization_with_the_verified_observation():
+    fixture = retained.RetainedCollectionTests()
+    fixture.setUp()
+    try:
+        question = deepcopy(fixture.record)
+        question['parameter_bindings'] = question.pop('parameters')
+        question['question_spec'].pop('parameter_bindings')
+        fixture.environment['_collected_question_source_rows'] = [(1, question)]
+        receipt = fixture.collect([question], validate=partial(validate_question_collection, preflight=True))
+        assert receipt['state'] == 'completed'
+        assert receipt['validation_pilots'][question['template_id']]['authored']['passed'] == 1
+        change, = receipt['parameter_repairs']
+        assert {'parameter_bindings', 'question_spec.parameter_bindings'} <= set(change['fields'])
+        assert 'parameters' not in question
+    finally:
+        fixture.doCleanups()
 
 
 def test_certified_observation_hands_pending_parameters_to_s4_without_demanding_a_question():
@@ -80,6 +190,11 @@ def test_certified_observation_hands_pending_parameters_to_s4_without_demanding_
         assert task['completion']['binding'] == 'question_evidence_by_step'
         assert task['completion']['measurement_work']['examples'] == [row]
         assert 'bind_parameters' in task['completion']['measurement_work']['actions']
+        supplied = fixture.collect([{**observation, 'parameter_bindings': fixture.record['parameters']}])
+        probe, = supplied['measurement_feasibility']['rows']
+        assert not probe['missing_parameters']
+        assert 'bind_parameters' not in probe['pending']
+        assert 'parameters' not in rows(supplied['evidence'])[0]
         fixture.copy.write_bytes(b'invalid pixels')
         rejected = fixture.collect([observation])['measurement_feasibility']
         assert rejected['rejected'] == 1

@@ -64,7 +64,7 @@ def measurement_feasibility(record, requirements, *, replayed, query_revision=No
     parameters = record.get('parameters')
     if not isinstance(parameters, dict):
         parameters = {}
-    missing_parameters = [key for key in requirements['parameters'] if parameters.get(key) is None]
+    missing_parameters = [key for key in requirements['parameters'] if parameters.get(key) in (None, '')]
     required_roles = set(requirements.get('public_inputs', {}).get('required_roles', ()))
     missing_roles = _missing_roles(record, required_roles) if required_roles else []
     pending = []

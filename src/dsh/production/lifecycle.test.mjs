@@ -2,8 +2,22 @@ import {createOutputLimitRecovery, outputLimitProjection} from '../host/output_l
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createProductionLifecycle, deferRecoveryQuestion, recoveryInstruction} from './lifecycle.mjs';
-import {productionProjection} from './projection.mjs';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
+import {productionProjection, recoveryAttemptKey} from './projection.mjs';
+
+test('control recovery tracks outstanding item roles independently of row order', () => {
+  const task = roles => ({
+    operation:'supply_counterfactuals', step:'package',
+    completion:{tool:'benchforge_pipeline_run', binding:'question_quality_controls', step:'package'},
+    scope:{items:['a','b'], required_controls:roles},
+  });
+  const original = task({a:['changed','invariant'], b:['invariant']});
+  const reordered = task({b:['invariant'], a:['invariant','changed']});
+  const partial = task({a:['changed'], b:['invariant']});
+  assert.equal(recoveryAttemptKey(original), recoveryAttemptKey(reordered));
+  assert.notEqual(recoveryAttemptKey(original), recoveryAttemptKey(partial));
+  assert.match(recoveryInstruction({tasks:[partial]}, {}, 0), /a=changed, b=invariant/);
+});
 
 test('production projection consumes canonical execution metadata after a misspelled call', () => {
   let state = productionProjection.init({cwd: '/workspace'});

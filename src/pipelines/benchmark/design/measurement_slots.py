@@ -52,7 +52,12 @@ def bind_items(assignment, authority, observations):
         raise ValueError('Ambiguous observation row in the measurement receipt')
     slots = {tid: iter(ids) for tid, ids in assignment.items()}
     bound = {}
-    for item in authority:
+    # S4 assigns persistent item IDs. File order can change on a local repair.
+    allocated = set()
+    for item in sorted(authority, key=lambda row: row['item_id']):
+        if item['item_id'] in allocated:
+            raise ValueError('An item cannot be allocated to two measurement slots')
+        allocated.add(item['item_id'])
         tid = item['template_id']
         slot = next(slots[tid], None) if tid in slots else None
         if slot is None:

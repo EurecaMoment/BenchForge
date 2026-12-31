@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from pipelines.benchmark.execution.candidate_pool import coverage_gap
+from pipelines.benchmark.execution.recovery_tasks import control_roles, package_action
 
 
 def dispatch_reason(state, step_id, now=None, *, input_version=None):
@@ -68,8 +69,55 @@ def settle_attempt(state, step_id, entry, *, consume=True):
     del ledger['reserved'][step_id]
 
 
+def _repair_score(result, best):
+    """Count admitted work and explicit quota evidence, never the length of a diagnostic list."""
+    admitted = max((n for n in (result.get('items'), result.get('accepted'),
+                                (result.get('retained_questions') or {}).get('items'))
+                    if type(n) is int), default=0)
+    if type(result.get('required_items')) is int:
+        admitted = min(admitted, result['required_items'])
+    shortfall = result.get('shortfall')
+    missing = -best[1] if best else 0
+    if isinstance(shortfall, dict):
+        missing = sum(n for n in shortfall.values() if type(n) is int)
+    elif type(shortfall) is int:
+        missing = shortfall
+    gap = coverage_gap(result)
+    if best and 'instance_coverage' not in result and 'deficits' not in (result.get('selection_witness') or {}):
+        gap = -best[2]
+    return [admitted, -missing, -gap]
+
+
+def _quality_proofs(result):
+    """The template owns a control obligation even when a different item is sampled."""
+    for row in result.get('quality_findings') or ():
+        if not isinstance(row, dict) or not isinstance(row.get('item_id'), str):
+            continue
+        _, verified = control_roles(row)
+        for role in verified:
+            yield role, row.get('template_id') or row['item_id']
+    for item in result.get('quality_checked') or ():
+        if isinstance(item, str):
+            yield 'checked', item
+
+
+def _repair_route(step, result, findings):
+    """Only an actionable strategy change can open another bounded attempt."""
+    if step['uses'] == 'data.package':
+        return sorted({action[0] for row in findings if (action := package_action(result, row))})
+    if step['uses'] == 'templates.produce':
+        if (any(row.get('dependency') or row.get('check') == 'duplicate_observation' for row in findings)
+                or (result.get('selection_witness') or {}).get('deficits')):
+            return ['source_replacement']
+        return ['question_evidence']
+    pool = result.get('candidate_pool') or {}
+    if pool.get('stopped'):
+        return ['complete_ledger' if pool.get('lane') == 'fallback' else 'fallback']
+    return ['collection']
+
+
 def track_repair_progress(state, step, result):
-    """Charge rejected revisions against a per-step high water mark, independent of file names."""
+    """Bound rejected revisions using durable gains from validator receipts."""
     if step['uses'] not in ('collection.validate', 'templates.produce', 'data.package'):
         return
     name = step['id']
@@ -77,7 +125,9 @@ def track_repair_progress(state, step, result):
     if result.get('state') == 'completed':
         history.pop(name, None)
         return
-    if result.get('state') not in ('needs_input', 'needs_evidence') or result.get('stage_review'):
+    if (result.get('state') not in ('needs_input', 'needs_evidence') or result.get('stage_review')
+            or step.get('await_terminal') or result.get('pending_runs')
+            or result.get('wait_for') not in (None, 'input_revision')):
         return
     findings = [row for key in ('issues', 'rejections', 'quality_findings')
                 for row in result.get(key) or () if isinstance(row, dict)]
@@ -94,31 +144,27 @@ def track_repair_progress(state, step, result):
         previous = {}
     # Do not count changed text, submission paths, order or attempt IDs as improvements.
     cause = [list(pair) for pair in checks]
-    admitted = max((n for n in (result.get('items'), (result.get('retained_questions') or {}).get('items'))
-                    if type(n) is int), default=0)
-    shortfall = result.get('shortfall')
-    missing = sum(n for n in shortfall.values() if type(n) is int) if isinstance(shortfall, dict) else 0
-    if type(shortfall) is int:
-        missing = shortfall
-    if type(result.get('accepted')) is int:
-        admitted = max(admitted, result['accepted'])
-    score = [admitted, -missing, -coverage_gap(result), -len(findings)]
-    best = previous.get('best', [])
-    if len(best) == 3:
-        # Older receipts did not record instance coverage. Start from the current gap.
-        best = [*best[:2], score[2], best[2]]
-    improved = score > best
+    best = previous.get('best', [])[:3]
+    if len(previous.get('best', [])) == 3 and 'credited' not in previous:
+        # The third field in legacy three-part scores counted issues, not instance coverage.
+        best[2] = -coverage_gap(result)
+    score = _repair_score(result, best)
+    credited = {tuple(proof) for proof in previous.get('credited', ())}
+    proofs = set(_quality_proofs(result)) if step['uses'] == 'data.package' else set()
+    improved = score > best or bool(proofs - credited)
     same = previous.get('cause') == cause
-    entry = {'contract_rev': revision, 'cause': cause, 'best': score if improved else best,
+    entry = {'contract_rev': revision, 'cause': cause, 'best': max(score, best),
+             'credited': [list(proof) for proof in sorted(credited | proofs)],
              'without_gain': 0 if improved else previous['without_gain'] + 1,
              'repeated': 1 if improved or not same else previous['repeated'] + 1}
     history[name] = entry
-    # A status read does not execute this transition. Offer one strategy
-    # change on the first stall, then close the path on another rejection.
-    # Rotating error codes or filenames cannot renew the offer.
+    # Never renew a tried route by rotating error codes, targets or filenames.
     already_stalled = not improved and 'reroute_available' in previous
     if already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6:
-        entry['reroute_available'] = not already_stalled
+        route = _repair_route(step, result, findings)
+        tried = previous.get('reroutes', [route]) if already_stalled else []
+        entry['reroute_available'] = route not in tried and entry['without_gain'] <= 6
+        entry['reroutes'] = [*tried, route] if entry['reroute_available'] else tried
         result.update(repair_stalled=entry.copy(), wait_for='input_revision',
                       next='Automatic retries stopped without verified progress. Change the reported solver '
                            'fields or supply independent evidence before resuming this shard.')

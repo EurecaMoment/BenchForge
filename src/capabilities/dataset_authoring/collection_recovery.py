@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.evidence_dependency import ParameterError
 from capabilities.task_catalog.execution_support import NATIVE_EPISODES, PUBLIC_PROGRAM_IDS, execution_template_id, native_interaction_parameters
 from capabilities.task_catalog.interactive_programs import controller_id
 from service_access.access_scope import current_access, workspace_path
@@ -250,6 +251,36 @@ def _bind_candidate_boxes(parameters):
     parameters['boxes'] = boxes
 
 
+def public_bindings(template, row):
+    """Resolve a misplaced stock parameter map only when its meaning is unique."""
+    spec = row.get('question_spec')
+    bindings = spec.get('parameter_bindings', {}) if isinstance(spec, dict) else {}
+    if not isinstance(bindings, dict):
+        raise ValueError('question_spec.parameter_bindings must be an object')
+    if 'parameter_bindings' not in row:
+        return bindings
+    alias = row['parameter_bindings']
+    if not isinstance(alias, dict):
+        raise ValueError('parameter_bindings must be an object')
+    declared = {entry['name'] for entry in template['parameters']}
+    if 'operator_program' in template or alias.keys() - declared:
+        raise ValueError('Use parameters and question_spec.parameter_bindings for the registered template. '
+                         'Only declared stock parameters may be supplied in top-level parameter_bindings.')
+    # JSON true and 1 compare equal in Python but denote different operands.
+    encoded = {key: json.dumps(value, sort_keys=True) for key, value in alias.items()}
+    if isinstance(spec, dict) and 'parameter_bindings' in spec:
+        if encoded != {key: json.dumps(value, sort_keys=True) for key, value in bindings.items()}:
+            raise ValueError('Conflicting parameter_bindings and question_spec.parameter_bindings. '
+                             'Submit one consistent parameter map in question_spec.parameter_bindings.')
+    parameters = row.get('parameters')
+    if isinstance(parameters, dict):
+        for key in sorted(alias.keys() & parameters.keys()):
+            if encoded[key] != json.dumps(parameters[key], sort_keys=True):
+                raise ParameterError(key, 'Conflicting public parameter bindings. Use the same value in parameters '
+                                     'and question_spec.parameter_bindings.')
+    return alias
+
+
 def prepare_parameters(template, row, *, authored_options=False):
     parameters = row.get('parameters', {})
     spec = row.get('question_spec')
@@ -269,9 +300,7 @@ def prepare_parameters(template, row, *, authored_options=False):
         normalize_authored_options(spec, ordered_ids=ordered_ids)
         if ordered_ids and 'sequence' in template.get('output_schema', {}):
             bind_ordered_response(spec)
-    bindings = spec.get('parameter_bindings', {})
-    if not isinstance(bindings, dict):
-        raise ValueError('question_spec.parameter_bindings must be an object')
+    bindings = public_bindings(template, row)
     original_parameters, original_bindings = parameters, bindings
     if metric_choice:
         if 'options' in parameters:
@@ -285,9 +314,10 @@ def prepare_parameters(template, row, *, authored_options=False):
             parameters = {**parameters, 'frame': world_left_frame(parameters['frame'])}
         if 'frame' in bindings:
             bindings = {**bindings, 'frame': world_left_frame(bindings['frame'])}
-    conflicts = [key for key in parameters.keys() & bindings.keys() if parameters[key] != bindings[key]]
+    conflicts = sorted(key for key in parameters.keys() & bindings.keys() if parameters[key] != bindings[key])
     if conflicts:
-        raise ValueError('Conflicting public parameter bindings: ' + ', '.join(sorted(conflicts)))
+        raise ParameterError(conflicts[0], 'Conflicting public parameter bindings: ' + ', '.join(conflicts)
+                             + '. Bind the same values in parameters and question_spec.parameter_bindings.')
     merged = {**bindings, **parameters}
     base_id = controller_id(template)
     retained = row.get('retained_interaction')
@@ -323,6 +353,9 @@ def prepare_parameters(template, row, *, authored_options=False):
     for key in required:
         if key in merged and merged[key] is not None and merged[key] != '':
             continue
+        if 'operator_program' in template:
+            missing.append(key)
+            continue
         aliases = {'object': ('target_label',), 'P': ('marker_id',),
                    'unit': ('requested_unit',), 'objects': ('candidates',), 'points': ('markers',)}
         candidates = [merged[name] for name in (key + '_label', *aliases.get(key, ()))
@@ -334,7 +367,9 @@ def prepare_parameters(template, row, *, authored_options=False):
         else:
             missing.append(key)
     if missing:
-        raise ValueError(template['id'] + ' has unresolved public parameters: ' + ', '.join(missing))
+        raise ParameterError(missing[0], template['id'] + ' has unresolved public parameters: '
+                             + ', '.join(missing) + '. Bind these fields in parameters and '
+                             'question_spec.parameter_bindings on the accepted observation.')
     if execution_template_id(template) == 'C27-T01' and 'operator_program' not in template:
         _bind_annotated_points(merged, row)
     if authored_options and 'operator_program' not in template:
@@ -379,6 +414,9 @@ def prepare_parameters(template, row, *, authored_options=False):
             changed.append('question_spec.options')
     row['parameters'] = merged
     spec['parameter_bindings'] = dict(merged)
+    if 'parameter_bindings' in row:
+        row.pop('parameter_bindings')
+        changed.append('parameter_bindings')
     return changed
 
 

@@ -455,7 +455,10 @@ def test_counterfactual_and_presentation_have_distinct_targets():
     assert all(task['target_step'] == 'write' for task in tasks)
 
 
-def test_control_revision_only_unblocks_its_package(tmp_path):
+@pytest.mark.parametrize('layout', ['inline', 'batch', 'pair', 'wrapped', 'role'])
+def test_control_revision_only_unblocks_its_package(tmp_path, layout):
+    from pipelines.benchmark.execution.ready_queue import claim_step, package_controls_changed, settle_step
+
     def package(shard):
         return {'id': 'package_' + shard, 'uses': 'data.package',
                 'arguments': {'dataset': '$write_' + shard + '.dataset'}}
@@ -468,19 +471,73 @@ def test_control_revision_only_unblocks_its_package(tmp_path):
         f'write_{shard}': {'state': 'completed', 'result': {'item_ids': [shard]}}
         for shard in 'ab'
     }}
+    def submit(target):
+        ref = {'item_id': target}
+        pair = {'changed': ref}
+        controls = {'b': pair}
+        if layout == 'batch':
+            (tmp_path / 'batch.json').write_text(json.dumps(controls))
+            controls = 'batch.json'
+        elif layout in ('pair', 'wrapped'):
+            (tmp_path / 'pair.json').write_text(json.dumps(pair if layout == 'pair' else controls))
+            controls = {'b': {'path': 'pair.json'}}
+        elif layout == 'role':
+            (tmp_path / 'change.json').write_text(json.dumps(ref))
+            controls = {'b': {'changed': {'path': 'change.json'}}}
+        state['bindings'] = {'question_quality_controls': controls}
+
     path = tmp_path / 'plan.json'
-    refresh_ready_queue(plan, state, path)
+    submit('old')
+    refresh_ready_queue(plan, state, path, workspace=tmp_path)
     for shard in 'ab':
         name = 'package_' + shard
         entry = state['ready_queue']['items'][name]
         entry.update(state='waiting', last_attempt_input_version=entry['input_version'])
         state['steps'][name] = {'state': 'needs_input', 'result': {'wait_for': 'input_revision'}}
-    state['bindings'] = {'question_quality_controls': {'b': {'invariant': {'item_id': 'a'}}}}
-    refresh_ready_queue(plan, state, path)
+    submit('new')
+    refresh_ready_queue(plan, state, path, workspace=tmp_path)
     queue = state['ready_queue']['items']
     assert queue['package_a']['state'] == 'waiting'
     assert queue['package_b']['state'] == 'ready'
     assert queue['write_b']['state'] == 'completed'
+
+    claim_step(state, 'package_b', 'worker')
+    step = plan['steps'][-1]
+    assert not package_controls_changed(step, state, state['bindings'], tmp_path)
+    submit('other')
+    assert package_controls_changed(step, state, state['bindings'], tmp_path)
+    refresh_ready_queue(plan, state, path, workspace=tmp_path)
+    settle_step(state, 'package_b', 'waiting')
+    queue = refresh_ready_queue(plan, state, path, workspace=tmp_path)['items']
+    assert queue['package_b']['state'] == 'ready'
+
+
+def test_control_file_repair_invalidates_a_duplicate_key_and_pins_the_claim(tmp_path):
+    from pipelines.benchmark.execution.ready_queue import claim_step, package_controls_changed
+
+    pair = tmp_path / 'pair.json'
+    pair.write_text('{"changed":null,"changed":{"item_id":"other"}}')
+    step = {'id': 'p', 'uses': 'data.package'}
+    inputs = {'question_quality_controls': {'b': {'path': pair.name}}}
+    plan = {'inputs': inputs, 'steps': [step]}
+    state = {}
+    refresh_ready_queue(plan, state, tmp_path / 'plan.json', workspace=tmp_path)
+    claim_step(state, 'p', 'worker')
+    assert not package_controls_changed(step, state, inputs, tmp_path)
+    pair.write_text('{"changed":{"item_id":"other"}}')
+    cache = {}
+    assert package_controls_changed(step, state, inputs, tmp_path, cache=cache)
+    pair.write_text('{"changed":{"item_id":"different"}}')
+    assert cache[pair.resolve()]['changed']['item_id'] == 'other'
+
+
+def test_role_revision_preserves_only_an_unambiguous_sibling():
+    from pipelines.benchmark.execution.control_versions import merge_controls
+
+    prior = {'a': {'changed': 'c.json', 'invariant': 'i.json'}, 'b': 'full.json'}
+    assert merge_controls(prior, {'a': {'changed': 'new.json'}}) == {
+        'a': {'changed': 'new.json', 'invariant': 'i.json'}, 'b': 'full.json'}
+    assert merge_controls(prior, {'a': {'path': 'full.json'}})['a'] == {'path': 'full.json'}
 
 
 def test_out_of_range_view_returns_a_dependency_without_guessing_camera_number():

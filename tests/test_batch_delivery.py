@@ -1,7 +1,9 @@
 import json
 """Regression coverage for deriving answers and publishing a complete S5 bundle set."""
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -175,6 +177,26 @@ class BatchDeliveryTests(TestCase):
                 root, questions, {item: gold}, {tid: template}, {}, {}, projections=selected)
         self.assertEqual(rows[item], early['pairs'][item])
         self.assertEqual(selected[item], interventions)
+
+    def test_preflight_gap_uses_the_publication_draw_without_moving_blind_samples(self):
+        items = [f'q{i}' for i in range(8)]
+        rng = Random(f'{delivery_quality.QUALITY_POLICY}:T')
+        target = rng.choice(items)
+        blind = rng.choice(items)
+        omission = rng.choice(items)
+        # Put a different item first to expose any fallback to row order.
+        questions = [{'template_id': 'T', 'item_id': item, 'question_presentation': {}}
+                     for item in sorted(items, key=lambda item: item == target)]
+        answers = {item: {'parameters': {}, 'quality_input': {'base': '.', 'record': {}},
+                          'difficulty': {'structural_band': 'Challenge'}} for item in items}
+        with patch.object(delivery_quality, 'question_controls', return_value={}), \
+                patch.object(delivery_quality, 'requires_wording_review', return_value=False):
+            early = delivery_quality.preflight_counterfactuals(questions, answers, {'T': {}}, None, {}, None)
+            work = delivery_quality.quality_work(questions, answers, {'T': {}})
+        self.assertEqual([row['item_id'] for row in early['issues']], [target])
+        self.assertEqual([item for item, checks in work.items() if checks['control']], [target])
+        self.assertEqual({item for item, checks in work.items() if checks['review']}, {blind, omission})
+        self.assertEqual([item for item, checks in work.items() if checks['ablation']], [omission])
 
     def test_frozen_target_intervention_changes_only_the_named_selector(self):
         from capabilities.dataset_authoring import fixed_geometry
@@ -371,6 +393,93 @@ class BatchDeliveryTests(TestCase):
             write(root / 'controls.json', {'item': {'changed': changed, 'invariant': invariant}})
             self.assertEqual(delivery_quality.load_submitted_controls(str(root / 'controls.json'), root)[0],
                              {'item': {'changed': changed, 'invariant': invariant}})
+
+    def test_control_files_unwrap_only_the_authorized_target_and_keep_nested_bases(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / 'workspace'
+            record = {'template_id': 'T', 'provenance': {'task_id': 'scene', 'revision': 4, 'path': 'data'}}
+            write(root / 'bundle' / 'pair' / 'records' / 'control.json', record)
+            pair = {'changed': {'path': 'records/control.json'}, 'invariant': record}
+            pair_file = root / 'bundle' / 'pair' / 'one.json'
+            write(pair_file, {'one': pair})
+            write(root / 'bundle' / 'batch.json', {'one': 'pair/one.json'})
+            errors = {}
+            controls, bases = delivery_quality.load_submitted_controls(
+                'bundle/batch.json', root, errors, target_ids={'one'})
+            self.assertEqual(errors, {})
+            self.assertEqual(controls, {'one': dict.fromkeys(pair, record)})
+            self.assertEqual(bases['one'], {'changed': pair_file.parent / 'records', 'invariant': pair_file.parent})
+            for bad in ({'other': pair}, {'one': pair, 'other': pair}, {'one': {'one': pair}},
+                        {'one': pair, **pair}, {'wrong_role': record}, {}, {'changed': None}):
+                with self.subTest(bad=bad):
+                    write(pair_file, bad)
+                    errors = {}
+                    controls, _ = delivery_quality.load_submitted_controls('bundle/batch.json', root, errors)
+                    self.assertFalse(controls.get('one'))
+                    self.assertIn('one', errors)
+            pair_file.write_text('{"changed": {}, "changed": {}}', encoding='utf-8')
+            errors = {}
+            delivery_quality.load_submitted_controls('bundle/batch.json', root, errors)
+            self.assertIn('Duplicate control field', errors['one'][0])
+            errors = {}
+            write(root.parent / 'outside.json', {'changed': record})
+            delivery_quality.load_submitted_controls(
+                {'other': 'missing.json', 'one': '../outside.json'}, root, errors, target_ids={'one'})
+            self.assertIn('unknown target', errors['other'][0])
+            self.assertIn('outside this workspace', errors['one'][0])
+
+    def test_control_progress_requires_role_replay_and_a_partial_pair_cannot_publish(self):
+        template = {'id': 'T', 'protocol': {'interaction_required': True}}
+        record = {'template_id': 'T', 'provenance': {'task_id': 'scene', 'revision': 4, 'path': 'data'}}
+        gold = {'template_id': 'T', 'quality_input': {'record': record, 'base': '.'}}
+        questions = [{'item_id': 'one', 'template_id': 'T'}]
+        with TemporaryDirectory() as folder:
+            for verified in ([], ['invariant']):
+                def validate(*args, **kwargs):
+                    raise delivery_quality.QualityWorkRequired(
+                        'template_controls', ['changed'], 'changed: missing frame', verified_roles=verified)
+
+                progress, errors = {}, {}
+                variants, _ = delivery_quality.control_inputs(
+                    Path(folder), questions, {'one': gold}, {'T': template}, {'one': {'invariant': record}},
+                    {}, control_issues=errors, validate_trial=validate, verified_roles=progress)
+                self.assertEqual(variants, {})
+                self.assertEqual(progress, {'one': ['invariant']} if verified else {})
+                self.assertEqual(errors['one'], ['changed: missing frame'])
+
+    def test_partial_control_report_survives_a_pending_blind_review(self):
+        template = {'id': 'T', 'parameters': [{'name': 'measurement'}], 'output_kind': 'numeric',
+                    'protocol': {'interaction_required': False}}
+        origin = {'task_id': 'scene', 'revision': 4, 'path': 'data'}
+        record = {'template_id': 'T', 'provenance': origin, 'parameters': {'measurement': 1}, 'question_spec': {}}
+        variant = {**record, 'parameters': {'measurement': 2}}
+        receipt = {**origin, 'scene_group_id': 'scene'}
+        receipts = SimpleNamespace(for_record=lambda _: receipt, require=lambda _: None)
+        replay = {**variant, 'quality_dependencies': [], 'media': [], 'assets': [], 'receipt': receipt,
+                  'source_provenance': origin, 'provided_information': [], 'reference_frame': 'world'}
+        presentation = {'stem': 'Measure the distance.', 'conditions': [], 'context': []}
+        question = {'item_id': 'one', 'template_id': 'T', 'question_presentation': presentation}
+        pending = delivery_quality.QualityWorkRequired('independent_review', ['full'])
+        with TemporaryDirectory() as folder, \
+                patch.object(delivery_quality, 'question_controls', return_value={}), \
+                patch.object(delivery_quality, 'requires_wording_review', return_value=False), \
+                patch.object(delivery_quality, 'validate_spec', return_value=presentation), \
+                patch.object(delivery_quality, 'replay', return_value=replay), \
+                patch.object(delivery_quality, 'control_preserves', return_value=True), \
+                patch.object(delivery_quality, 'check_item', side_effect=pending):
+            root = Path(folder)
+            write(root / 'protocols.json', {'templates': [template]})
+            gold = {**record, 'answer': {'value': 1}, 'quality_input': {'record': record, 'base': folder}}
+            args = {'_workspace': folder, '_quality_controls': {'one': {'invariant': variant}}}
+            report, count = delivery_quality.audit_delivery(
+                root, root, [question], {'one': gold}, receipts, args, None)
+            self.assertEqual(count, 1)
+            findings = json.loads(report.read_text(encoding='utf-8'))['issues']
+            self.assertEqual(len(findings), 2, findings)
+            review, control = findings
+            self.assertEqual(review['check'], 'independent_review')
+            self.assertEqual(control['verified_roles'], ['invariant'])
+            self.assertEqual(control['required'], ['changed'])
 
     def test_challenge_uses_program_controls_with_redundant_public_observations(self):
         question = {'item_id': 'challenge', 'template_id': 'T',

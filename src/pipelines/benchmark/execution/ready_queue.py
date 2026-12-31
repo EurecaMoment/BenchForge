@@ -5,6 +5,7 @@ from pathlib import Path
 
 from capabilities.benchmark_design.stages import stage_of
 from pipelines.benchmark.execution.artifact_graph import binding_roots, evidence_refs
+from pipelines.benchmark.execution.control_versions import control_version
 from pipelines.benchmark.execution.decision_policy import dispatch_reason, reserve_attempt, settle_attempt
 
 
@@ -50,7 +51,7 @@ def _path_version(value, workspace=None):
     return [kind, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _scoped_bindings(step, bindings, receipts):
+def _scoped_bindings(step, bindings, receipts, workspace, cache):
     step_id = step['id']
     package = step.get('uses') == 'data.package'
     sources = binding_roots(step.get('arguments', {}).get('dataset')) if package else []
@@ -67,9 +68,7 @@ def _scoped_bindings(step, bindings, receipts):
         elif name == 'question_quality_controls':
             if not package:
                 continue
-            if isinstance(value, dict) and products and all('item_ids' in product for product in products):
-                value = {item: value[item] for product in products for item in product['item_ids']
-                         if item in value} or None
+            value = control_version(value, products, workspace, cache)
         elif name == 'scene_sources' and isinstance(value, list):
             value = [[row.get('task_id'), row.get('revision'), row.get('run_id')]
                      for row in value if isinstance(row, dict)]
@@ -78,10 +77,21 @@ def _scoped_bindings(step, bindings, receipts):
     return result
 
 
+def package_controls_changed(step, state, inputs, workspace, *, cache=None):
+    entry = state['ready_queue']['items'][step['id']]
+    claimed = (entry.get('last_attempt_input_version') or {}).get('bindings', {})
+    key = 'question_quality_controls'
+    if key not in inputs and key not in claimed:
+        return False
+    current = _scoped_bindings(step, {key: inputs.get(key)} if key in inputs else {},
+                               state.get('steps', {}), workspace, {} if cache is None else cache)
+    return current.get(key) != claimed.get(key)
+
+
 def _source_paths(step, bindings, prior_result):
     paths = set(evidence_refs(step.get('arguments', {})))
     for name in ('evidence', 'question_evidence', 'service_config',
-                 'evidence_by_step', 'question_evidence_by_step', 'question_quality_controls'):
+                 'evidence_by_step', 'question_evidence_by_step'):
         value = bindings.get(name)
         if isinstance(value, str):
             paths.add(value)
@@ -92,11 +102,14 @@ def _source_paths(step, bindings, prior_result):
     return sorted(paths)
 
 
-def _input_version(step, plan, state, dependencies, plan_path, workspace):
+def _input_version(step, plan, state, dependencies, plan_path, workspace, cache=None):
     step_id = step['id']
     compiled = 'requirement_contract' in plan
     bound_inputs = {**plan.get('inputs', {}), **state.get('bindings', {})} if compiled else state.get('bindings', {})
-    bindings = _scoped_bindings(step, bound_inputs, state.get('steps', {}))
+    if not compiled and 'question_quality_controls' in plan.get('inputs', {}):
+        bound_inputs = {'question_quality_controls': plan['inputs']['question_quality_controls'], **bound_inputs}
+    bindings = _scoped_bindings(step, bound_inputs, state.get('steps', {}), workspace,
+                                {} if cache is None else cache)
     revision = state.get('pending_question_revisions', {}).get(step_id)
     if revision:
         bindings['question_evidence_by_step'] = revision['path']
@@ -206,6 +219,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
     previous_queue = state.get('ready_queue') or {}
     previous_items = previous_queue.get('items') or {}
     items = {}
+    control_cache = {}
     stage_gate = (state.get('stage_review') or {}).get('can_continue') is False
 
     for step in plan.get('steps', []):
@@ -213,7 +227,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         previous = previous_items.get(step_id) or {}
         previous_state = previous.get('state')
         dependencies = [name for name in binding_roots(step.get('arguments', {})) if name != 'inputs']
-        input_version = _input_version(step, plan, state, dependencies, plan_path, workspace)
+        input_version = _input_version(step, plan, state, dependencies, plan_path, workspace, control_cache)
         prior_receipt = state.get('steps', {}).get(step_id) or {}
         same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
         receipt_state = prior_receipt.get('state')
@@ -374,7 +388,7 @@ def settle_step(state, step_id, outcome, *, result_state=None, retryable=False,
     except (TypeError, ValueError):
         elapsed = 0.0
     entry.update(state=outcome, result_state=result_state, finished_at=timestamp,
-                 last_attempt_input_version=entry.get('input_version'),
+                 last_attempt_input_version=entry.get('last_attempt_input_version', entry.get('input_version')),
                  last_elapsed_seconds=round(elapsed, 3),
                  total_elapsed_seconds=round(entry.get('total_elapsed_seconds', 0.0) + elapsed, 3),
                  retryable=bool(retryable), updated_at=timestamp)

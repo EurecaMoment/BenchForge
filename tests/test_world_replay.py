@@ -120,9 +120,17 @@ def test_world_controls_replay_across_s4_s5_and_reject_modified_source(tmp_path,
     assert gold == frozen
     changed = projections['changed']
     projections['changed'] = ['changed', 'world_intervention', projections['invariant'][2]]
-    with pytest.raises(QualityWorkRequired, match='expected effect'):
+    with pytest.raises(QualityWorkRequired, match='expected effect') as invalid:
         check()
+    assert invalid.value.required == ['changed']
+    assert invalid.value.verified_roles == ['invariant']
     projections['changed'] = changed
+    invariant = pair.pop('invariant')
+    with pytest.raises(QualityWorkRequired) as partial:
+        check()
+    assert partial.value.required == ['invariant']
+    assert partial.value.verified_roles == ['changed']
+    pair['invariant'] = invariant
     pair['changed']['provenance']['revision'] += 1
     with pytest.raises(QualityWorkRequired, match='frozen world'):
         check()

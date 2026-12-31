@@ -42,6 +42,15 @@ def test_cannot_bind_unadmitted_rows_or_replace_the_observation():
         bind_items(assignment, [item, item], observations)
 
 
+def test_slot_identity_survives_authority_reordering_and_rejects_duplicate_items():
+    assignment = {'A': ['goal:1', 'goal:2']}
+    items = [{'template_id': 'A', 'item_id': key, 'quality_input': {'record': {}}}
+             for key in ('q1', 'q2')]
+    assert bind_items(assignment, items[::-1], {}) == bind_items(assignment, items, {})
+    with pytest.raises(ValueError, match='allocated'):
+        bind_items(assignment, [items[0], items[0]], {})
+
+
 def test_missing_layout_cannot_report_full_coverage_or_double_count_a_shortage():
     result = {'instance_coverage': {'A': {'missing_layouts': 1, 'missing_conditions': {'night': 1}}}}
     assert covered_counts(result, Counter(A=10)) == {'A': 9}

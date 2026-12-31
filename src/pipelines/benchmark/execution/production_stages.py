@@ -384,20 +384,71 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
     return answer, dependencies
 
 
+def _input_shape(value):
+    """Compare JSON layouts without storing the authored values in pilot receipts."""
+    if isinstance(value, dict):
+        return tuple((key, _input_shape(value[key])) for key in sorted(value))
+    if isinstance(value, list):
+        return (list, len(value), frozenset(_input_shape(item) for item in value))
+    return type(value)
+
+
+def _pilot_route(row):
+    # Template IDs are versioned by the active plan. A different parameter
+    # layout, source protocol or public presentation needs an independent trial.
+    source = row.get('provenance') or {}
+    spec = row.get('question_spec')
+    return (
+        source.get('task_id'), source.get('revision'), frozenset(source), frozenset(row),
+        bool(source.get('path')), bool(source.get('kind')), bool(source.get('native_episode_id')),
+        row.get('derive_answer') is True, row.get('derive_answer') is False,
+        _input_shape(source.get('derivation')), _input_shape(row.get('media')), _input_shape(row.get('assets')),
+        _input_shape(row.get('parameters')), _input_shape(row.get('parameter_bindings')), _input_shape(spec),
+    )
+
+
+def _pilot_operand(row, field):
+    key = field.split('.')[1]
+    spec = row.get('question_spec')
+    nested = spec.get('parameter_bindings') if isinstance(spec, dict) else None
+    return [values.get(key) for values in (row.get('parameters'), row.get('parameter_bindings'), nested)
+            if isinstance(values, dict)]
+
+
 def _pilot_rows(candidates, issues, pilots):
     """Run representative rows through the real validator before expanding each route."""
+    routes = defaultdict(dict)
+    failed_operands = {}
     for index, row in candidates:
         tid = row.get('template_id')
         if not isinstance(tid, str) or row.get('question_group') or row.get('s3_provenance'):
             yield index, row
             continue
+        source = row.get('provenance', {})
+        if (not isinstance(source, dict) or not isinstance(source.get('task_id', ''), str)
+                or type(source.get('revision', 0)) is not int):
+            # Let the validator report invalid provenance against this row alone.
+            yield index, row
+            continue
         mode = 'native' if row.get('native_question') is True else 'authored'
-        pilot = pilots.setdefault(tid, {}).setdefault(mode, {'tested': 0, 'passed': 0, 'deferred': 0})
+        group = routes[tid, mode]
+        route = _pilot_route(row)
+        pilot = group.setdefault(route, {'tested': 0, 'passed': 0, 'deferred': 0})
         if pilot.get('blocked'):
+            _, field, _ = pilot['first_failure']
+            if field and _pilot_operand(row, field) != failed_operands[tid, mode, route]:
+                start = len(issues)
+                yield index, row
+                pilot['tested'] += 1
+                if len(issues) == start:
+                    pilot['passed'] += 1
+                    pilot.pop('blocked')
+                continue
             pilot['deferred'] += 1
             issues.append({'record': index, 'template_id': tid, 'evidence_row_id': row.get('evidence_row_id'),
-                           'check': 'pilot_deferred', 'issue': 'Deferred after repeated structural pilot failures. '
-                           'Fix the sample and resubmit this ledger.'})
+                           **({'field': field} if field else {}), 'pilot_record': pilot['first_record'],
+                           'check': 'pilot_deferred', 'issue': 'Deferred after repeated structural pilot failures.',
+                           'next': f"Correct the same input layout as record {pilot['first_record']} and resubmit."})
             continue
         start = len(issues)
         yield index, row
@@ -408,15 +459,34 @@ def _pilot_rows(candidates, issues, pilots):
             pilot['passed'] += 1
         elif not pilot['passed']:
             failure = issues[start]
-            cause = [failure['check'], failure.get('field'), failure.get('issue')]
-            if pilot['tested'] == 1:
-                pilot['first_failure'] = cause
-            elif cause != pilot.get('first_failure'):
+            field = failure.get('field')
+            cause = [failure['check'], field, failure.get('issue')]
+            # A repeated message alone cannot prove that a different measurement
+            # has the same defect. Only defer missing fields or a repeated operand.
+            operand = isinstance(field, str) and field.startswith('parameters.')
+            missing = failure['check'] == 'annotation_fields' and failure.get('missing') and not field
+            if failure.get('dependency') or len(issues) != start + 1 or not (operand or missing):
                 pilot.pop('first_failure', None)
-            if (pilot['tested'] == 3 and pilot.get('first_failure') and not failure.get('dependency')
+            elif pilot['tested'] == 1:
+                pilot['first_failure'] = cause
+                pilot['first_record'] = index
+                if operand:
+                    failed_operands[tid, mode, route] = _pilot_operand(row, field)
+            elif (cause != pilot.get('first_failure')
+                  or operand and _pilot_operand(row, field) != failed_operands[tid, mode, route]):
+                pilot.pop('first_failure', None)
+            if (pilot['tested'] == 3 and pilot.get('first_failure')
                     and failure['check'] in ('template_parameters', 'annotation_fields', 'native_question',
                                              'derived_annotation', 'question_and_answer')):
                 pilot['blocked'] = True
+    for (tid, mode), group in routes.items():
+        if len(group) == 1:
+            summary = next(iter(group.values()))
+        else:
+            summary = {key: sum(route[key] for route in group.values()) for key in ('tested', 'passed', 'deferred')}
+            summary.update(route_count=len(group),
+                           blocked_routes=sum(bool(route.get('blocked')) for route in group.values()))
+        pilots.setdefault(tid, {})[mode] = summary
 
 
 @with_replay_cache

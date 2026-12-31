@@ -6,7 +6,9 @@ import json
 import re
 from urllib.error import HTTPError
 
-from capabilities.dataset_authoring.collection_recovery import certified_instance, freeze_collection, navigation_instance
+from capabilities.dataset_authoring.collection_recovery import (
+    certified_instance, freeze_collection, navigation_instance, public_bindings,
+)
 from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError, PublicInputGap
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
@@ -35,7 +37,7 @@ from capabilities.task_catalog.allocation import (
 from capabilities.task_catalog.benchmark import all_templates
 from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.task_catalog.observation_contracts import minimum_public_views
-from capabilities.dataset_authoring.evidence_contract import static_view_indices
+from capabilities.dataset_authoring.evidence_contract import MissingObservation, static_view_indices
 from capabilities.dataset_authoring.ledger_input import ledger_text
 from pipelines.benchmark.execution.camera_pairs import (
     CAMERA_TEMPLATES, additional_pairs, body_frame_claim, camera_pair_claim, resolve_pair_media, unique_camera_tracks,
@@ -295,15 +297,17 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
                                                  'oracle': binding, 'program': template['operator_program']}
     elif isinstance(recipe, dict):
         query['provenance']['derivation'] = dict(recipe)
-    if not prepare_certified_answer(query, template, base, receipt) or not query['provenance'].get('derivation'):
-        return dependencies
     try:
+        if not prepare_certified_answer(query, template, base, receipt) or not query['provenance'].get('derivation'):
+            return dependencies
         _, files = derive_source_answer(template, query, base, receipt)
     except PublicInputGap:
         # A typed program may consume overlays authored only after collection.
         return dependencies
+    except (EvidenceDependencyError, MissingObservation):
+        raise
     except (KeyError, ValueError, TypeError, IndexError) as error:
-        if tentative and admission is not None and not isinstance(error, EvidenceDependencyError):
+        if tentative and admission is not None:
             # An invalid draft cannot certify an answer. Preserve the reusable
             # observation and route its exact parameter deficiency to the author.
             admission['query_revision'] = {'field': getattr(error, 'field', 'parameters'),
@@ -615,7 +619,7 @@ def _bind_observation_row(record, frozen, base):
     targets = (frozen.get('_observation_admission') or {}).get('visible_target_ids')
     if targets:
         bindings = spec.get('parameter_bindings') if isinstance(spec, dict) else None
-        for fields in (bound.get('parameters'), bindings):
+        for fields in (bound.get('parameters'), bindings, bound.get('parameter_bindings')):
             if isinstance(fields, dict) and 'object' in fields and fields['object'] not in targets:
                 raise ValueError('Set parameters.object and question_spec.parameter_bindings.object to the '
                                  'same visible source ID for this evidence_row_id. Available IDs: '
@@ -991,8 +995,20 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             _require_certified_public_views(record, template, source.parent)
             check = 'query_truth_feasibility'
             admission = {}
+            # S3 may have a draft binding but no question yet. Probe those
+            # operands without treating the draft as an approved S4 answer.
+            query = record
+            if 'parameters' not in record or 'parameter_bindings' in record:
+                try:
+                    operands = public_bindings(template, record)
+                    existing = record.get('parameters', {})
+                    if operands and isinstance(existing, dict):
+                        query = {**record, 'parameters': {**operands, **existing}}
+                except ValueError as error:
+                    admission['query_revision'] = {'field': getattr(error, 'field', 'question_spec.parameter_bindings'),
+                                                   'next': str(error)[:512]}
             dependencies = set(dependencies) | _preflight_declared_query(
-                record, template, source.parent, receipt, admission=admission)
+                query, template, source.parent, receipt, admission=admission)
             check = 'collected_observation'
             if record.get('question_group') is not None and not any(
                     group['template_id'] == record['template_id'] for group in planned):
@@ -1035,7 +1051,7 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if episode and episode.get('path'):
                 dependencies.add(episode['path'])
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
-            proof = measurement_feasibility(record, required, replayed=admission.get('oracle_replayed', False),
+            proof = measurement_feasibility(query, required, replayed=admission.get('oracle_replayed', False),
                                             query_revision=admission.pop('query_revision', None))
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,

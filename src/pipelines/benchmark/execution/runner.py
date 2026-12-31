@@ -60,7 +60,7 @@ from service_access.model_call_telemetry import (combine_model_usage, model_call
     summarize_model_calls)
 from pipelines.benchmark.execution.ready_queue import (
     WAITING_STEP_STATES, build_shard_context, claim_step, incomplete_steps, refresh_ready_queue,
-    requires_input_revision, settle_step, update_shard_context,
+    package_controls_changed, requires_input_revision, settle_step, update_shard_context,
 )
 
 
@@ -476,6 +476,8 @@ def execute_step(step, arguments, directory, environment, client):
                         '_production_run_id': environment.get('_run_key'), '_production_step_id': source_step,
                         '_planned_question_groups': planned_groups,
                         '_quality_controls': environment['inputs'].get('question_quality_controls'),
+                        '_control_cache': environment.get('_control_cache'),
+                        '_control_target_ids': environment.get('_control_target_ids'),
                         '_scene_quota_issues': environment.get('_scene_quota_issues', {}),
                         '_service_config': environment['inputs'].get('service_config')}, directory, audit=audit_delivery)
         if source_step and result.get('state') == 'needs_input' and result.get('item_quality'):
@@ -484,7 +486,9 @@ def execute_step(step, arguments, directory, environment, client):
             except (OSError, ValueError):
                 report = {}
             if report.get('issues'):
-                result = {**result, 'quality_findings': [
+                checked = [row['item_id'] for row in report.get('checked', ())
+                           if isinstance(row, dict) and row.get('verified_input') and row.get('item_id')]
+                result = {**result, 'quality_checked': checked, 'quality_findings': [
                     {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required', 'review_receipts')
                         if name in row},
                      **control_feedback(row),
@@ -832,7 +836,9 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     previous_controls = saved_bindings.get(control_field)
     submitted_controls = bindings.get(control_field)
     if isinstance(previous_controls, dict) and isinstance(submitted_controls, dict):
-        bindings[control_field] = {**previous_controls, **submitted_controls}
+        from pipelines.benchmark.execution.control_versions import merge_controls
+
+        bindings[control_field] = merge_controls(previous_controls, submitted_controls)
     if 'item_repairs' in bindings:
         if any(key in bindings and bindings[key] != saved_bindings.get(key, plan['inputs'].get(key))
                for key in ('scene_sources', 'evidence', 'question_evidence', 'evidence_by_step',
@@ -1148,6 +1154,20 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
 
     advanced = False
 
+    def can_resume_work():
+        if state.get('dispatch_budget', {}).get('reserved'):
+            return True
+        for name, entry in state['ready_queue']['items'].items():
+            if entry['state'] in ('ready', 'running') or entry.get('retry_at'):
+                return True
+            if entry.get('blocked_by') in ('independent_review', 'stage_review'):
+                return True
+            if entry['state'] == 'waiting':
+                receipt = state['steps'].get(name, {}).get('result') or {}
+                if receipt.get('pending_runs') or receipt.get('wait_for') not in (None, 'input_revision'):
+                    return True
+        return bool(readiness_tasks(plan, state, documents=documents))
+
     def finish_queue_step(step_id, outcome, *, result_state=None, retryable=False, consume_budget=True):
         nonlocal advanced
         advanced = True
@@ -1168,6 +1188,18 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                             available_steps=environment.keys())
 
     def execute_tracked(step, arguments, execution_root, step_environment, active_client):
+        if step['uses'] == 'data.package' and inputs.get('question_quality_controls'):
+            # A package worker consumes the exact snapshot checked against its claim.
+            # A later comparison uses a fresh cache to detect edits during validation.
+            cache = {}
+            if package_controls_changed(step, state, inputs, args['_workspace'], cache=cache):
+                return {'state': 'needs_input', 'stage': 'S5', 'wait_for': 'input_revision',
+                        'issue': 'Control inputs changed before validation.'}
+            targets = [item for name in authoring_steps
+                       if (row := state['steps'].get(name)) and row['state'] == 'completed'
+                       for item in (row.get('result') or {}).get('item_ids', ())]
+            step_environment = {**step_environment, '_control_cache': cache,
+                                '_control_target_ids': targets or None}
         with model_call_scope(run_root, state['run_id'], stage_of(step), step['id']):
             return execute_step(step, arguments, execution_root, step_environment, active_client)
 
@@ -1651,7 +1683,14 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 from pipelines.benchmark.execution.native_draft import retain_partial
 
                 retain_partial(result, prior.get('result'), documents, step['id'])
-            if requirement and not (reused_candidate or empty_collection):
+            controls_changed = operation == 'data.package' and package_controls_changed(
+                step, state, inputs, args['_workspace'])
+            if controls_changed:
+                quarantine_package(result, step_root)
+                result = {'state': 'needs_input', 'stage': 'S5', 'wait_for': 'input_revision',
+                          'issue': 'Control inputs changed during validation.',
+                          'next': 'Resume this package on the current control inputs.'}
+            if requirement and not (reused_candidate or empty_collection or controls_changed):
                 from pipelines.benchmark.execution.decision_policy import track_repair_progress
 
                 track_repair_progress(state, step, result)
@@ -1700,9 +1739,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     environment['_partial_scene_supply'] = True
                 finish_queue_step(step['id'], 'waiting', result_state=result.get('state'),
                                   retryable=result.get('state') == 'waiting',
-                                  consume_budget=not (requirement and (reused_candidate or empty_collection)))
-                if (result.get('repair_stalled') and not grouped
-                        and not readiness_tasks(plan, state, documents=documents)):
+                                  consume_budget=not (requirement and (reused_candidate or empty_collection or controls_changed)))
+                if result.get('repair_stalled') and not grouped and not can_resume_work():
                     state.update(state='failed', failure_code='no_repair_progress',
                                  step=step['id'], stage=stage_of(step),
                                  error=result.get('issue') or 'Repeated revisions made no verified progress.')
@@ -1891,10 +1929,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     if deferred:
         queue = state['ready_queue']['items']
         stalled = [name for name, row in deferred.items() if row.get('repair_stalled')]
-        if (stalled and not state.get('dispatch_budget', {}).get('reserved')
-                and not any(row.get('state') in ('ready', 'running') or row.get('retry_at')
-                            or row.get('blocked_by') == 'independent_review' for row in queue.values())
-                and not readiness_tasks(plan, state, documents=documents)):
+        if stalled and not can_resume_work():
             name = stalled[0]
             state.update(state='failed', failure_code='no_repair_progress', step=name, stage=queue[name]['stage'],
                          error=deferred[name].get('issue') or 'Repeated revisions made no verified progress.',
@@ -1903,11 +1938,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             return {'run': str(run_root.resolve()), **state}
         # Stop only repeated, unrepairable submissions. Keep original receipts
         # for an authorized replay or a changed ledger on the same run.
-        if (not advanced and not precomputed_steps and not readiness_tasks(plan, state, documents=documents)
-                and not state.get('dispatch_budget', {}).get('reserved')
-                and not any(item['state'] in ('ready', 'running') or item.get('retry_at')
-                            or item['state'] == 'waiting' and name not in deferred
-                            or item.get('blocked_by') == 'stage_review' for name, item in queue.items())
+        if (not advanced and not precomputed_steps and not can_resume_work()
+                and not any(item['state'] == 'waiting' and name not in deferred for name, item in queue.items())
                 and all(queue[name].get('blocked_by') == 'unchanged_inputs'
                         and row.get('state') in ('needs_evidence', 'needs_input')
                         and not row.get('recovery_tasks')
