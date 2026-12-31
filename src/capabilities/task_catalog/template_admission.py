@@ -1,7 +1,6 @@
 """Resolve admitted measurements for the active host and owner."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-import hashlib
 import hmac
 import json
 import math

@@ -36,16 +36,17 @@ def insert_host_dependencies(profile):
     """Attach the Host services used by generated presets."""
     rows = [row for patch in profile for row in patch.get('insert', [])]
     ids = {row.get('id') for row in rows}
+    has_preset = any(base.preset_id(row) in base.PRESETS for row in rows)
     entries = []
-    if 'benchforge-access' not in ids and any(base.preset_id(row) in base.PRESETS for row in rows):
+    if 'benchforge-access' not in ids and has_preset:
         entries.append(definition.access_entry())
-    if base.EXAMPLES_PLUGIN_ID not in ids and any(base.preset_id(row) in base.PRESETS for row in rows):
+    if base.EXAMPLES_PLUGIN_ID not in ids and has_preset:
         entries.append(definition.examples_entry())
     workbench = next((row for row in rows if row.get('id') == base.WORKBENCH_PLUGIN_ID), None)
     if workbench and base.SESSION_QUERY_PLUGIN_ID not in ids:
         entries.append(definition.session_query_entry(Path(workbench['config']['productionConfig'])))
         profile.append({'id': 'session-query-sqlite', 'disabled': True})
-    if base.SESSION_OPERATIONS_PLUGIN_ID not in ids and any(base.preset_id(row) in base.PRESETS for row in rows):
+    if base.SESSION_OPERATIONS_PLUGIN_ID not in ids and has_preset:
         python = (workbench or {}).get('config', {}).get('productionPython', 'python3')
         service_config = (workbench or {}).get('config', {}).get('productionConfig')
         entry = definition.session_operations_entry(python=python)
@@ -76,9 +77,10 @@ def _merge_preset(row, previous):
     plugins = []
     for plugin in incoming['plugins']:
         old = previous_plugins.pop(plugin['id'], {})
+        merged = {**old, **plugin}
         if 'config' in plugin:
             options = _merge_configuration(old.get('config'), plugin['config'])
-            merged = {**old, **plugin, 'config': options}
+            merged['config'] = options
             if plugin['id'] == 'persona' and 'suffix' in old.get('config', {}):
                 suffix = old['config']['suffix']
                 legacy_suffix = 'Your working directory is {{cwd}}. You are using {{model}}.'
@@ -86,8 +88,6 @@ def _merge_preset(row, previous):
                 # suffixes that may use variables registered by their plugins.
                 if suffix != legacy_suffix:
                     options['suffix'] = suffix
-        else:
-            merged = {**old, **plugin}
         plugins.append(merged)
     plugins.extend(previous_plugins.values())
     plugins.extend(plugin for plugin in prior.get('plugins', []) if 'id' not in plugin)
@@ -148,9 +148,9 @@ def migrate_profile(profile, generated, revision=None):
     workbench = next(row for row in rows if row.get('id') == base.WORKBENCH_PLUGIN_ID)
     capture = next(row for row in rows if row.get('id') == base.CAPTURE_PLUGIN_ID)
     capture['config'].update(definition.capture_entry(workbench)['config'])
-    sessions = next(row for row in rows if row.get('id') == base.SESSION_OPERATIONS_PLUGIN_ID)
-    sessions['config']['productionConfig'] = workbench['config'].get('productionConfig', '')
-    next(row for row in rows if row.get('id') == base.SESSION_QUERY_PLUGIN_ID)['config']['productionConfig'] = workbench['config'].get('productionConfig', '')
+    for plugin_id in (base.SESSION_OPERATIONS_PLUGIN_ID, base.SESSION_QUERY_PLUGIN_ID):
+        session = next(row for row in rows if row.get('id') == plugin_id)
+        session['config']['productionConfig'] = workbench['config'].get('productionConfig', '')
     for component in RELEASE_COMPONENTS['host']:
         field = component.get('revision_field')
         row = next(row for row in rows if row.get('id') == component['id'])

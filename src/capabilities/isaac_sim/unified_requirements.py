@@ -7,7 +7,7 @@ is silently substituted, scaled or exported.
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native_reference import native_references
 from capabilities.scene_authoring.contracts.scene_program import APPEARANCE_FIELDS
-from capabilities.isaac_sim.scene_requirements import UnsupportedScene
+from capabilities.isaac_sim.scene_requirements import UnsupportedScene, _action_issues, _records, _require_supported
 
 
 # Check scene requirements for the adapter, blocking execution upon encountering unsupported items.
@@ -30,11 +30,6 @@ def validate_native_references(program, settings=None):
     _require_supported(native_reference_issues(program, settings))
 
 
-# Retain only list-form declarations, treating other values as empty to continue collecting independent issues.
-def _records(value):
-    return value if isinstance(value, list) else []
-
-
 # Construct capability-unsupported issues with field paths, object identifiers, and blocking levels.
 def _issue(path, message, object_id=None):
     return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
@@ -47,13 +42,9 @@ def scene_requirement_issues(program, *, settings=None):
     """Actions have no implicit SceneProgram-to-native command mapping."""
     if not isinstance(program, dict):
         return []
-    field = 'interactions' if 'interactions' in program else 'affordances'
-    return native_reference_issues(program, settings) + [_issue(f'/{field}/{index}',
-                   'This SceneProgram action requires native session commands and interaction '
-                   'receipts. The shared snapshot request only runs forward simulation.',
-                   row.get('object_id'))
-            for index, row in enumerate(_records(program.get(field, [])))
-            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+    return native_reference_issues(program, settings) + _action_issues(
+        program, _issue, 'This SceneProgram action requires native session commands and interaction '
+        'receipts. The shared snapshot request only runs forward simulation.')
 
 
 # Validate three positive dimensions for uniformity, solely for faithful sphere radius mapping.
@@ -75,7 +66,6 @@ def _appearance_issues(appearance, path, identity, issues):
             'is expressible in a shared snapshot', identity))
 
 
-# Collect independent limitations of collection adapters without compilation or GPU connection.
 def capture_requirement_issues(program, assets_root=None, settings=None):
     """Collect independent adapter limitations without contacting the service."""
     issues = scene_requirement_issues(program, settings=settings)
@@ -109,9 +99,7 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                         'cylinder and other shapes are not supported', identity))
                 elif shape == 'sphere':
                     _uniform(part.get('size'), f'{path}/parts/{part_index}/size', identity, issues)
-        elif kind == 'container':
-            continue
-        elif kind == 'box':
+        elif kind in ('container', 'box'):
             continue
         elif kind == 'cylinder':
             issues.append(_issue(path + '/kind',
@@ -168,13 +156,6 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 issues.append(_issue(path + '/' + key,
                                      f'isaacsim_rpc.v1 LightingSpec has no light {key} mapping'))
     return issues
-
-
-# Combine all unsupported items into an exception preserving structured issues.
-def _require_supported(issues):
-    if issues:
-        raise UnsupportedScene('\n'.join(row['path'] + ': ' + row['message'] for row in issues),
-                               issues=issues)
 
 
 # Uniformly reject unsupported scene declarations before entering collection.

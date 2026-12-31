@@ -35,55 +35,77 @@ export const definitions = {
 
 export const schemas = {
   "isaac_sim": {
-    "action":{"type":"string","enum":["guide","capabilities","catalog","assets","upload","submit","invoke","status","wait","cancel","download","capture_views","open_scene","collect_trajectories","collect_trajectory_batch","sync_jobs","register_trajectories","register_trajectory"],"required":true},
-    "operation":{"type":"string","description":"For guide only: exact live capability name, such as extension.asset.import, to read its full schema and scope."},
-    "feature_id":{"type":"string","description":"Catalog feature ID for guide/catalog filtering or invoke. This is not an extension operation name."},
-    "request":{"type":"object","additionalProperties":true,"description":"open_scene takes {task_id,revision} for a formally accepted scene in this conversation. collect_trajectories advances a checkpointed multi-camera plan; submit with {plan_path} and resume with the same request_id alone. For distinct imported worlds, use collect_trajectory_batch with {routes:[{request_id,plan_path}]} (up to eight). The Host resumes each pending route independently. register_trajectories accepts {requests:[...]} or {requests_path} for original completed job tuples sharing one import. sync_jobs takes {job_ids} and returns compact native states. register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 2–64 ordered samples with distinct original step, observation and capture jobs. Use the template minimum (normally at least 3 for trajectory evidence). Set camera_path once at request level for batched or inherited cameras. Omit camera_edit while inheriting a fixed pose. Only set body_path for a measured rigid body. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional render_mode uses the configured renderer by default. Optional size and spp default to the published source quality. Optional channels declares required channels from rgb, depth_m, range_m, normal_world, instance_id, semantic_id and valid. Every ZIP carries the full verified native bundle. A pending response includes resume arguments that preserve the original batch identity. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."},
-    "request_id":{"type":"string","description":"Stable identity for this exact native submission. Omit to use the DSH session/tool-call identity."},
-    "compact":{"type":"boolean","description":"Return native job status and keep full receipts on the Host."},
-    "job_id":{"type":"string"},
-    "operation_id":{"type":"string","description":"For status of a completed capture_views job: optional capture operation_id for direct lookup of older receipts."},
-    "source_path":{"type":"string","description":"Existing upload source file in this conversation workspace."},
-    "asset_id":{"type":"string","description":"Omit on the first upload. For additional bundle files, use an asset_id returned by upload or assets in this conversation."},
-    "relative_path":{"type":"string"},
-    "timeout_seconds":{"type":"number","description":"Bounded observation wait, up to 60 seconds."}
+    "action": {
+      "type": "string",
+      "enum": [
+        "guide",
+        "capabilities",
+        "catalog",
+        "assets",
+        "upload",
+        "submit",
+        "invoke",
+        "status",
+        "wait",
+        "cancel",
+        "download",
+        "capture_views",
+        "open_scene",
+        "collect_trajectories",
+        "collect_trajectory_batch",
+        "sync_jobs",
+        "register_trajectories",
+        "register_trajectory"
+      ],
+      "required": true
+    },
+    "operation": {
+      "type": "string",
+      "description": "For guide only: exact live capability name, such as extension.asset.import, to read its full schema and scope."
+    },
+    "feature_id": {
+      "type": "string",
+      "description": "Catalog feature ID for guide/catalog filtering or invoke. This is not an extension operation name."
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "open_scene takes {task_id,revision} for a formally accepted scene in this conversation. collect_trajectories advances a checkpointed multi-camera plan; submit with {plan_path} and resume with the same request_id alone. For distinct imported worlds, use collect_trajectory_batch with {routes:[{request_id,plan_path}]} (up to eight). The Host resumes each pending route independently. register_trajectories accepts {requests:[...]} or {requests_path} for original completed job tuples sharing one import. sync_jobs takes {job_ids} and returns compact native states. register_trajectory takes {task_id,revision,import_job_id,samples:[{camera_edit,physics_step,state_observation,sensor_capture}, ...]}. Supply 2–64 ordered samples with distinct original step, observation and capture jobs. Use the template minimum (normally at least 3 for trajectory evidence). Set camera_path once at request level for batched or inherited cameras. Omit camera_edit while inheriting a fixed pose. Only set body_path for a measured rigid body. capture_views requires source task_id, revision and 1–32 cameras. Each has position, target and optional id, focal_length_mm, horizontal_aperture_mm. Optional render_mode uses the configured renderer by default. Optional size and spp default to the published source quality. Optional channels declares required channels from rgb, depth_m, range_m, normal_world, instance_id, semantic_id and valid. Every ZIP carries the full verified native bundle. A pending response includes resume arguments that preserve the original batch identity. For upload of an unchanged capture/scene.usdz containing native MDL, pass its task_id and revision here. For submit, provide the native task object. For invoke, provide feature arguments."
+    },
+    "request_id": {
+      "type": "string",
+      "description": "Stable identity for this exact native submission. Omit to use the DSH session/tool-call identity."
+    },
+    "compact": {
+      "type": "boolean",
+      "description": "Return native job status and keep full receipts on the Host."
+    },
+    "job_id": {"type": "string"},
+    "operation_id": {
+      "type": "string",
+      "description": "For status of a completed capture_views job: optional capture operation_id for direct lookup of older receipts."
+    },
+    "source_path": {
+      "type": "string",
+      "description": "Existing upload source file in this conversation workspace."
+    },
+    "asset_id": {
+      "type": "string",
+      "description": "Omit on the first upload. For additional bundle files, use an asset_id returned by upload or assets in this conversation."
+    },
+    "relative_path": {"type": "string"},
+    "timeout_seconds": {"type": "number", "description": "Bounded observation wait, up to 60 seconds."}
   },
   "stage_review": {
     "action": {
       "type": "string",
-      "enum": [
-        "open",
-        "status",
-        "wait",
-        "continue",
-        "pause",
-        "instruction",
-        "acknowledge",
-        "retry"
-      ]
+      "enum": ["open", "status", "wait", "continue", "pause", "instruction", "acknowledge", "retry"]
     },
-    "stage": {
-      "type": "string",
-      "enum": [
-        "S1",
-        "S2",
-        "S3",
-        "S4",
-        "S5"
-      ]
-    },
-    "key": {
-      "type": "string"
-    },
-    "artifact": {
-      "type": "string"
-    },
-    "review_id": {
-      "type": "integer"
-    },
-    "instruction": {
-      "type": "string"
-    },
+    "stage": {"type": "string", "enum": ["S1", "S2", "S3", "S4", "S5"]},
+    "key": {"type": "string"},
+    "artifact": {"type": "string"},
+    "review_id": {"type": "integer"},
+    "instruction": {"type": "string"},
     "timeout_seconds": {
       "type": "number",
       "default": 60,
@@ -91,9 +113,18 @@ export const schemas = {
     }
   },
   "pipeline_catalog": {
-    "executable_only": {"type":"boolean","description":"Return only templates with runnable bindings. Combine with task_ids to find runnable alternatives."},
-    "include_generation_profiles": {"type":"boolean","description":"In template_inventory, include generation configurations inside each matching canonical template."},
-    "include_contracts": {"type":"boolean","description":"Include full shared execution and question-authoring contracts inline; otherwise read contracts_in."},
+    "executable_only": {
+      "type": "boolean",
+      "description": "Return only templates with runnable bindings. Combine with task_ids to find runnable alternatives."
+    },
+    "include_generation_profiles": {
+      "type": "boolean",
+      "description": "In template_inventory, include generation configurations inside each matching canonical template."
+    },
+    "include_contracts": {
+      "type": "boolean",
+      "description": "Include full shared execution and question-authoring contracts inline; otherwise read contracts_in."
+    },
     "section": {
       "type": "string",
       "enum": [
@@ -106,35 +137,13 @@ export const schemas = {
         "plan_template"
       ]
     },
-    "capability": {
-      "type": "string"
-    },
-    "template_ids": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "task_ids": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "query": {
-      "type": "string"
-    },
-    "item_id": {
-      "type": "string"
-    },
-    "offset": {
-      "type": "integer",
-      "description": "Nonnegative offset; default 0"
-    },
-    "limit": {
-      "type": "integer",
-      "description": "Positive page size; default 12"
-    }
+    "capability": {"type": "string"},
+    "template_ids": {"type": "array", "items": {"type": "string"}},
+    "task_ids": {"type": "array", "items": {"type": "string"}},
+    "query": {"type": "string"},
+    "item_id": {"type": "string"},
+    "offset": {"type": "integer", "description": "Nonnegative offset; default 0"},
+    "limit": {"type": "integer", "description": "Positive page size; default 12"}
   },
   "pipeline_plan": {
     "measurement_feedback_id": {
@@ -179,55 +188,23 @@ export const schemas = {
           },
           "before": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              },
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "json"
-                }
-              }
+              {"type": "string"},
+              {"type": "number"},
+              {"type": "boolean"},
+              {"type": "null"},
+              {"type": "object", "additionalProperties": true},
+              {"type": "array", "items": {"type": "json"}}
             ],
             "description": "Exact old JSON value for this field."
           },
           "after": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              },
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "json"
-                }
-              }
+              {"type": "string"},
+              {"type": "number"},
+              {"type": "boolean"},
+              {"type": "null"},
+              {"type": "object", "additionalProperties": true},
+              {"type": "array", "items": {"type": "json"}}
             ],
             "description": "Exact resolved new JSON value for this field."
           },
@@ -244,57 +221,22 @@ export const schemas = {
       "additionalProperties": true,
       "description": "Complete resolved assessment. For prose-only edits, synchronize quantity fields with selections and inputs; validate against the saved scene selection."
     },
-    "objective": {
-      "type": "string"
-    },
-    "pipeline_id": {
-      "type": "string"
-    },
-    "capability": {
-      "type": "string"
-    },
-    "capabilities": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "template_ids": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "task_ids": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "target_items": {
-      "type": "integer"
-    },
+    "objective": {"type": "string"},
+    "pipeline_id": {"type": "string"},
+    "capability": {"type": "string"},
+    "capabilities": {"type": "array", "items": {"type": "string"}},
+    "template_ids": {"type": "array", "items": {"type": "string"}},
+    "task_ids": {"type": "array", "items": {"type": "string"}},
+    "target_items": {"type": "integer"},
     "selections": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "template_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": true
-          },
-          "count": {
-            "type": "integer",
-            "required": true
-          },
-          "reason": {
-            "type": "string",
-            "required": true
-          },
+          "template_ids": {"type": "array", "items": {"type": "string"}, "required": true},
+          "count": {"type": "integer", "required": true},
+          "reason": {"type": "string", "required": true},
           "instance_quota": {
             "type": "object",
             "additionalProperties": false,
@@ -302,11 +244,15 @@ export const schemas = {
               "layouts": {"type": "integer", "required": true},
               "instances": {"type": "integer", "required": true},
               "max_items_per_instance": {"type": "integer", "required": true},
-              "conditions": {"type": "object", "additionalProperties": false, "properties": {
-                "multi_view": {"type": "integer"},
-                "native_motion": {"type": "integer"},
-                "interactive": {"type": "integer"}
-              }}
+              "conditions": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "multi_view": {"type": "integer"},
+                  "native_motion": {"type": "integer"},
+                  "interactive": {"type": "integer"}
+                }
+              }
             }
           },
           "difficulty_band": {
@@ -323,24 +269,11 @@ export const schemas = {
         "type": "object",
         "additionalProperties": true,
         "properties": {
-          "id": {
-            "type": "string",
-            "required": true
-          },
-          "uses": {
-            "type": "string",
-            "required": true
-          },
-          "pipeline_id": {
-            "type": "string"
-          },
-          "arguments": {
-            "type": "object",
-            "additionalProperties": true
-          },
-          "await_terminal": {
-            "type": "boolean"
-          }
+          "id": {"type": "string", "required": true},
+          "uses": {"type": "string", "required": true},
+          "pipeline_id": {"type": "string"},
+          "arguments": {"type": "object", "additionalProperties": true},
+          "await_terminal": {"type": "boolean"}
         }
       }
     },
@@ -349,15 +282,9 @@ export const schemas = {
       "additionalProperties": true,
       "description": "For an authorized S4 calibration pilot, set measurement_pilot=true. The pilot adds an eligible dataset receipt. It does not launch model calls."
     },
-    "evidence": {
-      "type": "string"
-    },
-    "seed": {
-      "type": "integer"
-    },
-    "service_config": {
-      "type": "string"
-    }
+    "evidence": {"type": "string"},
+    "seed": {"type": "integer"},
+    "service_config": {"type": "string"}
   },
   "pipeline_run": {
     "soft_timeout_seconds": {
@@ -368,154 +295,61 @@ export const schemas = {
       "type": "boolean",
       "description": "Resume a deferred run only after its failed service is available again."
     },
-    "plan": {
-      "type": "string",
-      "required": true
-    },
-    "run": {
-      "type": "string"
-    },
-    "bindings": {
-      "type": "object",
-      "additionalProperties": true
-    }
+    "plan": {"type": "string", "required": true},
+    "run": {"type": "string"},
+    "bindings": {"type": "object", "additionalProperties": true}
   },
   "pipeline_status": {
-    "run": {
-      "type": "string",
-      "required": true
-    }
+    "run": {"type": "string", "required": true}
   },
   "pipeline_artifacts": {
-    "run": {
-      "type": "string",
-      "required": true
-    },
-    "artifact_id": {
-      "type": "string"
-    },
+    "run": {"type": "string", "required": true},
+    "artifact_id": {"type": "string"},
     "status": {
       "type": "string",
-      "enum": [
-        "draft",
-        "candidate",
-        "verified",
-        "rejected",
-        "superseded"
-      ]
+      "enum": ["draft", "candidate", "verified", "rejected", "superseded"]
     }
   },
   "pipeline_repair_plan": {
-    "run": {
-      "type": "string",
-      "required": true
-    },
-    "artifact_id": {
-      "type": "string"
-    },
-    "failure_code": {
-      "type": "string"
-    },
-    "reason": {
-      "type": "string"
-    }
+    "run": {"type": "string", "required": true},
+    "artifact_id": {"type": "string"},
+    "failure_code": {"type": "string"},
+    "reason": {"type": "string"}
   },
   "pipeline_evaluate": {
-    "dataset": {
-      "type": "string",
-      "required": true
-    },
-    "template_ids": {
-      "type": "array",
-      "items": { "type": "string" }
-    },
-    "predictions": {
-      "type": "string"
-    },
-    "interaction_item": {
-      "type": "string"
-    },
-    "execution_id": {
-      "type": "string"
-    },
-    "step_index": {
-      "type": "integer",
-      "description": "Positive integer."
-    },
-    "expected_state_version": {
-      "type": "integer",
-      "description": "Positive integer."
-    },
+    "dataset": {"type": "string", "required": true},
+    "template_ids": {"type": "array", "items": {"type": "string"}},
+    "predictions": {"type": "string"},
+    "interaction_item": {"type": "string"},
+    "execution_id": {"type": "string"},
+    "step_index": {"type": "integer", "description": "Positive integer."},
+    "expected_state_version": {"type": "integer", "description": "Positive integer."},
     "answers": {
       "type": "object",
       "additionalProperties": true,
       "description": "Long-horizon terminal question IDs mapped to the published typed answers."
     },
-    "actions": {
-      "type": "array",
-      "items": { "type": "object", "additionalProperties": true }
-    }
+    "actions": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
   },
   "adapt_capture": {
-    "input": {
-      "type": "string",
-      "required": true
-    },
-    "simulator": {
-      "type": "string",
-      "enum": [
-        "habitat",
-        "libero",
-        "carla"
-      ]
-    },
-    "camera": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "regions": {
-      "type": "integer"
-    },
-    "radius": {
-      "type": "integer"
-    }
+    "input": {"type": "string", "required": true},
+    "simulator": {"type": "string", "enum": ["habitat", "libero", "carla"]},
+    "camera": {"type": "object", "additionalProperties": true},
+    "regions": {"type": "integer"},
+    "radius": {"type": "integer"}
   },
   "catalog": {
-    "section": {
-      "type": "string",
-      "enum": [
-        "overview",
-        "templates"
-      ]
-    },
-    "query": {
-      "type": "string"
-    },
-    "offset": {
-      "type": "integer"
-    },
-    "limit": {
-      "type": "integer"
-    }
+    "section": {"type": "string", "enum": ["overview", "templates"]},
+    "query": {"type": "string"},
+    "offset": {"type": "integer"},
+    "limit": {"type": "integer"}
   },
   "status": {},
   "plan": {
-    "objective": {
-      "type": "string",
-      "required": true
-    },
-    "sources": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "target_items": {
-      "type": "integer"
-    },
-    "notes": {
-      "type": "string"
-    }
+    "objective": {"type": "string", "required": true},
+    "sources": {"type": "array", "items": {"type": "string"}},
+    "target_items": {"type": "integer"},
+    "notes": {"type": "string"}
   },
   "evidence": {
     "input": {
@@ -525,102 +359,38 @@ export const schemas = {
     }
   },
   "build": {
-    "evidence": {
-      "type": "string",
-      "required": true
-    },
-    "items": {
-      "type": "string",
-      "required": true
-    }
+    "evidence": {"type": "string", "required": true},
+    "items": {"type": "string", "required": true}
   },
   "evaluate": {
-    "authority": {
-      "type": "string",
-      "required": true
-    },
-    "predictions": {
-      "type": "string",
-      "required": true
-    }
+    "authority": {"type": "string", "required": true},
+    "predictions": {"type": "string", "required": true}
   },
   "acquire": {
-    "input": {
-      "type": "string"
-    },
-    "url": {
-      "type": "string"
-    },
-    "format": {
-      "type": "string"
-    },
-    "fields": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "media_root": {
-      "type": "string"
-    },
-    "provenance": {
-      "type": "string"
-    },
-    "source_id": {
-      "type": "string"
-    },
-    "limit": {
-      "type": "integer"
-    }
+    "input": {"type": "string"},
+    "url": {"type": "string"},
+    "format": {"type": "string"},
+    "fields": {"type": "object", "additionalProperties": true},
+    "media_root": {"type": "string"},
+    "provenance": {"type": "string"},
+    "source_id": {"type": "string"},
+    "limit": {"type": "integer"}
   },
   "normalize": {
-    "input": {
-      "type": "string",
-      "required": true
-    },
-    "format": {
-      "type": "string"
-    },
-    "fields": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "media_root": {
-      "type": "string"
-    },
-    "provenance": {
-      "type": "string"
-    },
-    "source_id": {
-      "type": "string"
-    },
-    "limit": {
-      "type": "integer"
-    }
+    "input": {"type": "string", "required": true},
+    "format": {"type": "string"},
+    "fields": {"type": "object", "additionalProperties": true},
+    "media_root": {"type": "string"},
+    "provenance": {"type": "string"},
+    "source_id": {"type": "string"},
+    "limit": {"type": "integer"}
   },
   "clean": {
-    "input": {
-      "type": "string",
-      "required": true
-    },
-    "backend": {
-      "type": "string",
-      "enum": [
-        "native",
-        "data_juicer"
-      ]
-    },
-    "text_field": {
-      "type": "string"
-    },
-    "require_media": {
-      "type": "boolean"
-    },
-    "operators": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": true
-      }
-    },
+    "input": {"type": "string", "required": true},
+    "backend": {"type": "string", "enum": ["native", "data_juicer"]},
+    "text_field": {"type": "string"},
+    "require_media": {"type": "boolean"},
+    "operators": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
     "min_contrast": {
       "type": "number",
       "description": "Minimum grayscale standard deviation; default 1 rejects near-constant images."
@@ -631,169 +401,101 @@ export const schemas = {
     }
   },
   "literature": {
-    "query": {
-      "type": "string"
-    },
-    "sources": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": true
-      }
-    },
-    "limit": {
-      "type": "integer"
-    }
+    "query": {"type": "string"},
+    "sources": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+    "limit": {"type": "integer"}
   },
   "research_review": {
-    "index": {
-      "type": "string",
-      "required": true
-    },
+    "index": {"type": "string", "required": true},
     "claims": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": true
-      },
+      "items": {"type": "object", "additionalProperties": true},
       "required": true
     }
   },
   "design": {
-    "spec": {
-      "type": "object",
-      "additionalProperties": true,
-      "required": true
-    }
+    "spec": {"type": "object", "additionalProperties": true, "required": true}
   },
   "score": {
-    "items": {
-      "type": "string",
-      "required": true
-    },
-    "predictions": {
-      "type": "string",
-      "required": true
-    },
-    "model": {
-      "type": "string"
-    }
+    "items": {"type": "string", "required": true},
+    "predictions": {"type": "string", "required": true},
+    "model": {"type": "string"}
   },
   "model_eval": {
-    "public_items": {
+    "public_items": {"type": "string", "required": true},
+    "items": {"type": "string"},
+    "baseline_model": {
       "type": "string",
-      "required": true
+      "description": "Baseline configured model for a paired progress comparison on an audited bank."
     },
-    "items": {
-      "type": "string"
+    "candidate_model": {
+      "type": "string",
+      "description": "Candidate configured model for the same paired progress comparison."
     },
-    "baseline_model": {"type": "string", "description": "Baseline configured model for a paired progress comparison on an audited bank."},
-    "candidate_model": {"type": "string", "description": "Candidate configured model for the same paired progress comparison."},
     "calibration": {
       "type": "object",
       "additionalProperties": false,
       "description": "Optional small pilot on a committed S4 calibration candidate. Specify high and low for independently chosen model cohorts. Omit them for descriptive rates. Complete matched controls are sampled together.",
       "properties": {
-        "max_items": {"type": "integer", "default": 24, "description": "Positive maximum question count in the pilot."},
+        "max_items": {
+          "type": "integer",
+          "default": 24,
+          "description": "Positive maximum question count in the pilot."
+        },
         "high": {"type": "array", "items": {"type": "string"}},
         "low": {"type": "array", "items": {"type": "string"}},
-        "anchors": {"type": "array", "items": {"type": "string"}, "description": "Optional existing pilot item IDs to include with their control groups."},
-        "families": {"type": "object", "additionalProperties": true, "description": "Map configured model names to family IDs to group related checkpoints."},
-        "min_gap": {"type": "number", "description": "Meaningful cohort difference, greater than zero and at most one."}
+        "anchors": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Optional existing pilot item IDs to include with their control groups."
+        },
+        "families": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Map configured model names to family IDs to group related checkpoints."
+        },
+        "min_gap": {
+          "type": "number",
+          "description": "Meaningful cohort difference, greater than zero and at most one."
+        }
       }
     },
-    "models": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    }
+    "models": {"type": "array", "items": {"type": "string"}}
   },
   "baselines": {
-    "items": {
-      "type": "string",
-      "required": true
-    },
-    "seed": {
-      "type": "integer"
-    }
+    "items": {"type": "string", "required": true},
+    "seed": {"type": "integer"}
   },
   "package": {
-    "items": {
-      "type": "string",
-      "required": true
-    },
-    "bundle": {
-      "type": "string"
-    }
+    "items": {"type": "string", "required": true},
+    "bundle": {"type": "string"}
   },
   "report": {
-    "scores": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "required": true
-    }
+    "scores": {"type": "array", "items": {"type": "string"}, "required": true}
   },
   "usage": {
-    "events": {
-      "type": "string",
-      "required": true
-    }
+    "events": {"type": "string", "required": true}
   },
   "model_infer": {
-    "action": {
-      "type": "string",
-      "enum": [
-        "infer",
-        "models"
-      ]
-    },
+    "action": {"type": "string", "enum": ["infer", "models"]},
     "payload": {
       "type": "object",
       "properties": {},
       "additionalProperties": true,
       "description": "OpenAI chat completion request for candidate annotations."
     },
-    "timeout_seconds": {
-      "type": "integer"
-    }
-  },
-  "habitat": {
-    "argv": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "Collector arguments; catalog has examples. Use --help for installed SDK collector options."
-    },
-    "timeout_seconds": {
-      "type": "integer"
-    }
-  },
-  "libero": {
-    "argv": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "Collector arguments; catalog has examples. Use --help for installed SDK collector options."
-    },
-    "timeout_seconds": {
-      "type": "integer"
-    }
-  },
-  "carla": {
-    "argv": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "Collector arguments; catalog has examples. Use --help for installed SDK collector options."
-    },
-    "timeout_seconds": {
-      "type": "integer"
-    }
+    "timeout_seconds": {"type": "integer"}
   }
 };
+
+// Each capture adapter takes the same CLI arguments. Keep each schema independently mutable.
+for (const adapter of schemas.adapt_capture.simulator.enum) {
+  schemas[adapter] = {
+    argv: {
+      type: 'array',
+      items: {type: 'string'},
+      description: 'Collector arguments; catalog has examples. Use --help for installed SDK collector options.',
+    },
+    timeout_seconds: {type: 'integer'},
+  };
+}

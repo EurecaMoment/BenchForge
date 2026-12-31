@@ -69,9 +69,7 @@ class MeshMaterialTests(unittest.TestCase):
 
     # Create independent registered asset directories for each test.
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.asset = self.root / 'asset_1111111111111111'
         self.asset.mkdir()
 

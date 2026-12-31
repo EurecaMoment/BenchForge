@@ -55,9 +55,7 @@ class CapturePreflightTests(unittest.TestCase):
 
     # Create mutually independent temporary workspaces for batch pre-checks by programs and adapters.
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     # Verify that both adapter errors and generic contract errors for the same candidate are included in the full report.
     def test_adapter_and_contract_errors_are_collected_from_the_same_candidate(self):
@@ -102,7 +100,6 @@ class CapturePreflightTests(unittest.TestCase):
             if brief != good_brief:
                 self.assertEqual(report['issues'][0]['code'], 'scene_design_reference_mismatch')
 
-    # Verify that native resource binding and alias checks use the current deployment settings.
     def test_native_binding_and_alias_check_use_deployment_settings(self):
         program = sample()
         program['objects'] = [object_record('cup', kind='mesh', asset_id='mug',
@@ -200,7 +197,6 @@ class CapturePreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 503)
         self.assertEqual(caught.exception.read(), body)
 
-    # Verify batch validation preserves primary native resource identity and stage requirements.
     def test_main_native_identity_and_stage_requirements_survive_batch_validation(self):
         program = sample()
         design = {'id': 'design', 'name': 'Robot scene', 'summary': 'A recognizable robot on the floor',

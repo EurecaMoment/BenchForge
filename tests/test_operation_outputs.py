@@ -1,6 +1,5 @@
 """Operation writers see private directories; users receive stable projections."""
 
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -31,9 +30,7 @@ class OperationOutputPathsTests(unittest.TestCase):
 class ScopedOperationOutputTests(unittest.TestCase):
     # Establish session workspaces, external directories, and trusted identities for private staging and publication tests.
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = self.root / 'workspace'
         self.workspace.mkdir()
         self.outside = self.root / 'outside'

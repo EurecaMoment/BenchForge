@@ -1,7 +1,6 @@
 """Render template parameters consistently for public question text."""
 
 
-# Convert structured public parameters into text suitable for task display.
 def public_value(value):
     """Render structured public parameters without Python/JSON serialization."""
     if isinstance(value, dict):

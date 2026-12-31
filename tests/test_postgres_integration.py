@@ -41,9 +41,7 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.url = os.environ["BENCHFORGE_TEST_POSTGRES_URL"]
         self.engine = engine_for(self.url)
         initialize_schema(self.engine)
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.scope = database_context(self.url)
         self.scope.__enter__()
         self.addCleanup(self.scope.__exit__, None, None, None)
@@ -93,7 +91,6 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(len(set(row for row in rows if row)), 1)
         self.assertEqual(rows.count(None), 4)
 
-    # Verify old check receipts cannot override user-submitted pauses.
     def test_old_check_cannot_override_a_user_pause(self):
         opened = review(self.root, "session", "open", stage="S1", key="plan", artifact="plan.json")
         previous = snapshot(self.root, "session", opened["review_id"])
@@ -154,7 +151,6 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(migrate_workspace(self.root, self.url)['groups'], 1)
         self.assertEqual(migrate_workspace(self.root, self.url)['groups'], 0)
 
-    # Verify that migration preserves scene run history and idempotency request keys.
     def test_scene_history_and_idempotency_keys_survive_import(self):
         run_id = 'run_' + uuid.uuid4().hex
         key = 'key_' + uuid.uuid4().hex

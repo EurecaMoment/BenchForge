@@ -16,9 +16,7 @@ from service_access.provider_errors import CapacityRejected
 class TrellisTimeoutTests(unittest.TestCase):
     # Use an independent receipt directory to repeatedly execute the same object reconstruction request.
     def setUp(self):
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.work = Path(tmp.name)
+        self.work = Path(self.enterContext(TemporaryDirectory()))
         image = self.work / 'reference.png'
         Image.new('RGB', (8, 8)).save(image)
         self.request = {'output_dir': self.work, 'objects': [

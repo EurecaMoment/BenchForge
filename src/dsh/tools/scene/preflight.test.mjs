@@ -90,7 +90,7 @@ function report() {
     geometry_preview:{objects:[]}, checked:[]};
 }
 
-test('preflight preserves every diagnostic and forwards mode through the registered tool', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: preflight preserves every diagnostic and forwards mode through the registered tool. */ async t => {
+test('preflight preserves every diagnostic and forwards mode through the registered tool', async t => {
   const {requests, state, tool} = await fixture(t);
   state.reply = report();
   assert.equal(tool.isConcurrencySafe({scene_program_path:'/workspace/scene.json'}), true);
@@ -132,7 +132,7 @@ test('preflight keeps its result when a display pointer is absent', async t => {
     body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
 });
 
-test('HTTP rejection retains the full report instead of only the bounded detail', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: HTTP rejection retains the full report instead of only the bounded detail. */ async t => {
+test('HTTP rejection retains the full report instead of only the bounded detail', async t => {
   const {state, tool} = await fixture(t);
   state.status = 400;
   state.reply = {code:'scene_preflight_failed', detail:'summary', preflight:report()};
@@ -194,7 +194,7 @@ test('layout, capture and retry forward the active parent model chosen by DSH', 
   }));
 });
 
-test('cancellation reaches the request without starting a capture', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: cancellation reaches the request without starting a capture. */ async t => {
+test('cancellation reaches the request without starting a capture', async t => {
   const {requests, tool} = await fixture(t);
   const controller = new AbortController();
   controller.abort();
@@ -203,7 +203,7 @@ test('cancellation reaches the request without starting a capture', /** Verify t
   assert.deepEqual(requests, []);
 });
 
-test('pending user review permits static preflight while still blocking capture', /** Verify the specific boundaries of BenchForge tool and host integration for this case, completing setup, invocation, and result assertions. Case: pending user review permits static preflight while still blocking capture. */ () => {
+test('pending user review permits static preflight while still blocking capture', () => {
   const waiting = {state:'waiting_user', stage:'S1'};
   assert.equal(reviewDenial({name:'benchforge_scene_preflight'}, waiting, '/workspace'), undefined);
   assert.ok(reviewDenial({name:'benchforge_capture'}, waiting, '/workspace'));

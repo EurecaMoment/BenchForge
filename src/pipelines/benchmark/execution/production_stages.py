@@ -25,7 +25,8 @@ from capabilities.dataset_authoring.production import (
     validate_public_media, validate_public_assets,
 )
 from capabilities.dataset_authoring.collection_recovery import (
-    candidate_identity, freeze_collection, prepare_parameters, record_identity, snapshot_question_assets,
+    candidate_identity, freeze_collection, prepare_parameters, record_identity,
+    resolve_question_attachment, snapshot_question_assets,
 )
 from capabilities.dataset_authoring.replay_cache import CollectionReplay, with_replay_cache
 from capabilities.dataset_authoring.evidence_dependency import PublicInputGap, evidence_finding
@@ -381,22 +382,6 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
             replay.remember(key, versions, stamps,
                             {'answer': answer, 'dependencies': list(stamps)}, certified=certified)
     return answer, dependencies
-
-
-def resolve_question_attachment(name, base, workspace):
-    """Resolve task assets and published media without shadowing a ledger-relative file."""
-    path = Path(name)
-    if path.is_absolute() or '..' in path.parts or (base / path).exists():
-        return name
-    public = (path.parts[:1] == ('operations',) and 'steps' in path.parts
-              and any(parent.name in ('assets', 'media') and parent.parent.name in ('dataset', 'repaired-dataset')
-                      for parent in path.parents))
-    if not public and path.parts[:1] != ('tasks',):
-        return name
-    candidate = workspace / path
-    if not candidate.is_file() or candidate.resolve() != candidate or not candidate.is_relative_to(workspace):
-        return name
-    return str(workspace_path(candidate) if current_access() else candidate)
 
 
 def _pilot_rows(candidates, issues, pilots):

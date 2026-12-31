@@ -88,7 +88,6 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(self.guide(operation='extension.asset.import')['result']['live']['operations'][0]
                          ['availability'], 'UNAVAILABLE')
 
-    # Verify that feature filtering uses the directory's real identity and preserves unverified support status.
     def test_feature_filter_preserves_unverified_support_and_uses_catalog_feature_identity(self):
         result = self.guide(feature_id='asset-load')['result']
         self.assertEqual(result['live']['features'][0]['support'], 'UNVERIFIED')

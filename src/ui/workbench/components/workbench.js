@@ -4,16 +4,18 @@ import {createWorkbenchData} from '../workbench-data.js';
 /** Compose workbench view components, injecting shared state derivation, native input, and artifact reading capabilities. */
 export function createWorkbenchComponent({React, helpers, components}) {
   const h = React.createElement;
-  const {status, button, card, empty, json, sceneName, questionText, planValue, planMarkdown,
-  planMarkdownView, planEditInstruction, table, select, initialState, productsResourceAddress,
-  displayRef, filteredPage, useRecord: useWorkbenchRecord, usePanelVisible, lifecycle,
-  productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
-  registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState,
-  STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, workbenchPolish, dictionaries} = helpers;
-  const {TemplateCatalog, RunDetails, executionStage, reportedProgress, progressAmount, ParallelProgress,
-    StageProgress, PublicObservation, QuestionDialog, firstImage, sceneProjects, SceneGallery, SceneVideo,
-    SceneLibrary, PreviewDialog, ArtifactGallery, CaptureGallery, StageReviewPanel, PlanProduct, ReportProduct, Quality} = components;
+  const {
+    status, button, empty, sceneName, questionText, planEditInstruction, table, select,
+    productsResourceAddress, displayRef, filteredPage, useRecord: useWorkbenchRecord,
+    usePanelVisible, lifecycle, productionProductsRevision, pipelineForStage, sceneForStage,
+    progressSceneForStage, currentGeneration, sceneCollectionProgress, stageState, STAGES,
+    styles, workbenchPolish,
+  } = helpers;
+  const {
+    TemplateCatalog, RunDetails, executionStage, StageProgress, PublicObservation, QuestionDialog,
+    firstImage, SceneGallery, SceneLibrary, PreviewDialog, ArtifactGallery, CaptureGallery,
+    StageReviewPanel, PlanProduct, ReportProduct, Quality,
+  } = components;
   const useWorkbenchData = createWorkbenchData({useWorkbenchRecord, productionProductsRevision,
     pipelineForStage, sceneForStage});
   function useSceneSelection({sceneLibrary, requestWorkbench, workspacePath, sessionId, selectionSubmitLock, t}) {
@@ -128,8 +130,8 @@ export function createWorkbenchComponent({React, helpers, components}) {
     const conversationRunning = sessionState.running;
     const attachments = inputState.attachmentIds || [];
     const hasComposerContent = Boolean(inputState.draft || attachments.length);
-    const {progress, receiptsRevision, summary, rows, example, pipelines, selectedRunId, datasetRunId,
-      datasets, selectedDataset, sceneJobs, scene, sourceScene, run, artifactScene, observedScene,
+    const {progress, summary, rows, example, pipelines, selectedRunId,
+      datasets, selectedDataset, sceneJobs, sourceScene, run, artifactScene, observedScene,
       sceneArtifacts, catalog, dataset, sceneLibrary, planSceneLibrary, reviewRecord, activePreview, acceptedSceneIds, artifactRunId} = useWorkbenchData({
       requestWorkbench, workspacePath, sessionId, revision, visible, conversationRunning, route,
       renderTimeline, filters: {catalogQuery, capability, catalogPage, sceneQuery, sceneOrigin, scenePage},

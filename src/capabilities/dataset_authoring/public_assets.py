@@ -45,7 +45,6 @@ def sensor_page_references(value):
     return [(name, len(columns)) for name in pages]
 
 
-# Extract public asset references actually consumed by the published RGB-D calibration reader.
 def public_asset_references(value):
     """References consumed by the existing published RGB-D calibration reader."""
     references = []

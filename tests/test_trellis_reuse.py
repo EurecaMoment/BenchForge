@@ -25,9 +25,7 @@ from tests.database_fixtures import use_postgres
 class TrellisReuseTests(unittest.TestCase):
     def setUp(self):
         self.engine = engine_for(use_postgres(self))
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.artifacts = self.root / 'artifacts'
         self.artifacts.mkdir()
         self.workspaces = {}

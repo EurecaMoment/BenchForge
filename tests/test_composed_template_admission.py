@@ -11,7 +11,7 @@ from PIL import Image
 
 from capabilities.dataset_authoring.production import produce
 from capabilities.evaluation.benchmark.protocol_scores import evaluate
-from capabilities.task_catalog.benchmark import all_templates, catalog_definitions, selected_templates
+from capabilities.task_catalog.benchmark import catalog_definitions, selected_templates
 from capabilities.task_catalog.execution_support import fixed_program
 from database.engine import engine_for
 from pipelines.benchmark.design.planner import plan
@@ -58,9 +58,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux 
 
 class ComposedAdmission(TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         capture = self.root / 'capture'
         capture.mkdir()
         self.image = capture / 'observation_0.png'

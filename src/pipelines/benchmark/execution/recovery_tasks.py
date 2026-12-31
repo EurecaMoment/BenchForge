@@ -534,9 +534,8 @@ def _package_tasks(step, result, findings, plan):
         if row.get('recovery') == 'replay_certified_s4':
             classified['replay_questions', 'replay_deficient_step'].append(row)
         elif (row.get('recovery') == 'revise_question_evidence' or choice_requires_question_revision(row)
-              or review_requires_evidence_repair(row)):
-            classified['revise_question_evidence', 'replay_deficient_step'].append(row)
-        elif check in ('program_check', 'public_binding') and result.get('item_quality'):
+              or review_requires_evidence_repair(row)
+              or (check in ('program_check', 'public_binding') and result.get('item_quality'))):
             classified['revise_question_evidence', 'replay_deficient_step'].append(row)
         elif check in ('source_receipt', 'scene_quota') and result.get('item_quality'):
             classified['replace_collection_evidence', 'replay_deficient_step'].append(row)

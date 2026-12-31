@@ -364,7 +364,6 @@ class PlanReviewRevisionTests(unittest.TestCase):
             self.assertEqual(document['inputs'][key], args['inputs'][key])
             self.assertIn('inputs.' + key, saved['inherited_fields'])
 
-    # Verify repair plans preserve user pause and pending instruction states.
     def test_repairs_preserve_pause_and_pending_instruction(self):
         for action in ('pause', 'instruction'):
             with self.subTest(action=action):

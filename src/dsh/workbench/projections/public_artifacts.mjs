@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {loadServiceConfig} from '../../tools/scene/service_client.mjs';
 import {answerDerivation} from './answer_derivation.mjs';
-import {ApiError, assertSessionDirectory, inside, resolveToken, scopeOf, scopeParams, token} from '../../host/session_scope.mjs';
+import {ApiError, assertSessionDirectory, inside, resolveToken, scopeOf, scopeParams} from '../../host/session_scope.mjs';
 
 export const PUBLIC_FIELDS = ['item_id', 'id', 'task_id', 'template_id', 'protocol_id', 'protocol_version',
   'measurement_variant', 'primary_operation', 'catalog_capability_links', 'provided_information', 'scene_group_id',

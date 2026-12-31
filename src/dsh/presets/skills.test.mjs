@@ -9,7 +9,7 @@ import * as SkillFileSystem from '@deepseek-ai/dsh-skill-filesystem';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills');
 
-test('native DSH discovery loads packaged component skills and their references', /** Verify the specific boundaries of BenchForge tools and host integration in this use case, completing preparation, invocation, and result assertions. Use case: native DSH discovery loads packaged component skills and their references. */ async () => {
+test('native DSH discovery loads packaged component skills and their references', async () => {
   const ctx = new Context();
   try {
     await ctx.plugin(SkillRegistry);

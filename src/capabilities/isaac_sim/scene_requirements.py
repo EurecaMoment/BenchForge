@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 
+from capabilities.isaac_sim.scene_errors import UnsupportedScene
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native_reference import native_references, validate_native_reference
 
@@ -11,14 +12,10 @@ UNSUPPORTED_MATERIAL_FIELDS = (
 )
 
 
-from capabilities.isaac_sim.scene_errors import UnsupportedScene
-
-# Check scene requirements for the adapter, blocking execution upon encountering unsupported items.
 def validate_scene_requirements(program, settings=None):
     _require_supported(scene_requirement_issues(program, settings=settings))
 
 
-# Verify upload handles belong to the current session before admission, returning native reference issues.
 def native_reference_issues(program, settings=None):
     """Check uploaded handles against the current conversation before admission."""
     from service_access.access_scope import current_access
@@ -60,19 +57,21 @@ def _issue(path, message, object_id=None):
             **({'object_ids': [object_id]} if isinstance(object_id, str) else {})}
 
 
-# Collect adapter constraints from scene requirements, avoiding implicit conversion of action declarations to native commands.
+def _action_issues(program, issue, message):
+    field = 'interactions' if 'interactions' in program else 'affordances'
+    return [issue(f'/{field}/{index}', message, row.get('object_id'))
+            for index, row in enumerate(_records(program.get(field)))
+            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+
+
 def scene_requirement_issues(program, *, settings=None):
     """Actions have no implicit SceneProgram-to-native command mapping."""
     if not isinstance(program, dict):
         return []
-    field = 'interactions' if 'interactions' in program else 'affordances'
-    return native_reference_issues(program, settings) + [_issue(f'/{field}/{index}',
-                   'This SceneProgram action needs an explicit native workflow. Consult benchforge_isaac_sim '
-                   'action=guide for open-session recording and verify any required robot or contact operations '
-                   'in the live catalog before submitting a capture.',
-                   row.get('object_id'))
-            for index, row in enumerate(_records(program.get(field, [])))
-            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+    return native_reference_issues(program, settings) + _action_issues(
+        program, _issue, 'This SceneProgram action needs an explicit native workflow. Consult benchforge_isaac_sim '
+        'action=guide for open-session recording and verify any required robot or contact operations '
+        'in the live catalog before submitting a capture.')
 
 
 def registered_mesh_emissive_issues(assets_root, asset_id, *, mapped=False):

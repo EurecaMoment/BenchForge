@@ -6,7 +6,6 @@ import time
 TERMINAL={'SUCCEEDED','FAILED_FINAL','CANCELED'}
 
 
-# Extract stages and error flags that wake waiters; use byte progress for display only.
 def progress_marker(progress):
     """Wake on a new stage or error; byte progress remains display data."""
     return {k:progress[k] for k in ('stage','error','errors','interrupted') if k in progress}

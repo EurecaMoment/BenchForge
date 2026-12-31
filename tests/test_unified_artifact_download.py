@@ -13,9 +13,7 @@ from capabilities.isaac_sim.grpc.unified_transport import SimulationClient
 
 class ArtifactDownloadTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.client = SimulationClient.__new__(SimulationClient)
         self.job = rpc.Job(id='fresh', state='succeeded')
         for name, payload in [('left', b'one'), ('right', b'two')]:

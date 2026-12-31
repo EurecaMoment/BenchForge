@@ -6,7 +6,6 @@ import os
 import re
 from pathlib import Path
 import time
-from urllib.error import HTTPError
 import sys
 
 
@@ -14,29 +13,17 @@ from server.database_scope import command_database
 from capabilities import legacy_input as historic
 from capabilities.benchmark_design.contracts import PIPELINE_SCHEMAS
 from service_access.scene_service import load_workbench_config
-from service_access.scene_service import service_read
 from service_access.scene_service import session_runs
 from service_access.scene_service import production_observation
-from capabilities.scene_library.observations import saved_scene_identity
+from capabilities.scene_library.observations import bounded_json as read_bounded_json, saved_scene_identity
 from storage.pipeline_queries import latest_production_execution
+from storage.file_versions import file_record as file_version
 from pipelines.benchmark.design.plan_review import equivalent_scene_design
 from pipelines.benchmark.progress.diagnostics import progress_diagnostic
 
 
-# Read and parse progress JSON within a specified byte limit, raising an error if the limit is exceeded.
 def bounded_json(path, limit=16 * 1024 * 1024):
-    with Path(path).open('rb') as handle:
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError('Progress input is outside its bounded read limit')
-    return json.loads(data)
-
-
-# Return canonical path, file size, and nanosecond modification time to identify the progress input version.
-def file_version(path):
-    path = Path(path).resolve()
-    stat = path.stat()
-    return {'path': str(path), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+    return read_bounded_json(path, limit)
 
 
 # Restrict progress references to the specified workspace, rejecting symlinks and out-of-bounds paths.

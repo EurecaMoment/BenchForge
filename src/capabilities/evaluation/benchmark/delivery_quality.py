@@ -35,7 +35,7 @@ from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, exec
 from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.answer_scoring import score
 from service_access.access_scope import current_access, workspace_path
-from storage.artifacts import read, rows, select, write
+from storage.artifacts import read, rows, write
 from storage.confined_files import open_read, open_write, read_bytes
 from storage.file_lock import file_lock
 from storage.operation_outputs import logical_path, trusted_output_path
@@ -1042,7 +1042,6 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         require_no_visibility_answer_hint(presentation)
         require_independent_visibility_reference(
             [root / path for path in question['media']], [root / path for path in question['assets']])
-    from capabilities.dataset_authoring.observation_inputs import public_file
     from capabilities.dataset_authoring.production import validate_visible_input_claims
 
     vocabulary = (source['parameters'] if template.get('base_template_id', template['id']) == 'C66-T01'

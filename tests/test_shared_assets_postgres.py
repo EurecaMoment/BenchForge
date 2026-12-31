@@ -1,12 +1,10 @@
 """Version/grant semantics on PostgreSQL; storage file verification is service-owned."""
 
-from pathlib import Path
-import tempfile
 import unittest
 
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
-from tests.database_fixtures import use_postgres
+from tests.database_fixtures import use_postgres, workspace_pair
 from database.engine import engine_for
 from database.schema import asset_versions
 from storage.access_identity import register_session_workspace
@@ -17,15 +15,7 @@ class SharedAssetPostgresTests(unittest.TestCase):
     # Create multi-session identities and resource manifests in a real database for immutable version and authorization tests.
     def setUp(self):
         self.engine = engine_for(use_postgres(self))
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        self.scopes = []
-        for name in ("a", "b"):
-            root = self.root / name
-            root.mkdir()
-            self.scopes.append(register_session_workspace(self.engine, host_id="host", session_id="session-" + name,
-                owner_id="owner", root_path=root))
+        self.root, self.scopes = workspace_pair(self, self.engine)
         self.files = [{"path": "mesh.glb", "sha256": "a" * 64, "bytes": 100}]
 
     # Publish a resource version using a fixed, verified storage reference, allowing overrides for source and dependency parameters.

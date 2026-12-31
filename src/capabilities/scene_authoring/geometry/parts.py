@@ -13,7 +13,6 @@ def rotation_matrix(angles):
             (-sy,cy*sx,cy*cx))
 
 
-# Compute exact axis-aligned bounds for rotated boxes, ellipsoids, or elliptical cylinders.
 def part_bounds(part):
     """Exact AABB of a rotated box, ellipsoid or elliptical Z-cylinder."""
     rotation=rotation_matrix(part.get('rotation_deg_xyz',[0,0,0]))

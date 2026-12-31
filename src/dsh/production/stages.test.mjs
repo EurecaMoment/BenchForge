@@ -16,7 +16,7 @@ const previews = [
   {stage: 'S3', kind: 'json', task_id: 'scene', revision: 0, file: 'capture/view_0.json'},
 ];
 
-test('both language packs and plan instructions use the shared five-stage meaning', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: both language packs and plan instructions use the shared five-stage meaning. */ () => {
+test('both language packs and plan instructions use the shared five-stage meaning', () => {
   assert.equal(STAGES[1].key, 'scenes');
   assert.equal(STAGES[2].key, 'collection');
   assert.equal(dictionaries.zh.collectionNav, 'Collection');
@@ -27,7 +27,7 @@ test('both language packs and plan instructions use the shared five-stage meanin
   assert.match(request, /S3 collection includes annotations/);
 });
 
-test('required stage semantics cannot be relabeled by review_stage', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: required stage semantics cannot be relabeled by review_stage. */ () => {
+test('required stage semantics cannot be relabeled by review_stage', () => {
   assert.equal(stageOfStep({uses: 'collection.validate', review_stage: 'S2'}), 'S3');
   assert.equal(stageOfStep({uses: 'evidence.validate', review_stage: 'S2'}), 'S3');
   assert.equal(stageOfStep({uses: 'templates.produce', review_stage: 'S2'}), 'S4');
@@ -38,7 +38,7 @@ test('required stage semantics cannot be relabeled by review_stage', /** Verify 
   assert.equal(state.sceneStage({workflow: 'scene', phase: 'collect'}), 'S3');
 });
 
-test('collection counts come from explicit validation receipts and exclude private answers', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: collection counts come from explicit validation receipts and exclude private answers. */ () => {
+test('collection counts come from explicit validation receipts and exclude private answers', () => {
   assert.equal(collectionSummary({items: 100, state: 'completed'}), null);
   const summary = collectionSummary({schema: 'benchforge.collection-stage/v1', state: 'needs_evidence',
     required_items: 100, collection: {records: 5, scenes: 1, media_files: 10, native_episodes: 5, native_samples: 500},
@@ -50,7 +50,7 @@ test('collection counts come from explicit validation receipts and exclude priva
   assert.equal(summary.answer, undefined);
 });
 
-test('paired scene previews and a completed scene never complete S3 collection', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: paired scene previews and a completed scene never complete S3 collection. */ () => {
+test('paired scene previews and a completed scene never complete S3 collection', () => {
   const pipeline = {steps: [{id: 'scene', uses: 'scene.acceptance', stage: 'S2', state: 'completed'}]};
   const scene = {state: 'SUCCEEDED', tasks: [{workflow: 'scene', state: 'SUCCEEDED'}]};
   assert.equal(state.stageState('S3', pipeline, scene, [], null, previews), 'previewable');
@@ -58,7 +58,7 @@ test('paired scene previews and a completed scene never complete S3 collection',
   assert.equal(state.stageState('S3', pipeline, annotations, [], null, previews), 'previewable');
 });
 
-test('only validated collection steps can complete S3; failed validation stays failed', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: only validated collection steps can complete S3; failed validation stays failed. */ () => {
+test('only validated collection steps can complete S3; failed validation stays failed', () => {
   for (const uses of ['collection.validate', 'evidence.validate']) {
     const pipeline = {steps: [{uses, stage: 'S3', state: 'completed'}]};
     assert.equal(state.stageState('S3', pipeline, null), 'completed');
@@ -68,7 +68,7 @@ test('only validated collection steps can complete S3; failed validation stays f
   assert.equal(state.stageState('S3', {steps: [{uses: 'benchforge.evidence', stage: 'S3', state: 'completed'}]}, null), 'previewable');
 });
 
-test('S3 preview cards do not render a fabricated completion percentage', /** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: S3 preview cards do not render a fabricated completion percentage. */ () => {
+test('S3 preview cards do not render a fabricated completion percentage', () => {
   const nodes = [];
   const React = {/** Record React calls as standard nodes for phase display test traversal assertions. */ createElement(type, props, ...children) {const value = {type, props: props || {}, children}; nodes.push(value); return value;}};
   const helpers = {...state, /** Preserve test state values to facilitate phase state inspection from the component tree. */ status: value => value, /** Omit table rendering irrelevant to current assertions. */ table: () => null, /** Preserve test scenario names to avoid name transformations affecting stage derivation assertions. */ sceneName: value => value};
@@ -81,7 +81,7 @@ test('S3 preview cards do not render a fabricated completion percentage', /** Ve
   assert.ok(nodes.some(node => node.props['data-collection-preview']));
 });
 
-test('scene quality review still observes a capture whose historical name was corrected', /** Verify specific boundaries for production phase state, review gates, and task continuation in this case; complete preparation, invocation, and result assertions. Case: scene quality review still observes a capture whose historical name was corrected. */ () => {
+test('scene quality review still observes a capture whose historical name was corrected', () => {
   const receipt = pendingCapture([
     {type: 'turn/start', data: {turn: 1}},
     {type: 'tool/call', data: {callId: 'capture', name: 'benchmarkforge_capture', arguments: '{}'}},

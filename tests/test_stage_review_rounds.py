@@ -61,9 +61,7 @@ class ReviewRoundTests(unittest.TestCase):
     # Establish a real review plan under controlled time and the first check receipt, isolating round-state tests.
     def setUp(self):
         self.database_url = use_postgres(self)
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.session = 'round-test'
         self.plan = self.root / 'plan.json'
         write(self.plan, {'schema': 'benchforge.pipeline/v1', 'steps': []})
@@ -84,7 +82,6 @@ class ReviewRoundTests(unittest.TestCase):
             self.assertTrue(value['can_continue'])
             self.assertEqual(self.call(now=5000)['last_check'], original)
 
-    # Verify that repeated or concurrent reads do not accelerate waiting and are not double-counted in check rounds.
     def test_repeated_concurrent_reads_do_not_accelerate_or_duplicate_rounds(self):
         for clock in (1001, 1060, 1061):
             with ThreadPoolExecutor(max_workers=8) as pool:
@@ -165,7 +162,6 @@ class ReviewRoundTests(unittest.TestCase):
         self.assertEqual(value['checks_completed'], 1)
         self.assertEqual(value['deadline'], 1000)
 
-    # Verify that applying a confirmation command does not revoke an explicit user pause.
     def test_acknowledging_an_instruction_does_not_undo_an_explicit_user_pause(self):
         self.call('pause', now=1020)
         self.call('instruction', now=1030, instruction='Repair the draft while paused')
@@ -219,7 +215,6 @@ class ReviewRoundTests(unittest.TestCase):
         self.assertFalse(result['can_continue'])
         self.assertTrue(self.call('continue', now=5001)['can_continue'])
 
-    # Verify that receipts for superseded reviews do not wake or modify the current review.
     def test_superseded_receipt_never_wakes_or_mutates_current_review(self):
         old = self.first['review_id']
         newer = self.call('open', now=1030, stage='S1', key='changed-contract', artifact=str(self.plan))

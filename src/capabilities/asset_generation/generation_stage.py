@@ -1,11 +1,9 @@
 """Durable production tasks for the configured model providers."""
-import json
 from pathlib import Path
 
 from storage.files import write_json
-from capabilities.asset_generation.generation import GenerationTools
-from capabilities.asset_generation.generation import generation_defaults
-from capabilities.asset_generation.generation import _file_record
+from capabilities.asset_generation.generation import GenerationTools, generation_defaults, _file_record
+from capabilities.asset_generation.publication import _published
 from service_access.configuration import MODEL_PROVIDERS
 from service_access.progress import record_progress
 
@@ -13,7 +11,6 @@ from service_access.progress import record_progress
 TOOLS = {*MODEL_PROVIDERS, 'mesh_import'}
 
 
-# Parse production input files and normalize request parameters for each generation tool.
 def validate_generation_request(tools, name, parameters):
     """Resolve production input files and normalize tool parameters."""
     if name not in TOOLS:
@@ -75,10 +72,6 @@ def validate_generation_request(tools, name, parameters):
         if not value.get('source_mesh') or not isinstance(value.get('label'), str) or not value['label'].strip():
             raise ValueError('mesh_import requires source_mesh and label')
     return value
-
-
-# Re-export the shared idempotent publisher for legacy callers.
-from capabilities.asset_generation.publication import _published
 
 
 # Execute queued asset generation stages, writing model outputs, registration results, and stage receipts to the task directory.

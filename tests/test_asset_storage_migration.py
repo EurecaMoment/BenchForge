@@ -15,9 +15,7 @@ from service_access.access_scope import TrustedAccess
 
 class AssetStorageMigrationTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.asset_id = 'asset_' + 'a' * 16
         self.generated = self.root / 'generated_assets' / self.asset_id
         self.bundle = self.root / '.shared-assets/bundles/sealed'

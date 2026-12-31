@@ -13,14 +13,19 @@ function sessionHarness() {
   return {session, projection, apply, state: () => state};
 }
 
-test('resumes any idle session after output limit and deduplicates the same stop', () => {
+function truncatedSession(options = {}) {
   const h = sessionHarness();
   h.apply('turn/start', {turn: 1});
   h.apply('turn/end', {turn: 1, reason: {kind: 'max-tokens'}});
   const sent = [];
   const agent = {id: h.session.id, session: h.session, status: 'idle', inbox: {nextTurn: [], nextStep: []},
     followup: message => sent.push(message)};
-  const recovery = createOutputLimitRecovery({projection: h.projection, createMessage: value => value});
+  const recovery = createOutputLimitRecovery({projection: h.projection, createMessage: value => value, ...options});
+  return {h, agent, recovery, sent};
+}
+
+test('resumes any idle session after output limit and deduplicates the same stop', () => {
+  const {agent, recovery, sent} = truncatedSession();
   assert.equal(recovery.recover(agent), true);
   assert.equal(recovery.recover(agent), false);
   assert.equal(sent.length, 1);
@@ -28,13 +33,7 @@ test('resumes any idle session after output limit and deduplicates the same stop
 });
 
 test('preserves queued user work and bounds repeated truncation recovery', () => {
-  const h = sessionHarness();
-  h.apply('turn/start', {turn: 1});
-  h.apply('turn/end', {turn: 1, reason: {kind: 'max-tokens'}});
-  const sent = [];
-  const agent = {id: h.session.id, session: h.session, status: 'idle', inbox: {nextTurn: [], nextStep: []},
-    followup: message => sent.push(message)};
-  const recovery = createOutputLimitRecovery({projection: h.projection, createMessage: value => value, maxRecoveries: 1});
+  const {h, agent, recovery, sent} = truncatedSession({maxRecoveries: 1});
   agent.inbox.nextTurn.push({});
   assert.equal(recovery.recover(agent), false);
   agent.inbox.nextTurn.length = 0;

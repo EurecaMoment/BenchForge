@@ -26,7 +26,6 @@ def normalize_database_url(value):
     raise ValueError("BenchForge requires a PostgreSQL database URL")
 
 
-# Parse explicit configuration or specified environment variables; do not modify process environment.
 def configured_database_url(config=None):
     """Resolve explicit config without changing the process environment."""
     config = config or {}
@@ -69,7 +68,6 @@ def resolve_database_url(harness=None, database_url=None):
     return normalize_database_url(value)
 
 
-# Obtain the shared workspace database address; workspace data is isolated by row identity.
 def resolve_workspace_url(workspace, database_url=None):
     """Resolve the shared database; workspace isolation belongs to row identity."""
     return resolve_database_url(database_url=database_url)

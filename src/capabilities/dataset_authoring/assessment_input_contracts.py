@@ -699,53 +699,45 @@ def _project_stem(template_id, stem):
     """Remove references to withheld channels without changing the measurement."""
     # Only strip registered prefixes. The final role audit rejects unknown evidence claims.
     if template_id == 'C11-T01':
+        stem = stem.replace(
+            historic.public_radius, historic.given_radius)
         stem = re.sub(r'using the radius (?:provided|given|specified) (?:on|in|by) the (?:public )?measurement card',
                       'using the given radius', stem, flags=re.I)
     elif template_id == 'C06-T01':
+        stem = re.sub(
+            rf'^{historic.inspect_pixel_markers}{historic.open_paren}{historic.photo_background}{historic.close_paren}{historic.colon}',
+            '', stem)
         stem = re.sub(r'^(?:look at|observe|examine) the (?:attached |provided )?pixel marker image'
                       r'(?: \([^)]*\))?:\s*', '', stem, flags=re.I)
         stem = re.sub(r'^In Figure \d+, the marked points are\b',
                       'The marked points are', stem, flags=re.I)
     elif template_id == 'C09-T01':
+        stem = re.sub(
+            rf'^{historic.inspect_center_markers}{historic.open_paren}{historic.photo_background}'
+            rf'{historic.close_paren}{historic.colon}{historic.red_circle} A {historic.denotes_object} (.+?)'
+            rf'{historic.comma}{historic.cyan_circle} B {historic.denotes_object} (.+?){historic.period}{historic.using}',
+            historic.using, stem)
+        stem = re.sub(rf'^{historic.inspect_center_markers}[^{historic.colon}]*{historic.colon}', '', stem)
+        stem = stem.replace(f'{historic.compare_local_bounds}{historic.comma}{historic.which_larger}{historic.question_mark}',
+                            f'{historic.compare_local_spans}{historic.comma}{historic.which_larger}{historic.question_mark}')
         stem = re.sub(r'^Figure \d+ shows a calibrated view of [^.!?]+\.\s+', '', stem, flags=re.I)
         stem = re.sub(r'^(?:look at|observe|examine) the (?:attached |provided )?(?:center|centre) marker image'
                       r'[^:]*:\s*(?:the red circle A marks .+? and the cyan circle B marks .+?\. )?',
                       '', stem, flags=re.I)
     elif template_id == 'C73-T01':
+        stem = re.sub(
+            rf'^{historic.review_history}{historic.period}{historic.at}(.+?){historic.in_middle}{historic.comma}{historic.per_identity_card}',
+            historic.within_identity_card + r'\1', stem)
         stem = re.sub(r'^(?:review|look back at) the (?:historical|history) images in chronological order\.\s*'
                       r'In (.+?), (?:using|based on) the (?:supplied |provided )?identity card',
                       r'Using the identity card for \1', stem, flags=re.I)
     elif template_id == 'C76-T01':
+        stem = re.sub(rf'^{historic.view}\d+{historic.frames_and_pose_table}{historic.period}', f'{historic.per_pose_table}{historic.comma}',
+                      stem)
         stem = re.sub(r'^(?:view|look at|examine) (?:the )?\d+ (?:historical|history) images '
                       r'and the synchronized pose table\.\s*(Which\b)?',
                       lambda match: 'Using the synchronized pose table, ' + (match[1] or '').lower(),
                       stem, flags=re.I)
-    return stem
-
-
-def _legacy_stem(template_id, stem):
-    """Replay historical candidate wording only for already localized sources."""
-    if template_id == 'C11-T01':
-        stem = stem.replace(
-            historic.public_radius, historic.given_radius)
-    elif template_id == 'C06-T01':
-        stem = re.sub(
-            rf'^{historic.inspect_pixel_markers}{historic.open_paren}{historic.photo_background}{historic.close_paren}{historic.colon}',
-            '', stem)
-    elif template_id == 'C09-T01':
-        stem = re.sub(
-            rf'^{historic.inspect_center_markers}{historic.open_paren}{historic.photo_background}{historic.close_paren}{historic.colon}{historic.red_circle} A {historic.denotes_object} (.+?){historic.comma}{historic.cyan_circle} B {historic.denotes_object} (.+?){historic.period}{historic.using}',
-            historic.using, stem)
-        stem = re.sub(rf'^{historic.inspect_center_markers}[^{historic.colon}]*{historic.colon}', '', stem)
-        stem = stem.replace(f'{historic.compare_local_bounds}{historic.comma}{historic.which_larger}{historic.question_mark}',
-                            f'{historic.compare_local_spans}{historic.comma}{historic.which_larger}{historic.question_mark}')
-    elif template_id == 'C73-T01':
-        stem = re.sub(
-            rf'^{historic.review_history}{historic.period}{historic.at}(.+?){historic.in_middle}{historic.comma}{historic.per_identity_card}',
-            historic.within_identity_card + r'\1', stem)
-    elif template_id == 'C76-T01':
-        stem = re.sub(rf'^{historic.view}\d+{historic.frames_and_pose_table}{historic.period}', f'{historic.per_pose_table}{historic.comma}',
-                      stem)
     return stem
 
 
@@ -754,9 +746,10 @@ def project_presentation(presentation, template_id, row):
     if contract is None:
         return presentation, []
     bound = bind_presentation(presentation, template_id)
-    contract = contract_for_row({**row, 'question_presentation': bound})
-    references = raw_references({**row, 'question_presentation': bound})
-    projected, decisions = project_references({**row, 'question_presentation': bound}, references)
+    bound_row = {**row, 'question_presentation': bound}
+    contract = contract_for_row(bound_row)
+    references = raw_references(bound_row)
+    projected, decisions = project_references(bound_row, references)
     allowed = set(contract['allowed_roles'])
     terms = _role_terms()
     excluded = {role for role, pattern in terms.items()
@@ -794,7 +787,7 @@ def project_presentation(presentation, template_id, row):
     if not keep_line(response):
         raise ValueError(f'{template_id} response instructions name an excluded evidence channel')
     stem = result.get('stem', '')
-    result['stem'] = _project_stem(template_id, _legacy_stem(template_id, stem))
+    result['stem'] = _project_stem(template_id, stem)
     packet_text = [
         result.get('stem', ''), *result.get('context', ()),
         *result.get('conditions', ()), *options, response,

@@ -28,7 +28,7 @@ function composer(permission) {
   return {/** Invoke the real production configuration encoder to validate permissions and request content validation. */ serialize: () => source.codec.serialize(ref, new AbortController().signal), queries, state};
 }
 
-test('workspace write submits configured production without changing the ordinary draft or permissions', /** Verify specific boundaries of workspace data reading, production configuration, and stage display in this use case, completing preparation, invocation, and result assertions. Use case: workspace write submits configured production without changing the ordinary draft or permissions. */ async () => {
+test('workspace write submits configured production without changing the ordinary draft or permissions', async () => {
   const input = composer('workspace-write');
   const before = structuredClone(input.state);
   assert.equal(await input.serialize(), 'Production request with scene policy\n\n');
@@ -37,7 +37,7 @@ test('workspace write submits configured production without changing the ordinar
   assert.ok(input.queries.every((query) => query.workspace_path === '/workspace'));
 });
 
-test('explicit full access remains usable, while read-only and unresolved permissions cannot submit', /** Verify specific boundaries of workspace data reading, production configuration, and stage display in this use case, completing preparation, invocation, and result assertions. Use case: explicit full access remains usable, while read-only and unresolved permissions cannot submit. */ async () => {
+test('explicit full access remains usable, while read-only and unresolved permissions cannot submit', async () => {
   await composer('danger-full-access').serialize();
   for (const mode of ['read-only', 'custom', undefined]) {
     const input = composer(mode);

@@ -15,7 +15,7 @@ function provider() {
   return value;
 }
 
-test('search pagination is bound to request and indexed generation', /** Verify the specific boundaries of session search pagination and index generation in this use case, completing preparation, invocation, and result assertions. Use case: search pagination is bound to request and indexed generation. */ async () => {
+test('search pagination is bound to request and indexed generation', async () => {
   const query = provider(), request = {sessionId: 'session-a', query: 'Scene', limit: 1};
   const first = await query.searchEvents(request);
   assert.equal(first.session.id, 'session-a');
@@ -25,7 +25,7 @@ test('search pagination is bound to request and indexed generation', /** Verify 
   await assert.rejects(query.searchEvents({...request, query: 'Other', cursor: first.nextCursor}), {code: 'SESSION_QUERY_INVALID_CURSOR'});
 });
 
-test('search validates limits, query and official inclusive filters', /** Verify the specific boundaries of session search pagination and index generation in this use case, completing preparation, invocation, and result assertions. Use case: search validates limits, query and official inclusive filters. */ async () => {
+test('search validates limits, query and official inclusive filters', async () => {
   const query = provider();
   await assert.rejects(query.searchSessions({query: 'x', limit: 0}), {code: 'SESSION_QUERY_INVALID_LIMIT'});
   await assert.rejects(query.searchSessions({query: 3}), {code: 'SESSION_QUERY_INVALID_QUERY'});
@@ -34,7 +34,7 @@ test('search validates limits, query and official inclusive filters', /** Verify
   assert.equal(page.items[0].bestMatch.sessionId, 'session-a');
 });
 
-test('queued search cancels immediately without waiting for previous search', /** Verify the specific boundaries of session search pagination and index generation in this use case, completing preparation, invocation, and result assertions. Use case: queued search cancels immediately without waiting for previous search. */ async () => {
+test('queued search cancels immediately without waiting for previous search', async () => {
   const query = provider(), pending = Promise.withResolvers(), abort = new AbortController();
   query.queue = pending.promise;
   const call = query.searchSessions({query: 'Scene'}, {signal: abort.signal});

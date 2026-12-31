@@ -22,9 +22,7 @@ from test_scene_diagnostics import sample
 
 class IncrementalCaptureTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.source = self.root / 'revision_0'
         self.capture = self.source / 'capture'
         self.capture.mkdir(parents=True)

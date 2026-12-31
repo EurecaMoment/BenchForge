@@ -21,7 +21,6 @@ def _source_versions(outputs):
     return count
 
 
-# Re-check actual saved stage receipts and current plan identity, rejecting pass flags provided by the model.
 def check_artifact(workspace, session, row):
     """Revalidate actual saved receipts; model-supplied pass flags are ignored."""
     root = Path(workspace).resolve()

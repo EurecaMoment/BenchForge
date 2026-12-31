@@ -20,7 +20,6 @@ from service_access.request_context import RunContext
 from service_access.request_context import check_cancelled
 from capabilities.scene_authoring.validation.policy import resolve_execution_mode
 from capabilities.dataset_authoring.scene_capture.product_diagnostics import collection_diagnostics as _collection_diagnostics
-from capabilities.dataset_authoring.scene_capture.product_packaging import capture_file as _capture_file
 from capabilities.dataset_authoring.scene_capture.product_packaging import package_capture as _package_capture
 
 
@@ -70,13 +69,13 @@ def produce(directory,purpose='evaluation',intent=None,*,stop=None,context=None,
     """Commit a complete release atomically; keep partial export attempts for audit."""
     intent = intent or {}
     requested_mode = intent.get('execution_mode')
-    execution_mode = resolve_execution_mode(requested_mode)
+    resolve_execution_mode(requested_mode)
     policy_mode = (
         requested_mode
         if requested_mode is not None or environment_value('BENCHFORGE_EXECUTION_MODE') is not None
         else None
     )
-    quantity_contract = validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
+    validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
     check_cancelled(stop, 'product export')
     from capabilities.scene_authoring.validation.acceptance import require_accepted
     require_accepted(directory.parent.parent,directory,policy_mode)
@@ -133,15 +132,6 @@ def _render_question_images(directory,capture,frames,pairs):
         # gets a materialized image path and later human-facing wording.
         selected.append(({**row,'image':str(path)},record))
     return selected
-
-
-# First filter for readable and diverse candidates, then generate question marker images.
-def _select_question_images(directory,capture,frames,target):
-    """Select eligible unchanged candidates before writing question overlays."""
-    pairs=_question_candidates(capture,frames,target)
-    eligible,_=filter_readable_candidates(pairs)
-    selected=_render_question_images(directory,capture,frames,select_diverse(eligible,target))
-    return pairs,selected
 
 
 # Select, render, and review questions within a limited review budget, outputting public questions, private answers, and diagnostic reports.

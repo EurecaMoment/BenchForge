@@ -54,7 +54,6 @@ class AssetCaptureContractTests(unittest.TestCase):
         program["objects"][1].update(kind="mesh", asset_id=self.identity)
         return compile_scene(program, self.root, {})
 
-    # Verify that the real textureless PLY export is compilable and that material parameters are not lost.
     def test_real_untextured_ply_export_compiles_and_preserves_material(self):
         source = self.root / "mesh.ply"
         trimesh.creation.icosphere(subdivisions=1).export(source)
@@ -263,7 +262,6 @@ class AssetCaptureContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "colliders"):
             exported_entities(file, declared)
 
-    # Verify that scene actions unsupported by the current adapter are rejected before queuing.
     def test_unsupported_scene_actions_are_rejected_before_queueing(self):
         store = create_store(self.root, database_url=use_postgres(self))
         self.addCleanup(store.repo.engine.dispose)

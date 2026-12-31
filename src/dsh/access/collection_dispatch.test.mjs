@@ -127,7 +127,7 @@ test('S3 deficit reads require the original plan and parent scope, and empty def
 
 test('collection selection only accepts the same child granted report and exact parent plan',async t=>{
   const h=await harness(t);
-  const child=(await h.access.reserve('child',h.parent.id));
+  await h.access.reserve('child',h.parent.id);
   await h.access.snapshotInput('child',h.parent.id,h.plan);
   await assert.rejects(h.access.inheritSceneSelection('child',h.parent.id,h.plan,
     {sourceSnapshot:h.report}),/granted report snapshot/);

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import re
 import shutil
 
 import numpy as np
@@ -78,12 +77,6 @@ def _labels(labels):
         normalized = dict(classes)
     depth = labels.get('depth_convention') or labels.get('depthConvention')
     return classes, normalized, depth, labels.get('backend')
-
-
-# Match object or rigid body identifiers by segmenting label names to avoid merging similar names.
-def _label_matches(value, tokens):
-    parts = set(re.split(r'[/_.:#\s]+', str(value)))
-    return any(token and (token == str(value) or token in parts) for token in tokens)
 
 
 # Construct camera world matrices under column-vector conventions from world position, target, and up vector.

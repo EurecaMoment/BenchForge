@@ -1,5 +1,4 @@
 """Continuous collision and same-tick sensor regressions with valid neighbors."""
-from copy import deepcopy
 import math
 import json
 from pathlib import Path
@@ -9,7 +8,7 @@ import unittest
 
 from capabilities.scene_library.trajectory_clearance import audit_trajectory_clearance
 from capabilities.scene_library.trajectory_geometry import (
-    IDENTITY, box_gap, continuous_pair_gap, continuous_pose_gap, native_geometry,
+    IDENTITY, box_gap, continuous_pose_gap, native_geometry,
 )
 from capabilities.scene_library.trajectory_samples import sample_evidence
 from tests.test_registered_episode_authority import native_sample

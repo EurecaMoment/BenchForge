@@ -12,7 +12,7 @@ from capabilities.dataset_authoring.fixed_constraints import labeled_values, uni
 from capabilities.dataset_authoring.fixed_native import (
     camera_point, center, dominant_direction, entity, instance_mask, transform,
 )
-from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box, limits, primitive_class, view_object, visible
+from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box, limits, primitive_class, visible
 from capabilities.dataset_authoring.stock_scene_variants import multiview_primitive, projected_intersection, solid_relation
 from capabilities.dataset_authoring.stock_calibrated_views import PROGRAMS as CALIBRATED_PROGRAMS
 from capabilities.dataset_authoring.stock_depth import PROGRAMS as DEPTH_PROGRAMS

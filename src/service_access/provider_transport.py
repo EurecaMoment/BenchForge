@@ -1,7 +1,6 @@
 """Authenticated same-origin JSON requests and atomic provider downloads."""
 import json
 import os
-from pathlib import Path
 import shutil
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit

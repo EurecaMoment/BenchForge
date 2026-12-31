@@ -1,5 +1,4 @@
 """Complete configuration sets commit once and survive interrupted publication."""
-import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,9 +14,7 @@ from service_access.service_config import resolve_service_config_file
 
 class ConfigurationGenerationTests(TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.config, self.generated, self.state = self.root / 'config', self.root / 'config/generated', self.root / 'state'
         self.server = self.generated / settings.SERVER_CONFIG
         template = Path(__file__).resolve().parents[1] / 'config/benchforge.example.json'

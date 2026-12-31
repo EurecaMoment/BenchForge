@@ -18,7 +18,7 @@ async function host(t) {
     storageDomain: {/** Provide a table-isolated in-memory storage domain for host plugin tests to persist access bindings. */ open: async () => ({/** Reuse in-memory record sets by table name to simulate independent tables within the storage domain. */ table(name) {
       if (!tables.has(name)) {
         const rows = new Map();
-        tables.set(name, {entries: () => rows.entries(), /** Read in-memory records or mock services by test key. */ get: key => rows.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => rows.set(key, structuredClone(value))});
+        tables.set(name, {entries: () => rows.entries(), get: key => rows.get(key), put: async (key, value) => rows.set(key, structuredClone(value))});
       }
       return tables.get(name);
     }, /** Simulate resource closure, and record release counts if the test case configures a counter. */ close: async () => {}})},
@@ -51,7 +51,7 @@ async function host(t) {
   return {ctx, hooks, create, policies, folder, active};
 }
 
-test('native creation assigns isolated roots and all tools receive trusted scope', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: native creation assigns isolated roots and all tools receive trusted scope. */ async t => {
+test('native creation assigns isolated roots and all tools receive trusted scope', async t => {
   const {ctx, hooks, create, policies, folder} = await host(t);
   const a = await create('a'), b = await create('b', 'a');
   assert.notEqual(a.prepared.meta.cwd, folder);
@@ -68,7 +68,7 @@ test('native creation assigns isolated roots and all tools receive trusted scope
     {code: 'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
 });
 
-test('execution generations can advance without changing durable database policy', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: execution generations can advance without changing durable database policy. */ async t => {
+test('execution generations can advance without changing durable database policy', async t => {
   const {ctx, hooks, create, policies} = await host(t), {agent, disposers} = await create('a');
   disposers[0]();
   const revoked = policies.get(agent.session).epoch;

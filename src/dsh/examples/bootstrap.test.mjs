@@ -30,7 +30,7 @@ for (const aliased of [false, true]) test('imports a bundled example once' + (al
       title: 'Example', conversation: 'session-test/session.v4.jsonl.zstd', pathRoots: ['/old/workspace'],
       artifacts: [{path: 'README.md', title: 'Description'}],
     }));
-    const stored = new Map(), imports = new Map(), table = {/** Read in-memory records or mock services by test key. */ get: key => imports.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => imports.set(key, value)}, attached = [], handles = [];
+    const stored = new Map(), imports = new Map(), table = {get: key => imports.get(key), put: async (key, value) => imports.set(key, value)}, attached = [], handles = [];
     const persistence = {
       /** Read persisted session records for testing. */
       stat: async id => stored.get(id),

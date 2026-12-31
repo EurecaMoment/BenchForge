@@ -34,9 +34,7 @@ def portable_table(source, metadata):
 
 class IncrementalPipelineStorageTests(TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.engine = create_engine('sqlite:///' + str(self.root / 'fixture.sqlite'))
         self.addCleanup(self.engine.dispose)
         metadata = MetaData()
@@ -136,9 +134,7 @@ class IncrementalPipelineStorageTests(TestCase):
 
 class BoundedSceneQueueTests(TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.engine = create_engine('sqlite:///' + str(self.root / 'queue.sqlite'))
         self.addCleanup(self.engine.dispose)
         metadata = MetaData()

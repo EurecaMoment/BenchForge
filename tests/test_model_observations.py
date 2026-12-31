@@ -16,9 +16,7 @@ from storage.artifacts import jsonl, read
 
 class ModelObservationTests(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.requests = []
         received = self.requests
 

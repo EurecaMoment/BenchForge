@@ -48,7 +48,7 @@ async function runtime(t) {
   return {ctx, executor, events, invocations, register, agent, call};
 }
 
-test('real native pipeline handles the reported typo once and logs both identities', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: real native pipeline handles the reported typo once and logs both identities. */ async t => {
+test('real native pipeline handles the reported typo once and logs both identities', async t => {
   const {executor, ctx, register, call, invocations, events} = await runtime(t);
   register('benchforge_pipeline_catalog');
   const schema = executor.describe(ctx.tools.definitions()).schemas.find(tool => tool.name === 'benchforge_pipeline_catalog');
@@ -63,7 +63,7 @@ test('real native pipeline handles the reported typo once and logs both identiti
   assert.equal(additionalContexts.length, 1);
 });
 
-test('configured gRPC tools share correction without duplicate registrations', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: configured gRPC tools share correction without duplicate registrations. */ async t => {
+test('configured gRPC tools share correction without duplicate registrations', async t => {
   const {register, call, invocations, agent} = await runtime(t);
   register('benchforge_isaac_sim');
   const result = await call('benchmarkforge_isaac_sim', {section: 'tasks', workspace: '/typo/root'});
@@ -71,7 +71,7 @@ test('configured gRPC tools share correction without duplicate registrations', /
   assert.deepEqual(invocations, [{name: 'benchforge_isaac_sim', args: {section: 'tasks', workspace: agent.session.header.cwd}}]);
 });
 
-test('normal calls bind workspace without a repetitive correction notice', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: normal calls bind workspace without a repetitive correction notice. */ async t => {
+test('normal calls bind workspace without a repetitive correction notice', async t => {
   const {register, call, invocations} = await runtime(t);
   register('benchforge_pipeline_catalog');
   const result = await call('benchforge_pipeline_catalog');
@@ -80,7 +80,7 @@ test('normal calls bind workspace without a repetitive correction notice', /** V
   assert.equal(invocations.length, 1);
 });
 
-test('corrected calls retain native validation and never execute invalid arguments', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: corrected calls retain native validation and never execute invalid arguments. */ async t => {
+test('corrected calls retain native validation and never execute invalid arguments', async t => {
   const {register, call, invocations} = await runtime(t);
   register('benchforge_pipeline_catalog');
   for (const args of [{section: 'wrong'}, {section: 'tasks', workspace: 42}, '{invalid']) {
@@ -90,7 +90,7 @@ test('corrected calls retain native validation and never execute invalid argumen
   assert.equal(invocations.length, 0);
 });
 
-test('canonical guards cannot be bypassed using the misspelled prefix', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: canonical guards cannot be bypassed using the misspelled prefix. */ async t => {
+test('canonical guards cannot be bypassed using the misspelled prefix', async t => {
   const {ctx, register, call, invocations} = await runtime(t);
   register('benchforge_pipeline_run');
   ctx.tools.guard(exec => exec.name === 'benchforge_pipeline_run' ? 'Parent only' : undefined);
@@ -100,7 +100,7 @@ test('canonical guards cannot be bypassed using the misspelled prefix', /** Veri
   assert.equal(invocations.length, 0);
 });
 
-test('a plan and a dependent call in the same native batch cannot bypass the review', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: a plan and a dependent call in the same native batch cannot bypass the review. */ async t => {
+test('a plan and a dependent call in the same native batch cannot bypass the review', async t => {
   const {ctx, agent, register, invocations} = await runtime(t);
   let review = null;
   ctx.tools.register(defineTool({name: 'benchforge_pipeline_plan', description: 'Open a review', parameters: {},
@@ -118,7 +118,7 @@ test('a plan and a dependent call in the same native batch cannot bypass the rev
   assert.equal(invocations.length, 0);
 });
 
-test('restrictions and conditional step admission remain authoritative', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: restrictions and conditional step admission remain authoritative. */ async t => {
+test('restrictions and conditional step admission remain authoritative', async t => {
   const {ctx, register, call, invocations, agent} = await runtime(t);
   register('benchforge_pipeline_catalog');
   let scope;
@@ -137,7 +137,7 @@ test('restrictions and conditional step admission remain authoritative', /** Ver
   assert.equal(invocations.length, 0);
 });
 
-test('unrelated unknown names keep the native error and cancellation runs no body', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: unrelated unknown names keep the native error and cancellation runs no body. */ async t => {
+test('unrelated unknown names keep the native error and cancellation runs no body', async t => {
   const {register, call, invocations} = await runtime(t);
   register('benchforge_pipeline_catalog');
   const unknown = await call('benchmarkforge_invented');
@@ -148,7 +148,7 @@ test('unrelated unknown names keep the native error and cancellation runs no bod
   assert.equal(invocations.length, 0);
 });
 
-test('image ancestor repair runs through native policy and preserves original call logs', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: image ancestor repair runs through native policy and preserves original call logs. */ async t => {
+test('image ancestor repair runs through native policy and preserves original call logs', async t => {
   const {ctx, call, agent, events} = await runtime(t);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-executor-'));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));
@@ -174,7 +174,7 @@ test('image ancestor repair runs through native policy and preserves original ca
   assert.equal(events[1].data.meta.benchforgeInvocation.resolved.arguments.file_path, file);
 });
 
-test('native scheduling keeps batch result order and executes each corrected call once', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: native scheduling keeps batch result order and executes each corrected call once. */ async t => {
+test('native scheduling keeps batch result order and executes each corrected call once', async t => {
   const {ctx, register, agent, invocations} = await runtime(t);
   register('benchforge_pipeline_catalog');
   const names = ['benchmarkforge_pipeline_catalog', 'benchforge_pipeline_catalog', 'pipeline_catalog'];

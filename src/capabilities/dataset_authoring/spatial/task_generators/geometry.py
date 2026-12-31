@@ -145,7 +145,8 @@ def task(scene,nid,op):
           'contact_count':('How many other bounding regions touch or intersect target?',sum(relation(target,o)!='disjoint' for o in others)),
           'reachable_set':('List IDs connected to target through bounding region intersections, including target.',next(c for c in components if t in c))}
     elif nid=='N10':
-        category=scene['category'];matches=[o for o in obs if o['shape']==category];key=lambda o:o['id']
+        category = scene['category']
+        matches = [o for o in obs if o['shape'] == category]
         boxes=lambda a:{o['id']:bbox(o) for o in a}
         values={'all_boxes':('Give {object_id: [xmin,ymin,xmax,ymax]} for every labeled bounding rectangle.',boxes(obs)),
           'category_boxes':(f'Give bounding boxes for all {category} objects.',boxes(matches)),

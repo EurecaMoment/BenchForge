@@ -1,6 +1,5 @@
 """Single-view reference selection and frozen capture scope regressions."""
 import json
-from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 

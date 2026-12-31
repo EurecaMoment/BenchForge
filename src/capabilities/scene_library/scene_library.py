@@ -93,7 +93,6 @@ def locked(folder):
         path.unlink(missing_ok=True)
 
 
-# Paginated read of shared scene task metadata for subsequent verification of frozen evidence.
 def completed_tasks(config):
     """Read shared scene metadata in pages before checking the saved evidence."""
     rows = []
@@ -160,7 +159,6 @@ def native_identity(row, source_root):
         return None
 
 
-# Preserve registry metadata written by finalizers, recalculating eligibility and admission results.
 def registration_metadata(previous, fresh, folder, source_root):
     """Retain finalizer metadata, never its cached eligibility or admission."""
     identity = native_identity(fresh, source_root)

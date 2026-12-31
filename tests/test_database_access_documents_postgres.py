@@ -14,9 +14,7 @@ class PipelineDocumentsTests(unittest.TestCase):
     # Create independent database and session scopes to validate database document authority and concurrent versions.
     def setUp(self):
         self.engine = engine_for(use_postgres(self))
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.scope = register_session_workspace(self.engine, host_id="host", session_id="session",
             owner_id="owner", root_path=self.root)
 

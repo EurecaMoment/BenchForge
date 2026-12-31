@@ -6,13 +6,13 @@ import os from 'node:os';
 import {executePython} from './python_process.mjs';
 import {pythonHostEnvironment} from './python_environment.mjs';
 
-test('trusted Python rejects relative module roots and removes empty search entries', /** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: trusted Python rejects relative module roots and removes empty search entries. */ () => {
+test('trusted Python rejects relative module roots and removes empty search entries', () => {
   assert.throws(() => pythonHostEnvironment({PYTHONPATH: 'src'}), /absolute PYTHONPATH/);
   const root = path.resolve('trusted');
   assert.equal(pythonHostEnvironment({PYTHONPATH: path.delimiter + root + path.delimiter}).PYTHONPATH, root);
 });
 
-test('workspace modules and sitecustomize cannot run inside a credential-bearing Host query', /** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: workspace modules and sitecustomize cannot run inside a credential-bearing Host query. */ async t => {
+test('workspace modules and sitecustomize cannot run inside a credential-bearing Host query', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-python-import-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
   const workspace = path.join(root, 'workspace'), trusted = path.join(root, 'trusted');

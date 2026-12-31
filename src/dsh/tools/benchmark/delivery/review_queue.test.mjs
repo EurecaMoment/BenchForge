@@ -138,69 +138,71 @@ test('automatic review runner wakes only for due bounded shard retries', () => {
 });
 
 
-test('the durable S3 queue auto-resumes a due transient shard without S5 seals', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-s3-auto-resume-'));
+async function checkS3Retry(t, {retryDelay, timeout, triggerByEvent = false}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-s3-retry-'));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const run = path.join(root, 'run');
+  const plan = path.join(root, 'plan.json');
+  const statePath = path.join(run, 'state.json');
+  await fs.mkdir(run);
+  await fs.writeFile(plan, '{}');
+  await fs.writeFile(statePath, JSON.stringify({
+    state: 'waiting',
+    execution_mode: 'production',
+    source_plan: plan,
+    run_path: run,
+    ready_queue: {items: {
+      collection_1: {state: 'waiting', retryable: true, retry_at: new Date(Date.now() + retryDelay).toISOString()},
+    }},
+    steps: {collection_1: {state: 'waiting', result: {stage: 'S3'}}},
+  }));
+  const parent = {id: 'session-parent', status: 'running', session: {header: {id: 'session-parent'}}};
+  const handlers = new Map();
+  const warnings = [];
+  let advances = 0;
   let cleanup;
   try {
-    const run = path.join(root, 'run');
-    const plan = path.join(root, 'plan.json');
-    await fs.mkdir(run, {recursive:true});
-    await fs.writeFile(plan, '{}');
-    await fs.writeFile(path.join(run, 'state.json'), JSON.stringify({
-      state:'waiting',
-      execution_mode:'production',
-      source_plan:plan,
-      run_path:run,
-      ready_queue:{items:{
-        collection_1:{state:'waiting',retryable:true,retry_at:new Date(Date.now()+60000).toISOString()},
-      }},
-      steps:{collection_1:{state:'waiting',result:{stage:'S3'}}},
-    }));
-    const parent = {id:'session-parent', status:'running', session:{header:{id:'session-parent'}}};
-    const handlers = new Map();
-    let advances = 0;
-    const warnings = [];
-    const ctx = {
-      agents:{get:id=>id===parent.id?parent:undefined,list:()=>[parent]},
-      logger:()=>({warn(error){warnings.push(error?.stack || String(error));}}),
-      on:(name,handler)=>handlers.set(name,handler),
-      effect:register=>{cleanup=register();},
-    };
-    attachReviewQueue(ctx, {
-      review:async()=>({state:'reviewed'}),
-      advance:async()=>{
+    attachReviewQueue({
+      agents: {get: id => id === parent.id ? parent : undefined, list: () => [parent]},
+      logger: () => ({warn: error => warnings.push(error?.stack || String(error))}),
+      on: (name, handler) => handlers.set(name, handler),
+      effect: register => { cleanup = register(); },
+    }, {
+      review: async () => ({state: 'reviewed'}),
+      advance: async () => {
         advances++;
-        const state = JSON.parse(await fs.readFile(path.join(run, 'state.json'),'utf8'));
-        state.state='running';
-        state.ready_queue={items:{}};
-        await fs.writeFile(path.join(run, 'state.json'),JSON.stringify(state));
+        const state = JSON.parse(await fs.readFile(statePath, 'utf8'));
+        state.state = 'running';
+        state.ready_queue = {items: {}};
+        await fs.writeFile(statePath, JSON.stringify(state));
         return {};
       },
-      scopeFor:async()=>({session_id:parent.id,root_path:root}),
-      targetFor:()=>({run,plan}),
-      limit:2,
+      scopeFor: async () => ({session_id: parent.id, root_path: root}),
+      targetFor: () => ({run, plan}),
+      limit: 2,
     });
-    handlers.get('session/event')(parent.session,{
-      type:'tool/result',
-      data:{message:{toolName:'benchforge_pipeline_run'}},
-    });
-    await new Promise(resolve=>setTimeout(resolve,850));
-    const state=JSON.parse(await fs.readFile(path.join(run,'state.json'),'utf8'));
-    state.ready_queue.items.collection_1.retry_at=new Date(Date.now()-1000).toISOString();
-    await fs.writeFile(path.join(run,'state.json'),JSON.stringify(state));
-    handlers.get('session/event')(parent.session,{
-      type:'tool/result',
-      data:{message:{toolName:'benchforge_pipeline_run'}},
-    });
-    const deadline=Date.now()+1000;
-    while(!advances&&Date.now()<deadline)
-      await new Promise(resolve=>setTimeout(resolve,25));
-    assert.equal(advances,1,warnings.join('\n'));
+    if (triggerByEvent) {
+      const notify = () => handlers.get('session/event')(parent.session, {
+        type: 'tool/result', data: {message: {toolName: 'benchforge_pipeline_run'}},
+      });
+      notify();
+      await new Promise(resolve => setTimeout(resolve, 850));
+      const state = JSON.parse(await fs.readFile(statePath, 'utf8'));
+      state.ready_queue.items.collection_1.retry_at = new Date(Date.now() - 1000).toISOString();
+      await fs.writeFile(statePath, JSON.stringify(state));
+      notify();
+    }
+    const deadline = Date.now() + timeout;
+    while (!advances && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(advances, 1, warnings.join('\n'));
   } finally {
     cleanup?.();
-    await fs.rm(root,{recursive:true,force:true});
   }
-});
+}
+
+test('the durable S3 queue auto-resumes a due transient shard without S5 seals', t =>
+  checkS3Retry(t, {retryDelay: 60000, timeout: 1000, triggerByEvent: true}));
 
 
 test('S5 review queue commits dispatch state before starting blind reviewers', async () => {
@@ -270,56 +272,8 @@ test('S5 review queue commits dispatch state before starting blind reviewers', a
 });
 
 
-test('the durable S3 queue arms a timer before its transient retry deadline', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-s3-retry-deadline-'));
-  let cleanupQueue;
-  try {
-    const run = path.join(root, 'run');
-    const plan = path.join(root, 'plan.json');
-    await fs.mkdir(run, {recursive:true});
-    await fs.writeFile(plan, '{}');
-    await fs.writeFile(path.join(run, 'state.json'), JSON.stringify({
-      state:'waiting',
-      execution_mode:'production',
-      source_plan:plan,
-      run_path:run,
-      ready_queue:{items:{
-        collection_1:{state:'waiting',retryable:true,retry_at:new Date(Date.now()+1200).toISOString()},
-      }},
-      steps:{collection_1:{state:'waiting',result:{stage:'S3'}}},
-    }));
-    const parent={id:'session-parent',status:'running',session:{header:{id:'session-parent'}}};
-    let advances=0;
-    const warnings=[];
-    const ctx={
-      agents:{get:id=>id===parent.id?parent:undefined,list:()=>[parent]},
-      logger:()=>({warn(error){warnings.push(error?.stack || String(error));}}),
-      on(){},
-      effect:register=>{cleanupQueue=register();},
-    };
-    attachReviewQueue(ctx,{
-      review:async()=>({state:'reviewed'}),
-      advance:async()=>{
-        advances++;
-        const state=JSON.parse(await fs.readFile(path.join(run,'state.json'),'utf8'));
-        state.state='running';
-        state.ready_queue={items:{}};
-        await fs.writeFile(path.join(run,'state.json'),JSON.stringify(state));
-        return {};
-      },
-      scopeFor:async()=>({session_id:parent.id,root_path:root}),
-      targetFor:()=>({run,plan}),
-      limit:2,
-    });
-    const deadline=Date.now()+2500;
-    while(!advances&&Date.now()<deadline)
-      await new Promise(resolve=>setTimeout(resolve,25));
-    assert.equal(advances,1,warnings.join('\n'));
-  } finally {
-    cleanupQueue?.();
-    await fs.rm(root,{recursive:true,force:true});
-  }
-});
+test('the durable S3 queue arms a timer before its transient retry deadline', t =>
+  checkS3Retry(t, {retryDelay: 1200, timeout: 2500}));
 
 test('review scheduling survives a temporarily unmounted session service and ignores stale callbacks', () => {
   const parent = {id: 'parent', session: {header: {id: 'parent'}}};

@@ -15,27 +15,12 @@ from service_access.configuration import model_settings
 from service_access.runtime_config import environment_value
 from service_access.runtime_config import read_json
 from storage.files import write_json
+from storage.file_versions import file_record as _file_record
 from service_access.progress import record_progress
 from capabilities.asset_generation.mesh_appearance import CrossedTreeCards, inspect_mesh_appearance, is_tree_label
 from capabilities.asset_generation.model_client import ModelClient
 from service_access.provider_errors import ResourceWait as ResourceWait
 from service_access.request_context import check_cancelled
-
-
-# Record absolute path, size, and nanosecond modification time of source files to identify generation inputs.
-def _file_record(path):
-    path = Path(path).resolve()
-    stat = path.stat()
-    return {'path': str(path), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
-
-
-# Determine if a path is within a given root directory; return false if a relative path cannot be obtained.
-def _inside(path, root):
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
 
 
 # Read the model registry specified by the environment; use empty configuration if unconfigured or file missing.
@@ -165,7 +150,7 @@ class GenerationTools:
         path = Path(value).expanduser().resolve()
         roots = [self.root, Path(environment_value('BENCHFORGE_TASK_ROOT', self.root / 'operator_workspaces')).resolve(),
                  *(Path(p).expanduser().resolve() for p in environment_value('BENCHFORGE_IMPORT_ROOTS', '').split(os.pathsep) if p)]
-        if not path.is_file() or not any(_inside(path, root) for root in roots):
+        if not path.is_file() or not any(path.is_relative_to(root) for root in roots):
             raise ValueError('source must be a file inside the artifact root, task workspace or BENCHFORGE_IMPORT_ROOTS')
         return path
 

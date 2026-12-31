@@ -66,9 +66,7 @@ class SpatialScoreBoundaryTests(unittest.TestCase):
 
 class SpatialEvaluationTests(unittest.TestCase):
     def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dataset = self.root / 'dataset'
         self.partition = self.dataset / 'curriculum_dev'
         self.partition.mkdir(parents=True)

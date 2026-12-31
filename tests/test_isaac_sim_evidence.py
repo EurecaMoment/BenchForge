@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from capabilities.isaac_sim.authoring import compile_scene, UnsupportedScene
+from capabilities.isaac_sim.authoring import compile_scene
 from capabilities.isaac_sim.capture_stage import _native_imports
 from capabilities.isaac_sim.evidence import measured_entities, save_frame
 from storage.files import write_json

@@ -3,23 +3,30 @@
 # Labels are scoped to their original question. Opaque IDs and free text are never translated.
 from capabilities import legacy_input as historic
 
+_HORIZONTAL = {historic.left: 'left', historic.right: 'right'}
+_IMAGE = {**_HORIZONTAL, historic.down: 'down', historic.up: 'up'}
+_RELATIVE = {**_IMAGE, historic.front: 'in front', historic.back: 'behind'}
+_SHAPES = {historic.sphere: 'sphere', historic.cylinder: 'cylinder', historic.cone: 'cone',
+           historic.cube: 'cube', historic.cuboid: 'cuboid'}
+_ROTATION = {historic.clockwise: 'clockwise', historic.counterclockwise: 'counterclockwise'}
+
 _LABELS = {
     'C05-T01': {historic.smaller: 'Smaller', historic.larger: 'Larger', historic.same: 'Same'},
-    'C15-T01': {historic.left: 'left', historic.right: 'right', historic.down: 'down', historic.up: 'up', historic.front: 'forward', historic.back: 'backward'},
+    'C15-T01': {**_IMAGE, historic.front: 'forward', historic.back: 'backward'},
     'C16-T01': {historic.stationary: 'stationary'},
     'C19-T03': {historic.front_face: 'front', historic.back_face: 'back', historic.left_side: 'left', historic.right_side: 'right'},
-    'C20-T01': {historic.left: 'left', historic.right: 'right', historic.down: 'down', historic.up: 'up', historic.front: 'in front', historic.back: 'behind'},
+    'C20-T01': _RELATIVE.copy(),
     'C22-T01': {historic.north: 'north', historic.south: 'south', historic.west: 'west', historic.east: 'east'},
     'C24-T01': {f'{name}_{axis.lower()}': sign + axis
                  for name, sign in (('positive', '+'), ('negative', '-')) for axis in 'XYZ'},
     'C25-T01': {historic.back: 'behind', historic.front: 'in front', historic.left: 'left', historic.right: 'right'},
     'C26-T01': {historic.less_than: 'less than', historic.greater_than: 'greater than'},
     'C28-T03': {historic.both: 'both', historic.neither: 'neither'},
-    'C45-T01': {historic.clockwise: 'clockwise', historic.counterclockwise: 'counterclockwise'},
-    'C54-T01': {historic.left: 'left', historic.right: 'right'},
-    'C55-T01': {historic.left: 'left', historic.right: 'right'},
-    'C65-T03': {historic.sphere: 'sphere', historic.cylinder: 'cylinder', historic.cone: 'cone', historic.cube: 'cube', historic.cuboid: 'cuboid'},
-    'C73-T01': {historic.left: 'left', historic.right: 'right', historic.down: 'down', historic.up: 'up', historic.front: 'in front', historic.back: 'behind'},
+    'C45-T01': _ROTATION.copy(),
+    'C54-T01': _HORIZONTAL.copy(),
+    'C55-T01': _HORIZONTAL.copy(),
+    'C65-T03': _SHAPES.copy(),
+    'C73-T01': _RELATIVE.copy(),
 }
 
 
@@ -79,13 +86,8 @@ _PARAMETERS = {
     'Landing': 'landed',
     historic.airborne: 'still airborne',
     'Still in Air': 'still airborne',
-    historic.sphere: 'sphere',
-    historic.cylinder: 'cylinder',
-    historic.cone: 'cone',
-    historic.cube: 'cube',
-    historic.cuboid: 'cuboid',
-    historic.clockwise: 'clockwise',
-    historic.counterclockwise: 'counterclockwise',
+    **_SHAPES,
+    **_ROTATION,
 }
 
 

@@ -27,7 +27,6 @@ class LibraryClosureTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    # Verify that external, absolute, and encoded parent-directory dependency references are all rejected.
     def test_external_absolute_and_encoded_parent_references_are_rejected(self):
         path = self.root / "mesh.gltf"
         for reference in ("../secret.png", "%2e%2e/secret.png", "file:///etc/passwd", "https://host/a.png", "/other/image.png"):

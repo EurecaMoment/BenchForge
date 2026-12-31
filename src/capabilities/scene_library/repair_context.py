@@ -33,7 +33,6 @@ def _brief(value, limit=650):
                                               'entries': len(value) if isinstance(value, (list, dict)) else None}
 
 
-# Compare revision differences by stable object identifiers to avoid misinterpreting array reordering as pose changes.
 def scene_changes(before, after, older=None, max_changes=48):
     """Compare by stable object IDs; array reorder cannot mimic a changed pose."""
     left = {o['id']: o for o in before.get('objects', [])}
@@ -84,7 +83,6 @@ def _view_paths(folder, feedback, limit):
     return [paths[name] for name in order[:limit]], sorted(set(counts)-set(paths))
 
 
-# Apply context budget after assembling all attachments, retaining counts of omitted items per category.
 def bound_repair_context(context):
     """Apply the budget after all attachments are assembled; keep omission counts."""
     execution = context.get('current_execution', {})
@@ -103,7 +101,6 @@ def bound_repair_context(context):
     return context
 
 
-# Read the current and previous specified revisions to build repair context, attaching up to six current and two historical images.
 def build_repair_context(current, previous=None):
     """Read two specific revision folders, at most 6 current + 2 prior images."""
     current = Path(current)

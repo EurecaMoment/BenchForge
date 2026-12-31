@@ -30,9 +30,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux 
 class LayoutAccessTests(unittest.TestCase):
     def setUp(self):
         """Prepare real storage commit logic, replacing only database connections and background generation execution."""
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = object.__new__(Store)
         self.store.root = self.root
         self.store.artifact_free_reserve = 0

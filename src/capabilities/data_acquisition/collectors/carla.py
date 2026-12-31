@@ -742,17 +742,11 @@ def capture_map(client, world, map_name, args, rng):
     vehicle = None
     camera_sensors = {}  # {cam_name: {"actor": cam, "queue": q}}
 
-    # Stop old sensors and destroy the collection vehicle, then re-establish the vehicle and camera combination.
-    def respawn_rig():
-        nonlocal vehicle, camera_sensors
-        if camera_sensors:
-            for cam_name, info in camera_sensors.items():
+    def destroy_rig():
+        for info in camera_sensors.values():
+            for key in ('actor', 'inst_actor'):
                 try:
-                    info["actor"].stop()
-                except Exception:
-                    pass
-                try:
-                    info["inst_actor"].stop()
+                    info[key].stop()
                 except Exception:
                     pass
         destroy_actors(
@@ -761,6 +755,10 @@ def capture_map(client, world, map_name, args, rng):
             + [info["inst_actor"] for info in camera_sensors.values()]
             + [vehicle],
         )
+
+    def respawn_rig():
+        nonlocal vehicle, camera_sensors
+        destroy_rig()
         vehicle, camera_sensors = setup_vehicle_and_camera(
             world, traffic_manager, blueprints, spawn_points, args, rng
         )
@@ -898,21 +896,7 @@ def capture_map(client, world, map_name, args, rng):
                 f"cameras={','.join(camera_sensors)} speed={current_speed:.2f}mps dist={total_distance:.2f}m"
             )
     finally:
-        for cam_name, info in camera_sensors.items():
-            try:
-                info["actor"].stop()
-            except Exception:
-                pass
-            try:
-                info["inst_actor"].stop()
-            except Exception:
-                pass
-        destroy_actors(
-            client,
-            sensor_actors(camera_sensors)
-            + [info["inst_actor"] for info in camera_sensors.values()]
-            + [vehicle],
-        )
+        destroy_rig()
         reset_world(world, traffic_manager)
 
     elapsed = time.time() - start_time

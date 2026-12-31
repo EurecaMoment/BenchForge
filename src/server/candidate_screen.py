@@ -12,7 +12,7 @@ from threading import Lock
 from capabilities.dataset_authoring.collection_recovery import candidate_identity
 from capabilities.task_catalog.benchmark import all_templates
 from service_access.access_scope import current_access, workspace_path
-from storage.confined_files import open_directory, open_read, read_bytes
+from storage.confined_files import open_read, read_bytes
 
 
 _MAX_BYTES = 64 * 1024 * 1024

@@ -15,9 +15,7 @@ from tests.database_fixtures import use_postgres
 class PipelineDocumentSnapshotTests(TestCase):
     def setUp(self):
         self.engine = engine_for(use_postgres(self))
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.scope = register_session_workspace(self.engine, host_id="host", session_id="session",
             owner_id="owner", root_path=self.root)
 

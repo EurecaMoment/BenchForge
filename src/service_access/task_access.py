@@ -7,7 +7,6 @@ from service_access.access_scope import TrustedAccess, current_access
 from storage.access_identity import resolve_access_scope
 
 
-# Restore access scope from stored runs and work items, rejecting incomplete DSH identities as operator tasks.
 def task_access(engine, task_id):
     """Restore scope without treating incomplete DSH ownership as operator work."""
     with engine.connect() as connection:

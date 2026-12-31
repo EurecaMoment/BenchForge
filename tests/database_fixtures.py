@@ -1,6 +1,8 @@
 """Disposable PostgreSQL schemas scoped to individual regression tests."""
 
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import uuid
 from unittest.mock import patch
 
@@ -35,3 +37,16 @@ def use_postgres(test):
     os.environ.pop('BENCHFORGE_SERVICE_CONFIG', None)
     initialize_schema(engine_for(database_url))
     return database_url
+
+
+def workspace_pair(test, engine):
+    from storage.access_identity import register_session_workspace
+
+    root = Path(test.enterContext(TemporaryDirectory()))
+    scopes = []
+    for name in ('a', 'b'):
+        directory = root / name
+        directory.mkdir()
+        scopes.append(register_session_workspace(engine, host_id='host', session_id='session-' + name,
+                                                 owner_id='owner', root_path=directory))
+    return root, scopes

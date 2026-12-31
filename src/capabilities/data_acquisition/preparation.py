@@ -6,7 +6,6 @@ import json
 import shutil
 import urllib.request
 from urllib.parse import urlsplit
-from collections import Counter
 from pathlib import Path
 from capabilities.data_acquisition.source_files import (
     open_source, read_source as read, source_path, source_rows as rows, text_source,

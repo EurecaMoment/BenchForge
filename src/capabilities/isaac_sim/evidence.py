@@ -13,7 +13,6 @@ from storage.capture_arrays import load_capture_array, save_capture_array
 from capabilities.capture.quality import assess_view
 
 
-# Select evidence from downloaded files using only artifact handles owned by the current task.
 def resolve_artifact(reference, files):
     """Only job-owned artifact handles can select a downloaded file."""
     if not isinstance(reference, str) or not reference.startswith('artifact://'):
@@ -24,7 +23,6 @@ def resolve_artifact(reference, files):
     return Path(matches[0]['source_path'])
 
 
-# Extract entity facts from post-native-simulation transforms and colliders, keeping uploaded geometry records immutable.
 def measured_entities(compiled, prims):
     """Use native post-step transforms/colliders; uploaded geometry stays immutable."""
     by_path = {row['path']: row for row in prims}

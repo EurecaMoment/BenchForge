@@ -26,7 +26,6 @@ def _template_statistics(groups):
     return result
 
 
-# Aggregate template coverage, duplicate comparisons, and answer shortcuts to support data selection review.
 def collection_diagnostics(public, authority, evidence, candidates, selected, target, scene_family):
     """Measure coverage, repeated comparisons, and answer shortcuts for review."""
     frames = {frame['frame_id']: frame for frame in evidence['frames']}

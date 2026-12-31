@@ -1,6 +1,5 @@
 """Regressions for retained S3/S5 parity and durable public skill decisions."""
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

@@ -232,6 +232,16 @@ def save_visual_probe(attempt, index, rgb):
     return relative
 
 
+def _bind_environment_coverage(attempt, context, environment_program):
+    """Preserve the request identity of probes saved before environment coverage."""
+    saved = attempt / REPORT_NAME
+    if saved.is_file() and not json.loads(saved.read_bytes()).get('inputs', {}).get('environment_coverage'):
+        return None
+    if environment_program is not None:
+        context['environment_coverage'] = True
+    return environment_program
+
+
 def run_exposure_preflight(requests, attempt, identity, physics_tick, cameras, views, render, *, targets=(), reused_rows=None, view_modes=None, environment_program=None, visual_probe=None, geometry_only_indices=(), visual_batch=None):
     if not views:
         return None
@@ -256,12 +266,7 @@ def run_exposure_preflight(requests, attempt, identity, physics_tick, cameras, v
         if visual_probe is None:
             raise ValueError('Geometry-only exposure requires a visual RGB probe')
         context['geometry_only_indices'] = sorted(geometry_only_indices)
-    # Keep existing in-flight request identity. New probes bind the environment.
-    saved = attempt / REPORT_NAME
-    if saved.is_file() and not json.loads(saved.read_bytes()).get('inputs', {}).get('environment_coverage'):
-        environment_program = None
-    if environment_program is not None:
-        context['environment_coverage'] = True
+    environment_program = _bind_environment_coverage(attempt, context, environment_program)
     cached, report = cached_preflight(attempt, context)
     if cached:
         return report
@@ -414,11 +419,7 @@ def run_snapshot_exposure_preflight(jobs, attempt, plan, targets, *, environment
     context = {'mode': 'shared_snapshot', 'physics_tick': step, 'size': size, 'spp': spp,
                'cameras': [[view['index'], view['camera']] for view in plan['views']],
                'targets': sorted(targets)}
-    saved = attempt / REPORT_NAME
-    if saved.is_file() and not json.loads(saved.read_bytes()).get('inputs', {}).get('environment_coverage'):
-        environment_program = None
-    if environment_program is not None:
-        context['environment_coverage'] = True
+    environment_program = _bind_environment_coverage(attempt, context, environment_program)
     cached, report = cached_preflight(attempt, context)
     if cached:
         return report

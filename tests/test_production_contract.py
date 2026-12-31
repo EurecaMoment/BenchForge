@@ -95,7 +95,6 @@ class ProductionContractTests(unittest.TestCase):
         return [{'id': 'questions', 'uses': 'templates.produce', 'arguments': {'evidence': '$inputs.evidence'}},
                 {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}}]
 
-    # Verify that the default completion plan has all production stages and necessary dependencies.
     def test_default_plan_has_all_stage_dependencies(self):
         steps = complete_production_steps(self.recipe())
         validate_production_steps(steps)
@@ -211,7 +210,6 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'service acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
-    # Verify that modifying local version notes cannot re-validate evidence that has changed.
     def test_changed_evidence_cannot_be_reapproved_with_a_local_version_edit(self):
         store, folder, task = self.service()
         changed = folder / 'capture/evidence.json'
@@ -222,7 +220,6 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed since acceptance'):
             accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
 
-    # Verify that the identity of accepted scene groups is provided by service receipts.
     def test_accepted_scene_identity_comes_from_service(self):
         store, _folder, _task = self.service()
         result = accepted_scenes(store, [{'task_id': 'sf_example.scene0', 'revision': 0}])
@@ -326,7 +323,6 @@ class ProductionContractTests(unittest.TestCase):
                     validate_planned_scenes([source], {'scenes': {'allow_new_scenes': True,
                                                                    'designs': [changed]}}, plan_family='current')
 
-    # Verify that static scenes or camera movements cannot impersonate robot control turns.
     def test_episode_claim_cannot_use_static_scene_or_camera_motion_as_robot_control(self):
         with self.assertRaisesRegex(ValueError, 'Native episode is unavailable'):
             validate_native_episode({'provenance': {'native_episode_id': 'walk'}}, {}, required=True)
@@ -380,7 +376,6 @@ class ProductionContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'steps must increase'):
             validate_native_episode(record, receipt, required=True, robot_locomotion=True)
 
-    # Verify that trajectory endpoints or rewritten files alone are insufficient for trajectory acceptance.
     def test_trajectory_endpoints_and_rewritten_files_are_not_accepted(self):
         _store, folder, task = self.service()
         trajectory = folder / 'capture/trajectory.json'

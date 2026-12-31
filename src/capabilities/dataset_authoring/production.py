@@ -32,11 +32,9 @@ from capabilities.dataset_authoring.collection_recovery import (
 from capabilities.dataset_authoring.replay_cache import cached_file, with_replay_cache
 from capabilities.dataset_authoring.public_assets import (
     PRIVATE_PATH_PARTS, PUBLIC_IMAGE_SUFFIXES, PUBLIC_SENSOR_SCHEMA, PUBLIC_VIDEO_SUFFIXES,
-    public_asset_references, public_json_bundle, sensor_files, sensor_page_references, validate_public_assets,
+    public_json_bundle, sensor_files, sensor_page_references, validate_public_assets,
 )
-from capabilities.dataset_authoring.public_sensors import (
-    SCHEMA as PUBLIC_SENSOR_SCHEMA_V2, is_sensor_page, validate_sensor_manifest, validate_sensor_pages,
-)
+from capabilities.dataset_authoring.public_sensors import SCHEMA as PUBLIC_SENSOR_SCHEMA_V2
 from capabilities.dataset_authoring.item_index import write_indexed
 from capabilities.dataset_authoring.answer_contracts import SCORERS, validate_answer
 from capabilities.dataset_authoring.answer_contracts import validate_contract_declaration
@@ -52,7 +50,7 @@ from capabilities.dataset_authoring.source_binding import (
 )
 from capabilities.task_catalog.execution_support import execution_template_id
 from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import SceneReceipts, production_fields, retained_references
+from service_access.production_receipts import SceneReceipts, production_fields
 
 def observation_bundles(row, resolve, read_bytes):
     from capabilities.dataset_authoring.observation_inputs import references, row_files
@@ -388,7 +386,6 @@ def packaged_public_assets(questions, root):
     return sorted(assets)
 
 
-# Accept only decodable public observation media; reject arbitrary source files or private sources.
 def validate_public_media(files, private_source=None):
     """Accept only decodable observations, never arbitrary source files."""
     private_source = Path(private_source).resolve() if private_source else None

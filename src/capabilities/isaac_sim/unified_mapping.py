@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import math
 
-from capabilities.isaac_sim.unified_requirements import UnsupportedScene, capture_requirement_issues, unified_service_error
+from capabilities.isaac_sim.unified_requirements import (
+    UnsupportedScene, _issue, capture_requirement_issues, unified_service_error,
+)
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.geometry.support_graph import objects_in_support_order
 
@@ -18,13 +20,6 @@ DEFAULT_SIMULATION = {'steps': 180, 'dt': 1 / 60, 'gravity': 9.81, 'ground': Fal
                       'capture_every_steps': None, 'capture_target_frames': 24}
 DEFAULT_RENDER = {'fov_degrees': 50.0, 'seed': 0, 'image_size': 768, 'samples_per_pixel': 32}
 PROTOCOL = 'isaacsim_rpc.v1.SimulationService'
-
-
-# Construct blocking issue with field path and object identifier.
-def _issue(path, message, object_id=None):
-    return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
-            'basis': 'isaacsim_rpc.v1', 'severity': 'error', 'blocking': True,
-            **({'object_ids': [object_id]} if isinstance(object_id, str) else {})}
 
 
 def _vec(values):

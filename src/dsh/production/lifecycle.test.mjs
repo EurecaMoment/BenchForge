@@ -5,7 +5,7 @@ import {createProductionLifecycle, deferRecoveryQuestion, recoveryInstruction} f
 import {productionProjection} from './projection.mjs';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
 
-test('production projection consumes canonical execution metadata after a misspelled call', /** Verify the specific boundaries of production phase status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: production projection consumes canonical execution metadata after a misspelled call. */ () => {
+test('production projection consumes canonical execution metadata after a misspelled call', () => {
   let state = productionProjection.init({cwd: '/workspace'});
   state = productionProjection.apply(state, {type: 'tool/call', seq: 1, time: 1, data: {
     callId: 'c1', name: 'benchmarkforge_pipeline_plan', arguments: '{"workspace":"/wrokspace"}',
@@ -29,7 +29,7 @@ function harness(waitingForCapture=()=>false, waitingForPreparation=()=>false, o
     inbox:{nextTurn:[],nextStep:[]},/** Record the guidance message received by the current step and add it to the test inbox. */ steer:message=>{sent.push(message);agent.inbox.nextStep.push(message);},
     /** Log the follow-up message received in the next round and add it to the test inbox. */
     followup:message=>{sent.push(message);agent.inbox.nextTurn.push(message);}};
-  const table={/** Read in-memory records or mock services by test key. */ get:id=>records.get(id),/** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put:async(id,value)=>{records.set(id,value);},/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>records.entries()};
+  const table={get:id=>records.get(id),put:async(id,value)=>{records.set(id,value);},/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>records.entries()};
   /** Append incrementing sequence native events, reduce production projections, and immediately validate state structure. */
   const event=(type,data)=>{const row={seq:++seq,time:clock,type,data};events.push(row);state=productionProjection.apply(state,row);productionProjection.stateSchema.parse(state);return row;};
   let review={id:1,state:'waiting_user',deadline:400,stage:'S1'};
@@ -360,7 +360,7 @@ test('a review outage after changing stages schedules the current review and wak
   assert.equal(h.sent.at(-1).source.kind,'benchforge/production-resume');
 });
 
-test('restored production notices adopt migrated review IDs without rewriting session events', /** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: restored production notices adopt migrated review IDs without rewriting session events. */ async () => {
+test('restored production notices adopt migrated review IDs without rewriting session events', async () => {
   const h = harness(), runtime = h.create();
   h.plan();
   h.setReview({review_id: 42, state: 'waiting_user', deadline: 400, stage: 'S1'});
@@ -371,7 +371,7 @@ test('restored production notices adopt migrated review IDs without rewriting se
   await runtime.dispose();
 });
 
-test('capture submissions and terminal notices project distinct production states without approving scenes',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: capture submissions and terminal notices project distinct production states without approving scenes. */ ()=>{
+test('capture submissions and terminal notices project distinct production states without approving scenes',()=>{
   const h=harness();h.plan();
   h.receipt('benchforge_capture',{run_id:'sf_capture',state:'submitted',scene_acceptance:'pending'});
   assert.equal(h.view().state,'waiting_capture');assert.equal(h.view().stage,'S2');assert.equal(h.view().review,null);
@@ -482,7 +482,7 @@ test('the host-owned capture wait ends silently even without a visible progress 
   await runtime.dispose();
 });
 
-test('production is tracked before its first saved plan and an empty stop requests the next concrete action',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: production is tracked before its first saved plan and an empty stop requests the next concrete action. */ async()=>{
+test('production is tracked before its first saved plan and an empty stop requests the next concrete action',async()=>{
   const h=harness();h.event('turn/start',{turn:1});h.event('user/message',productionRequest);
   h.event('assistant/message',{message:{content:[{type:'text',text:'Read the contract first.'}]}});
   h.receipt('benchforge_pipeline_catalog',{items:[]});h.event('assistant/message',emptyReply);
@@ -492,7 +492,7 @@ test('production is tracked before its first saved plan and an empty stop reques
   assert.equal(h.sent.at(-1).source.kind,'benchforge/production-continue');await runtime.dispose();
 });
 
-test('repeated empty stops fail visibly after bounded recovery, including a host reload',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: repeated empty stops fail visibly after bounded recovery, including a host reload. */ async()=>{
+test('repeated empty stops fail visibly after bounded recovery, including a host reload',async()=>{
   const h=harness();h.event('turn/start',{turn:1});h.event('user/message',productionRequest);
   let runtime=h.create();
   for(let attempt=0;attempt<2;attempt++){
@@ -506,13 +506,13 @@ test('repeated empty stops fail visibly after bounded recovery, including a host
   assert.equal(h.sent.length,2);await runtime.dispose();
 });
 
-test('an old completed turn without a production receipt replays as unfinished',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: an old completed turn without a production receipt replays as unfinished. */ ()=>{
+test('an old completed turn without a production receipt replays as unfinished',()=>{
   const h=harness();h.event('turn/start',{turn:1});h.event('user/message',productionRequest);
   h.event('assistant/message',emptyReply);h.event('turn/end',{turn:1,reason:{kind:'completed'}});
   assert.equal(h.view().state,'incomplete');assert.equal(h.view().running,false);assert.equal(h.view().delivered,false);
 });
 
-test('the ending failure replaces an older tool error without declaring production complete',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: the ending failure replaces an older tool error without declaring production complete. */ ()=>{
+test('the ending failure replaces an older tool error without declaring production complete',()=>{
   const h=harness();h.event('turn/start',{turn:1});h.event('user/message',productionRequest);
   h.event('tool/call',{name:'benchforge_isaac_sim',callId:'failed-call',arguments:'{}'});
   h.event('tool/result',{message:{toolCallId:'failed-call',isError:true,content:[{type:'text',text:'Older capability error'}]}});
@@ -521,14 +521,14 @@ test('the ending failure replaces an older tool error without declaring producti
   assert.equal(h.view().running,false);assert.equal(h.view().delivered,false);
 });
 
-test('system summaries and quoted execution-mode mentions do not start production',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: system summaries and quoted execution-mode mentions do not start production. */ ()=>{
+test('system summaries and quoted execution-mode mentions do not start production',()=>{
   const h=harness();h.event('turn/start',{turn:1});
   h.event('user/message',{...productionRequest,source:{kind:'compaction'}});
   h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:'Explain the meaning of execution_mode=production'}]});
   assert.equal(h.view().active,false);
 });
 
-test('a released review cannot permit a premature final reply to replace continuing production',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: a released review cannot permit a premature final reply to replace continuing production. */ async()=>{
+test('a released review cannot permit a premature final reply to replace continuing production',async()=>{
   const h=harness();h.plan();h.setReview({review_id:1,state:'continued',deadline:100,stage:'S1'});
   h.event('assistant/message',{message:{content:[{type:'text',text:'Continue next.'}]}});
   const runtime=h.create();await runtime.stopping({agent:h.agent,turn:1});
@@ -539,7 +539,7 @@ test('a released review cannot permit a premature final reply to replace continu
   await runtime.dispose();
 });
 
-test('a real waiting gate with a visible update can end its turn without skipping the gate',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: a real waiting gate with a visible update can end its turn without skipping the gate. */ async()=>{
+test('a real waiting gate with a visible update can end its turn without skipping the gate',async()=>{
   const h=harness();h.plan();h.event('assistant/message',{message:{content:[{type:'text',text:'Plan saved; awaiting review window.'}]}});
   const runtime=h.create();await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,0);
@@ -562,7 +562,7 @@ test('a silent stop at a real waiting gate receives one status prompt',async t=>
   assert.equal(h.records.get(h.agent.id).review.state,'waiting_user');
 });
 
-test('stop interrupts a pre-step queued behind a stuck background review and prevents a late continuation',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: stop interrupts a pre-step queued behind a stuck background review and prevents a late continuation. */ async()=>{
+test('stop interrupts a pre-step queued behind a stuck background review and prevents a late continuation',async()=>{
   const h=harness();h.plan();const controller=new AbortController(),entered=Promise.withResolvers(),backend=Promise.withResolvers();
   let backendSignal;
   const runtime=h.create(async(_workspace,_session,_id,_now,signal)=>{backendSignal=signal;entered.resolve();return backend.promise;});
@@ -579,7 +579,7 @@ test('stop interrupts a pre-step queued behind a stuck background review and pre
   await runtime.dispose();
 });
 
-test('PTC capture dispatches use the same production projection as native tools',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: PTC capture dispatches use the same production projection as native tools. */ ()=>{
+test('PTC capture dispatches use the same production projection as native tools',()=>{
   const {apply,init,stateSchema}=productionProjection;
   let state=init({cwd:'/workspace'});
   state=apply(state,{type:'tool/ptc-dispatch',seq:1,time:1,data:{subCallId:'plan',name:'benchforge_pipeline_plan',arguments:{workspace:'/workspace'},
@@ -599,7 +599,7 @@ test('tool activity remains visible without asking the model for a status report
   await runtime.dispose();
 });
 
-test('a stale projection never describes a released domain review as waiting',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: a stale projection never describes a released domain review as waiting. */ async()=>{
+test('a stale projection never describes a released domain review as waiting',async()=>{
   for(const state of ['elapsed','continued']) {
     const h=harness(),runtime=h.create();h.plan();h.setTime(161000);
     h.setReview({id:1,state,deadline:400,stage:'S1'});
@@ -612,7 +612,7 @@ test('a stale projection never describes a released domain review as waiting',/*
   }
 });
 
-test('an applied execution repair does not enqueue a second continuation for the same window',/** Verify specific boundaries for production phase status, review gates, and task continuation in this case, completing setup, invocation, and result assertions. Case: an applied execution repair does not enqueue a second continuation for the same window. */ async()=>{
+test('an applied execution repair does not enqueue a second continuation for the same window',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   h.setReview({id:1,state:'continued',deadline:400,stage:'S1'});h.setTime(400000);
   await runtime.refresh(h.agent.id);
@@ -785,7 +785,7 @@ test('release notices remain reusable after capture clears the current review wi
   await runtime.dispose();
 });
 
-test('long tool errors do not become model progress text',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: long tool errors do not become model progress text. */ ()=>{
+test('long tool errors do not become model progress text',()=>{
   const h=harness();h.plan();const before=h.view().lastTextAt;
   h.setTime(160000);h.receipt('benchforge_scene_status',{state:'SUCCEEDED'});
   assert.equal(h.view().lastTextAt,before);
@@ -809,14 +809,14 @@ test('a synchronous review release does not schedule another automatic release',
   assert.equal(h.sent.length,0);
 });
 
-test('review expiry continues the same plan exactly once across reload',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: review expiry continues the same plan exactly once across reload. */ async()=>{
+test('review expiry continues the same plan exactly once across reload',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);await runtime.dispose();
   h.agent.status='idle';h.setTime(400000);runtime=h.create();await runtime.resume(h.agent);await h.fire();await runtime.resume(h.agent);await h.fire();
   assert.equal(h.sent.length,1);assert.match(h.sent[0].content[0].text,/plan=\/workspace\/plan.json/);
   await runtime.dispose();
 });
 
-test('an enqueued notice lost before log commit is recovered after reload',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: an enqueued notice lost before log commit is recovered after reload. */ async()=>{
+test('an enqueued notice lost before log commit is recovered after reload',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);
   h.agent.status='idle';h.setTime(400000);await runtime.resume(h.agent);await h.fire();
   assert.equal(h.sent.length,1);await runtime.dispose();
@@ -828,7 +828,7 @@ test('an enqueued notice lost before log commit is recovered after reload',/** V
   assert.equal(h.sent.length,2);await runtime.dispose();
 });
 
-test('paused review and explicit cancellation never trigger continuation',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: paused review and explicit cancellation never trigger continuation. */ async()=>{
+test('paused review and explicit cancellation never trigger continuation',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   h.setTime(400000);h.setReview({id:1,state:'paused',deadline:400,stage:'S1'});
   await runtime.resume(h.agent);await h.fire();assert.equal(h.sent.length,0);
@@ -837,7 +837,7 @@ test('paused review and explicit cancellation never trigger continuation',/** Ve
   await runtime.refresh(h.agent.id);assert.equal(h.sent.length,0);await runtime.dispose();
 });
 
-test('manual continue can fall back when the prior notice has already settled',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: manual continue can fall back when the prior notice has already settled. */ async()=>{
+test('manual continue can fall back when the prior notice has already settled',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   h.agent.status='idle';h.setTime(400000);await runtime.resume(h.agent);await h.fire();
   h.event('user/message',h.sent[0]);h.agent.inbox.nextTurn=[];
@@ -846,7 +846,7 @@ test('manual continue can fall back when the prior notice has already settled',/
   assert.equal(h.sent.length,1);await runtime.dispose();
 });
 
-test('only an unload interruption is recoverable automatically',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: only an unload interruption is recoverable automatically. */ async()=>{
+test('only an unload interruption is recoverable automatically',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);await runtime.dispose();
   h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});
   h.agent.status='idle';h.setTime(401000);runtime=h.create();await runtime.resume(h.agent);await h.fire();
@@ -867,7 +867,7 @@ test('a resumed native S2 turn reopens dispatch after host disposal only', () =>
   }
 });
 
-test('a committed review notice does not suppress recovery after a later disposal',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: a committed review notice does not suppress recovery after a later disposal. */ async()=>{
+test('a committed review notice does not suppress recovery after a later disposal',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);
   h.agent.status='idle';h.setTime(401000);await runtime.resume(h.agent);await h.fire();
   h.event('user/message',h.sent[0]);h.agent.inbox.nextTurn=[];
@@ -879,7 +879,7 @@ test('a committed review notice does not suppress recovery after a later disposa
   assert.equal(h.sent.length,2);await runtime.dispose();
 });
 
-test('a released review and committed notice never override user cancellation',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: a released review and committed notice never override user cancellation. */ async()=>{
+test('a released review and committed notice never override user cancellation',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   h.setTime(401000);await runtime.resume(h.agent);await h.fire();
   h.event('user/message',h.sent[0]);h.agent.inbox.nextStep=[];
@@ -889,33 +889,33 @@ test('a released review and committed notice never override user cancellation',/
   assert.equal(h.sent.length,1);await runtime.dispose();
 });
 
-test('startup restores only an expired active production session',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: startup restores only an expired active production session. */ async()=>{
+test('startup restores only an expired active production session',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);await runtime.dispose();
   h.cold();h.agent.status='idle';h.setTime(401000);runtime=h.create();runtime.start();await h.fire();
   assert.equal(h.restores(),1);assert.equal(h.sent.length,1);await runtime.dispose();
 });
 
-test('a persisted paused review does not activate a cold session',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: a persisted paused review does not activate a cold session. */ async()=>{
+test('a persisted paused review does not activate a cold session',async()=>{
   const h=harness();h.plan();let runtime=h.create();await runtime.observe(h.agent);await runtime.dispose();
   h.cold();h.setTime(401000);h.setReview({id:1,state:'paused',deadline:400,stage:'S1'});
   runtime=h.create();runtime.start();await h.fire();
   assert.equal(h.restores(),0);assert.equal(h.sent.length,0);await runtime.dispose();
 });
 
-test('missing delivery gets a bounded stop-time reminder',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: missing delivery gets a bounded stop-time reminder. */ async()=>{
+test('missing delivery gets a bounded stop-time reminder',async()=>{
   const h=harness();h.plan();const runtime=h.create();h.receipt('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
   await runtime.stopping({agent:h.agent,turn:1});await runtime.stopping({agent:h.agent,turn:1});
   assert.equal(h.sent.length,1);assert.match(h.sent[0].content[0].text,/present/);
   await runtime.dispose();
 });
 
-test('read-only ordinary conversations do not acquire production lifecycle',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: read-only ordinary conversations do not acquire production lifecycle. */ async()=>{
+test('read-only ordinary conversations do not acquire production lifecycle',async()=>{
   const h=harness();h.event('turn/start',{turn:1});h.receipt('benchforge_pipeline_catalog',{items:[]});
   h.setTime(600000);const runtime=h.create();await h.preStep(runtime);
   assert.equal(h.view().active,false);assert.equal(h.sent.length,0);assert.equal(h.records.size,0);await runtime.dispose();
 });
 
-test('ordinary follow-up chat does not inherit a completed task reminder',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: ordinary follow-up chat does not inherit a completed task reminder. */ async()=>{
+test('ordinary follow-up chat does not inherit a completed task reminder',async()=>{
   const h=harness();h.plan();const runtime=h.create();
   h.receipt('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
   h.event('turn/end',{turn:1,reason:{kind:'completed'}});
@@ -924,14 +924,14 @@ test('ordinary follow-up chat does not inherit a completed task reminder',/** Ve
   assert.equal(h.sent.length,0);await runtime.dispose();
 });
 
-test('a rejected pre-step never changes admission or injects a progress message',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: a rejected pre-step never changes admission or injects a progress message. */ async()=>{
+test('a rejected pre-step never changes admission or injects a progress message',async()=>{
   const h=harness();h.plan();h.setTime(600000);const runtime=h.create();
   const rejected={kind:'reject',reason:'paused'};
   assert.equal(await runtime.preStep({agent:h.agent},async()=>rejected),rejected);
   assert.equal(h.sent.length,0);assert.equal(h.records.size,0);await runtime.dispose();
 });
 
-test('unchanged production state does not rewrite domain storage on every tool',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: unchanged production state does not rewrite domain storage on every tool. */ async()=>{
+test('unchanged production state does not rewrite domain storage on every tool',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   const initial=h.records.get(h.agent.id);
   h.event('tool/call',{name:'bash',callId:'shell',arguments:'{}'});await runtime.observe(h.agent);
@@ -956,7 +956,7 @@ test('ordinary progress stays in the workbench even after silence or reload',asy
   await restored.dispose();
 });
 
-test('backend rounds advance with the browser closed, retain their deadline after reload, then resume once',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: backend rounds advance with the browser closed, retain their deadline after reload, then resume once. */ async()=>{
+test('backend rounds advance with the browser closed, retain their deadline after reload, then resume once',async()=>{
   const h=harness();h.plan();let calls=0;
   /** Sequentially return multiple review windows and the final release status, verifying that timed progression respects the wait duration for each round. */
   const advance=async()=>{
@@ -978,14 +978,14 @@ test('backend rounds advance with the browser closed, retain their deadline afte
   await runtime.dispose();
 });
 
-test('a pending backend check cannot cause a zero-delay timer spin',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: a pending backend check cannot cause a zero-delay timer spin. */ async()=>{
+test('a pending backend check cannot cause a zero-delay timer spin',async()=>{
   const h=harness();h.plan();const runtime=h.create(async()=>({state:'waiting_user',deadline:100,stage:'S1'}));
   await runtime.observe(h.agent);await runtime.refresh(h.agent.id);
   assert.ok(h.timers.at(-1).ms>=1000);assert.equal(h.sent.length,0);
   await runtime.dispose();
 });
 
-test('stale tool projections cannot reset a deadline already advanced by the backend',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing preparation, invocation, and result assertions. Use case: stale tool projections cannot reset a deadline already advanced by the backend. */ async()=>{
+test('stale tool projections cannot reset a deadline already advanced by the backend',async()=>{
   const h=harness();h.plan();const runtime=h.create();
   h.setReview({id:1,state:'waiting_user',deadline:460,stage:'S1'});
   await runtime.observe(h.agent);
@@ -997,7 +997,7 @@ test('stale tool projections cannot reset a deadline already advanced by the bac
   await runtime.dispose();
 });
 
-test('failed artifact checks report the issue once without a production-resume notice',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: failed artifact checks report the issue once without a production-resume notice. */ async()=>{
+test('failed artifact checks report the issue once without a production-resume notice',async()=>{
   const h=harness();h.plan();h.agent.status='idle';
   const runtime=h.create(async()=>({state:'check_failed',deadline:100,stage:'S1',last_check:{checked_at:160},
     check_failure:{error:'Saved collection source changed'}}));
@@ -1025,7 +1025,7 @@ test('reload redelivers a failed check that was lost before its log commit', asy
   await runtime.dispose();
 });
 
-test('committed release notices refresh the projection and durable observer without advancing stages',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: committed release notices refresh the projection and durable observer without advancing stages. */ async()=>{
+test('committed release notices refresh the projection and durable observer without advancing stages',async()=>{
   const h=harness();h.plan();const runtime=h.create();await runtime.observe(h.agent);
   h.setReview({review_id:1,revision:9,state:'elapsed',deadline:400,stage:'S1'});
   await runtime.refresh(h.agent.id);
@@ -1039,7 +1039,7 @@ test('committed release notices refresh the projection and durable observer with
   await runtime.dispose();
 });
 
-test('a newly released review emits one actionable event and updates the projection',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: a newly released review emits one actionable event and updates the projection. */ async()=>{
+test('a newly released review emits one actionable event and updates the projection',async()=>{
   const h=harness();h.plan();const runtime=h.create();
   assert.deepEqual((await h.preStep(runtime)).messages,[]);
   h.setReview({review_id:1,revision:8,state:'continued',deadline:400,stage:'S1'});
@@ -1054,7 +1054,7 @@ test('a newly released review emits one actionable event and updates the project
   await runtime.dispose();
 });
 
-test('unstructured, obsolete and out-of-order notices cannot release a newer review',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: unstructured, obsolete and out-of-order notices cannot release a newer review. */ ()=>{
+test('unstructured, obsolete and out-of-order notices cannot release a newer review',()=>{
   const h=harness();h.plan();
   h.receipt('benchforge_stage_review',{review_id:2,revision:7,state:'paused',stage:'S2',artifact:'/workspace/scene.json',deadline:400});
   const source={kind:'benchforge/production-resume',noticeKey:'old',previousReviewId:1,
@@ -1069,7 +1069,7 @@ test('unstructured, obsolete and out-of-order notices cannot release a newer rev
   assert.equal(h.view().state,'paused');
 });
 
-test('continue recovery carries authoritative release and never mistakes a stale pause for a blocker',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: continue recovery carries authoritative release and never mistakes a stale pause for a blocker. */ async()=>{
+test('continue recovery carries authoritative release and never mistakes a stale pause for a blocker',async()=>{
   const h=harness();h.plan();
   h.receipt('benchforge_stage_review',{review_id:1,revision:3,state:'paused',stage:'S1',artifact:'/workspace/plan.json',deadline:400});
   h.setReview({review_id:1,revision:4,state:'continued',deadline:400,stage:'S1'});
@@ -1081,7 +1081,7 @@ test('continue recovery carries authoritative release and never mistakes a stale
   await runtime.dispose();
 });
 
-test('a successful canonical retry clears its own error but unrelated successes do not',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: a successful canonical retry clears its own error but unrelated successes do not. */ ()=>{
+test('a successful canonical retry clears its own error but unrelated successes do not',()=>{
   const h=harness();h.plan();
   h.event('tool/call',{name:'benchforge_scene_preflight',callId:'relative',arguments:'{"scene_program_path":"tasks/scene.json"}'});
   h.event('tool/result',{message:{toolCallId:'relative',isError:true,content:[{type:'text',text:'Relative path was not found'}]}});
@@ -1095,7 +1095,7 @@ test('a successful canonical retry clears its own error but unrelated successes 
   assert.equal(h.view().error,'');assert.equal(h.view().state,'planned');assert.equal(h.view().completed,0);
 });
 
-test('an earlier concurrent success cannot erase a newer failed invocation',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: an earlier concurrent success cannot erase a newer failed invocation. */ ()=>{
+test('an earlier concurrent success cannot erase a newer failed invocation',()=>{
   const h=harness();h.plan();
   h.event('tool/call',{name:'benchforge_scene_preflight',callId:'older',arguments:'{}'});
   h.event('tool/call',{name:'benchforge_scene_preflight',callId:'newer',arguments:'{}'});
@@ -1106,7 +1106,7 @@ test('an earlier concurrent success cannot erase a newer failed invocation',/** 
   assert.equal(h.view().error,'');
 });
 
-test('older tool receipts cannot downgrade a committed review notice or a newer review window',/** Verify the specific boundaries of production stage status, review gates, and task continuation in this use case, completing setup, invocation, and result assertions. Use case: older tool receipts cannot downgrade a committed review notice or a newer review window. */ ()=>{
+test('older tool receipts cannot downgrade a committed review notice or a newer review window',()=>{
   const h=harness();h.plan();
   h.event('user/message',{source:{kind:'benchforge/production-resume',noticeKey:'release',previousReviewId:1,
     review:{review_id:1,revision:9,state:'continued',stage:'S1',artifact:'/workspace/plan.json',deadline:400}}});

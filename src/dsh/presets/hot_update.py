@@ -242,22 +242,6 @@ def rolling_tool_update(profile, overlay, url, components, timeout=210, build_ro
         bind_release(patches, modules, revision, drain_timeout=timeout)
         return yaml.dump(patches, Dumper=Dumper, sort_keys=False, allow_unicode=True).encode()
 
-    def active_backend_tools():
-        children = set()
-        for thread in (host_proc / 'task').iterdir():
-            try:
-                children.update((thread / 'children').read_text().split())
-            except FileNotFoundError:
-                continue
-        for pid in children:
-            try:
-                command = Path('/proc', pid, 'cmdline').read_bytes().split(b'\0')
-            except FileNotFoundError:
-                continue
-            if any(part in command for part in (b'server.cli', b'server.operations', b'server.stage_review_cli')):
-                return True
-        return False
-
     if overlay is None:
         command = (host_proc / 'cmdline').read_bytes().split(b'\0')
         if b'--patch' in command:

@@ -31,9 +31,7 @@ def object_record(name, **changes):
 class SceneDiagnosticsTests(unittest.TestCase):
     # Creates an independent workspace and default scene program.
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.program = sample()
 
     # Invoke scenario checks with default empty policies, allowing tests to override programs and check options.
@@ -320,7 +318,6 @@ class SceneDiagnosticsTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(report['status'], 'needs_verification')
 
-    # Verify that independent errors for fields, objects, cameras, and other blocks are all collected.
     def test_independent_fields_objects_cameras_and_sections_are_collected(self):
         self.program['objects'] = [
             object_record('first', size=[0, 1, 1], xy=[1], mass_kg=-1,

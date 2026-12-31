@@ -44,7 +44,7 @@ class RealRunner(TestCase):
         self.assertEqual(bad['steps']['package']['state'], 'delivery_recovery')
         self.assertIn('package', bad['stage_review']['check_failure']['failed_package_shards'])
         old = bad['steps']['package']['result']
-        with patch.object(runner, 'execute_step', wraps=real) as steps, self.sample_passes():
+        with patch.object(runner, 'execute_step', wraps=real) as steps, fixture.preaudited_sample():
             from pipelines.benchmark.execution import stage_review
             with patch.object(stage_review, 'operation_workspace', return_value=self.root):
                 repaired = stage_review.call({'action': 'retry', '_dsh_context': {'session_id': self.session}}, self.root)
@@ -55,13 +55,6 @@ class RealRunner(TestCase):
         self.assertEqual(done['state'], 'completed', done)
         self.assertNotEqual(done['outputs']['package']['public_bundle'], old['public_bundle'])
         self.assertEqual(done['outputs']['package']['dataset'], old['dataset'])
-
-    def sample_passes(self):
-        from capabilities.evaluation.benchmark.delivery_quality import quality_work
-        def preaudited_sample(*args, **kwargs):
-            work = quality_work(*args, **kwargs)
-            return {item: {**value, 'review': False, 'control': False} for item, value in work.items()}
-        return patch('capabilities.evaluation.benchmark.delivery_quality.quality_work', side_effect=preaudited_sample)
 
     def test_03_plan_activation_during_final_step_supersedes_its_review(self):
         self.to_s4()
@@ -90,9 +83,7 @@ class RealRunner(TestCase):
 class GroupedRunner(TestCase):
     def setUp(self):
         use_postgres(self)
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.plan = self.root / 'plan.json'
         self.global_ledger = self.root / 'initial.jsonl'
         self.ledger = self.root / 'target.jsonl'
@@ -274,7 +265,6 @@ class ScopedRunner(TestCase):
                        config=self.config)
 
 
-    sample_passes = RealRunner.sample_passes
 
     def test_10_scoped_quality_receipt_is_immutable_and_groups_deliver(self):
         from database.engine import engine_for
@@ -324,7 +314,7 @@ class ScopedRunner(TestCase):
         with access_context(self.access), persistent_outputs(root, self.config) as private:
             authority = private/public.relative_to(root)
         authority.write_bytes(b'bad')
-        with patch.object(runner, 'execute_step', wraps=runner.execute_step) as steps, self.sample_passes():
+        with patch.object(runner, 'execute_step', wraps=runner.execute_step) as steps, fixture.preaudited_sample():
             repaired = self.advance()
         self.assertEqual(repaired['state'], 'waiting_user', repaired)
         self.assertEqual([call.args[0]['id'] for call in steps.call_args_list], ['package'])

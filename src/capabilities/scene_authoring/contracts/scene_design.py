@@ -393,7 +393,6 @@ def previous_capture(brief):
     )
 
 
-# Validate hard requirements inherited from revision briefs based on frozen production evidence, allowing soft design adjustments.
 def validate_brief_revision(design, path, root=None):
     """A declared revision inherits hard requirements from frozen production.
 

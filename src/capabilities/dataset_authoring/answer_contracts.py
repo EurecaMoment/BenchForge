@@ -77,7 +77,6 @@ _SCORERS_V1 = MappingProxyType({
 SCORERS = dict(_SCORERS_V1)
 
 
-# Return scorers only for output types with explicit semantics in the evaluation framework.
 def scorer_for(output_kind, *, revision=None):
     """Return a scorer only when this harness has explicit semantics for it."""
     try:

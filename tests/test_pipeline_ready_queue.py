@@ -28,7 +28,7 @@ def test_queue_persists_dependencies_and_recovers_a_claim(tmp_path):
     assert recovered['items']['evidence']['attempt'] == 1
 
 
-def test_waiting_shard_reopens_only_when_its_inputs_change(tmp_path):
+def collection_queue(tmp_path):
     plan_path = tmp_path / 'plan.json'
     evidence = tmp_path / 'evidence.jsonl'
     plan_path.write_text('{}')
@@ -36,6 +36,11 @@ def test_waiting_shard_reopens_only_when_its_inputs_change(tmp_path):
     plan = {'steps': [{'id': 's3', 'uses': 'collection.validate',
                       'arguments': {'evidence': str(evidence)}}]}
     state = {'run_id': 'run-1', 'steps': {}}
+    return plan_path, evidence, plan, state
+
+
+def test_waiting_shard_reopens_only_when_its_inputs_change(tmp_path):
+    plan_path, evidence, plan, state = collection_queue(tmp_path)
 
     refresh_ready_queue(plan, state, plan_path, workspace=tmp_path)
     claim_step(state, 's3', 'owner-1')
@@ -105,13 +110,7 @@ def test_s3_completion_releases_only_its_s4_shard(tmp_path):
 
 
 def test_retry_exhaustion_is_terminal_until_the_shard_inputs_change(tmp_path):
-    plan_path = tmp_path / 'plan.json'
-    evidence = tmp_path / 'evidence.jsonl'
-    plan_path.write_text('{}')
-    evidence.write_text('{"id":"first"}\n')
-    plan = {'steps': [{'id': 's3', 'uses': 'collection.validate',
-                      'arguments': {'evidence': str(evidence)}}]}
-    state = {'run_id': 'run-1', 'steps': {}}
+    plan_path, evidence, plan, state = collection_queue(tmp_path)
     now = datetime(2026, 12, 24, tzinfo=timezone.utc)
 
     refresh_ready_queue(plan, state, plan_path, workspace=tmp_path, now=now)

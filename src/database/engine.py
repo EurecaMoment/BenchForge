@@ -74,7 +74,6 @@ def dispose_engines():
 atexit.register(dispose_engines)
 
 
-# Summarize normalized absolute workspace paths to generate a stable namespace that does not expose paths.
 def workspace_id(workspace):
     """Return a stable opaque namespace for per-workspace rows in shared tables."""
     canonical = os.path.normcase(str(Path(workspace).expanduser().resolve()))

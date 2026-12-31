@@ -11,9 +11,7 @@ from dsh.local_bundles import _STAGED_OUTPUTS, ensure_local_bundles, local_bundl
 
 class LocalBundleTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.dsh = self.root / 'src/dsh'
         self.entry = self.dsh / 'dist/scene-tools.mjs'
         self.stamp = self.root / '.benchforge/dsh-bundles.json'

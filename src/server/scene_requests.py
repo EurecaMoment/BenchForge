@@ -356,6 +356,16 @@ def captured_refinement_source(store, value):
     return task, source_revision, directory
 
 
+def _submit_child_scene(store, value, parent, intent, submission):
+    context = context_from_request(value, parent.split(".")[0])
+    return store.submit(
+        value["request_key"],
+        [intent],
+        submitted_programs=[submission] if submission else None,
+        **({"context": context} if context is not None else {}),
+    )
+
+
 # Check parent scenario workflow and completion status, preserve source relationships, and submit revised scenarios.
 def refine_scene_request(
     store,
@@ -418,16 +428,7 @@ def refine_scene_request(
         refine_revision=source_revision,
         scene_family=parent_intent.get("scene_family", parent),
     )
-    kwargs = {}
-    context = context_from_request(value, parent.split(".")[0])
-    if context is not None:
-        kwargs["context"] = context
-    run_id = store.submit(
-        value["request_key"],
-        [intent],
-        submitted_programs=[submission] if submission else None,
-        **kwargs,
-    )
+    run_id = _submit_child_scene(store, value, parent, intent, submission)
     return {
         "run_id": run_id,
         "task_id": run_id + ".scene0",
@@ -500,16 +501,7 @@ def extend_scene_request(
 
         prior_reference_checker = require_prior_reference
     prior_reference_checker(store, intent, directory)
-    kwargs = {}
-    context = context_from_request(value, parent.split(".")[0])
-    if context is not None:
-        kwargs["context"] = context
-    run_id = store.submit(
-        value["request_key"],
-        [intent],
-        submitted_programs=[submission] if submission else None,
-        **kwargs,
-    )
+    run_id = _submit_child_scene(store, value, parent, intent, submission)
     return {
         "run_id": run_id,
         "task_id": run_id + ".scene0",

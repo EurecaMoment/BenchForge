@@ -9,7 +9,7 @@ from pipelines.benchmark.design.candidate_supply import shard_candidate_supply
 from pipelines.benchmark.execution.candidate_pool import (
     candidate_bindings, collection_attempt, record_candidate_attempt, retain_verified_progress,
 )
-from tests.test_collection_stage_separation import CollectionStageSeparationTests
+from tests import test_collection_stage_separation
 
 
 class CandidateSupplyTests(TestCase):
@@ -236,7 +236,7 @@ class CandidateSupplyTests(TestCase):
 
 class CandidateAdmissionTests(TestCase):
     def setUp(self):
-        self.case = CollectionStageSeparationTests()
+        self.case = test_collection_stage_separation.CollectionStageSeparationTests()
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
 

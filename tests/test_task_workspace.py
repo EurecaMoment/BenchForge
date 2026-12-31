@@ -259,7 +259,6 @@ print(len(pool))
                 if file.is_file():
                     file.chmod(0o600)
 
-    # Verify that task code execution requires host-verified identity.
     def test_task_code_requires_host_identity(self):
         with patch('server.task_workspace.shutil.which', return_value='/usr/bin/bwrap'):
             with self.assertRaises(PermissionError):

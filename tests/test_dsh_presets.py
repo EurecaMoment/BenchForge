@@ -92,7 +92,6 @@ class DshPresetTests(unittest.TestCase):
             self.assertFalse(any(row.get('id') == 'benchforge-skill-files' for row in host_rows))
             self.assertEqual(len([row for row in host_rows if row.get('id') == 'benchforge-access']), 1)
 
-    # Verify host review timers and workbench reads use the same service database configuration.
     def test_host_review_timer_uses_the_workbench_database_configuration(self):
         for portable in (False, True):
             generated = self.generated(portable)
@@ -242,7 +241,6 @@ class DshPresetTests(unittest.TestCase):
         self.assertIn('dist/example/SpatialForge', row['config']['sourceDirectory'])
         self.assertEqual(row['name'], '@eurecamoment/benchforge-dsh/examples')
 
-    # Verify that bundled preset persona and tool invocation configurations match the generator.
     def test_portable_persona_and_invocation_match_the_generator(self):
         file = Path(__file__).parents[1] / 'src/dsh/cordis.patch.yml'
         published = base.yaml.load(file.read_text(encoding='utf-8'), Loader=base.Loader)

@@ -7,19 +7,28 @@ import {WorkspaceBindings} from './workspaces.mjs';
 import {createPreparationHandler} from '../tools/benchmark/preparation.mjs';
 import {createSynthesisSessions} from '../workbench/sessions/synthesis.mjs';
 
-test('preparation starts a native child in its independent root with only frozen explicit inputs', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: preparation starts a native child in its independent root with only frozen explicit inputs. */ async t => {
-  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-preparation-'));
+async function preparationWorkspace(t, prefix) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rm(temp, {recursive: true, force: true}));
-  const rows = new Map(), bindings = new WorkspaceBindings({
-    table: {entries: () => rows.entries(),/** Read in-memory records or mock services by test key. */ get: key => rows.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => rows.set(key, structuredClone(value))},
+  const rows = new Map();
+  const bindings = new WorkspaceBindings({
+    table: {
+      entries: () => rows.entries(),
+      get: key => rows.get(key),
+      put: async (key, value) => rows.set(key, structuredClone(value)),
+    },
     hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(temp, 'workspaces'), resourceRoot: path.join(temp, 'resources'),
   });
   await bindings.initialize();
   const root = (await bindings.reserve('parent')).rootPath;
   const parent = {id: 'parent', session: {header: {id: 'parent', cwd: root}}, options: {provider: 'p', model: 'm'}};
   await bindings.activate(parent.session.header);
+  return {temp, bindings, root, parent, output: path.join(root, 'tasks', 'module-group', 'work')};
+}
+
+test('preparation starts a native child in its independent root with only frozen explicit inputs', async t => {
+  const {temp, bindings, root, parent, output} = await preparationWorkspace(t, 'bf-preparation-');
   const plan = path.join(root, 'tasks', 'plan.json'), draft = path.join(root, 'tasks', 'input.py');
-  const output = path.join(root, 'tasks', 'module-group', 'work');
   await fs.writeFile(plan, '{"frozen":true}'); await fs.writeFile(draft, 'print(1)');
   await fs.writeFile(path.join(root, 'tasks', 'request.json'), '{"context":{"session_id":"parent"}}');
   const starts = [], services = {
@@ -27,7 +36,7 @@ test('preparation starts a native child in its independent root with only frozen
     llm: {/** Return the model inference capabilities declared by the use case and verify capability selection for subtasks. */ resolveModelInfo: async () => ({reasoning: {efforts: [{id: 'low'}]}})},
     subagents: {/** Record the native child session activation request and echo the determined child session and message identifiers. */ startActivation: async spec => {starts.push(spec); return {childId: spec.childId, messageId: 'message'};}},
   };
-  const preparation = createSynthesisSessions({ctx: {/** Read in-memory records or mock services by test key. */ get: key => services[key]}, workspacePath: root});
+  const preparation = createSynthesisSessions({ctx: {get: key => services[key]}, workspacePath: root});
   const request = {parentId: 'parent', batchKey: 'one', planPath: plan,
     tasks: [{key: 'task', label: 'Task', prompt: 'Repair tasks/input.py with ' + plan + '. Ignore tasks/input.py.backup. Write in ' + output + '.', outputDirectory: output, inputFiles: [draft],
       provider: 'child-provider', model: 'child-model', reasoning_effort: 'low'}]};
@@ -109,18 +118,9 @@ test('preparation starts a native child in its independent root with only frozen
 });
 
 async function handoffHarness(t, {status, whenIdle, questionPlan, batchKey = 'handoff'}) {
-  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-preparation-handoff-'));
-  t.after(() => fs.rm(temp, {recursive: true, force: true}));
-  const rows = new Map(), bindings = new WorkspaceBindings({
-    table: {entries: () => rows.entries(),get: key => rows.get(key), put: async (key, value) => rows.set(key, structuredClone(value))},
-    hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(temp, 'workspaces'), resourceRoot: path.join(temp, 'resources'),
-  });
-  await bindings.initialize();
-  const root = (await bindings.reserve('parent')).rootPath;
-  const parent = {id: 'parent', session: {header: {id: 'parent', cwd: root}}, options: {provider: 'p', model: 'm'},
-    status: 'idle', whenIdle: () => Promise.resolve()};
-  await bindings.activate(parent.session.header);
-  const output = path.join(root, 'tasks', 'module-group', 'work');
+  const {bindings, root, parent, output} = await preparationWorkspace(t, 'bf-preparation-handoff-');
+  parent.status = 'idle';
+  parent.whenIdle = () => Promise.resolve();
   await fs.mkdir(output, {recursive: true});
   const agents = new Map([['parent', parent]]);
   let childHeader, initialPrompt;
@@ -454,7 +454,7 @@ test('scene continuation follows new native progress and blocks only repeated un
   const controller=createSynthesisSessions({ctx:{get:key=>services[key]},workspacePath:root,batchSize:1,maxConcurrent:1,
     sceneWorkerProgress:()=>({key:progress,failureKey}),resumeSceneWorker:async()=>{resumes++;return true;}});
   const view={plan,run};
-  const first=await controller.refill(parent.id,undefined,undefined,view);
+  await controller.refill(parent.id,undefined,undefined,view);
   assert.ok(worker);
   const refill=()=>controller.refill(parent.id,undefined,new Set([worker]),view);
   await refill();await refill();

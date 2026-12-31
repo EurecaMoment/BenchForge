@@ -1,6 +1,6 @@
 """Run accepted capture and episode data through an approved composition."""
 from capabilities.task_catalog.template_program import execute
-from capabilities.dataset_authoring.episode_predicate import apply_episode_predicate, execute_episode_program
+from capabilities.dataset_authoring.episode_predicate import execute_episode_program
 
 
 REASONING_AUDIT_VERSION = "benchforge.reasoning-ablation/v1"

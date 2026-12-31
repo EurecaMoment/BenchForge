@@ -45,7 +45,6 @@ def review_scope(plan, run_root, plan_path):
     expand(plan['steps'], run_root)
     return {'run': str(run_root.resolve()), 'plan': str(plan_path), 'members': members, 'continued_stages': []}
 
-# Return the artifact set only if all planned members in this stage have successful acknowledgments.
 def completed_stage(scope, stage, *, known_steps=None):
     """Receipts are retained, but a review needs every planned stage artifact."""
     members = scope['members'][stage]

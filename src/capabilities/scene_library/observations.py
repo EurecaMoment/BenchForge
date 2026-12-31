@@ -17,7 +17,6 @@ def bounded_json(path, limit=2 * 1024 * 1024):
     return json.loads(data)
 
 
-# Identify and merge retry versions based on the frozen scene program, avoiding guessing from run names.
 def saved_scene_identity(config, task):
     """Group retries by the frozen scene program, without guessing from run names."""
     if not config.get('artifacts') or not re.fullmatch(r'sf_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', task.get('id', '')):
@@ -137,7 +136,6 @@ def read_registered_episode(folder, identifier, task, revision, sessions):
     return value
 
 
-# Allow only generated scene images and operator-facing annotation summaries into the preview.
 def preview_kind(name):
     """Only produced scene imagery and operator-visible annotation summaries."""
     if name == REFERENCE_IMAGE or PREVIEW_NAME.fullmatch(name):

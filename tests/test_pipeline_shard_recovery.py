@@ -15,6 +15,29 @@ from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from service_access.model_call_telemetry import record_model_call
 
 
+def production_steps(selections):
+    return complete_production_steps([
+        {'id': 'questions', 'uses': 'templates.produce',
+         'arguments': {'selections': '$inputs.selections'}},
+        {'id': 'package', 'uses': 'data.package',
+         'arguments': {'dataset': '$questions.dataset'}},
+    ], selections)
+
+
+def two_shard_plan(root, evidence=None):
+    selections = [{'template_ids': [tid], 'count': 1} for tid in ('C01-T01', 'C01-T02')]
+    inputs = {'selections': selections, 'scene_sources': []}
+    if evidence is not None:
+        inputs['evidence'] = str(evidence)
+    plan = root / 'plan.json'
+    plan.write_text(json.dumps({
+        'steps': production_steps(selections),
+        'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']},
+        'inputs': inputs,
+    }))
+    return plan
+
+
 class PipelineShardRecoveryTests(TestCase):
     def test_pl06_independent_shards_deliver_and_remain_reusable_after_collection_failures(self):
         modes = {
@@ -35,18 +58,9 @@ class PipelineShardRecoveryTests(TestCase):
         for initial_binding in (None, 'initial.jsonl'):
             with self.subTest(initial_binding=initial_binding), TemporaryDirectory() as directory:
                 root = Path(directory)
-                plan = root / 'plan.json'
                 frozen = root / 'accepted.jsonl'
                 frozen.write_text('{}')
-                selections = [{'template_ids': [tid], 'count': 1} for tid in ('C01-T01', 'C01-T02')]
-                steps = complete_production_steps([
-                    {'id': 'questions', 'uses': 'templates.produce',
-                     'arguments': {'selections': '$inputs.selections'}},
-                    {'id': 'package', 'uses': 'data.package',
-                     'arguments': {'dataset': '$questions.dataset'}},
-                ], selections)
-                plan.write_text(json.dumps({'steps': steps, 'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']},
-                    'inputs': {'selections': selections, 'evidence': str(frozen), 'scene_sources': []}}))
+                plan = two_shard_plan(root, frozen)
                 args = {'plan': str(plan), 'run': str(root / 'run'), '_workspace': str(root)}
                 if initial_binding:
                     args['bindings'] = {'question_evidence': initial_binding}
@@ -88,16 +102,7 @@ class PipelineShardRecoveryTests(TestCase):
             root = Path(directory)
             ledger = root / 'updated.jsonl'
             ledger.write_text('{}')
-            plan = root / 'plan.json'
-            selections = [{'template_ids': [tid], 'count': 1} for tid in ('C01-T01', 'C01-T02')]
-            steps = complete_production_steps([
-                {'id': 'questions', 'uses': 'templates.produce',
-                 'arguments': {'selections': '$inputs.selections'}},
-                {'id': 'package', 'uses': 'data.package',
-                 'arguments': {'dataset': '$questions.dataset'}},
-            ], selections)
-            plan.write_text(json.dumps({'steps': steps, 'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']},
-                                        'inputs': {'selections': selections, 'scene_sources': []}}))
+            plan = two_shard_plan(root)
             args = {'plan': str(plan), 'run': str(root / 'run'), '_workspace': str(root)}
             calls = []
 
@@ -344,14 +349,7 @@ class PipelineShardRecoveryTests(TestCase):
             old.write_text('{}')
             new = root / 'new.jsonl'
             new.write_text('{}')
-            plan = root / 'plan.json'
-            selections = [{'template_ids': [tid], 'count': 1} for tid in ('C01-T01', 'C01-T02')]
-            steps = complete_production_steps([
-                {'id': 'questions', 'uses': 'templates.produce', 'arguments': {'selections': '$inputs.selections'}},
-                {'id': 'package', 'uses': 'data.package', 'arguments': {'dataset': '$questions.dataset'}},
-            ], selections)
-            plan.write_text(json.dumps({'steps': steps, 'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']},
-                'inputs': {'selections': selections, 'evidence': str(old), 'scene_sources': []}}))
+            plan = two_shard_plan(root, old)
             args = {'plan': str(plan), 'run': str(root / 'run'), '_workspace': str(root)}
             calls = []
             defect = {'check': 'source_receipt', 'item_id': 'item_00000000'}
@@ -423,20 +421,7 @@ class PipelineShardRecoveryTests(TestCase):
             root = Path(directory)
             evidence = root / 'frozen.jsonl'
             evidence.write_text('{}')
-            selections = [{'template_ids': [template], 'count': 1}
-                          for template in ('C01-T01', 'C01-T02')]
-            steps = complete_production_steps([
-                {'id': 'questions', 'uses': 'templates.produce',
-                 'arguments': {'selections': '$inputs.selections'}},
-                {'id': 'package', 'uses': 'data.package',
-                 'arguments': {'dataset': '$questions.dataset'}},
-            ], selections)
-            plan = root / 'plan.json'
-            plan.write_text(json.dumps({
-                'steps': steps,
-                'assessment': {'execution': ['S1', 'S2', 'S3', 'S4', 'S5']},
-                'inputs': {'selections': selections, 'evidence': str(evidence), 'scene_sources': []},
-            }))
+            plan = two_shard_plan(root, evidence)
             lock = Lock()
             active_collection = 0
             maximum_collections = 0
@@ -515,12 +500,7 @@ class PipelineShardRecoveryTests(TestCase):
             evidence = root / 'candidates.jsonl'
             evidence.write_text('{}')
             selection = {'template_ids': ['C01-T01'], 'count': 1}
-            steps = complete_production_steps([
-                {'id': 'questions', 'uses': 'templates.produce',
-                 'arguments': {'selections': '$inputs.selections'}},
-                {'id': 'package', 'uses': 'data.package',
-                 'arguments': {'dataset': '$questions.dataset'}},
-            ], [selection])
+            steps = production_steps([selection])
             plan = root / 'plan.json'
             plan.write_text(json.dumps({
                 'steps': steps,
@@ -583,12 +563,7 @@ class PipelineShardRecoveryTests(TestCase):
             "template_ids": [template], "count": 1,
             "instance_quota": {"layouts": 1, "instances": 1, "max_items_per_instance": 1},
         } for template in ("C01-T01", "C01-T02")]
-        steps = complete_production_steps([
-            {"id": "questions", "uses": "templates.produce",
-             "arguments": {"selections": "$inputs.selections"}},
-            {"id": "package", "uses": "data.package",
-             "arguments": {"dataset": "$questions.dataset"}},
-        ], selections)
+        steps = production_steps(selections)
         if missing:
             step = next(step for step in steps if step['id'] == target)
             step['arguments']['candidate_input'] = '$inputs.missing_capture'

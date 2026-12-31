@@ -17,9 +17,7 @@ from service_access.access_scope import TrustedAccess, access_context
 class IsaacUploadAccessTests(unittest.TestCase):
     # Create independent temporary upload directories to isolate dependency reference checks for various container formats.
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
 
     # Write a test resource with the specified name in UTF-8 and return the path for verification.
     def file(self, name, text):

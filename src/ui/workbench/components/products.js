@@ -3,16 +3,11 @@ import {historic} from '../../../dsh/production/legacy_input.mjs';
 /** Create components for plans, stage reviews, reports, and delivery quantity receipts. */
 export function createProductComponents({React, helpers, components}) {
   const h = React.createElement;
-  const {status, button, DownloadLink, card, empty, json, sceneName, questionText, planValue, planMarkdown,
-  planMarkdownView, planEditInstruction, table, select, initialState, initialDemand, sceneConstraint,
-  productionRequest, displayRef, filteredPage, useRecord, usePanelVisible, lifecycle,
-  productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
-  registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState,
-  STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
-  const {TemplateCatalog, RunDetails, executionStage, reportedProgress, progressAmount, ParallelProgress,
-    StageProgress, PublicObservation, QuestionDialog, sceneProjects, SceneGallery, SceneVideo,
-    DiffusionReference, SceneLibrary, PreviewDialog, ArtifactGallery} = components;
+  const {
+    button, DownloadLink, card, empty, json, sceneName, planValue, planMarkdown,
+    planMarkdownView, table, STAGES, PLAN_SECTIONS,
+  } = helpers;
+  const {DiffusionReference, ArtifactGallery} = components;
   /** Display stage review status and wait countdown, providing currently allowed user actions. */
   function StageReviewPanel({value, act, change, t}) {
     const [tick,setTick] = React.useState(Date.now());

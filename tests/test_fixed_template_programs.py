@@ -247,9 +247,7 @@ def public_cases():
 
 class FixedTemplatePrograms(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.source = self.root / 'answer.json'
         self.source.write_text('{}', encoding='utf-8')
         self.receipt = {'artifacts': [str(self.source)], 'source_directory': str(self.root)}

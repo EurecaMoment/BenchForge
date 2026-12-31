@@ -20,7 +20,7 @@ function result(state, receipt, {seq = 2, error = false, meta} = {}) {
   }, ...(meta ? {meta} : {})}});
 }
 
-test('custom collection step IDs retain S3 outputs by receipt schema', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading for this case, completing setup, invocation, and result assertions. Case: custom collection step IDs retain S3 outputs by receipt schema. */ () => {
+test('custom collection step IDs retain S3 outputs by receipt schema', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'benchforge_pipeline_run', {});
   state = result(state, {state: 'waiting_user', steps: {sensors: {state: 'completed', result: {
@@ -32,7 +32,7 @@ test('custom collection step IDs retain S3 outputs by receipt schema', /** Verif
   ]);
 });
 
-test('scene preflight reports and program snapshots belong to S2 without asserting acceptance', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading for this case, completing setup, invocation, and result assertions. Case: scene preflight reports and program snapshots belong to S2 without asserting acceptance. */ () => {
+test('scene preflight reports and program snapshots belong to S2 without asserting acceptance', () => {
   let state=artifactProjection.init({cwd:'/workspace'});
   state=call(state,'benchforge_scene_preflight',{});
   state=result(state,{schema:'benchforge.scene-diagnostics/v1',status:'blocked',passed:false,
@@ -46,7 +46,7 @@ test('scene preflight reports and program snapshots belong to S2 without asserti
   assert.equal(state.view.files.at(-1).stage,'S5');
 });
 
-test('declared episode media are displayed in collection while delivery reports stay in S5', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading for this case, completing setup, invocation, and result assertions. Case: declared episode media are displayed in collection while delivery reports stay in S5. */ async t => {
+test('declared episode media are displayed in collection while delivery reports stay in S5', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-collection-'));
   t.after(() => fs.rm(folder, {recursive: true, force: true}));
   const names = ['episodes/one/rgb_0.png', 'trajectory.json', 'collection_report.json'];
@@ -65,7 +65,7 @@ test('declared episode media are displayed in collection while delivery reports 
   assert.ok(products.items.every(row => row.url));
 });
 
-test('production receipts and capture ids are scoped to successful calls', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: production receipts and capture ids are scoped to successful calls. */ () => {
+test('production receipts and capture ids are scoped to successful calls', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'benchforge_pipeline_plan', {workspace: '/tmp/work'}, 1);
   state = artifactProjection.apply(state, {type: 'turn/end', seq: 2, data: {}});
@@ -82,7 +82,7 @@ test('production receipts and capture ids are scoped to successful calls', /** V
   assert.equal(failed.view.files.some((file) => file.path.endsWith('failed.json')), false);
 });
 
-test('resolved invocation metadata preserves canonical artifact scope after a typo', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: resolved invocation metadata preserves canonical artifact scope after a typo. */ () => {
+test('resolved invocation metadata preserves canonical artifact scope after a typo', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'benchmarkforge_pipeline_plan', {workspace: '/tmp/wrok'});
   state = result(state, {state: 'planned', plan: 'operations/one/plan.json'}, {meta: {
@@ -93,7 +93,7 @@ test('resolved invocation metadata preserves canonical artifact scope after a ty
   assert.deepEqual(state.view.files.map(file => file.path), ['/tmp/work/operations/one/plan.json']);
 });
 
-test('waiting pipeline receipts expose step outputs without inventing missing stages', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: waiting pipeline receipts expose step outputs without inventing missing stages. */ () => {
+test('waiting pipeline receipts expose step outputs without inventing missing stages', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'benchforge_pipeline_run', {workspace: '/tmp/work'}, 1);
   state = result(state, {state: 'waiting_user', steps: {
@@ -129,7 +129,7 @@ test('formal bundle links appear after the batch is signed', () => {
   assert.deepEqual(state.view.files.map(row => row.path), ['/tmp/work/run/public.zip']);
 });
 
-test('nested task and watch receipts ignore input paths and prose', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: nested task and watch receipts ignore input paths and prose. */ () => {
+test('nested task and watch receipts ignore input paths and prose', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'benchforge_pipeline_status', {workspace: '/tmp/work'});
   state = result(state, {
@@ -146,7 +146,7 @@ test('nested task and watch receipts ignore input paths and prose', /** Verify t
   ]);
 });
 
-test('native Isaac Sim downloads use the ordinary artifact projection without a UI protocol client', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: native Isaac Sim downloads use the ordinary artifact projection without a UI protocol client. */ () => {
+test('native Isaac Sim downloads use the ordinary artifact projection without a UI protocol client', () => {
   let state = call(artifactProjection.init({cwd: '/tmp/work'}), 'benchforge_isaac_sim', {action: 'download'});
   state = result(state, {action: 'download', job: {job_id: 'native', state: 'SUCCEEDED', operation: 'extension.world.collect'},
     artifacts: [{path: '/tmp/work/artifacts/isaac_sim/native/image/render.png', title: 'Isaac Sim · render.png', stage: 'S3'},
@@ -162,14 +162,14 @@ test('native Isaac Sim downloads use the ordinary artifact projection without a 
   assert.deepEqual(state.view.captureIds, []);
 });
 
-test('failed pipeline calls do not authorize nested output references', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: failed pipeline calls do not authorize nested output references. */ () => {
+test('failed pipeline calls do not authorize nested output references', () => {
   const state = call(artifactProjection.init({cwd: '/tmp/work'}), 'benchforge_pipeline_run', {workspace: '/tmp/work'});
   const receipt = {state: 'failed', steps: {questions: {result: {report: 'untrusted.json'}}}};
   assert.deepEqual(result(state, receipt).view.files, []);
   assert.deepEqual(result(state, {...receipt, state: 'completed'}, {error: true}).view.files, []);
 });
 
-test('successful direct writes and DSH deliveries become file references', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: successful direct writes and DSH deliveries become file references. */ () => {
+test('successful direct writes and DSH deliveries become file references', () => {
   let state = artifactProjection.init({cwd: '/tmp/work'});
   state = call(state, 'write', {file_path: 'outputs/questions.json', content: '[]'}, 1);
   state = result(state, {ok: true}, {seq: 2, meta: {path: '/tmp/work/outputs/questions.json'}});
@@ -183,7 +183,7 @@ test('successful direct writes and DSH deliveries become file references', /** V
   });
 });
 
-test('workspace resolution accepts registered roots and rejects unrelated paths', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: workspace resolution accepts registered roots and rejects unrelated paths. */ async (t) => {
+test('workspace resolution accepts registered roots and rejects unrelated paths', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-products-'));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));
   const registered = path.join(directory, 'registered');
@@ -196,7 +196,7 @@ test('workspace resolution accepts registered roots and rejects unrelated paths'
   assert.deepEqual(roots.map((root) => root.path), [await fs.realpath(registered)]);
 });
 
-test('artifact reads expose only declared files contained by authorized workspaces', /** Verify the specific boundaries of native artifact evidence, file ownership, and resource reading in this use case; complete setup, invocation, and result assertions. Use case: artifact reads expose only declared files contained by authorized workspaces. */ async (t) => {
+test('artifact reads expose only declared files contained by authorized workspaces', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-products-'));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));
   const rootPath = path.join(directory, 'workspace');

@@ -133,17 +133,18 @@ def _validate_camera_path(path):
                 'camera path position and target must differ')
         previous = frame['step']
     require(path[0]['step'] == 0, 'camera path must begin at step 0 relative to the first recording sample')
-# Validate 3D dimensions or room-style boundary declarations containing center and size.
-def _validate_bounds(value, message='invalid bounds'):
+
+
+def _validate_bounds(value):
     """Accept either [x, y, z] size or {center, size} room-style bounds."""
     if isinstance(value, list):
         dimensions(value)
         return
-    require(isinstance(value, dict) and set(value) <= {'center', 'size'}, message)
-    require({'center', 'size'} <= set(value), message)
+    require(isinstance(value, dict) and set(value) == {'center', 'size'}, 'invalid bounds')
     numbers(value['center'], 3, -1000, 1000)
     dimensions(value['size'])
-# Inspect scene extension metadata structures; native simulator validity remains to be verified by the adapter later.
+
+
 def _validate_scene_extensions(p, checks):
     """Validate open-ended v2 scene metadata without constraining generators.
 

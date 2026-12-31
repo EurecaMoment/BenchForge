@@ -18,7 +18,7 @@ async function files(t) {
   return {directory, cwd, relative, target, typo};
 }
 
-test('known spellings resolve only to an admitted canonical tool', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: known spellings resolve only to an admitted canonical tool. */ () => {
+test('known spellings resolve only to an admitted canonical tool', () => {
   const visible = new Set(['benchforge_pipeline_catalog', 'benchforge_isaac_sim']);
   const tools = {/** Treat only tool names pre-registered by the test as currently executable tools. */ executable: name => visible.has(name)};
   for (const name of ['pipeline_catalog', 'benchmarkforge_pipeline_catalog', 'benchmarkforge_isaac_sim'])
@@ -31,7 +31,7 @@ test('known spellings resolve only to an admitted canonical tool', /** Verify th
   assert.equal(resolveToolName(tools, {name: 'benchmarkforge_pipeline_catalog'}), 'benchmarkforge_pipeline_catalog');
 });
 
-test('a missing ancestor can resolve an exact existing workspace image', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: a missing ancestor can resolve an exact existing workspace image. */ async t => {
+test('a missing ancestor can resolve an exact existing workspace image', async t => {
   const {cwd, relative, target, typo} = await files(t);
   assert.deepEqual(await workspaceReference(typo, cwd), {absolute: target, relative});
   assert.deepEqual(await resolveReadArguments('read_image', {file_path: typo}, cwd), {file_path: target});
@@ -39,7 +39,7 @@ test('a missing ancestor can resolve an exact existing workspace image', /** Ver
   assert.equal(await workspaceReference(target, cwd), undefined);
 });
 
-test('no guessing missing filenames, existing external files, traversal or writes', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: no guessing missing filenames, existing external files, traversal or writes. */ async t => {
+test('no guessing missing filenames, existing external files, traversal or writes', async t => {
   const {cwd, target, typo} = await files(t);
   assert.equal(await workspaceReference(typo.replace('depth.png', 'depth2.png'), cwd), undefined);
   assert.equal(await workspaceReference(typo.replace('case', '..'), cwd), undefined);
@@ -52,7 +52,7 @@ test('no guessing missing filenames, existing external files, traversal or write
   assert.equal(await fs.readFile(target, 'utf8'), 'image');
 });
 
-test('workspace reference cannot follow a symlink outside its root', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: workspace reference cannot follow a symlink outside its root. */ async t => {
+test('workspace reference cannot follow a symlink outside its root', async t => {
   if (process.platform === 'win32') return t.skip('Symlink test runs in the Linux deployment environment');
   const {directory, cwd, target, typo} = await files(t);
   const external = path.join(directory, 'external.png');
@@ -62,7 +62,7 @@ test('workspace reference cannot follow a symlink outside its root', /** Verify 
   assert.equal(await workspaceReference(typo, cwd), undefined);
 });
 
-test('reference resolution respects cancellation', /** Verify the specific boundaries of native tool name resolution, parameter binding, and call settlement in this use case; complete preparation, invocation, and result assertions. Use case: reference resolution respects cancellation. */ async t => {
+test('reference resolution respects cancellation', async t => {
   const {cwd, typo} = await files(t);
   const controller = new AbortController();
   controller.abort();

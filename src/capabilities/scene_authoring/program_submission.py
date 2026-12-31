@@ -87,7 +87,6 @@ def read_program_document(artifact_root, source_path):
         'program':program}
 
 
-# Save complete, immutable diagnostics and accurate input snapshots for each call.
 def save_preflight_report(artifact_root, submission, report):
     """Keep a complete immutable diagnostic and its exact input per invocation."""
     directory = Path(artifact_root) / 'scene_preflights' / uuid4().hex

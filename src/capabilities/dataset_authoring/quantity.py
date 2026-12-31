@@ -12,7 +12,6 @@ def validate_quantity_contract(value):
     return value
 
 
-# Report separately whether actual delivery results and quantity contracts are met.
 def evaluate_quantity(accepted, target, contract="best_effort", *, floor=None, cap=None):
     """Report execution output separately from whether its quantity was met."""
     validate_quantity_contract(contract)

@@ -12,9 +12,7 @@ from tests.database_fixtures import use_postgres
 class ProductionGraphTests(TestCase):
     def setUp(self):
         self.url = use_postgres(self)
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.graph = ProductionGraph(self.root, database_url=self.url, run_id='batch')
         self.template = self.graph.freeze_template('distance', 1, {'task_id': 'T1', 'oracle': 'distance'})
         self.scene = self.graph.register_scene('scene-a', 0, {'objects': ['chair', 'table']})

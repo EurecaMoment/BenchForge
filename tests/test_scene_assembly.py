@@ -43,9 +43,7 @@ def template(name, width):
 
 class CpuSceneAssemblyTests(TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.directory = self.root / TASK / 'revision_0'
         self.directory.mkdir(parents=True)
         self.tools = GenerationTools(self.root)

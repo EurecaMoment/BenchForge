@@ -4,13 +4,7 @@ import {historic} from '../../../dsh/production/legacy_input.mjs';
 export function createGalleryComponents({React, helpers, evidence}) {
   const h = React.createElement;
   const {CaptureFields, CaptureLayers, DataTree, TrajectoryDetails, captureTime} = evidence;
-  const {status, button, DownloadLink, card, empty, json, sceneName, questionText, planValue, planMarkdown,
-  planMarkdownView, planEditInstruction, table, select, initialState, initialDemand, sceneConstraint,
-  productionRequest, displayRef, filteredPage, useRecord, usePanelVisible, lifecycle,
-  productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
-  registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState,
-  STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
+  const {button, DownloadLink, empty, sceneName, questionText, select} = helpers;
   /** Display public observations by media type; read JSON asynchronously, and retain loading errors and retry states for images and videos. */
   function PublicObservation({src, type = 'image/*', label, compact = false, t}) {
     const [record, setRecord] = React.useState({loading: type === 'application/json', data: null, error: ''});

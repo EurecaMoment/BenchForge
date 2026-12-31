@@ -34,9 +34,7 @@ class PlanFileInputTests(unittest.TestCase):
 
     def setUp(self):
         """Create a temporary workspace containing only the current test plan."""
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.request = self.root / 'request.json'
         self.body = {'objective': 'Drone exploration', 'template_ids': ['C43-T01'], 'validate_only': True}
         self.request.write_text(json.dumps(self.body), encoding='utf-8')

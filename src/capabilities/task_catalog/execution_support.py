@@ -355,7 +355,6 @@ def _retained_support(adapter, requirements=None):
     }
 
 
-# Report whether templates include built-in procedural generators and evidence binding capabilities, clarifying verification scope.
 # A single accepted static RGB observation can seed these acquisition contracts.
 # These adapters construct a witness from the same inputs used by the oracle.
 STATIC_INSTANCE_FAMILIES = {
@@ -394,6 +393,16 @@ def _native_question_hint(template_id):
                         'depth, range, box, point localization or world-axis selection, '
                         'or two ordered RGB frames for camera or matching tasks. All S4 checks still apply.',
     }}
+
+
+def _replay_support(template_id, scope, inputs):
+    return {
+        'program_generator': False, 'evidence_binding': True, 'scope': scope,
+        'native_derivation': {
+            'schema': 'benchforge.native-derivation/v1', 'oracle': template_id.lower() + '/v1',
+            'inputs': inputs,
+        },
+    }
 
 
 def supports(template_id, *, observation_requirements=None):
@@ -448,30 +457,17 @@ def supports(template_id, *, observation_requirements=None):
         }
     if template_id in NATIVE_EPISODES or template_id == 'C47-T01':
         retained = _retained_support(template_id, observation_requirements)
-        return {
-            'program_generator': False, 'evidence_binding': True, 'scope': 'native CPU PhysX execution',
-            'native_derivation': {
-                'schema': 'benchforge.native-derivation/v1', 'oracle': template_id.lower() + '/v1',
-                'inputs': NATIVE_EPISODES.get(template_id, 'Rigid-body release, horizon and candidate outcomes.'),
-            },
-            **({'fixed_parameters': native_interaction_parameters(template_id)}
-               if template_id in NATIVE_EPISODES else {}),
-            **({'retained_interaction': retained} if retained else {}),
-        }
+        support = _replay_support(template_id, 'native CPU PhysX execution',
+                                  NATIVE_EPISODES.get(template_id, 'Rigid-body release, horizon and candidate outcomes.'))
+        if template_id in NATIVE_EPISODES:
+            support['fixed_parameters'] = native_interaction_parameters(template_id)
+        if retained:
+            support['retained_interaction'] = retained
+        return support
     if template_id in SYMBOLIC_EPISODES:
-        return {
-            'program_generator': False, 'evidence_binding': True, 'scope': 'executed symbolic episode',
-            'native_derivation': {
-                'schema': 'benchforge.native-derivation/v1', 'oracle': template_id.lower() + '/v1',
-                'inputs': SYMBOLIC_EPISODES[template_id],
-            },
-        }
+        return _replay_support(template_id, 'executed symbolic episode', SYMBOLIC_EPISODES[template_id])
     if template_id in TRAJECTORY_PROGRAM_INPUTS:
-        return {
-            'program_generator': False, 'evidence_binding': True, 'scope': 'registered native trajectory replay',
-            'native_derivation': {'schema': 'benchforge.native-derivation/v1', 'oracle': template_id.lower() + '/v1',
-                                  'inputs': TRAJECTORY_PROGRAM_INPUTS[template_id]},
-        }
+        return _replay_support(template_id, 'registered native trajectory replay', TRAJECTORY_PROGRAM_INPUTS[template_id])
     if template_id in PUBLIC_PROGRAM_IDS | NATIVE_PROGRAM_INPUTS.keys():
         public = template_id in PUBLIC_PROGRAM_IDS
         return {

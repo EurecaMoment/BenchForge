@@ -19,7 +19,6 @@ class Repository:
         self.engine = engine_for(url)
         initialize_schema(self.engine)
 
-    # Acquire a global transaction lock for protocol migration at startup; regular tasks do not use this lock.
     def lock_queue(self, conn):
         """Lock the explicit startup protocol migration, never ordinary jobs."""
         lock_entity(conn, "scene-protocol-migration")

@@ -12,7 +12,6 @@ import stat
 import time
 import urllib.request
 import zipfile
-from collections import Counter
 from collections import defaultdict
 from pathlib import Path
 if __package__:
@@ -107,7 +106,6 @@ def _copy_input(source, destination):
         shutil.copyfile(source, destination)
 
 
-# Enumerate only regular file entries; do not traverse linked directories in reproduction packages.
 def _bundle_files(root):
     """Enumerate only regular entries; never descend through a linked directory."""
     if root.is_symlink():

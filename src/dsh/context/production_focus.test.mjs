@@ -29,20 +29,29 @@ test('the latest visible target survives replay without accumulating repeated no
   assert.match(current().messages[0].content[0].text, /"state_rev":8/);
 });
 
+function receiptSession(cwd) {
+  const events = [];
+  const nodes = [];
+  const session = {
+    header: {cwd}, surface: {nodes},
+    eventAt: index => events[index],
+    deriveEventMessage: event => event.data.message,
+    append(type, data, intent) {
+      const seq = events.length;
+      events.push({seq, type, data, ...intent});
+      if (intent) nodes[nodes.indexOf(intent.surfaceOp.startSeq)] = seq;
+    },
+  };
+  return {session, nodes, events};
+}
+
 test('only earlier recoverable successes from this run shrink and remain parseable', async t => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'production-focus-'));
   t.after(() => rm(cwd, {recursive:true,force:true}));
   const file = path.join(cwd,'operations','a','result.json');
   await mkdir(path.dirname(file),{recursive:true});
   await writeFile(file,'{"state_rev":3}');
-  const events = [];
-  const nodes = [];
-  const session = {header:{cwd},surface:{nodes},eventAt: i=>events[i],deriveEventMessage:e=>e.data.message,
-    append(type,data,intent) {
-      const seq = events.length;
-      events.push({seq,type,data,...intent});
-      if (intent) nodes[nodes.indexOf(intent.surfaceOp.startSeq)] = seq;
-    }};
+  const {session, nodes, events} = receiptSession(cwd);
   const meter = {estimateMessage: m => m.content[0].text.length};
   const receipt = {operation_id:'a',run:'run',state_rev:3,full_receipt_in:file};
   const append = (overrides, other = {}) => {
@@ -97,14 +106,7 @@ test('archived simulator results retain the S3 candidate in a scoped child and p
     request_id:'route', state:'SUCCEEDED'};
   const file = path.join(artifact_dir, 'result.json');
   const candidate = {state:'candidate', evidence:'s3.jsonl', template_id:'T', candidates:1};
-  const events = [];
-  const nodes = [];
-  const session = {header:{cwd}, surface:{nodes}, eventAt: i => events[i], deriveEventMessage:e => e.data.message,
-    append(type,data,intent) {
-      const seq = events.length;
-      events.push({seq,type,data,...intent});
-      if (intent) nodes[nodes.indexOf(intent.surfaceOp.startSeq)] = seq;
-    }};
+  const {session, nodes, events} = receiptSession(cwd);
   const add = (changes, isError = false) => {
     nodes.push(events.length);
     session.append('tool/result', {message:{role:'tool', source:{kind:'tool',callId:'route'}, isError,

@@ -2,7 +2,6 @@
 import math
 import random
 from copy import deepcopy
-from capabilities.dataset_authoring.spatial.task_generators.graph import adjacency
 from capabilities.dataset_authoring.spatial.task_generators.graph import shortest
 from capabilities.dataset_authoring.spatial.task_generators.graph import path_cost
 

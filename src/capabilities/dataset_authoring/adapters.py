@@ -16,7 +16,6 @@ def canvas(path, width=640, height=360):
     return image, ImageDraw.Draw(image)
 
 
-# Render three explicitly calibrated orthogonal views, ensuring all objects are fully visible in each view.
 def calibrated_views(scene, directory):
     """Three explicitly calibrated orthographic views, all objects fully visible."""
     images = []
@@ -53,7 +52,6 @@ def sphere_world(rng, count):
             'grid_spacing_m': 1, 'shape': 'sphere', 'nonpenetrating': True}
 
 
-# Independently recompute template answers solely from the private source world, without reading answer text from public prompts.
 def oracle(template_id, source):
     """Recompute independently from the private source world, not public answer text."""
     from capabilities.dataset_authoring.fixed_programs import PUBLIC_PROGRAMS

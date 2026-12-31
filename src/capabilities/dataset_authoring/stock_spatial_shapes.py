@@ -2,7 +2,7 @@
 from itertools import combinations
 import json
 
-from capabilities.dataset_authoring.stock_decision_variants import _choices, _ids, _minimum, _number, _xyz
+from capabilities.dataset_authoring.stock_decision_variants import _choices, _minimum, _number, _xyz
 from capabilities.dataset_authoring.stock_finite_rules import fields
 
 

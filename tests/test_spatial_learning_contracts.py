@@ -1,6 +1,5 @@
 """Training configuration boundaries and feedback never corrupt curriculum state."""
 from copy import deepcopy
-import json
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -117,9 +116,7 @@ class CurriculumInputTests(unittest.TestCase):
 
 class TrainingBoundaryTests(unittest.TestCase):
     def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dataset = self.root / 'dataset'
         tid = profile_templates()[0]['id']
         common = {'template_id': tid, 'capabilities': ['N01'], 'scene_group': 'room',

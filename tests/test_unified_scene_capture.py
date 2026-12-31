@@ -78,9 +78,7 @@ def job_outputs(directory, program, size=64):
 
 class UnifiedSceneCaptureTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.directory = self.root / 'revision_0'
         self.directory.mkdir()
         self.program = sample()
@@ -142,18 +140,22 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
         self.execute()
         self.assertEqual(self.client.submit.call_count, 2)
 
-    def test_snapshot_rejects_indistinguishable_clipped_target_before_formal_reservation(self):
+    def prepare_white_target(self, folder, background):
         target = self.program['objects'][0]['id']
         (self.directory / 'scene_brief.json').write_text(json.dumps({'object_roles': [{'object_id': target}]}))
-        job, files = job_outputs(self.root / 'probe', self.program)
-        image = self.root / 'probe/frames/frame_000180/views/view_0/render.png'
-        rgb = np.full((64, 64, 3), 250, dtype=np.uint8)
+        job, files = job_outputs(self.root / folder, self.program)
+        image = self.root / folder / 'frames/frame_000180/views/view_0/render.png'
+        rgb = np.full((64, 64, 3), background, dtype=np.uint8)
         rgb[5:25, 5:25] = 255
         Image.fromarray(rgb).save(image)
         self.client.submit.return_value = rpc.JobHandle(id=job.id)
         self.client.get.return_value = job
         self.client.wait.return_value = job
         self.client.download.return_value = files
+        return target
+
+    def test_snapshot_rejects_indistinguishable_clipped_target_before_formal_reservation(self):
+        target = self.prepare_white_target('probe', 250)
         for _ in range(2):
             with self.assertRaises(ExposurePreflightFailed) as caught:
                 self.execute()
@@ -165,18 +167,7 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
         self.assertEqual(self.client.submit.call_args.args[0]['capture'], {'frames': [180]})
 
     def test_snapshot_preserves_a_high_contrast_white_target(self):
-        target = self.program['objects'][0]['id']
-        (self.directory / 'scene_brief.json').write_text(json.dumps({
-            'object_roles': [{'object_id': target}]}))
-        job, files = job_outputs(self.root / 'white-material', self.program)
-        image = self.root / 'white-material/frames/frame_000180/views/view_0/render.png'
-        rgb = np.full((64, 64, 3), 40, dtype=np.uint8)
-        rgb[5:25, 5:25] = 255
-        Image.fromarray(rgb).save(image)
-        self.client.submit.return_value = rpc.JobHandle(id=job.id)
-        self.client.get.return_value = job
-        self.client.wait.return_value = job
-        self.client.download.return_value = files
+        self.prepare_white_target('white-material', 40)
         self.execute()
         checked = json.loads((self.directory / 'isaac_sim/attempt_0/exposure_preflight.json').read_text())
         self.assertTrue(checked['passed'])

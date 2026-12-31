@@ -24,9 +24,7 @@ class Busy(grpc.RpcError):
 
 class RetainedArtifactAckTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.attempt = self.root / 'isaac_sim/attempt_0'
         self.destination = self.root / 'capture'
         self.token = request_id(str(self.root), 'capture-0')

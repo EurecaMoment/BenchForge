@@ -134,9 +134,7 @@ class MemoryGraph:
 
 class RetainedViewTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         workspace = self.root / 'conversation'
         workspace.mkdir()
         self.owner = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
@@ -330,8 +328,7 @@ class RetainedViewTests(unittest.TestCase):
                 isaac_sim(args, output, config)
         self.assertEqual(len(self.backend.payloads), 1)
 
-    def test_pending_hybrid_batch_resumes_the_same_job_after_default_changes(self):
-        self.service.default_mode = 'hybrid'
+    def pending_submissions(self):
         submit = self.backend.submit
 
         def start_running(*args, **kwargs):
@@ -339,11 +336,15 @@ class RetainedViewTests(unittest.TestCase):
             job.state = native.RUNNING
             return job
 
+        return patch.object(self.backend, 'submit', side_effect=start_running)
+
+    def test_pending_hybrid_batch_resumes_the_same_job_after_default_changes(self):
+        self.service.default_mode = 'hybrid'
         cameras = [dict(self.body(i)['camera'], id=f'camera-{i}') for i in (2, 7)]
         request = {'task_id': 'sf_example.scene0', 'revision': 0, 'cameras': cameras}
         out = self.root / 'pending-operation'
         out.mkdir()
-        with access_context(self.owner), patch.object(self.backend, 'submit', side_effect=start_running):
+        with access_context(self.owner), self.pending_submissions():
             first = self.service.publish_views(request, 'resume-original', out, defer=True)
             self.assertEqual(first['state'], 'pending')
             self.assertEqual(first['job_id'], 'capture-1')
@@ -419,14 +420,8 @@ class RetainedViewTests(unittest.TestCase):
                 self.assertEqual(first.read('frame.json'), alias.read('frame.json'))
                 self.assertEqual(first.read('rgb.png'), alias.read('rgb.png'))
             self.backend.jobs['capture-1'].state = native.FAILED
-            submit = self.backend.submit
 
-            def start_running(*args, **kwargs):
-                job = submit(*args, **kwargs)
-                job.state = native.RUNNING
-                return job
-
-            with patch.object(self.backend, 'submit', side_effect=start_running):
+            with self.pending_submissions():
                 pending = self.service.publish_views(request, 'recovered', recovered, defer=True)
             self.assertEqual((pending['state'], pending['job_ids']), ('pending', ['capture-2']))
             from capabilities.isaac_sim.capture_receipts import observe_retained_batch
@@ -456,15 +451,9 @@ class RetainedViewTests(unittest.TestCase):
         original, retry = self.root / 'failed', self.root / 'replacement'
         original.mkdir()
         retry.mkdir()
-        submit = self.backend.submit
-
-        def start_running(*args, **kwargs):
-            job = submit(*args, **kwargs)
-            job.state = native.RUNNING
-            return job
 
         with access_context(self.owner):
-            with patch.object(self.backend, 'submit', side_effect=start_running):
+            with self.pending_submissions():
                 result = self.service.publish_views(request, 'failed', original, defer=True)
             self.assertEqual(result['state'], 'pending')
             job = self.backend.jobs[result['job_id']]

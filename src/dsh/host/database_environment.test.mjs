@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {databaseEnvironment} from './database_environment.mjs';
 
-test('only the selected database credential crosses the Host subprocess seam', /** Verify specific boundaries for host process, cancellation signals, and resource cleanup in this case, completing setup, invocation, and result assertions. Case: only the selected database credential crosses the Host subprocess seam. */ async t => {
+test('only the selected database credential crosses the Host subprocess seam', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-database-env-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
   const config = path.join(root, 'client.json');

@@ -55,7 +55,6 @@ class NativeResourceAccessTests(TestCase):
             with patch.object(resources, 'owns', return_value=True):
                 resources.check({'extension': {'operation': 'scene.capture', 'arguments': {'session_id': 'mine', 'cameras': [{'path': '/World/Camera'}]}}})
 
-    # Verify that global modifications without world attribution and service-local source paths are rejected.
     def test_global_world_mutation_and_local_source_paths_are_rejected(self):
         access = TrustedAccess(AccessScope('host','session','workspace','owner',1,1), '/tmp/workspace')
         with access_context(access), patch('capabilities.isaac_sim.resource_access.engine_for'):

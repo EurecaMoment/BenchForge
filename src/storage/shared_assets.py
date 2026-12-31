@@ -269,6 +269,17 @@ def latest_catalog_versions(engine, scope):
     return result
 
 
+def _derivable_versions(connection, scope, rows):
+    result = []
+    for row in rows:
+        try:
+            _closure(connection, scope, row)
+        except PermissionError:
+            continue
+        result.append(dict(row))
+    return result
+
+
 def reconstruction_versions(engine, scope, signature, *, producer_scope=None):
     """Find exact, currently authorized immutable versions before checking their payloads."""
     with read_transaction(engine, scope, enforce_role=False) as connection:
@@ -279,15 +290,7 @@ def reconstruction_versions(engine, scope, signature, *, producer_scope=None):
             conditions.append(asset_versions.c.provenance['reconstruction_scope'].as_string() == producer_scope)
         rows = connection.execute(select(asset_versions).where(*conditions)
                                   .order_by(asset_versions.c.created_at.desc())).mappings()
-        result = []
-        for row in rows:
-            try:
-                _closure(connection, scope, row)
-            except PermissionError:
-                continue
-            result.append(dict(row))
-        return result
-
+        return _derivable_versions(connection, scope, rows)
 
 
 def reconstruction_candidate_versions(engine, scope, label, *, asset_version_id=None):
@@ -303,14 +306,7 @@ def reconstruction_candidate_versions(engine, scope, label, *, asset_version_id=
             case((func.lower(asset_versions.c.metadata['name'].as_string()) == label.lower(), 0), else_=1),
             asset_versions.c.created_at.desc(), asset_versions.c.asset_version_id,
         ).limit(24)).mappings()
-        result = []
-        for row in rows:
-            try:
-                _closure(connection, scope, row)
-            except PermissionError:
-                continue
-            result.append(dict(row))
-        return result
+        return _derivable_versions(connection, scope, rows)
 
 
 # Re-verify resource visibility and dependencies for identified private storage references before returning version records.

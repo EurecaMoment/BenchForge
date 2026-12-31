@@ -3,7 +3,7 @@ import test from 'node:test';
 import {Context} from '@deepseek-ai/cordis';
 import * as operations from './session_operations.mjs';
 
-test('production host activates in Cordis and releases its domain on unload', /** Verify host process, cancellation signal, and resource cleanup boundaries for this case; complete setup, invocation, and result assertions. Case: production host activates in Cordis and releases its domain on unload. */ async () => {
+test('production host activates in Cordis and releases its domain on unload', async () => {
   const ctx = new Context();
   const records = new Map();
   const registered = [];
@@ -16,7 +16,7 @@ test('production host activates in Cordis and releases its domain on unload', /*
     opened++;
     return {/** Omit table rendering irrelevant to current assertions. */ table: () => records, /** Simulate resource closure, and record release counts if the test case configures a counter. */ close: async () => {closed++;}};
   }});
-  ctx.provide('agents', {/** Return the Agent list configured for the case. */ list: () => [], /** Read in-memory records or mock services by test key. */ get: () => undefined});
+  ctx.provide('agents', {/** Return the Agent list configured for the case. */ list: () => [], get: () => undefined});
   ctx.provide('sessionController', {/** Return the Agent resolution results configured for the case. */ resolveAgent: async () => ({agent: undefined})});
   ctx.provide('subprocess', {});
 

@@ -83,7 +83,7 @@ function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/a
     for(const message of [...agent.inbox.nextStep,...agent.inbox.nextTurn]) append('user/message',message);
     agent.inbox.nextStep=[];agent.inbox.nextTurn=[];
   };
-  const table={/** Read in-memory records or mock services by test key. */ get:key=>data.get(key),/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>data.entries(),/** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put:async(key,value)=>{data.set(key,structuredClone(value));},
+  const table={get:key=>data.get(key),/** Return all records in the test memory table for recovery and traversal logic. */ entries:()=>data.entries(),put:async(key,value)=>{data.set(key,structuredClone(value));},
     /** Modify persisted records via the update function and save a copy, simulating an atomic table update. */
     update:async(key,fn)=>{const value=fn(data.get(key));data.set(key,structuredClone(value));return value;}};
   const runtime=createCaptureContinuation({table,artifacts,signal:abort.signal,readReview:review,canObserve,observeRetained,advanceTrajectory,retryService,
@@ -102,7 +102,7 @@ function harness({read=async()=>failure(),data=new Map(),events=[],artifacts='/a
     dispose:async()=>{abort.abort();await runtime.dispose();assert.deepEqual(errors,[]);}};
 }
 
-test('failure after the model final response wakes the same idle conversation without a wait tool',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: failure after the model final response wakes the same idle conversation without a wait tool. */ async()=>{
+test('failure after the model final response wakes the same idle conversation without a wait tool',async()=>{
   const terminal=Promise.withResolvers();let reads=0;
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>++reads===1?running:terminal.promise});h.plan();h.capture();
   await h.runtime.reconcile(h.agent);
@@ -117,7 +117,7 @@ test('failure after the model final response wakes the same idle conversation wi
   await h.dispose();
 });
 
-test('concurrent registrations observe one run once and preserve independent runs',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: concurrent registrations observe one run once and preserve independent runs. */ async()=>{
+test('concurrent registrations observe one run once and preserve independent runs',async()=>{
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,args)=>failure(args.run_id)});
   await Promise.all(Array.from({length:8},()=>h.runtime.register(h.agent,{run_id:'sf_scene'})));
   await h.runtime.settled();
@@ -258,7 +258,7 @@ test('explicit waits keep distinct outcomes across reload and cancellation',asyn
   assert.equal(next.sent.length,2);
 });
 
-test('capture reconciliation and stopping can be cancelled during a stalled backend read',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: capture reconciliation and stopping can be cancelled during a stalled backend read. */ async t=>{
+test('capture reconciliation and stopping can be cancelled during a stalled backend read',async t=>{
   const reader=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:()=>new Promise(()=>{})});
   const h=harness({review:reader.latest});h.plan();h.capture();
   t.after(()=>h.dispose());
@@ -272,7 +272,7 @@ test('capture reconciliation and stopping can be cancelled during a stalled back
   }
 });
 
-test('a review read delayed past cancellation, completion or a new task cannot deliver an old capture',/** Verify the specific boundaries of capture background observation, state recovery, and notification delivery in this use case, completing preparation, invocation, and result assertions. Use case: a review read delayed past cancellation, completion or a new task cannot deliver an old capture. */ async()=>{
+test('a review read delayed past cancellation, completion or a new task cannot deliver an old capture',async()=>{
   for(const change of ['cancel','complete','new-task']){
     const entered=Promise.withResolvers(),released=Promise.withResolvers();let reads=0;
     const h=harness({/** Provide a controllable review state for this use case and allow concurrent changes at the read boundary. */ review:async()=>{if(++reads===3){entered.resolve();await released.promise;}return null;}});
@@ -287,7 +287,7 @@ test('a review read delayed past cancellation, completion or a new task cannot d
   }
 });
 
-test('host reload restores an unfinished wait; consumed notices do not replay',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: host reload restores an unfinished wait; consumed notices do not replay. */ async()=>{
+test('host reload restores an unfinished wait; consumed notices do not replay',async()=>{
   const entered=Promise.withResolvers();
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:(_route,_args,signal)=>new Promise((resolve,reject)=>{
     entered.resolve();signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
@@ -388,13 +388,13 @@ test('a background review outage keeps the same observer and honors a newly paus
   assert.equal(h.runtime.records(h.agent.id)[0].state,'paused');await h.dispose();
 });
 
-test('a notice lost before log commit is redelivered after restart',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a notice lost before log commit is redelivered after restart. */ async()=>{
+test('a notice lost before log commit is redelivered after restart',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();await h.dispose();
   const next=harness({data:h.data,events:h.events});next.runtime.restore();await next.runtime.settled();
   assert.equal(next.sent.length,1);await next.dispose();
 });
 
-test('reload during an unfinished repair resumes once after the original notice was consumed',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: reload during an unfinished repair resumes once after the original notice was consumed. */ async()=>{
+test('reload during an unfinished repair resumes once after the original notice was consumed',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.append('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'disposed'}}});await h.dispose();
   const next=harness({data:h.data,events:h.events});next.runtime.restore();await next.runtime.settled();
@@ -404,7 +404,7 @@ test('reload during an unfinished repair resumes once after the original notice 
   assert.equal(again.sent.length,0);await again.dispose();
 });
 
-test('explicit cancellation and a paused review park results until authorized continuation',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: explicit cancellation and a paused review park results until authorized continuation. */ async()=>{
+test('explicit cancellation and a paused review park results until authorized continuation',async()=>{
   let state='paused';
   const h=harness({/** Provide a controllable review state for this use case and allow concurrent changes at the read boundary. */ review:()=>({state})});h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();
   assert.equal(h.sent.length,0);assert.equal(h.runtime.records(h.agent.id)[0].state,'paused');
@@ -415,7 +415,7 @@ test('explicit cancellation and a paused review park results until authorized co
   await cancelled.runtime.reconcile(cancelled.agent);assert.equal(cancelled.requests.length,0);await cancelled.dispose();
 });
 
-test('final text does not discharge repair obligations; duplicate queued reminders are suppressed',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: final text does not discharge repair obligations; duplicate queued reminders are suppressed. */ async()=>{
+test('final text does not discharge repair obligations; duplicate queued reminders are suppressed',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.append('assistant/message',{message:{content:[{type:'text',text:'I will fix this in the next step.'}]}});
   await h.stop();await h.stop();assert.equal(h.sent.length,2);
@@ -426,14 +426,14 @@ test('final text does not discharge repair obligations; duplicate queued reminde
   await h.dispose();
 });
 
-test('pipeline completion releases capture obligations; unrelated follow-up is not restarted',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: pipeline completion releases capture obligations; unrelated follow-up is not restarted. */ async()=>{
+test('pipeline completion releases capture obligations; unrelated follow-up is not restarted',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.call('benchforge_pipeline_run',{state:'completed'});await h.stop();assert.equal(h.sent.length,1);
   h.append('turn/start',{turn:2});h.append('assistant/message',{message:{content:[{type:'text',text:'Explain the workflow.'}]}});
   await h.stop();assert.equal(h.sent.length,1);await h.dispose();
 });
 
-test('shell activity cannot reset repeated final responses, including after host reload',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: shell activity cannot reset repeated final responses, including after host reload. */ async()=>{
+test('shell activity cannot reset repeated final responses, including after host reload',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   await h.stop();h.consume();h.call('bash',{output:'go'});await h.stop();h.consume();await h.dispose();
   const next=harness({data:h.data,events:h.events});
@@ -443,7 +443,7 @@ test('shell activity cannot reset repeated final responses, including after host
   await next.dispose();
 });
 
-test('a newly submitted repair gets its own budget; active captures are never stopped',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a newly submitted repair gets its own budget; active captures are never stopped. */ async()=>{
+test('a newly submitted repair gets its own budget; active captures are never stopped',async()=>{
   const h=harness();h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   await h.stop();h.consume();await h.stop();h.consume();
   h.capture('sf_repaired');await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
@@ -451,7 +451,7 @@ test('a newly submitted repair gets its own budget; active captures are never st
   await h.dispose();
 });
 
-test('capture notices deduplicate and bound diagnostics while retaining evidence references',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: capture notices deduplicate and bound diagnostics while retaining evidence references. */ ()=>{
+test('capture notices deduplicate and bound diagnostics while retaining evidence references',()=>{
   const issues=Array.from({length:30},(_,i)=>`object_${i}: wrong support `+'x'.repeat(800));
   const records={scene_review_path:'/artifacts/review.json'};
   const value=captureNotice({run_id:'sf_scene',state:'FAILED_FINAL',tasks:[{id:'sf_scene.scene0',records,
@@ -461,7 +461,7 @@ test('capture notices deduplicate and bound diagnostics while retaining evidence
   assert.deepEqual(value.detail,{tool:'benchforge_scene_status',run_id:'sf_scene',detail:true});
 });
 
-test('retrying a settled service task tracks its new attempt and receives one new result',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: retrying a settled service task tracks its new attempt and receives one new result. */ async()=>{
+test('retrying a settled service task tracks its new attempt and receives one new result',async()=>{
   const h=harness();await h.runtime.register(h.agent,{run_id:'sf_scene',call_id:'first'});await h.runtime.settled();h.consume();
   await h.runtime.register(h.agent,{run_id:'sf_scene',call_id:'retry',retry:true});await h.runtime.settled();
   assert.equal(h.sent.length,2);assert.notEqual(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);await h.dispose();
@@ -484,7 +484,7 @@ test('a background wait resumes an external retry without replaying a stale acti
   assert.notEqual(h.sent[0].source.noticeKey,h.sent[1].source.noticeKey);
 });
 
-test('a retry supersedes an active observation without losing the new generation',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a retry supersedes an active observation without losing the new generation. */ async()=>{
+test('a retry supersedes an active observation without losing the new generation',async()=>{
   const entered=Promise.withResolvers();let reads=0,aborted=false;
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,_args,signal)=>{
     if(++reads>1)return failure();
@@ -543,7 +543,7 @@ test('restore resumes a legacy observation timeout even after an automatic stop'
   }
 });
 
-test('observer errors are bounded; explicit recovery can deliver a distinct terminal result',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: observer errors are bounded; explicit recovery can deliver a distinct terminal result. */ async()=>{
+test('observer errors are bounded; explicit recovery can deliver a distinct terminal result',async()=>{
   let available=false;
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>{if(!available)throw Error('service temporarily unavailable');return failure();}});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();
@@ -556,7 +556,7 @@ test('observer errors are bounded; explicit recovery can deliver a distinct term
   assert.match(h.sent[1].source.noticeKey,/:FAILED_FINAL$/);await h.dispose();
 });
 
-test('new production objectives do not inherit or wake old capture obligations',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: new production objectives do not inherit or wake old capture obligations. */ async()=>{
+test('new production objectives do not inherit or wake old capture obligations',async()=>{
   const terminal=Promise.withResolvers(),entered=Promise.withResolvers();
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>{entered.resolve();return terminal.promise;}});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await entered.promise;
@@ -567,7 +567,7 @@ test('new production objectives do not inherit or wake old capture obligations',
   assert.equal(captureContinuations(h.events).captures.length,0);await h.dispose();
 });
 
-test('execution repairs retain ownership but a completed task is not resurrected on reload',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: execution repairs retain ownership but a completed task is not resurrected on reload. */ async()=>{
+test('execution repairs retain ownership but a completed task is not resurrected on reload',async()=>{
   const h=harness();h.plan();h.capture();
   const before=captureContinuations(h.events);
   h.call('benchforge_pipeline_plan',{production_contract:'benchforge.production-stages/v1',state:'planned',
@@ -581,7 +581,7 @@ test('execution repairs retain ownership but a completed task is not resurrected
   assert.equal(next.sent.length,0);assert.equal(next.requests.length,0);await next.dispose();
 });
 
-test('checking an old stage does not complete production after a successful capture',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: checking an old stage does not complete production after a successful capture. */ async()=>{
+test('checking an old stage does not complete production after a successful capture',async()=>{
   const h=harness({/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async()=>({run_id:'sf_scene',state:'SUCCEEDED',terminal:true,tasks:[]})});
   h.plan();h.capture();await h.runtime.reconcile(h.agent);await h.runtime.settled();h.consume();
   h.call('benchforge_stage_review',{stage:'S1',state:'elapsed'});await h.stop();
@@ -590,7 +590,7 @@ test('checking an old stage does not complete production after a successful capt
   assert.equal(h.sent.length,2);await h.dispose();
 });
 
-test('a service submission retains its identity if durable tracking cannot be registered',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: a service submission retains its identity if durable tracking cannot be registered. */ async()=>{
+test('a service submission retains its identity if durable tracking cannot be registered',async()=>{
   const exec={agent:{id:'owner'},callId:'capture-call'};
   const tracking={/** Simulate persistent registration failure and verify that committed capture receipts can still be returned and recovered. */ register:async()=>{throw Error('storage write failed');}};
   const submitted=await trackCaptureSubmission({state:'accepted',run_id:'sf_scene',task_id:'sf_scene.scene0'},'/capture',{},exec,tracking);
@@ -602,7 +602,7 @@ test('a service submission retains its identity if durable tracking cannot be re
   assert.deepEqual(JSON.parse(JSON.stringify(retried)),retried);
 });
 
-test('quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs. */ async()=>{
+test('quality failure cannot masquerade as an external blocker; unchanged evidence can stop repeated repairs',async()=>{
   const folder=await fs.mkdtemp(path.join(os.tmpdir(),'benchforge-continuation-'));
   const h=harness({artifacts:folder,/** Provide controllable capture service responses defined by this use case, simulating waits, final states, cancellations, or brief unavailability. */ read:async(_route,args)=>failure(args.run_id)});
   try {
@@ -623,7 +623,7 @@ test('quality failure cannot masquerade as an external blocker; unchanged eviden
   }
 });
 
-test('canonical metadata, PTC and incremental history preserve native ownership',/** Verify the specific boundaries of background observation, state recovery, and notification delivery in this use case, completing setup, invocation, and result assertions. Use case: canonical metadata, PTC and incremental history preserve native ownership. */ ()=>{
+test('canonical metadata, PTC and incremental history preserve native ownership',()=>{
   const h=harness();h.plan();
   h.append('tool/ptc-dispatch',{name:'benchmarkforge_capture',subCallId:'inner',arguments:{},isError:false,
     content:[{type:'text',text:JSON.stringify({run_id:'sf_ptc',state:'submitted'})}]});

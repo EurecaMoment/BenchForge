@@ -502,6 +502,22 @@ def _absolute_references(node, base):
                 _absolute_references(value, base)
 
 
+def resolve_question_attachment(name, base, workspace):
+    """Resolve task assets and published media without shadowing a ledger-relative file."""
+    path = Path(name)
+    if path.is_absolute() or '..' in path.parts or (base / path).exists():
+        return name
+    public = (path.parts[:1] == ('operations',) and 'steps' in path.parts
+              and any(parent.name in ('assets', 'media') and parent.parent.name in ('dataset', 'repaired-dataset')
+                      for parent in path.parents))
+    if not public and path.parts[:1] != ('tasks',):
+        return name
+    candidate = workspace / path
+    if not candidate.is_file() or candidate.resolve() != candidate or not candidate.is_relative_to(workspace):
+        return name
+    return str(workspace_path(candidate) if current_access() else candidate)
+
+
 def snapshot_question_assets(record, base, receipt, workspace, revision, copies):
     """Bind workspace attachments to one S4 revision, preserving bundle paths and indices."""
     paths = record.get('assets', [])

@@ -14,9 +14,7 @@ from pipelines.benchmark.execution.source_collection import _preflight_declared_
 
 class CertifiedQueryPreflightTests(TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.evidence = self.root / 'capture' / 'evidence.json'
         self.evidence.parent.mkdir()
         self.receipt = {'source_directory': str(self.root), 'artifacts': [str(self.evidence)]}

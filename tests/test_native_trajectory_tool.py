@@ -581,18 +581,24 @@ class RegistrationEntryTests(unittest.TestCase):
             self.assertEqual(inventory.camera_alternatives(self.store, self.owner, drafts), [])
             self.assertEqual(sweep.call_count, 1)
 
+    @staticmethod
+    def camera_route():
+        camera = '/World/Scene/Camera'
+        return {
+            'task_id': 'sf_source.scene0', 'revision': 0,
+            'tracks': [{'camera_path': camera}], 'physics': {'steps': 8, 'dt': .02},
+            'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 0., 1.)],
+            'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
+            'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
+                          'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
+                          'static_obstacles': []},
+        }
+
     def test_batch_preview_and_launch_share_confined_plan_paths(self):
         from capabilities.scene_library import prepared_trajectory_batch as batch
         from capabilities.scene_library import trajectory_collection as collection
 
-        camera = '/World/Scene/Camera'
-        plan = {'task_id': 'sf_source.scene0', 'revision': 0,
-                'tracks': [{'camera_path': camera}], 'physics': {'steps': 8, 'dt': .02},
-                'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 0., 1.)],
-                'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
-                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
-                              'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
-                              'static_obstacles': []}}
+        plan = self.camera_route()
         file = self.root / 'camera.json'
         file.write_text(json.dumps(plan))
         link = self.root / 'linked.json'
@@ -711,14 +717,7 @@ class RegistrationEntryTests(unittest.TestCase):
     def test_trajectory_preflight_requires_no_native_import_and_reports_all_nearby_conflicts(self):
         from capabilities.scene_library import trajectory_collection as collection
 
-        camera = '/World/Scene/Camera'
-        plan = {'task_id': 'sf_source.scene0', 'revision': 0,
-                'tracks': [{'camera_path': camera}], 'physics': {'steps': 8, 'dt': .02},
-                'samples': [[{'path': camera, 'translation': [x, 0, 2]}] for x in (-1., 0., 1.)],
-                'capture': {'size': 640, 'spp': 8, 'render_mode': 'hybrid'},
-                'clearance': {'bounds': {'x': [-3., 3.], 'y': [-3., 3.]}, 'margin_m': .05,
-                              'camera_radius_m': .05, 'body_radius_m': 0., 'parked_paths': [],
-                              'static_obstacles': []}}
+        plan = self.camera_route()
         file = self.root / 'route.json'
         file.write_text(json.dumps(plan))
         request = {'plan_path': file.name, 'validate_only': True}

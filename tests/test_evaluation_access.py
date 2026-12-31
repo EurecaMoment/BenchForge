@@ -96,7 +96,6 @@ class EvaluationAccessTests(unittest.TestCase):
         with access_context(self.access), self.assertRaises(PermissionError):
             reports.model_eval({'public_items': str(outside)}, self.output, self.config)
 
-    # Verify that external media is rejected before any model network requests.
     def test_scoped_external_media_rejected_before_network(self):
         secret = self.root / 'private.png'
         secret.write_bytes(b'private')

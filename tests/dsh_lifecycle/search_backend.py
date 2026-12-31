@@ -1,9 +1,7 @@
 """Authenticated production search routes on a disposable PostgreSQL schema."""
 
-from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
-import signal
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -12,6 +10,7 @@ from unittest.mock import patch
 
 from database.engine import engine_for
 from server import http_api
+from server.http_api import ThreadingHTTPServer
 from tests.database_fixtures import use_postgres
 
 
@@ -24,7 +23,8 @@ def main():
         config = {'artifacts': str(destination.parent / 'search-artifacts'),
                   'operator_token': 'isolated-search-fixture', 'port': 0}
         store = SimpleNamespace(root=Path(config['artifacts']), repo=SimpleNamespace(engine=engine))
-        # Bind the test HTTP service to a random local port and write the actual address to the lifecycle test.
+
+        # Keep the real server's drain hook when overriding its listen address.
         def factory(_address, handler):
             server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
             destination.write_text(json.dumps({
@@ -32,10 +32,7 @@ def main():
                 'service_url': 'http://127.0.0.1:' + str(server.server_address[1]),
             }), encoding='utf8')
             return server
-        # Convert process stop signals to interrupts so the test backend enters the cleanup path normally.
-        def stopped(_signum, _frame):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, stopped)
+
         with (
             patch('sys.argv', ['http_api', '--config', 'isolated-search.json']),
             patch('service_access.runtime_config.load_service_config', return_value=config),
@@ -46,8 +43,6 @@ def main():
             patch.object(http_api, 'ThreadingHTTPServer', side_effect=factory),
         ):
             http_api.main()
-    except KeyboardInterrupt:
-        pass
     finally:
         case.doCleanups()
 

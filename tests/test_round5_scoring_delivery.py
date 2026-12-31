@@ -14,7 +14,7 @@ from capabilities.evaluation.spatial.evaluation import evaluate
 from capabilities.task_catalog.registry import contract_reference
 from pipelines.spatial_learning.curriculum import curriculum
 from storage.artifacts import jsonl, read, rows, write
-from tests.test_question_bank_publication import QuestionBankPublicationTests as _BankFixture
+from tests import test_question_bank_publication as bank
 
 
 class FrozenScoringTests(TestCase):
@@ -85,8 +85,8 @@ class FrozenScoringTests(TestCase):
 
 
 class ManagedFeedbackTests(TestCase):
-    setUp = _BankFixture.setUp
-    workspace = _BankFixture.workspace
+    setUp = bank.QuestionBankPublicationTests.setUp
+    workspace = bank.QuestionBankPublicationTests.workspace
 
     def test_uses_only_persisted_development_results(self):
         from service_access.access_scope import access_context

@@ -132,9 +132,7 @@ class AcceptancePolicyTests(unittest.TestCase):
         self.assertEqual(mismatch['uncovered_measured_pixels'], 24)
 
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.task = {'id': 'sf_test.scene0', 'run_id': 'sf_test', 'unit': {
             'revision': 0, 'phase': 'review', 'capture_token': 'token',
             'intent': {'execution_mode': 'production', 'capture_only': True}}}

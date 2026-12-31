@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {workspaceOperations} from './operations.mjs';
 
-test('workspace reads use production configuration and preserve conversation scope', /** Verify the specific boundaries of workbench data reads, production configuration, and stage display in this use case; complete setup, invocation, and result assertions. Use case: workspace reads use production configuration and preserve conversation scope. */ async () => {
+test('workspace reads use production configuration and preserve conversation scope', async () => {
   let invocation;
   const rows = await workspaceOperations({productionPython: 'python', productionConfig: '/instance/service.json',
     /** Record the interpreter and parameters for workspace operation queries, returning a fixed operation list. */

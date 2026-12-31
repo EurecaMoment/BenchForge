@@ -1,14 +1,12 @@
 """Real PostgreSQL authorization and migration checks; opt-in disposable schemas."""
 
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-import tempfile
 import unittest
 import uuid
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
-from tests.database_fixtures import use_postgres
+from tests.database_fixtures import use_postgres, workspace_pair
 from database.access import read_transaction, set_scope
 from database.access_policies import grant_reader
 from database.engine import engine_for
@@ -22,15 +20,7 @@ class AccessPostgresTests(unittest.TestCase):
     def setUp(self):
         self.url = use_postgres(self)
         self.engine = engine_for(self.url)
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        self.scopes = []
-        for name in ("a", "b"):
-            root = self.root / name
-            root.mkdir()
-            self.scopes.append(register_session_workspace(self.engine, host_id="host", session_id="session-" + name,
-                owner_id="owner", root_path=root))
+        self.root, self.scopes = workspace_pair(self, self.engine)
 
     # Verify that duplicate registrations maintain stable identity, while queries across different sessions are strictly isolated.
     def test_stable_registration_and_cross_session_reads(self):

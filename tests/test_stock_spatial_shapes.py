@@ -1,10 +1,7 @@
 from unittest import TestCase
 
-from capabilities.dataset_authoring.question_controls import projected_controls, apply_public_control
 from capabilities.dataset_authoring.stock_spatial_shapes import PROGRAMS, edge_endpoints, opposite, presentation, rigid_rotation
-from capabilities.dataset_authoring.answer_contracts import production_binding_issue
-from capabilities.task_catalog.catalog_source import catalog_definitions
-from capabilities.task_catalog.execution_support import supports
+from tests.stock_controls import check_programs
 
 
 NET = {'A': [0, 0], 'B': [1, 0], 'C': [2, 0], 'D': [3, 0], 'E': [1, 1], 'F': [1, -1]}
@@ -29,20 +26,8 @@ CASES = {
 
 class ShapeTests(TestCase):
     def test_replay_and_projections(self):
-        catalog = {row['id']: row for row in catalog_definitions()}
-        for tid, (p, key) in CASES.items():
-            template = catalog[tid]
-            self.assertIsNone(production_binding_issue(template, supports(tid)))
-            program = PROGRAMS[tid]
-            self.assertEqual(program(p), {'choice_id': key})
-            record = {'parameters': p, 'provenance': {}, 'question_spec': presentation(tid, p)}
-            gold = {'parameters': p, 'answer': program(p), 'quality_input': {'record': record}}
-            roles = set()
-            for projection in projected_controls(gold, template):
-                variant = apply_public_control(record, template, projection)
-                self.assertEqual(program(variant['parameters']) == gold['answer'], projection[0] == 'invariant')
-                roles.add(projection[0])
-            self.assertEqual(roles, {'changed', 'invariant'}, tid)
+        choices = {tid: (p, {'choice_id': key}) for tid, (p, key) in CASES.items()}
+        check_programs(self, choices, PROGRAMS, presentation=presentation)
 
     def test_cube_seams_and_invalid_net(self):
         edges = edge_endpoints(NET)

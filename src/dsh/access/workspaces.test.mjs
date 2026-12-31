@@ -10,7 +10,7 @@ import {currentAccessScope, runWithAccessScope} from './context.mjs';
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-access-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
-  const rows = new Map(), table = {entries: () => rows.entries(),/** Read in-memory records or mock services by test key. */ get: key => rows.get(key), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (key, value) => rows.set(key, structuredClone(value))};
+  const rows = new Map(), table = {entries: () => rows.entries(), get: key => rows.get(key), put: async (key, value) => rows.set(key, structuredClone(value))};
   const options = {table, hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(root, 'workspaces'), resourceRoot: path.join(root, 'resources')};
   const store = new WorkspaceBindings(options);
   await store.initialize();
@@ -24,7 +24,7 @@ async function fixture(t) {
   return {root, store, options, create};
 }
 
-test('concurrent allocation, restart and multi-turn scope keep one stable independent root', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: concurrent allocation, restart and multi-turn scope keep one stable independent root. */ async t => {
+test('concurrent allocation, restart and multi-turn scope keep one stable independent root', async t => {
   const {store, options} = await fixture(t);
   const [first, duplicate] = await Promise.all([store.reserve('a'), store.reserve('a')]);
   assert.equal(first.workspaceId, duplicate.workspaceId);
@@ -41,7 +41,7 @@ test('concurrent allocation, restart and multi-turn scope keep one stable indepe
   await assert.rejects(resumed.activate({id: 'b', cwd: first.rootPath}), {code: 'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
 });
 
-test('child receives immutable explicit inputs, never parent or sibling roots', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: child receives immutable explicit inputs, never parent or sibling roots. */ async t => {
+test('child receives immutable explicit inputs, never parent or sibling roots', async t => {
   const {store, create} = await fixture(t), parent = await create('parent'), other = await create('other');
   const source = path.join(parent.binding.rootPath, 'tasks', 'plan.json');
   await fs.writeFile(source, '{"value":1}');
@@ -72,7 +72,7 @@ test('child receives immutable explicit inputs, never parent or sibling roots', 
   assert.equal(store.get('child').grants.find(row=>row.path===revised).revision,2);
 });
 
-test('preparation handoff is bounded to drafts and never replaces parent edits', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: preparation handoff is bounded to drafts and never replaces parent edits. */ async t => {
+test('preparation handoff is bounded to drafts and never replaces parent edits', async t => {
   const {store, create} = await fixture(t), parent = await create('parent'), child = await create('child', 'parent');
   const output = path.join(child.binding.rootPath, 'tasks', 'module-group', 'work');
   const target = path.join(parent.binding.rootPath, 'tasks', 'module-group', 'work');
@@ -112,7 +112,7 @@ test('preparation handoff is bounded to drafts and never replaces parent edits',
   await assert.rejects(store.exportPreparation('child', 'parent', path.join(parent.binding.rootPath, 'outputs')), /draft/);
 });
 
-test('async scopes remain isolated across parallel tools and are absent afterwards', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: async scopes remain isolated across parallel tools and are absent afterwards. */ async () => {
+test('async scopes remain isolated across parallel tools and are absent afterwards', async () => {
   assert.equal(currentAccessScope(), undefined);
   const results = await Promise.all(['a', 'b'].map(session_id => runWithAccessScope({session_id}, async () => {
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -123,7 +123,7 @@ test('async scopes remain isolated across parallel tools and are absent afterwar
   assert.equal(currentAccessScope(), undefined);
 });
 
-test('separately instantiated plugin modules share the same Host call context', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: separately instantiated plugin modules share the same Host call context. */ async () => {
+test('separately instantiated plugin modules share the same Host call context', async () => {
   const duplicate = await import('./context.mjs?independent-plugin-copy');
   await runWithAccessScope({session_id: 'shared-host'}, async () => {
     assert.equal(duplicate.currentAccessScope().session_id, 'shared-host');
@@ -135,7 +135,7 @@ test('separately instantiated plugin modules share the same Host call context', 
   assert.equal(duplicate.currentAccessScope(), undefined);
 });
 
-test('approved legacy migration copies drafts and grants evidence without changing source history', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: approved legacy migration copies drafts and grants evidence without changing source history. */ async t => {
+test('approved legacy migration copies drafts and grants evidence without changing source history', async t => {
   const {store, root} = await fixture(t), legacy = path.join(root, 'legacy');
   await fs.mkdir(path.join(legacy, 'tasks'), {recursive: true});
   await fs.mkdir(path.join(legacy, 'operations', 'one'), {recursive: true});

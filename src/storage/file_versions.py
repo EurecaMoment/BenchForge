@@ -3,6 +3,13 @@ from pathlib import Path
 from stat import S_ISREG
 
 
+def file_record(path):
+    """Record a resolved path with the size and timestamp used in asset and progress receipts."""
+    path = Path(path).resolve()
+    stat = path.stat()
+    return {'path': str(path), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+
+
 def file_version(path):
     """Identify the exact regular file without reading or hashing its contents."""
     info = Path(path).stat()

@@ -13,7 +13,6 @@ from capabilities.scene_authoring.program_submission import (
     read_program_submission,
 )
 from capabilities.scene_authoring.validation.diagnostics import SceneDiagnostics
-from capabilities.scene_authoring.validation.policy import resolve_execution_mode
 from capabilities.scene_authoring.validation.preflight import inspect_program
 
 

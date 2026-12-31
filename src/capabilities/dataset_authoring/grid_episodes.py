@@ -1,5 +1,4 @@
 """Executable finite environments for navigation, inquiry and information goals."""
-from collections import deque
 from copy import deepcopy
 from random import Random
 

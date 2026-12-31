@@ -17,7 +17,7 @@ test('a refused review connection recovers and a newly paused review still block
   assert.equal(denial.info.code,'STAGE_REVIEW_PENDING');
 });
 
-test('each dispatch sees committed backend state, without caching prior approval',/** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: each dispatch sees committed backend state, without caching prior approval. */ async()=>{
+test('each dispatch sees committed backend state, without caching prior approval',async()=>{
   const requests=[];let state='continued';
   const reader=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:async(route,args)=>{
     requests.push({route,args});return {review_id:12,state,deadline:0};
@@ -30,7 +30,7 @@ test('each dispatch sees committed backend state, without caching prior approval
   assert.deepEqual(requests[0].args,{workspace:'/workspace',session:'session-test',review_id:1});
 });
 
-test('one stalled reader can be stopped without delaying an independent conversation',/** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: one stalled reader can be stopped without delaying an independent conversation. */ async()=>{
+test('one stalled reader can be stopped without delaying an independent conversation',async()=>{
   const reader=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:async(_route,args)=>args.session==='blocked'
     ? new Promise(()=>{}) : {state:'none'}}),controller=new AbortController();
   const reading=reader.latest('/workspace','blocked',0,controller.signal);
@@ -39,7 +39,7 @@ test('one stalled reader can be stopped without delaying an independent conversa
   await nextTick();controller.abort();await rejected;
 });
 
-test('unavailable or invalid backend state fails closed but inspection remains available',/** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: unavailable or invalid backend state fails closed but inspection remains available. */ async()=>{
+test('unavailable or invalid backend state fails closed but inspection remains available',async()=>{
   for(const [service,code] of [[async()=>{throw Error('offline');},'BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE'],
     [async()=>null,'BENCHFORGE_REVIEW_INVALID_RESPONSE']]){
     const reader=createStageReviewReader({service}),policy=createReviewPolicy({readReview:reader.latest});
@@ -51,7 +51,7 @@ test('unavailable or invalid backend state fails closed but inspection remains a
   }
 });
 
-test('the reader never turns an expired deadline into approval and enforces its timeout',/** Verify production stage state, review gates, and task continuation boundaries for this use case; complete setup, invocation, and result assertions. Use case: the reader never turns an expired deadline into approval and enforces its timeout. */ async()=>{
+test('the reader never turns an expired deadline into approval and enforces its timeout',async()=>{
   const reader=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:async()=>({review_id:1,state:'waiting_user',deadline:0})});
   assert.equal((await reader.latest('/workspace','session',9999999)).state,'waiting_user');
   const blocked=createStageReviewReader({/** Provide service responses for use case control, covering normal returns, timeouts, and cancellation read boundaries. */ service:()=>new Promise(()=>{}),reviewReadTimeoutMs:10});

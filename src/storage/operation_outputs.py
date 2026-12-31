@@ -58,7 +58,6 @@ def _outputs():
     return (*reversed(_persistent.get()), *((current,) if current else ()))
 
 
-# Recursively convert known staging prefixes in the structure without inferring or opening user resource paths.
 def logical_value(value):
     """Translate only known staging prefixes; never infer or open resource paths."""
     if isinstance(value, dict):
@@ -176,7 +175,6 @@ class OperationOutputs:
         temporary.write_text(json.dumps(self.published, separators=(',', ':')), encoding='utf-8')
         os.replace(temporary, self.publication_index)
 
-    # Traverse and atomically publish regular artifact files, rejecting linked directories and non-regular files.
     def publish(self, paths=None, *, trees=()):
         """Publish regular files atomically while holding the destination root."""
         changed = False

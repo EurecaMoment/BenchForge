@@ -1,7 +1,6 @@
 """Bind observations and deterministic answers to service-certified inputs."""
 import json
 import math
-import os
 from pathlib import Path
 
 from capabilities.dataset_authoring.legacy_answers import canonical_answer
@@ -12,9 +11,9 @@ from capabilities.task_catalog.measurement_roles import DISTANCE_PROGRAMS
 from capabilities.dataset_authoring.adapters import PARAMETER_GENERATORS, oracle
 from capabilities.dataset_authoring.evidence_contract import (
     ReplayMismatch, NativeInputError, MissingNativeDerivation, MissingObservation,
-    open_workspace_source, _matches_rgb, _certificate, observation_sources, retained_artifact,
+    open_workspace_source, _certificate, observation_sources, retained_artifact,
 )
-from capabilities.dataset_authoring.replay_cache import cached_file, version
+from capabilities.dataset_authoring.replay_cache import cached_file
 from capabilities.task_catalog.execution_support import (
     CAMERA_SELECTORS, DEPTH_LABELS, INTERACTIVE_PROGRAM_IDS, NATIVE_CENTER_COUNT,
     NATIVE_PROGRAM_INPUTS, PUBLIC_PROGRAM_IDS, TRAJECTORY_PROGRAM_INPUTS,

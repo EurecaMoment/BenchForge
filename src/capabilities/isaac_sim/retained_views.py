@@ -1,7 +1,6 @@
 """Fresh camera renders of an authorized, settled, closed native capture revision."""
 import json
 import math
-from pathlib import Path
 import re
 import time
 

@@ -129,7 +129,6 @@ def _dsh_model_provider(model, name):
     return provider
 
 
-# Project DSH role provider and default model declarations from the unified model configuration.
 def model_patches(config_path):
     """Project the default model and optional interactive profiles from the shared registry."""
     path = Path(config_path)
@@ -251,7 +250,6 @@ def refresh_model_patches(preset_path, config_path, *, refresh_host=None):
         temporary.replace(preset_path)
 
 
-# Update or remove the BenchForge provider and default model overrides in the host profile.
 def refresh_host_models(profile, patches):
     """Refresh the BenchForge model provider in the host's profile."""
     changed = False

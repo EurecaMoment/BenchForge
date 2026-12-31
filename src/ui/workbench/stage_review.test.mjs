@@ -13,14 +13,14 @@ const render=value=>JSON.stringify(StageReviewPanel({value,/** Preserve localiza
 const value={review_id:1,stage:'S1',state:'waiting_user',server_time:100,deadline:160,
   policy_version:1,checks_completed:2,waits_completed:1,round_number:2,rounds_required:3};
 
-test('review panel displays backend check/wait counts without inferring release',/** Verify specific boundaries of workspace data reading, production configuration, and stage display in this use case, completing preparation, invocation, and result assertions. Use case: review panel displays backend check/wait counts without inferring release. */ ()=>{
+test('review panel displays backend check/wait counts without inferring release',()=>{
   const view=render(value);
   assert.match(view,/reviewChecks.*2\/3.*reviewWaits.*1\/3/);
   const expired=render({...value,deadline:100});
   assert.match(expired,/reviewChecking/);assert.doesNotMatch(expired,/reviewFinished/);
 });
 
-test('failed checks expose a repair action and do not offer early continuation',/** Verify specific boundaries of workspace data reading, production configuration, and stage display in this use case, completing preparation, invocation, and result assertions. Use case: failed checks expose a repair action and do not offer early continuation. */ ()=>{
+test('failed checks expose a repair action and do not offer early continuation',()=>{
   const view=render({...value,state:'check_failed',check_failure:{error:'Source changed'}});
   assert.match(view,/Source changed/);assert.match(view,/data-review-retry/);
   assert.doesNotMatch(view,/data-review-continue/);

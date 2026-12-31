@@ -28,7 +28,6 @@ def objects_in_support_order(objects):
     return ordered
 
 
-# Collect all missing support parents and disjoint support ring issues in a single traversal.
 def support_reference_issues(objects):
     """Find every missing parent and disjoint cycle in one graph traversal."""
     records = [(index, obj) for index, obj in enumerate(objects)

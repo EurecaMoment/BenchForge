@@ -35,7 +35,6 @@ class DatabaseReaderTests(unittest.TestCase):
         self.assertNotIn(deployment_config.READER_URL, environment)
         self.assertEqual(credentials, {})
 
-    # Verify that auto-generated read addresses preserve the original database and connection options.
     def test_external_auto_reader_keeps_database_and_connection_options(self):
         settings = {**deployment_config.DEPLOYMENT_DEFAULTS['database'], 'url_env': 'SERVICE_URL'}
         _, environment = deployment_config._database_projection(settings, {
@@ -44,7 +43,6 @@ class DatabaseReaderTests(unittest.TestCase):
         self.assertEqual((parsed.hostname, parsed.port, parsed.path, parsed.query),
                          ('localhost', 5444, '/db', 'sslmode=require'))
 
-    # Verify that read roles cannot reuse owner identities or point to another database.
     def test_reader_cannot_reuse_owner_or_another_database(self):
         for query in ('postgresql://owner:secret@localhost/db',
                       'postgresql://reader:secret@localhost/other',

@@ -18,6 +18,16 @@ from pipelines.reviews.service import review, set_continuation
 from pipelines.benchmark.design.plan_versions import activate
 
 
+def preaudited_sample():
+    from capabilities.evaluation.benchmark.delivery_quality import quality_work
+
+    def sampled(*args, **kwargs):
+        return {item: {**checks, 'review': False, 'control': False}
+                for item, checks in quality_work(*args, **kwargs).items()}
+
+    return patch('capabilities.evaluation.benchmark.delivery_quality.quality_work', side_effect=sampled)
+
+
 class PipelineStageTests(unittest.TestCase):
     # Establish fixtures for five-stage plans, native sources, independent databases, and service receipts.
     def setUp(self):
@@ -110,6 +120,15 @@ class PipelineStageTests(unittest.TestCase):
     def continue_review(self):
         return review(self.root, self.session, 'continue')
 
+    def approve_plan_and_scenes(self, bindings=None):
+        self.advance({'service_config': 'test-client.json'})
+        self.continue_review()
+        self.advance(bindings)
+        self.continue_review()
+
+    def accept_test_scene(self):
+        self.approve_plan_and_scenes({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]})
+
     def packaging_after_quality_sample(self):
         # One native item cannot supply its own contrast. Both quality
         # requirements are reported together before isolating package recovery.
@@ -117,15 +136,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(result['state'], 'needs_input')
         issues = result['steps']['package']['result']['issues_by_check']
         self.assertEqual(issues, {'independent_review': 1, 'template_controls': 1})
-        from capabilities.evaluation.benchmark.delivery_quality import quality_work
-
-        def preaudited_sample(*args, **kwargs):
-            work = quality_work(*args, **kwargs)
-            return {item: {**value, 'review': False, 'control': False}
-                    for item, value in work.items()}
-
-        with patch('capabilities.evaluation.benchmark.delivery_quality.quality_work',
-                   side_effect=preaudited_sample):
+        with preaudited_sample():
             return self.advance()
 
     def test_new_workbench_plan_starts_formal_runner_in_automatic_mode(self):
@@ -273,13 +284,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(pending['steps']['package']['result']['issues_by_check'], {'answer_instructions': 1})
         original = pending['steps']['questions']['result']
         repairs = {'item_repairs': {'questions': {'item_00000000': {'response': 'Return the elapsed time in seconds.'}}}}
-        quality_work = delivery_quality.quality_work
-
-        def preaudited_fixture(*args, **kwargs):
-            return {item: {**checks, 'review': False, 'control': False}
-                    for item, checks in quality_work(*args, **kwargs).items()}
-
-        with patch.object(delivery_quality, 'quality_work', side_effect=preaudited_fixture):
+        with preaudited_sample():
             ready = self.advance(repairs)
         shipped = ready['steps']['package']['result']
         self.assertEqual(shipped['repaired_items'], ['item_00000000'])
@@ -300,10 +305,7 @@ class PipelineStageTests(unittest.TestCase):
         plan['requirement_contract'] = {'revision': 1, 'quantity': {'mode': 'exact'},
                                         'budget': {'attempts': 4}}
         write(self.plan, plan)
-        self.advance({'service_config': 'test-client.json'})
-        self.continue_review()
-        self.advance()
-        self.continue_review()
+        self.approve_plan_and_scenes()
         waiting = self.advance()
         self.assertEqual(waiting['state'], 'needs_evidence')
         self.assertEqual(waiting['decision']['spent_attempts'], 1)
@@ -322,10 +324,7 @@ class PipelineStageTests(unittest.TestCase):
             'template_id': self.record['template_id'], 'required': 1, 'pilot': 1,
             'primary_candidates': 2, 'fallback_candidates': 1, 'max_batches_without_gain': 2}}
         write(self.plan, plan)
-        self.advance({'service_config': 'test-client.json'})
-        self.continue_review()
-        self.advance()
-        self.continue_review()
+        self.approve_plan_and_scenes()
         waiting = self.advance()
         self.assertEqual(waiting['state'], 'needs_evidence')
         self.assertNotIn('collection', waiting.get('candidate_progress', {}))
@@ -342,10 +341,7 @@ class PipelineStageTests(unittest.TestCase):
         plan['requirement_contract'] = {'revision': 1, 'quantity': {'mode': 'exact'},
                                         'budget': {'attempts': 1}}
         write(original, plan)
-        self.advance({'service_config': 'test-client.json'})
-        self.continue_review()
-        self.advance()
-        self.continue_review()
+        self.approve_plan_and_scenes()
         stopped = self.advance({'evidence': str(self.evidence)})
         self.assertEqual(stopped['state'], 'budget_exhausted')
         self.assertEqual(stopped['decision']['spent_attempts'], 1)
@@ -435,8 +431,7 @@ class PipelineStageTests(unittest.TestCase):
         step.update(id='annotations', uses='evidence.validate', artifact_type='scene.annotations')
         plan['steps'][2]['arguments']['evidence'] = '$annotations.evidence'
         write(self.plan, plan)
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         result = self.advance({'evidence': str(self.evidence)})
         receipt = result['steps']['annotations']['result']
         self.assertEqual(receipt['schema'], 'benchforge.annotation-stage/v1')
@@ -466,8 +461,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertNotIn('questions', third['steps'])
 
     def test_s4_uses_accepted_answer_copy_after_writer_changes_candidate(self):
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         accepted = self.advance({'evidence': str(self.evidence)}); self.continue_review()
         ledger = Path(accepted['steps']['collection']['result']['evidence'])
         frozen_answer = Path(json.loads(ledger.read_text().splitlines()[0])['provenance']['path'])
@@ -489,8 +483,7 @@ class PipelineStageTests(unittest.TestCase):
         self.assertNotIn('questions', result['steps'])
 
     def test_s3_rejects_missing_template_quantity(self):
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         jsonl(self.evidence, [])
         result = self.advance({'evidence': str(self.evidence)})
         self.assertEqual(result['state'], 'needs_evidence')
@@ -498,8 +491,7 @@ class PipelineStageTests(unittest.TestCase):
 
     # Verify that forged sources cannot pass S3 checks by merely borrowing accepted scenario IDs.
     def test_s3_rejects_a_fabricated_source_with_an_accepted_scene_id(self):
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         forged = self.root / 'forged.json'
         forged.write_text(Path(self.record['provenance']['path']).read_text())
         record = copy.deepcopy(self.record)
@@ -508,20 +500,16 @@ class PipelineStageTests(unittest.TestCase):
         jsonl(self.evidence, [record])
         self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'covered by the service acceptance')
 
-    # Verify derived answers must be replayable from native fields.
     def test_derived_answer_must_replay_from_native_fields(self):
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         file = Path(self.record['provenance']['path'])
         value = json.loads(file.read_text(encoding='utf-8'))
         value['answer']['value'] += 1
         write(file, value)
         self.assert_annotation_rejected(self.advance({'evidence': str(self.evidence)}), 'oracle_replay', 'does not match replay')
 
-    # Verify that dependency files for evidence derived after S3 remain version-frozen.
     def test_derived_source_dependencies_remain_frozen_after_s3(self):
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         self.advance({'evidence': str(self.evidence)}); self.continue_review()
         write(self.native_source, {'distance': 1, 'speed': 1})
         result = self.advance()
@@ -532,8 +520,7 @@ class PipelineStageTests(unittest.TestCase):
         plan = json.loads(self.plan.read_text(encoding='utf-8'))
         plan['assessment']['annotations'] = {'require_robot_locomotion': True}
         write(self.plan, plan)
-        self.advance({'service_config': 'test-client.json'}); self.continue_review()
-        self.advance({'scene_sources': [{'task_id': 'sf_test.scene0', 'revision': 0}]}); self.continue_review()
+        self.accept_test_scene()
         result = self.advance({'evidence': str(self.evidence)})
         self.assertEqual(result['state'], 'needs_evidence')
         self.assertEqual(result['steps']['collection']['result']['stage'], 'S3')

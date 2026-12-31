@@ -1262,6 +1262,29 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         state['bindings'].update(update)
         arguments['evidence'] = inputs['evidence_by_step'][name]
 
+    def claim_shard(candidate, arguments, queue_entry):
+        step_id = candidate['id']
+        active_context = build_shard_context(
+            plan, candidate, state, workspace=args['_workspace'],
+            run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
+        context_ref = 'shards/' + step_id + '/context.json'
+        documents.save(context_ref, active_context)
+        claim_step(state, step_id, queue_owner, context_ref=context_ref)
+        state.setdefault('active_shards', []).append(step_id)
+        step_root = run_root / 'steps' / step_id
+        step_root.mkdir(parents=True, exist_ok=True)
+        revision = state.get('replay_step_revisions', {}).get(step_id)
+        execution_root = step_root / f'replay-{revision}' if revision else step_root
+        execution_root.mkdir(parents=True, exist_ok=True)
+        documents.save('steps/' + step_id + '/request.json', arguments)
+        return execution_root, context_ref
+
+    def submit_parallel_shards(pending):
+        for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
+            future = workers.submit(context.run, execute_tracked, candidate, arguments,
+                                    execution_root, step_environment, client)
+            precomputed_steps[candidate['id']] = (future, None, context_ref)
+
     def dispatch_ready_collection_shards(start_index):
         pending = []
         active = len(state.get('active_shards', []))
@@ -1294,19 +1317,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     state.get('candidate_progress', {}).get(step_id), prior.get('result'))
                 if cached is not None:
                     continue
-            active_context = build_shard_context(
-                plan, candidate, state, workspace=args['_workspace'],
-                run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
-            context_ref = 'shards/' + step_id + '/context.json'
-            documents.save(context_ref, active_context)
-            claim_step(state, step_id, queue_owner, context_ref=context_ref)
-            state.setdefault('active_shards', []).append(step_id)
-            step_root = run_root/'steps'/step_id
-            step_root.mkdir(parents=True, exist_ok=True)
-            revision = state.get('replay_step_revisions', {}).get(step_id)
-            execution_root = step_root / f'replay-{revision}' if revision else step_root
-            execution_root.mkdir(parents=True, exist_ok=True)
-            documents.save('steps/' + step_id + '/request.json', arguments)
+            execution_root, context_ref = claim_shard(candidate, arguments, queue_entry)
             step_environment = worker_environment()
             step_environment['_reserved_observations'] = reserved_observations(plan, state, step_id)
             if candidate_policy:
@@ -1324,10 +1335,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 except Exception as error:
                     precomputed_steps[candidate['id']] = (None, error, context_ref)
             return
-        for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
-            future = workers.submit(context.run, execute_tracked, candidate, arguments,
-                                    execution_root, step_environment, client)
-            precomputed_steps[candidate['id']] = (future, None, context_ref)
+        submit_parallel_shards(pending)
 
     def dispatch_ready_package_shards(start_index, current_step, current_arguments,
                                       current_execution_root, current_context_ref):
@@ -1356,28 +1364,13 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 arguments = bound_step_arguments(candidate, environment)
             except MissingBinding:
                 continue
-            active_context = build_shard_context(
-                plan, candidate, state, workspace=args['_workspace'],
-                run_path=str(logical_path(run_root)), attempt=queue_entry.get('attempt', 0) + 1)
-            context_ref = 'shards/' + step_id + '/context.json'
-            documents.save(context_ref, active_context)
-            claim_step(state, step_id, queue_owner, context_ref=context_ref)
-            state.setdefault('active_shards', []).append(step_id)
-            step_root = run_root / 'steps' / step_id
-            step_root.mkdir(parents=True, exist_ok=True)
-            revision = state.get('replay_step_revisions', {}).get(step_id)
-            execution_root = step_root / f'replay-{revision}' if revision else step_root
-            execution_root.mkdir(parents=True, exist_ok=True)
-            documents.save('steps/' + step_id + '/request.json', arguments)
+            execution_root, context_ref = claim_shard(candidate, arguments, queue_entry)
             pending.append((candidate, arguments, execution_root, context_ref,
                             worker_environment(), copy_context()))
         if len(pending) < 2 or shard_parallelism == 1:
             return False
         documents.save('state.json', state)
-        for candidate, arguments, execution_root, context_ref, step_environment, context in pending:
-            future = workers.submit(context.run, execute_tracked, candidate, arguments,
-                                    execution_root, step_environment, client)
-            precomputed_steps[candidate['id']] = (future, None, context_ref)
+        submit_parallel_shards(pending)
         return True
 
     for step_index, step in enumerate(plan['steps']):

@@ -17,9 +17,7 @@ from service_access.access_scope import TrustedAccess, access_context
 class DataSourceAccessTests(unittest.TestCase):
     # Establish session workspaces, external resources, and private output directories, isolating data source permission tests.
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = self.root / 'workspace'
         self.workspace.mkdir()
         self.output = self.workspace / 'output'

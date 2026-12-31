@@ -24,7 +24,6 @@ def capture_file(capture, relative):
     return path
 
 
-# Package recorded scenes and action files, and record dependencies required for reproduction.
 def package_capture(directory, release, evidence, *, stop=None):
     """Package recorded scene/action files and expose installed dependencies."""
     capture = directory / 'capture'

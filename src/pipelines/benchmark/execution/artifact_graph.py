@@ -44,7 +44,6 @@ def _walk(value: Any):
             yield from _walk(child)
 
 
-# Extract and deduplicate source paths declared in parameters without reading or inferring file contents.
 def evidence_refs(arguments: dict[str, Any]) -> list[str]:
     """Return declared source paths without inspecting their contents."""
     keys = {

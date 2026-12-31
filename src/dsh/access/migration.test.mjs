@@ -24,7 +24,7 @@ async function fixture(t, {aliasedRoot = false} = {}) {
     source = alias;
   }
   const records = new Map();
-  const store = new WorkspaceBindings({table: {/** Read in-memory records or mock services by test key. */ get: id => records.get(id), /** Save copies of test records to simulate persistent writes and prevent reference sharing. */ put: async (id, row) => records.set(id, structuredClone(row))},
+  const store = new WorkspaceBindings({table: {get: id => records.get(id), put: async (id, row) => records.set(id, structuredClone(row))},
     hostId: 'host', ownerId: 'owner', workspaceRoot: path.join(root, 'workspaces'), resourceRoot: path.join(root, 'resources')});
   await store.initialize();
   const header = Object.freeze({id: sourceId, cwd: source, agentPreset: 'standard'});
@@ -62,7 +62,7 @@ async function fixture(t, {aliasedRoot = false} = {}) {
   return {sourceId, source, header, state, agents, migration, created, notices, store};
 }
 
-test('preview intersects formal files with PG ownership and drafts with native successful mutations', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: preview intersects formal files with PG ownership and drafts with native successful mutations. */ async t => {
+test('preview intersects formal files with PG ownership and drafts with native successful mutations', async t => {
   const {migration, sourceId, state} = await fixture(t);
   const result = await migration.preview(sourceId);
   assert.deepEqual(result.candidates.map(row => [row.relativePath, row.kind]), [
@@ -73,7 +73,7 @@ test('preview intersects formal files with PG ownership and drafts with native s
   assert.equal(result.production_authority_transferred, false);
 });
 
-test('owner-selected migration uses native create, immutable evidence, writable drafts and logged origin', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: owner-selected migration uses native create, immutable evidence, writable drafts and logged origin. */ async t => {
+test('owner-selected migration uses native create, immutable evidence, writable drafts and logged origin', async t => {
   const {migration, sourceId, source, header, created, notices, store} = await fixture(t);
   const preview = await migration.preview(sourceId);
   const result = await migration.migrate(sourceId, {source_revision: preview.source_revision,
@@ -94,7 +94,7 @@ test('owner-selected migration uses native create, immutable evidence, writable 
   if (process.platform !== 'win32') assert.equal((await fs.stat(evidence.path)).mode & 0o222, 0);
 });
 
-test('root aliases retain owned candidates without accepting linked task directories', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: root aliases retain owned candidates without accepting linked task directories. */ async t => {
+test('root aliases retain owned candidates without accepting linked task directories', async t => {
   const {migration, sourceId, source, state} = await fixture(t, {aliasedRoot: true});
   await fs.symlink(path.join(source, 'operations/own'), path.join(source, 'tasks/linked'), 'junction');
   state.files.push({path: path.join(source, 'tasks/linked/result.json'), source: 'mutation'});
@@ -110,7 +110,7 @@ test('root aliases retain owned candidates without accepting linked task directo
   for (const file of result.files) assert.equal(typeof file.path, 'string');
 });
 
-test('stale native revision, changed files and forged manifests cannot migrate', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: stale native revision, changed files and forged manifests cannot migrate. */ async t => {
+test('stale native revision, changed files and forged manifests cannot migrate', async t => {
   const {migration, sourceId, source, state, created} = await fixture(t);
   const preview = await migration.preview(sourceId);
   const selection = {source_revision: preview.source_revision, selected: preview.candidates.map(row => row.id)};
@@ -124,7 +124,7 @@ test('stale native revision, changed files and forged manifests cannot migrate',
   assert.equal(created.length, 0);
 });
 
-test('live source runs under native maintenance, running sources are rejected and empty selection starts clean', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: live source runs under native maintenance, running sources are rejected and empty selection starts clean. */ async t => {
+test('live source runs under native maintenance, running sources are rejected and empty selection starts clean', async t => {
   const {migration, sourceId, agents} = await fixture(t);
   agents.set(sourceId, {status: 'running'});
   await assert.rejects(migration.preview(sourceId), /Stop the source conversation/);
@@ -139,7 +139,7 @@ test('live source runs under native maintenance, running sources are rejected an
   assert.equal(result.migration_from.sessionId, sourceId);
 });
 
-test('failed copy removes staged files and cannot commit a partial migration', /** Verify specific boundaries of managed workspaces, trusted access, and session ownership in this use case, completing setup, invocation, and result assertions. Use case: failed copy removes staged files and cannot commit a partial migration. */ async t => {
+test('failed copy removes staged files and cannot commit a partial migration', async t => {
   const {store, source, header} = await fixture(t);
   const target = await store.reserve('session-failed');
   await assert.rejects(store.migrateFiles(target.sessionId, header, {cursor: 10}, [

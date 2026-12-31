@@ -24,7 +24,6 @@ def _query(host_id, session_id):
     ).where(workspace_sessions.c.host_id == host_id, workspace_sessions.c.session_id == session_id)
 
 
-# Register session workspaces and inheritance relationships after host authorization, without inferring ownership from legacy files.
 def register_session_workspace(engine, *, host_id, session_id, owner_id, root_path,
                                workspace_id=None, parent_session_id=None, legacy_namespace=None):
     """Called only after Host authorization; never infer ownership from old files."""
@@ -146,7 +145,6 @@ def approve_legacy_namespace(engine, scope, previous_root):
     return resolve_access_scope(engine, host_id=scope.host_id, session_id=scope.session_id, owner_id=scope.owner_id)
 
 
-# Allow trusted services to resolve registered namespaces; require explicit session identity when host root paths are ambiguous.
 def workspace_namespace(engine, root_path, *, host_id=None, session_id=None):
     """Trusted UI/service lookup, not authorization for a model-supplied root.
 

@@ -11,7 +11,6 @@ PACKAGES = ("numpy", "numpy.libs", "PIL", "pillow.libs", "scipy", "scipy.libs",
             "trimesh", "networkx", "packaging", "typing_extensions", "mitsuba", "drjit")
 
 
-# The caller keeps workspace and script descriptors open during execution.
 def python_command(workspace, script, *, workspace_fd, script_fd,
                    conversation_root, conversation_fd, argv=(), resource_mounts=(),
                    resource_environment=None, resource_tmpfs=(), bootstrap=()):

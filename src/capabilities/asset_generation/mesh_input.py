@@ -6,7 +6,6 @@ from pathlib import Path
 MESH_SUFFIXES = frozenset({'.glb', '.gltf', '.obj', '.ply', '.stl'})
 
 
-# Reject unsupported mesh containers and input formats before queuing or starting conversion.
 def validate_mesh_input(source):
     """Reject unsupported containers before scheduling or spawning conversion."""
     suffix = Path(source).suffix.lower()

@@ -585,7 +585,7 @@ def validate_review_program(root, design, review_id, program, *, prepare_imports
             original_mesh = review.get('first_build_imports', {}).get(oid)
             if not original_mesh:
                 raise ValueError(f'{oid}: an object without a defect must retain its authored representation')
-            from capabilities.asset_generation.asset_access import registered_asset_path, registered_asset_record
+            from capabilities.asset_generation.asset_access import registered_asset_record
             registration = registered_asset_record(root, asset_id, access=current_access())
             imported_from = registration.get('provenance', {}).get('input', {}).get('path')
             if registration.get('source') != ['mesh_import'] or imported_from != original_mesh:

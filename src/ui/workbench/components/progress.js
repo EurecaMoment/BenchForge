@@ -1,13 +1,11 @@
 /** Create template reference, run detail, parallel progress, and production stage navigation components. */
 export function createProgressComponents({React, helpers}) {
   const h = React.createElement;
-  const {status, button, card, empty, json, sceneName, questionText, planValue, planMarkdown,
-  planMarkdownView, planEditInstruction, table, select, initialState, initialDemand, sceneConstraint,
-  productionRequest, displayRef, filteredPage, useRecord, usePanelVisible, lifecycle,
-  productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
-  registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState, completedPipelineStage,
-  STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
+  const {
+    status, button, card, empty, json, sceneName, table, select, lifecycle, sceneStage,
+    progressSceneForStage, currentGeneration, sceneCollectionProgress, annotationProducts,
+    stageState, completedPipelineStage, STAGES,
+  } = helpers;
   /** Display a task template reference catalog with search, capability filtering, and pagination. */
   function TemplateCatalog({catalog, catalogQuery, setCatalogQuery, catalogPage, setCatalogPage,
     capability, setCapability, retry, t}) {

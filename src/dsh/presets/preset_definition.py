@@ -97,7 +97,6 @@ PARENT_OWNED_SYNTHESIS_TOOLS = [
 ]
 
 
-# Traverse the completed plugin tree to resolve canonical synthetic tool names actually provided by this preset.
 def configured_synthesis_tools(plugins):
     """Resolve our canonical tool names from the completed preset plugin tree."""
     available = set()
@@ -202,7 +201,6 @@ S5 Package and publish only after successful batch quality and the formal releas
 """)
 
 
-# Generate host workbench read entry points, with the same service covering new and bound sessions.
 def workbench_entry(python, service_config, *, package_imports=False):
     """One host reader serves new and already-bound sessions; the client gates UI."""
     return {
@@ -272,7 +270,6 @@ def examples_entry(*, package_imports=False):
     }
 
 
-# Contribute only bundled usage guides to BenchForge presets.
 def skills_entry(*, package_imports=False):
     """Contribute packaged usage guides only to the BenchForge preset."""
     return {

@@ -4,7 +4,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from copy import deepcopy
-from unittest.mock import patch
 
 from capabilities import legacy_input as historic
 from database.access import AccessScope
@@ -20,9 +19,7 @@ from capabilities.task_catalog.execution_support import camera_inputs, center_in
 
 class NativeAuthoringContracts(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         capture = self.root / "capture"
         capture.mkdir()
         self.view = capture / "view_0.json"

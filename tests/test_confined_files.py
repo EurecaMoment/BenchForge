@@ -13,9 +13,7 @@ from storage.confined_files import copy_output, mkdir, open_directory, open_read
 class ConfinedFileTests(unittest.TestCase):
     # Establish workspace, external targets, and trusted identities for file descriptor constraint tests.
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = self.root / 'workspace'
         self.workspace.mkdir()
         self.outside = self.root / 'outside'

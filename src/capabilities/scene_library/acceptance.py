@@ -31,7 +31,6 @@ def production_acceptance(task):
     return receipt
 
 
-# Validate service task snapshots and frozen collection evidence, returning canonical scene collection identities.
 def verified_scene(root, task, *, declaration_owner=None):
     """Validate a service task snapshot and return its canonical capture identity."""
     task_id, revision = task['id'], task['unit']['revision']

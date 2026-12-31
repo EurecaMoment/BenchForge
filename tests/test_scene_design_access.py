@@ -19,9 +19,7 @@ from service_access.resource_files import read_owned_resource, resolve_owned_res
 class SceneDesignAccessTests(unittest.TestCase):
     # Establish session workspaces, private service artifacts, and trusted identities for scenario design source authorization validation.
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = self.root / 'workspace-a'
         self.workspace.mkdir()
         self.artifacts = self.root / 'artifacts'
@@ -97,7 +95,6 @@ class SceneDesignAccessTests(unittest.TestCase):
         with access_context(self.access), self.assertRaises(PermissionError):
             validate_brief_revision(design, self.workspace / 'plan.json', self.artifacts)
 
-    # Verify matching file versions cannot substitute for plan ownership validation.
     def test_matching_version_cannot_bypass_plan_ownership(self):
         path = self.root / 'workspace-b/plan.json'
         self.plan(path)

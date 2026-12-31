@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createWorkbenchRequest, createApiHooks} from './api.js';
 
-test('workbench queries use typed Remote methods; mutations retain the write contract', /** Verify the specific boundaries of workbench data reading, production configuration, and stage display in this use case; complete preparation, invocation, and result assertions. Use case: workbench queries use typed Remote methods; mutations retain the write contract. */ async () => {
+test('workbench queries use typed Remote methods; mutations retain the write contract', async () => {
   const calls = [], signal = new AbortController().signal;
   const remote = {benchforgeWorkbench: Object.fromEntries(
     ['stageReview', 'progress', 'sceneArtifacts', 'write'].map(method => [method, async (...args) => {
@@ -23,9 +23,9 @@ test('workbench queries use typed Remote methods; mutations retain the write con
   assert.equal(calls[3].args[1].action, 'pause');
 });
 
-test('an unchanged progress snapshot preserves its record through polling', async t => {
+async function pollProgress(t, request) {
   const effects = [], timers = [];
-  let record, revision = 0, changed = false;
+  let record;
   t.mock.method(globalThis, 'setTimeout', (fn, ms) => {const row = {fn, ms}; timers.push(row); return row;});
   t.mock.method(globalThis, 'clearTimeout', timer => {if (timer) timer.cleared = true;});
   const priorDocument = globalThis.document;
@@ -36,49 +36,40 @@ test('an unchanged progress snapshot preserves its record through polling', asyn
     useState: initial => {record = initial; return [record, value => {record = typeof value === 'function' ? value(record) : value;}];},
     useRef: value => ({current: value}), useEffect: effect => effects.push(effect),
   };
-  const {useRecord} = createApiHooks({React});
-  useRecord(async () => ({operations: [{id: 'one', state: changed ? 'completed' : 'running'}], snapshot_at: String(++revision)}),
-    {view: 'progress'}, 0, 3000, true);
+  createApiHooks({React}).useRecord(request, {view: 'progress'}, 0, 3000, true);
   dispose = effects[0]();
   await new Promise(resolve => setImmediate(resolve));
-  const initial = record;
   const tick = async () => {
-    const timer = timers.findLast(row => row.ms === 3000 && !row.cleared);
-    timer.fn();
+    timers.findLast(row => row.ms === 3000 && !row.cleared).fn();
     await new Promise(resolve => setImmediate(resolve));
+    return record;
   };
-  await tick();
-  assert.equal(record, initial);
+  return {initial: record, tick};
+}
+
+test('an unchanged progress snapshot preserves its record through polling', async t => {
+  let revision = 0, changed = false;
+  const {initial, tick} = await pollProgress(t, async () => ({
+    operations: [{id: 'one', state: changed ? 'completed' : 'running'}],
+    snapshot_at: String(++revision),
+  }));
+  assert.equal(await tick(), initial);
   changed = true;
-  await tick();
+  const record = await tick();
   assert.notEqual(record, initial);
   assert.equal(record.value.operations[0].state, 'completed');
 });
 
-
 test('partial progress retains verified scene data and current diagnostic fields', async t => {
-  const effects = [], timers = [];
-  let record, failed = false;
-  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {const row = {fn, ms}; timers.push(row); return row;});
-  t.mock.method(globalThis, 'clearTimeout', timer => {if (timer) timer.cleared = true;});
-  const priorDocument = globalThis.document;
-  globalThis.document = {visibilityState: 'visible', addEventListener() {}, removeEventListener() {}};
-  let dispose;
-  t.after(() => {dispose?.(); globalThis.document = priorDocument;});
-  const React = {
-    useState: initial => {record = initial; return [record, value => {record = typeof value === 'function' ? value(record) : value;}];},
-    useRef: value => ({current: value}), useEffect: effect => effects.push(effect),
-  };
+  let failed = false;
   const verified = {run_id: 'sf_one', tasks: [{task_id: 'one', accepted: true}]};
   const failure = {run_id: 'sf_one', tasks: [], error: 'Could not refresh scene', diagnostic_id: 'diag-one',
     code: 'SCENE_READ_FAILED', error_type: 'PermissionError', status: 'partial', partial: true, stale: true};
-  createApiHooks({React}).useRecord(async () => ({scenes: {status: failed ? 'partial' : 'available', runs: [failed ? failure : verified]}}),
-    {view: 'progress'}, 0, 3000, true);
-  dispose = effects[0]();
-  await new Promise(resolve => setImmediate(resolve));
+  const {tick} = await pollProgress(t, async () => ({
+    scenes: {status: failed ? 'partial' : 'available', runs: [failed ? failure : verified]},
+  }));
   failed = true;
-  timers.findLast(row => row.ms === 3000 && !row.cleared).fn();
-  await new Promise(resolve => setImmediate(resolve));
+  const record = await tick();
   const scene = record.value.scenes.runs[0];
   assert.deepEqual(scene.tasks, verified.tasks);
   for (const field of ['diagnostic_id', 'code', 'error_type', 'status', 'partial', 'stale'])
