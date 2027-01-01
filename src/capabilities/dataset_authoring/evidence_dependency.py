@@ -4,10 +4,13 @@
 class ParameterError(ValueError):
     """A deterministic contract violation with a machine-addressable correction."""
 
-    def __init__(self, field, expected):
-        self.field = 'parameters.' + field
+    def __init__(self, field, expected, *, actual=..., candidates=None):
+        self.field = 'parameters.' + field if field else 'parameters'
         self.expected = expected
-        super().__init__(f'{self.field}: {expected}')
+        self.actual_type = type(actual).__name__ if actual is not ... else None
+        self.candidates = candidates
+        detail = f' Received {self.actual_type}.' if self.actual_type else ''
+        super().__init__(f'{self.field}: {expected}{detail}')
 
 
 class EvidenceDependencyError(ValueError):
@@ -34,6 +37,11 @@ def evidence_finding(error):
                 'recovery': 'bind_public_inputs', 'next': str(error)}
     if isinstance(error, EvidenceDependencyError):
         return {'dependency': error.dependency}
+    if isinstance(error, ParameterError):
+        return {'field': error.field, 'expected': error.expected, 'next': str(error),
+                'local_revision': True,
+                **({'actual_type': error.actual_type} if error.actual_type else {}),
+                **({'candidates': error.candidates} if error.candidates is not None else {})}
     if isinstance(error, ValueError) and isinstance(getattr(error, 'field', None), str):
         return {'field': error.field, 'next': str(error)}
     return {}

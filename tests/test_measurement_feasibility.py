@@ -55,8 +55,9 @@ def test_pending_obligations_close_only_for_an_exactly_bound_item():
     ]}}
     slots = {'g:1': {**link, 'item_id': 'final'},
              'g:2': {**link, 'item_id': 'revised', 'evidence_id': 'source-b'}}
-    assert completed_obligations(slots, proof) == {
-        'g:1': {'item_id': 'final', 'actions': ['bind_parameters', 'verify_oracle']}}
+    assert completed_obligations(slots, proof, 'collect') == {
+        'g:1': {**link, 'observation_step': 'collect', 'item_id': 'final',
+                'actions': ['bind_parameters', 'verify_oracle']}}
 
 
 def test_custom_baseline_uses_its_program_even_if_anchor_has_no_public_input_policy(tmp_path):
@@ -101,8 +102,16 @@ def test_stock_parameter_map_is_normalized_once_and_only_the_real_oracle_can_cer
     evidence.write_text('{}')
     receipt = {'source_directory': str(tmp_path), 'artifacts': [str(evidence)]}
     for scene, valid in [('room', False), (params['scene'], True)]:
-        row = {**draft, 'question_spec': {}, 'parameter_bindings': dict(params, scene=scene)}
-        prepare_parameters(template, row, authored_options=True)
+        parameters = dict(params, scene=scene)
+        row = {**draft, 'question_spec': {}, 'parameter_bindings': parameters}
+        if valid:
+            prepare_parameters(template, row, authored_options=True)
+        else:
+            with pytest.raises(ValueError, match='parameters.scene.*obstacles_m'):
+                prepare_parameters(template, row, authored_options=True)
+            # The physical observation remains reusable when the author
+            # submits a malformed query with a tentative S3 ledger entry.
+            row = {'provenance': {}, 'parameters': parameters}
         admission = {}
         _preflight_declared_query(row, template, tmp_path, receipt, admission=admission)
         assert admission.get('oracle_replayed', False) is valid

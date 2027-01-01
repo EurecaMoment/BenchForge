@@ -324,6 +324,9 @@ export function projectToolResult(state, event) {
     }
   }
   if((call.name==='benchforge_pipeline_run' || runCompleted) && receipt.state==='completed') {
+    if (receipt.decision?.release_status === 'released')
+      changes.releasedAt = view.state === 'completed' && view.decision?.release_status === 'released'
+        ? view.releasedAt ?? event.time : event.time;
     changes.pendingCaptures=[];
     changes.review=null;
     if(activated || state.planReview)changes.stage='S5';

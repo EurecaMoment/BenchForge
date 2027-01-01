@@ -137,6 +137,28 @@ def _input_version(step, plan, state, dependencies, plan_path, workspace, cache=
     }
 
 
+def scene_additions(step, result, version, previous):
+    """A completed S2 receipt stays usable while an extension awaits acceptance."""
+    if step.get('uses') != 'scene.acceptance':
+        return []
+    submitted = version['bindings'].get('scene_sources') or []
+    accepted = {(row['task_id'], row['revision']) for row in result.get('scene_sources', ())}
+    # The resolved ledger may include selected and discovered scenes which were
+    # never in request.json. Also remember rejected proposals from the last claim.
+    last = previous.get('last_attempt_input_version') or {}
+    if previous.get('state') == 'running' and last == version:
+        return previous.get('scene_additions', [])
+    attempted = last.get('bindings', {}).get('scene_sources') or ()
+    if previous.get('state') == 'running':
+        attempted = []
+    additions = []
+    for source in submitted:
+        task, revision, _ = source
+        if (task, revision) not in accepted and source not in attempted and source not in additions:
+            additions.append(source)
+    return additions
+
+
 def _dependencies_ready(dependencies, state, available_steps):
     steps = state.get('steps', {})
     return all(name in available_steps or (steps.get(name) or {}).get('state') == 'completed'
@@ -232,6 +254,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
         same_attempt_inputs = previous.get('last_attempt_input_version') == input_version
         receipt_state = prior_receipt.get('state')
         result = prior_receipt.get('result') or {}
+        additions = scene_additions(step, result, input_version, previous) if receipt_state == 'completed' else []
         waiting_for_inputs = requires_input_revision(step, result, previous.get('input_attempts', 0))
         ledger = state.get('dispatch_budget')
         if (recover_running and ledger and step_id in ledger['reserved']
@@ -240,7 +263,7 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             # previous attempt counts toward budget but cannot reserve the new one.
             settle_attempt(state, step_id, previous)
         resume_requested = False
-        if receipt_state == 'completed':
+        if receipt_state == 'completed' and not additions:
             status = 'completed'
             blocked_by = None
         elif stage_gate:
@@ -302,12 +325,16 @@ def refresh_ready_queue(plan, state, plan_path, *, workspace=None, available_ste
             'retryable': previous.get('retryable', False),
             'resume_requested': resume_requested,
         }
+        if additions:
+            entry['scene_additions'] = additions
         if blocked_by:
             entry['blocked_by'] = blocked_by
         if previous.get('context_ref'):
             entry['context_ref'] = previous['context_ref']
         if previous.get('retry_at') and not (legacy_resume and resume_requested):
             entry['retry_at'] = previous['retry_at']
+        if status == 'running' and previous.get('owner'):
+            entry['owner'] = previous['owner']
         for timestamp in ('started_at', 'finished_at'):
             if previous.get(timestamp):
                 entry[timestamp] = previous[timestamp]

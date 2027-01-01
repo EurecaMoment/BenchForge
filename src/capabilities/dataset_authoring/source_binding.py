@@ -569,6 +569,12 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
             program = (NATIVE_PROGRAMS | GEOMETRY_PROGRAMS)[task_id]
             replayed = program(capture, parameters)
             dependencies.update(capture.dependencies)
+            if capture.measurement_proof and (answer is _DERIVE_ANSWER or replayed == canonical_answer(task_id, answer)):
+                record['_measurement_proof'] = {
+                    **capture.measurement_proof, 'oracle': binding,
+                    'evidence_id': record.get('evidence_id'),
+                    'scene_task_id': provenance.get('task_id'), 'scene_revision': provenance.get('revision'),
+                }
         if answer is _DERIVE_ANSWER:
             return replayed, dependencies
         if replayed != canonical_answer(task_id, answer):

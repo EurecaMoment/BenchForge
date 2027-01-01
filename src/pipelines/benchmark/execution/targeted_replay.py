@@ -218,6 +218,55 @@ def certified_replays(plan, state):
     return requests
 
 
+def _replace_scoped_sources(root, path, receipt, scope):
+    """Replace named S3 observations and carry every other frozen source forward."""
+    from capabilities.dataset_authoring.ledger_input import ledger_rows
+    from pipelines.benchmark.execution.candidate_pool import _candidate_line, merge_candidate_ledgers
+    from pipelines.benchmark.execution.source_collection import observation_identity
+
+    source = Path(receipt['evidence'])
+    frozen = ledger_rows(source, receipt['evidence_version'])
+    by_row = {row.get('row_id'): row for row in frozen}
+    identities = {observation_identity(row, source.parent): row.get('row_id') for row in frozen}
+    allowed = set(scope['evidence_rows'])
+    if (None in by_row or len(by_row) != len(frozen) or not allowed <= by_row.keys()
+            or len(identities) != len(frozen) or set(identities) != set(receipt['collected_observations'])):
+        raise ValueError('S3 write set must refer to the current certified observation ledger')
+    supplied = {}
+    for row in ledger_rows(path, None):
+        if not isinstance(row, dict):
+            raise ValueError('Each S3 replacement must be an observation object')
+        row = json.loads(_candidate_line(json.dumps(row), Path(path).parent))
+        target = row.pop('replaces_evidence_row_id', None)
+        if 'row_id' in row and (not isinstance(row['row_id'], str) or not row['row_id']):
+            raise ValueError('row_id must be a nonempty observation ID')
+        if target is not None and (not isinstance(target, str) or target not in allowed):
+            raise ValueError('replaces_evidence_row_id is outside the S3 write set')
+        if target is None:
+            target = row.get('row_id')
+            if target not in by_row:
+                original = identities.get(observation_identity(row, Path(path).parent))
+                target = original or (next(iter(allowed)) if len(allowed) == 1 else None)
+        if not target or target in supplied:
+            raise ValueError('Select each S3 target once using replaces_evidence_row_id from the write set')
+        if target not in allowed:
+            if identities.get(observation_identity(row, Path(path).parent)) != target:
+                raise ValueError('A changed S3 observation is outside the write set')
+            continue
+        if row.get('template_id') != by_row[target]['template_id']:
+            raise ValueError('Replacement must keep the authorized observation template')
+        if row.get('row_id') in by_row and row['row_id'] != target:
+            raise ValueError('Replacement row_id conflicts with another frozen S3 observation')
+        row.setdefault('row_id', target)
+        supplied[target] = row
+    if not supplied:
+        raise ValueError('Supply at least one replacement from the S3 write set')
+    result = [supplied.get(name, record) for name, record in by_row.items()]
+    for row in result:
+        row.pop('_observation_admission', None)
+    return str(merge_candidate_ledgers(root, [], None, {}, {}, episodes=result)), set(supplied)
+
+
 def _replace_conflicts(root, path, receipt, occupied):
     """Accept either a full ledger or exactly one replacement per conflicting frozen row."""
     from capabilities.dataset_authoring.ledger_input import ledger_rows
@@ -408,15 +457,34 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         return str(path)
     changes = {}
     baseline = None
+    changed_sources = set()
     if request.get('evidence'):
         replacement = validate_path(request['evidence'])
+        tasks = ((state.get('decision') or {}).get('recovery_work') or {}).get('tasks', ())
+        scopes = [task['scope'] for task in tasks if task.get('operation') == 'replace_collection_evidence'
+                  and task.get('target_step') == target and task['scope'].get('write_set')
+                  and task['scope'].get('evidence_rows')]
+        if len(scopes) > 1:
+            raise ValueError('Select one unambiguous S3 source replacement operation')
+        if scopes:
+            replacement, changed_sources = _replace_scoped_sources(root, replacement, current['result'], scopes[0])
+            if not request.get('question_evidence'):
+                from pipelines.benchmark.execution.s4_revisions import unaffected_questions
+
+                try:
+                    retained = unaffected_questions(state, question, documents, root, changed_sources)
+                except (OSError, ValueError):
+                    # Stale inputs cannot be carried to a new source revision.
+                    retained = None
+                if retained:
+                    changes['question_evidence_by_step'] = {question: retained}
         if occupied is not None:
             episodes = [episode for episode, _ in _episode_rows(replacement, 'provenance')]
             original_count = state['steps'][target]['result'].get('items', 0)
             if (len(episodes) < original_count or any(not episode for episode in episodes)
                     or len(set(episodes)) != len(episodes) or set(episodes).intersection(occupied)):
                 raise ValueError('Replacement must provide enough distinct unused native episode observations')
-        if any(row.get('check') == 'duplicate_observation' for row in findings):
+        if not scopes and any(row.get('check') == 'duplicate_observation' for row in findings):
             from pipelines.benchmark.execution.delivery_contract import reserved_observations
 
             replacement = _replace_conflicts(root, replacement, current['result'],
@@ -441,9 +509,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 return {'item_repairs': {question: delta}}
         if operation == 'templates.produce':
             from capabilities.dataset_authoring.ledger_input import ledger_text
-            from pipelines.benchmark.execution.s4_revisions import stage_replay_rows
+            from pipelines.benchmark.execution.s4_revisions import _write_scopes, stage_replay_rows
 
-            replacement, baseline = stage_replay_rows(state, question, documents, root, replacement, issues)
+            replacement, baseline = stage_replay_rows(state, question, documents, root, replacement, findings)
+            if baseline is None and any(scope['write_set'] != scope.get('allocation')
+                                        for scope in _write_scopes(state, question)):
+                raise ValueError('Cannot verify a local S4 write set. Refresh the frozen row identities and versions.')
             # An unambiguous patch has already been expanded in frozen row order.
             # All other submissions must cover the entire allocation.
             result = current.get('result', {})
@@ -470,10 +541,14 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 'step_receipt': prior, 'request': documents.load(f'steps/{name}/request.json')})
     history = {'revision': revision, 'request': request, 'affected_steps': sorted(affected),
                'findings': findings, **({'automatic': True} if automatic else {})}
+    if changed_sources:
+        history['replaced_evidence_rows'] = sorted(changed_sources)
     if baseline:
         state.setdefault('s4_replay_baselines', {})[question] = {**baseline, 'revision': revision}
         history['retained_items'] = sorted(baseline['retained'])
         history['affected_items'] = baseline['affected']
+        history['write_set'] = baseline['write_set']
+        history['recheck_set'] = baseline['recheck_set']
     else:
         state.get('s4_replay_baselines', {}).pop(question, None)
     state.setdefault('targeted_replays', []).append(history)

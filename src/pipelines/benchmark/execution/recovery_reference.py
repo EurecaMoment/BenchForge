@@ -18,6 +18,33 @@ BINDINGS = {
 }
 
 
+def _key(prefix, value):
+    encoded = json.dumps(logical_value(value), sort_keys=True, separators=(',', ':')).encode()
+    return prefix + blake2s(encoded, digest_size=10).hexdigest()
+
+
+def route_reference(task):
+    """A change of obligation or actionable strategy starts a different search.
+
+    Keep file names, attempt IDs, aggregate counters and diagnostic wording
+    out of this key. A repeated submission still requires fresh write access.
+    """
+    scope = task['scope']
+    completion = task['completion']
+    replay = (completion.get('automatic_bindings') or {}).get('replay_deficient_step') or {}
+    keys = ('items', 'groups', 'required_controls', 'evidence_rows', 'measurement_slots',
+            'missing', 'evidence_ids', 'write_set', 'recheck_set')
+    target = {key: scope[key] for key in keys if scope.get(key)}
+    if (task['operation'] != 'collect_evidence' and not scope.get('evidence_rows') and scope.get('rows')):
+        target['rows'] = scope['rows']
+    mode = replay.get('question_evidence')
+    return _key('route-', [task['id'], task['target_step'], task['operation'], target,
+                           task['checks'], completion.get('binding'), completion.get('submission'),
+                           (completion.get('dispatch_batch') or {}).get('feature_id'),
+                           (completion.get('preflight') or {}).get('action'),
+                           mode if isinstance(mode, str) and mode.startswith('auto:') else None])
+
+
 def work_reference(state, task):
     """A short lookup key, stable while this run and the actionable scope stay the same."""
     completion = task['completion']
@@ -33,5 +60,13 @@ def work_reference(state, task):
            task['id'], task['target_step'], task['scope'], task['checks'], completion.get('automatic_bindings')]
     if completion.get('submission'):
         key.append(completion['submission'])
-    encoded = json.dumps(logical_value(key), sort_keys=True, separators=(',', ':')).encode()
-    return 'work-' + blake2s(encoded, digest_size=10).hexdigest()
+    queue = state.get('ready_queue', {}).get('items', {})
+    for name in sorted({task['step'], task['target_step']}):
+        entry = queue.get(name, {})
+        receipt = state.get('steps', {}).get(name, {})
+        result = receipt.get('result') or {}
+        key.append([name, entry.get('execution_id'), entry.get('attempt'),
+                    (receipt.get('artifact') or {}).get('artifact_id'),
+                    result.get('collection_revision'), (result.get('production_binding') or {}).get('revision'),
+                    (entry.get('input_version') or {}).get('dependencies')])
+    return _key('work-', key)

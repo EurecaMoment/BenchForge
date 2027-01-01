@@ -370,6 +370,8 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
     cached = replay.get(key, versions)
     if cached is not None:
         counts['native_reused'] += 1
+        if '_measurement_proof' in cached:
+            record['_measurement_proof'] = deepcopy(cached['_measurement_proof'])
         return cached['answer'], set(map(Path, cached['dependencies']))
     certified = replay.certified_files(receipt) if key is not None else None
     answer, dependencies = derive_source_answer(template, record, base, receipt)
@@ -379,8 +381,10 @@ def _derive_with_replay(template, record, base, receipt, replay, key, versions, 
         except (OSError, ValueError):
             pass
         else:
-            replay.remember(key, versions, stamps,
-                            {'answer': answer, 'dependencies': list(stamps)}, certified=certified)
+            saved = {'answer': answer, 'dependencies': list(stamps)}
+            if '_measurement_proof' in record:
+                saved['_measurement_proof'] = deepcopy(record['_measurement_proof'])
+            replay.remember(key, versions, stamps, saved, certified=certified)
     return answer, dependencies
 
 
@@ -489,6 +493,43 @@ def _pilot_rows(candidates, issues, pilots):
         pilots.setdefault(tid, {})[mode] = summary
 
 
+def _slot_reservations(assignment, candidates, selected_slots, admitted_rows):
+    """Persist exact submitted row addresses and freeze only selected S4 bindings."""
+    admitted = {key[1]: record for record, key in admitted_rows}
+    if not admitted.keys() <= selected_slots.keys():
+        # Joint quotas can select a strict subset of a larger proposal pool.
+        # Allocate previously unreserved candidates only after that selection.
+        from pipelines.benchmark.design.measurement_slots import candidate_slots
+
+        occupied = {selected_slots[number] for number in admitted if number in selected_slots}
+        available = {tid: [name for name in names if name not in occupied] for tid, names in assignment.items()}
+        remaining = [(number, record) for number, record in admitted.items() if number not in selected_slots]
+        newly_selected, _ = candidate_slots(available, remaining)
+        selected_slots = {number: name for number, name in selected_slots.items() if name not in newly_selected.values()}
+        selected_slots.update(newly_selected)
+    reservations = {}
+    for number, row in candidates:
+        slot = selected_slots.get(number)
+        if slot is None:
+            continue
+        link = {'template_id': row['template_id'], 'record': number, 'admitted': number in admitted}
+        for key in ('evidence_row_id', 'evidence_id', 'question_id', 'item_id'):
+            if isinstance(row.get(key), str):
+                link[key] = row[key]
+        group = row.get('question_group')
+        if isinstance(group, dict) and isinstance(group.get('id'), str):
+            link['group_id'] = group['id']
+        reservations[slot] = link
+        if number in admitted:
+            admitted[number]['_collection_admission']['slot_id'] = slot
+    if admitted and admitted.keys() <= selected_slots.keys():
+        # Produce uses the selected order for its persistent item numbers. Make
+        # that order independent of user file order and of validation pilots.
+        rank = {name: i for names in assignment.values() for i, name in enumerate(names)}
+        admitted_rows.sort(key=lambda pair: rank[selected_slots[pair[1][1]]])
+    return reservations
+
+
 @with_replay_cache
 def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False,
                                  selections=None):
@@ -559,6 +600,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     outside_scene_revisions = Counter()
     for index, record in records:
         identity = record if isinstance(record, dict) else {}
+        identity.pop('_measurement_proof', None)
+        identity.pop('_collection_admission', None)
         if group_ids is not None:
             tag = identity.get('question_group')
             group_id = tag.get('id') if isinstance(tag, dict) else None
@@ -690,6 +733,17 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                          and not sensor_channels((environment.get('_template_observation_requirements', {}).get(
                              tid, templates[tid].get('observation_requirements')) or {}).get('channels', ()))])
     seed = environment['inputs'].get('seed', 20261013)
+    assignment = environment.get('_slot_assignment') or {}
+    selected_slots, slot_errors = {}, {}
+    if assignment:
+        from pipelines.benchmark.design.measurement_slots import candidate_slots
+
+        selected_slots, slot_errors = candidate_slots(
+            assignment, candidates, environment.get('_slot_observations'), slot_start=slot_start)
+        # Slot choice is verified above. Keep the authoritative mapping in
+        # admission, outside the cache key for the question and native truth.
+        for _, row in candidates:
+            row.pop('slot_id', None)
     replay = CollectionReplay(directory, environment)
     row_replay = Counter()
     calibration_output = None
@@ -716,6 +770,9 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         from_index = index in capture_index_rows
         auto_static = False
         joined = set()
+        if index in slot_errors:
+            issues.append({**identity, 'check': 'allocation', 'issue': slot_errors[index]})
+            continue
         if index in rejected_sources:
             if from_index:
                 index_checks[index] = rejected_sources[index]
@@ -813,6 +870,18 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 issues.append({**identity, 'check': 'native_question', 'issue': str(error),
                                **evidence_finding(error)})
                 continue
+        spec = record.get('question_spec')
+        if index in selected_slots and isinstance(spec, dict):
+            ordinal = slot_start + assignment[template['id']].index(selected_slots[index])
+            if template.get('reasoning_contract') or 'difficulty' in spec:
+                difficulty = spec.setdefault('difficulty', {})
+                if isinstance(difficulty, dict):
+                    difficulty.setdefault('seed', seed)
+                    difficulty.setdefault('slot', ordinal)
+                    if type(difficulty['seed']) is not int or difficulty['seed'] != seed:
+                        issues.append({**identity, 'check': 'question_and_answer',
+                                       'issue': f'question_spec.difficulty.seed conflicts with the production seed {seed}'})
+                        continue
         # An approved derivation already pins the answer program. An explicit
         # version remains subject to the same replay checks, including conflicts.
         if (record.get('derive_answer') is True and 'answer_selector' not in record
@@ -900,14 +969,6 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                         if public_route_data not in context:
                             record['question_spec'] = {
                                 **record['question_spec'], 'context': [*context, public_route_data]}
-                if base_template == 'C10-T03' and 'operator_program' not in template:
-                    from capabilities.dataset_authoring.stock_early_geometry import reach_public_context
-
-                    context = record['question_spec'].get('context', [])
-                    if isinstance(context, list):
-                        facts = reach_public_context(record['parameters'])
-                        record['question_spec'] = {
-                            **record['question_spec'], 'context': [*context, *(fact for fact in facts if fact not in context)]}
                 media_dependencies.update(publish_certified_measurements(
                     record, template, receipt, calibration_output.parent / 'public-measurements',
                     published_measurements))
@@ -1086,6 +1147,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 answer_path = sample['source_provenance']['path']
                 replay.remember(replay_key, replay_versions, row_versions, {
                     'candidate': candidate_keys, 'identity': [task_identity, public_identity],
+                    **({'_measurement_proof': deepcopy(record['_measurement_proof'])}
+                       if '_measurement_proof' in record else {}),
                     'slot': slot, 'row_versions': row_versions, 'sample': {
                         'source_provenance': {'path': answer_path},
                         'source': sample['source'] if answer_path not in receipt.get('artifacts', ()) else None,
@@ -1094,6 +1157,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                 }, certified=certified)
         else:
             row_replay['reused'] += 1
+            if '_measurement_proof' in cached:
+                record['_measurement_proof'] = deepcopy(cached['_measurement_proof'])
             candidate_keys = cached['candidate']
             task_identity, public_identity = cached['identity']
             slot = tuple(cached['slot']) if cached['slot'] is not None else None
@@ -1302,6 +1367,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     submitted = source
     quantity = shard_quantity(environment, counts, totals)
     complete = quantity['delivery_satisfied'] and not issues and bool(admitted)
+    reservations = _slot_reservations(assignment, candidates, selected_slots, admitted_rows) if assignment else {}
     if not preflight and complete:
         workspace = environment.get('_workspace') or (current_access().root_path if current_access() else source.parent)
         source, versions = freeze_collection(workspace, source, admitted_rows, answers, versions)
@@ -1315,6 +1381,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         issues.extend(excluded_sources)
     repair_progress = json.dumps({
         'shortfall': shortfall, 'checks': Counter(row['check'] for row in issues),
+        **({'pending_slots': sorted(slot for slot, link in reservations.items() if not link['admitted'])}
+           if reservations else {}),
         'coverage': coverage_progress, 'bound_capture_rows': len(bound_index),
         'admitted_group_members': len(admitted_tags),
     }, sort_keys=True, separators=(',', ':'))
@@ -1327,6 +1395,7 @@ def validate_question_collection(arguments, directory, environment, client, *, l
              'submitted_evidence': str(submitted), 'parameter_repairs': repairs,
              'items': admitted, 'required_items': sum(counts.values()), 'per_template': dict(totals), 'shortfall': shortfall,
              'row_replay': dict(row_replay),
+             **({'slot_reservations': reservations} if reservations else {}),
              **({'validation_pilots': pilots} if pilots else {}),
              'repair_progress': repair_progress,
              'collection': {'records': admitted, 'scenes': len(layouts), 'media_files': len(media_files),

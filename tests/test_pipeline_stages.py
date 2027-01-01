@@ -19,13 +19,13 @@ from pipelines.benchmark.design.plan_versions import activate
 
 
 def preaudited_sample():
-    from capabilities.evaluation.benchmark.delivery_quality import quality_work
+    from capabilities.evaluation.benchmark.delivery_quality import delivery_sample
 
     def sampled(*args, **kwargs):
         return {item: {**checks, 'review': False, 'control': False}
-                for item, checks in quality_work(*args, **kwargs).items()}
+                for item, checks in delivery_sample(*args, **kwargs).items()}
 
-    return patch('capabilities.evaluation.benchmark.delivery_quality.quality_work', side_effect=sampled)
+    return patch('capabilities.evaluation.benchmark.delivery_quality.delivery_sample', side_effect=sampled)
 
 
 class PipelineStageTests(unittest.TestCase):
@@ -136,8 +136,9 @@ class PipelineStageTests(unittest.TestCase):
         self.assertEqual(result['state'], 'needs_input')
         issues = result['steps']['package']['result']['issues_by_check']
         self.assertEqual(issues, {'independent_review': 1, 'template_controls': 1})
-        with preaudited_sample():
-            return self.advance()
+        # Signing recomputes the same draw as package admission.
+        self.enterContext(preaudited_sample())
+        return self.advance()
 
     def test_new_workbench_plan_starts_formal_runner_in_automatic_mode(self):
         from database.engine import engine_for
@@ -285,8 +286,8 @@ class PipelineStageTests(unittest.TestCase):
                          {'answer_instructions': 1, 'template_controls': 1})
         original = pending['steps']['questions']['result']
         repairs = {'item_repairs': {'questions': {'item_00000000': {'response': 'Return the elapsed time in seconds.'}}}}
-        with preaudited_sample():
-            ready = self.advance(repairs)
+        self.enterContext(preaudited_sample())
+        ready = self.advance(repairs)
         shipped = ready['steps']['package']['result']
         self.assertEqual(shipped['repaired_items'], ['item_00000000'])
         self.assertTrue(Path(shipped['public_bundle']).is_file())

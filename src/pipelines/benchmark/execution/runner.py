@@ -93,7 +93,8 @@ SERVICE_ROUTES = {'benchforge.start': '/start', 'benchforge.capture': '/capture'
                   'benchforge.task_code': '/task-code'}
 
 
-def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, *, source_policy=None):
+def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, *, source_policy=None,
+                           recovery=None):
     """Apply isolated ledger updates to unfinished steps without replacing their siblings."""
     from service_access.access_scope import current_access, workspace_path
     from service_access.production_receipts import production_fields
@@ -161,6 +162,10 @@ def step_evidence_bindings(plan, state, submitted, saved, workspace, documents, 
                 from pipelines.benchmark.execution.s4_revisions import revise_candidate
 
                 previous[step] = revise_candidate(state, step, documents, root, file)
+            elif field == 'question_evidence_by_step' and plan.get('measurement_slots') and prior:
+                from pipelines.benchmark.execution.s4_revisions import stage_partial_rows
+
+                previous[step] = stage_partial_rows(plan, state, step, documents, root, file, recovery=recovery)
             else:
                 previous[step] = str(file)
         bindings[field] = previous
@@ -353,6 +358,8 @@ def execute_step(step, arguments, directory, environment, client):
                 validation.setdefault('question_group_slot_start', shard.get('_template_offsets', {}).get(tid, 0))
             prepared_collection = validate_question_collection(validation, Path(directory) / 'question_validation',
                 {**environment, '_allow_question_assets': True,
+                 '_slot_assignment': environment.get('_measurement_slots', {}).get(step['id']),
+                 '_slot_observations': observation_collection.get('measurement_feasibility'),
                  '_collected_question_source_rows': source_rows, '_excluded_question_sources': excluded_sources,
                   '_validate_assessment_inputs': True}, client, selections=arguments['selections'])
             if prepared_collection['state'] != 'completed':
@@ -451,7 +458,7 @@ def execute_step(step, arguments, directory, environment, client):
 
                 authority = load_rows(resolve_dataset(product['dataset']) / 'authority.jsonl')
                 scope['slots'] = bind_items(assignment, authority, observation_collection or collection)
-                resolved = completed_obligations(scope['slots'], observation_collection or collection)
+                resolved = completed_obligations(scope['slots'], observation_collection or collection, observation_step)
                 if resolved:
                     product['completed_measurements'] = resolved
             product['production_binding'] = record_binding(product['dataset'], scope, refs)
@@ -637,6 +644,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
     state = documents.load('state.json') or {'schema': 'benchforge.pipeline-state/v1', 'steps': {}, 'state': 'running'}
     raw_bindings = production_bindings(args.get('bindings'), plan)
     by_reference = 'recovery' in raw_bindings
+    recovery_request = raw_bindings.get('recovery')
     if by_reference:
         from pipelines.benchmark.execution.recovery_handles import resolve_recovery
 
@@ -836,7 +844,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         # Older runs could store a per-step map where a single shared path was expected.
         saved_bindings.pop('question_evidence')
     saved_bindings = frozen_repair_bindings(state, saved_bindings, documents)
-    bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents))
+    bindings.update(step_evidence_bindings(plan, state, bindings, saved_bindings, args['_workspace'], documents,
+                                           recovery=recovery_request))
     for step_id, candidate_policy in candidate_steps.items():
         prior = state.get('steps', {}).get(step_id, {})
         if prior.get('state') == 'needs_evidence':
@@ -1457,7 +1466,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
         if grouped and not (prior and prior['state'] == 'completed'):
             if any(key not in environment for key in dependencies):
                 continue
-        if prior and prior['state'] == 'completed':
+        if prior and prior['state'] == 'completed' and queue_entry['state'] != 'ready':
             arguments = bound_step_arguments(step, environment)
             saved_request = documents.load('steps/' + step['id'] + '/request.json')
             if grouped and operation == 'templates.produce' and saved_request is not None:
@@ -1477,34 +1486,27 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     arguments['scene_sources'] = saved_request['scene_sources']
                 if 'evidence' in saved_request:
                     arguments['evidence'] = saved_request['evidence']
+            if operation == 'scene.acceptance' and saved_request and 'scene_sources' in saved_request:
+                # Only the queue authorizes an extension. Existing consumers use
+                # the accepted revisions, never an unverified proposed source.
+                arguments['scene_sources'] = saved_request['scene_sources']
             if saved_request != arguments:
-                if operation == 'scene.acceptance' and saved_request:
-                    old = {(row.get('task_id'), row.get('revision'), row.get('run_id'))
-                           for row in (saved_request.get('scene_sources') or [])}
-                    new = {(row.get('task_id'), row.get('revision'), row.get('run_id'))
-                           for row in (arguments.get('scene_sources') or [])}
-                    if old == new:
-                        arguments['scene_sources'] = saved_request.get('scene_sources')
-                    elif old < new:
-                        prior = None
-                if prior and saved_request != arguments:
-                    raise ValueError(f"Completed step {step['id']} inputs changed. Preserve its source revisions or create a new run for changed evidence.")
-            if prior:
-                if step['uses'] in COLLECTION_OPERATIONS:
-                    changed = changed_sources(prior['result'])
-                    if changed:
-                        raise ValueError('Validated collection or annotation source changed; validate S3 again: ' + changed[0])
-                environment[step['id']] = prior['result']
-                remember_collection(step)
-                prior_artifact = prior.get('artifact')
-                if prior_artifact:
-                    artifact_ids[step['id']] = prior_artifact.get('artifact_id')
-                refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
-                                    available_steps=environment.keys())
-                pending = checkpoint()
-                if pending:
-                    return pending
-                continue
+                raise ValueError(f"Completed step {step['id']} inputs changed. Preserve its source revisions or create a new run for changed evidence.")
+            if step['uses'] in COLLECTION_OPERATIONS:
+                changed = changed_sources(prior['result'])
+                if changed:
+                    raise ValueError('Validated collection or annotation source changed; validate S3 again: ' + changed[0])
+            environment[step['id']] = prior['result']
+            remember_collection(step)
+            prior_artifact = prior.get('artifact')
+            if prior_artifact:
+                artifact_ids[step['id']] = prior_artifact.get('artifact_id')
+            refresh_ready_queue(plan, state, plan_path, workspace=args['_workspace'],
+                                available_steps=environment.keys())
+            pending = checkpoint()
+            if pending:
+                return pending
+            continue
         if (targeted_collection and operation in COLLECTION_OPERATIONS
                 and step['id'] not in targeted_collection):
             # A shard handoff requests validation of that ledger only. Keep the
@@ -1538,6 +1540,15 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             execution_root = step_root / f'replay-{revision}' if revision else step_root
             execution_root.mkdir(parents=True, exist_ok=True)
             arguments = bound_step_arguments(step, environment)
+            if queue_entry.get('scene_additions'):
+                # Revalidate the accepted roster under current permissions as
+                # well as the proposed delta. A partial response cannot revoke
+                # an earlier revision merely by omitting it from the request.
+                roster = {(row['task_id'], row['revision']): row
+                          for row in prior['result'].get('scene_sources', ())}
+                for source in arguments.get('scene_sources', ()):
+                    roster[source['task_id'], source['revision']] = source
+                arguments['scene_sources'] = list(roster.values())
             environment.pop('_repair_question_collection', None)
             environment.pop('_s4_item_repairs', None)
             environment.pop('_question_revision_version', None)

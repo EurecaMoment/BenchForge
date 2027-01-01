@@ -1,4 +1,5 @@
 """Budget and receipt decisions inside the existing exclusive run / CAS boundary."""
+import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -34,7 +35,8 @@ def initialize_budget(state, plan):
     for step_id in list(ledger['reserved']):
         receipt = state['steps'].get(step_id, {})
         intent = ledger['reserved'][step_id]
-        if receipt.get('state') == 'completed' or intent['contract_rev'] != state['contract_rev']:
+        extending = state.get('ready_queue', {}).get('items', {}).get(step_id, {}).get('scene_additions')
+        if (receipt.get('state') == 'completed' and not extending) or intent['contract_rev'] != state['contract_rev']:
             ledger['spent'] += 1
             del ledger['reserved'][step_id]
 
@@ -117,6 +119,32 @@ def _repair_route(step, result, findings):
     return ['collection']
 
 
+def _local_attempts(previous, findings, route):
+    """Charge a failed predicate once, independently of sibling rows and counters."""
+    pending = {}
+    for row in findings:
+        evidence = row.get('evidence_id') or row.get('evidence_row_id')
+        slot = row.get('slot_id') or row.get('measurement_slot')
+        record = row.get('record')
+        if not (slot or row.get('evidence_id') or type(record) is int):
+            continue
+        # Only fall back to a ledger position for an unbound row. A new
+        # certified observation is a legitimate change of premise.
+        identity = [row.get('template_id'), slot, evidence or record, route]
+        key = json.dumps(identity, sort_keys=True, separators=(',', ':'))
+        pending.setdefault(key, set()).add((str(row.get('check') or row.get('reason') or 'input'),
+                                            str(row.get('field') or '')))
+    if not pending:
+        return None
+    attempts = previous.get('obligations', {}).copy()
+    for key, failures in pending.items():
+        checks = [list(pair) for pair in sorted(failures)]
+        last = attempts.get(key, {})
+        repeated = last.get('repeated', 0) if last.get('checks') == checks else 0
+        attempts[key] = {**last, 'checks': checks, 'repeated': repeated + 1, 'total': last.get('total', 0) + 1}
+    return attempts, [attempts[key] for key in pending]
+
+
 def track_repair_progress(state, step, result):
     """Bound rejected revisions using durable gains from validator receipts."""
     if step['uses'] not in ('collection.validate', 'templates.produce', 'data.package'):
@@ -160,12 +188,25 @@ def track_repair_progress(state, step, result):
     history[name] = entry
     # Never renew a tried route by rotating error codes, targets or filenames.
     already_stalled = not improved and 'reroute_available' in previous
-    if already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6:
-        route = _repair_route(step, result, findings)
+    route = _repair_route(step, result, findings)
+    local = _local_attempts(previous, findings, route)
+    stalled = already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6
+    if local:
+        entry['obligations'], active = local
+        # Keep independent work moving. A change in aggregate progress cannot
+        # renew a spent route, and a new row never inherits another row's debt.
+        stalled = all(row['repeated'] >= 3 or row['total'] > 6 for row in active)
+        if stalled:
+            entry['reroute_available'] = any(not row.get('rerouted') for row in active)
+            for row in active:
+                row['rerouted'] = True
+    if stalled and not local:
         tried = previous.get('reroutes', [route]) if already_stalled else []
         entry['reroute_available'] = route not in tried and entry['without_gain'] <= 6
         entry['reroutes'] = [*tried, route] if entry['reroute_available'] else tried
-        result.update(repair_stalled=entry.copy(), wait_for='input_revision',
+    if stalled:
+        summary = {k: v for k, v in entry.items() if k != 'obligations'}
+        result.update(repair_stalled=summary, wait_for='input_revision',
                       next='Automatic retries stopped without verified progress. Change the reported solver '
                            'fields or supply independent evidence before resuming this shard.')
         result.pop('recovery_tasks', None)

@@ -3,6 +3,7 @@ from fractions import Fraction
 import math
 
 from capabilities.dataset_authoring.route_graph import labeled_values, segment_intersects
+from capabilities.dataset_authoring.measurement_inputs import check_operands
 
 
 def _scalar(value):
@@ -100,20 +101,13 @@ def exclusion_trials(parameters):
 
 
 def straight_reach(parameters):
+    check_operands('C10-T03', parameters, complete=True)
     scene = parameters['scene']
-    if not isinstance(scene, dict) or set(scene) != {'obstacles_m'} or not isinstance(scene['obstacles_m'], list):
-        raise ValueError('Specify all closed AABB obstacles in scene.obstacles_m, or an empty list')
     first, last = (_point(parameters[key], 3) for key in ('base', 'target'))
     reach = _scalar(parameters['reach'])
-    if not Fraction(1, 5) <= reach <= 2:
-        raise ValueError('Tool reach must be between 0.2 and 2 metres')
     clear = True
     for box in scene['obstacles_m']:
-        if not isinstance(box, list) or len(box) != 2:
-            raise ValueError('Specify each obstacle as [lower_xyz, upper_xyz]')
         bounds = [_point(point, 3) for point in box]
-        if any(a >= b for a, b in zip(*bounds)):
-            raise ValueError('Obstacle extent must be positive')
         if segment_intersects(first, last, bounds):
             clear = False
     return {'value': clear and sum((a-b)**2 for a, b in zip(first, last)) <= reach**2}
@@ -158,6 +152,7 @@ def fov_trials(parameters):
 
 def reach_public_context(parameters):
     """Describe the exact measurement inputs shared by authored and control items."""
+    check_operands('C10-T03', parameters, complete=True)
     return [
         f"World coordinates in metres [X, Y, Z]: tool origin {parameters['base']}; "
         f"contact point {parameters['target']}; maximum reach {parameters['reach']} m.",

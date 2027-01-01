@@ -4,6 +4,7 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 export function createProductionControl({ctx, projection, closures, cancelSceneWork, onError, timeoutMs, idleTimeoutMs = timeoutMs, now = Date.now, retryDelays = [0, 1000, 3000, 10000]}) {
   const timers = new Map(), closed = new Map(), aborts = new Map(), cleanup = new Map();
   const lifetime = new AbortController();
+  const releasedChildren = new Set();
   const viewOf = agent => agent.coldView ?? projection.stateOf(agent.session).view;
   const inactive = new Set(['completed', 'cancelled', 'aborted', 'budget_exhausted', 'plan_superseded']);
 
@@ -32,6 +33,7 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
   }
 
   function isClosedId(sessionId) {
+    if (releasedChildren.has(sessionId)) return true;
     const id = rootId(sessionId);
     if (!id) return false;
     const root = ctx.agents.get(id);
@@ -93,6 +95,25 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
     catch (error) { onError(error); }
   }
 
+  function settleChildren(root, view) {
+    // The parent still owes the user a presentation. Retire only workers
+    // created for this production request, never the entire conversation.
+    if (view.state !== 'completed' || view.decision?.release_status !== 'released' ||
+        !view.run || !view.productionStartedAt || !view.releasedAt) return;
+    const access = ctx.get('benchforgeAccess');
+    for (const member of ctx.agents.list()) {
+      if (member.session?.header?.origin !== 'subagent' || rootId(member.id) !== root.id ||
+          releasedChildren.has(member.id)) continue;
+      const grant = access?.get(member.id);
+      if (!grant?.parentSessionId || !(grant.createdAt >= view.productionStartedAt &&
+          grant.createdAt <= view.releasedAt)) continue;
+      if (grant.sceneAssignment?.plan_path && grant.sceneAssignment.plan_path !== view.plan) continue;
+      releasedChildren.add(member.id);
+      if (member.status === 'running' || member.inbox?.nextStep?.length || member.inbox?.nextTurn?.length)
+        cancelAgent(member, 'released');
+    }
+  }
+
   function stop(root, reason, unclaimed) {
     const view = viewOf(root);
     if (lifetime.signal.aborted || !view.active || inactive.has(view.state) || rootId(root.id) !== root.id) return;
@@ -120,6 +141,7 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
   function arm(agent) {
     if (lifetime.signal.aborted || rootId(agent.id) !== agent.id) return;
     const view = viewOf(agent), started = view.productionStartedAt;
+    settleChildren(agent, view);
     const record = closure(agent.id, started);
     if (record) {
       disarm(agent.id);
@@ -190,6 +212,7 @@ export function createProductionControl({ctx, projection, closures, cancelSceneW
     isClosedId,
     receipt: id => isClosedId(id) ? closure(rootId(id)) : undefined,
     forget(agent) {
+      releasedChildren.delete(agent.id);
       if (agent.id !== rootId(agent.id)) return;
       // Agent eviction does not end the request or its deadline.
       if (timers.has(agent.id) || cleanup.has(agent.id)) return;

@@ -545,6 +545,12 @@ export async function apply(ctx, config) {
       reason: 'BenchForge production dispatch is paused by the operator.',
       info: {name: 'BenchForgeDispatchPaused', code: 'BENCHFORGE_DISPATCH_PAUSED'},
     };
+    if (exec.agent && (stageTools.has(exec.name) || ['subagent','subagent_fork'].includes(exec.name))) {
+      const view = projection.stateOf(exec.agent.session).view;
+      if (view.state === 'completed' && view.decision?.release_status === 'released' && view.run)
+        return {kind:'deny', reason:'This run is signed. Present the released artifacts and finish this turn.',
+          info:{name:'BenchForgeReleased', code:'BENCHFORGE_RELEASED'}};
+    }
     if (exec.name === 'benchforge_pipeline_run' && exec.arguments?.bindings &&
         productionSession(exec.agent?.session,exec.agent)) {
       const reason = recoveryCorrection(exec.arguments, projection.stateOf(exec.agent.session).view);

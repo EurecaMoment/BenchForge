@@ -145,6 +145,9 @@ def same_polygon(a, b, tolerance=1e-8):
 
 
 def rotate_polygon(p):
+    from capabilities.dataset_authoring.measurement_inputs import check_operands
+
+    check_operands('C39-T01', p, complete=True)
     angle = math.radians(p['angle'])
     c, s = math.cos(angle), math.sin(angle)
     cx, cy = p['center']

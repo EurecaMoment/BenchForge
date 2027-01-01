@@ -29,6 +29,23 @@ def question(name, parent):
 
 
 class RepairTests(TestCase):
+    def test_repair_debt_follows_the_rejected_observation_across_sibling_gains(self):
+        state = {'contract_rev': 1}
+        step = question('q', 'c')
+
+        def submit(record, admitted, evidence):
+            result = {'state': 'needs_input', 'items': admitted, 'issues': [
+                {'check': 'parameters', 'record': record, 'evidence_id': evidence}]}
+            track_repair_progress(state, step, result)
+            return result.get('repair_stalled', {})
+
+        self.assertFalse(submit(3, 0, 'first'))
+        self.assertFalse(submit(3, 1, 'first'))
+        self.assertFalse(submit(4, 1, 'other'))
+        self.assertTrue(submit(4, 2, 'first')['reroute_available'])
+        self.assertFalse(submit(4, 3, 'first')['reroute_available'])
+        self.assertFalse(submit(4, 3, 'replacement'))
+
     def test_only_new_verified_facts_renew_control_repairs(self):
         state = {'contract_rev': 1}
         step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}

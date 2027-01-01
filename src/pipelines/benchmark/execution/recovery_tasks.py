@@ -169,7 +169,7 @@ def control_feedback(row):
     detail = row.get('issue')
     if not isinstance(detail, str):
         return facts
-    roles = [role for role in CONTROL_ROLES if role + ': ' in detail
+    roles = [role for role in required if role + ': ' in detail
              or role + ' control does not have the expected effect' in detail]
     parameter = re.search(r'has unresolved public parameters: ([A-Za-z_]\w{0,63})(?=[,. ]|$)', detail)
     if parameter:
@@ -291,6 +291,10 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
             'Submit changed rows by unique question_id or (template_id, evidence_row_id). '
             'Use the complete ledger if identity or the original version is unavailable. Keep accepted S3 '
             'rows, update bindings and public facts together, then rerun the oracle and independent review.')
+    if binding == 'question_evidence_by_step' and result.get('slot_reservations') and result.get('shortfall'):
+        task['completion']['value'] = (
+            'Submit local S4 rows with slot_id from scope.write_set and evidence_row_id or candidate_ref '
+            'from the active S3 receipt. The framework keeps admitted rows and revalidates dependent groups.')
     if operation in ('repair_questions', 'revise_question_evidence', 'repair_item_presentation'):
         from pipelines.benchmark.execution.choice_revision import choice_revision_available
 
@@ -767,8 +771,9 @@ def scoped_step_tasks(step, result, plan, state, documents):
             if any(row['dependency']['kind'] == 'native_body_tracks' for row in defects):
                 need += 'Use reference_body_paths for synchronized measurements of the missing bodies. '
             task['completion'].update(
-                requires=['evidence'], value=need + 'Replace only the affected observations. Submit the complete '
-                'corrected S3 JSONL through replay_deficient_step.evidence before authoring again.')
+                requires=['evidence'], value=need + 'Replace only the affected observations. When scope.write_set '
+                'and scope.evidence_rows are present, submit changed rows with replaces_evidence_row_id. '
+                'Otherwise supply the complete corrected S3 JSONL through replay_deficient_step.evidence.')
             return [task]
     if result.get('state') == 'needs_plan_revision' and result.get('evidence_deficits'):
         task = _task(step, 'revise_execution_plan', result, binding='request_path')
@@ -866,9 +871,10 @@ def scoped_step_tasks(step, result, plan, state, documents):
         # retained submission proves a missing upstream dependency.
         return pending
     pending[0]['scope']['evidence_rows'] = [row['row_id'] for row in missing]
-    pending[0]['completion']['value'] = (
-        'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
-        'then submit the complete ledger in question_evidence_by_step.')
+    if not proof.get('slot_reservations'):
+        pending[0]['completion']['value'] = (
+            'Keep all admitted rows. Author only the listed missing evidence_row_id values, '
+            'then submit the complete ledger in question_evidence_by_step.')
     return pending
 
 
@@ -950,7 +956,9 @@ def _measurement_work(task, step, state):
         'evidence': result.get('evidence'), 'collection_revision': result.get('collection_revision'),
     }
     notes = ['Read _observation_admission.measurement_feasibility on each frozen row. '
-             'Use its row_id as evidence_row_id. Choose observations within the planned quotas.']
+             'Use its row_id as evidence_row_id or its evidence_id as candidate_ref. '
+             'For static RGB use source=media with camera_index from the capture to derive the local index. '
+             'Choose observations within the planned quotas.']
     if any(row.get('source_options') for row in pending):
         notes.append('source_options lists examples on these exact views. Use the certified values '
                      'for the selected view or choose another verified binding.')

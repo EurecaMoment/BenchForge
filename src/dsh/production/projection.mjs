@@ -24,6 +24,7 @@ export const ProductionView = z.object({
     actions:z.array(z.object({tool:z.string(),operation:z.string(),arguments:z.record(z.string(),z.unknown())})),
   }).optional(),
   productionStartedAt:z.number().optional(),
+  releasedAt:z.number().optional(),
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
     certified_coverage:z.number().optional(),validated_coverage:z.number().optional(),packaged:z.number().optional(),
@@ -36,6 +37,7 @@ export const ProductionView = z.object({
     in_flight:z.array(z.string()).optional(),ready:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
     recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
       tasks:z.array(z.object({id:z.string(),task_id:z.string().optional(),operation:z.string(),step:z.string(),target_step:z.string(),
+        route_id:z.string().optional(),valid_from:z.number().int().optional(),
         scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
         corrections:z.array(z.object({check:z.string(),reason:z.string(),fix:z.string().optional()}).passthrough()).optional(),
         completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
@@ -63,6 +65,11 @@ const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benc
 // Backend revisions track freshness. The retry window advances on verified
 // coverage or a new trajectory checkpoint, even when the task list is stable.
 export function recoveryKey(agentId, view, work) {
+  if (work.tasks?.length && work.tasks.every(task => task.route_id)) {
+    // The envelope owns transport leases. Individual, backend-issued routes
+    // own attempts, including across progress in unrelated shards.
+    return JSON.stringify(['benchforge/recovery',agentId,view.run,view.decision.contract_rev ?? null]);
+  }
   const progress = view.productionProgress?.counts ?? [...work.progress, view.decision.authored];
   return JSON.stringify(['benchforge/recovery', agentId, view.run, view.decision.contract_rev ?? null,
     progress, view.trajectoryProgress || 0]);
@@ -71,6 +78,7 @@ export function recoveryKey(agentId, view, work) {
 // Keep parallel shards and genuinely different repairs independent. File names,
 // diagnostics, candidate IDs and preview arguments can rotate on every failure.
 export function recoveryAttemptKey(task) {
+  if (task.route_id) return task.route_id;
   const {step, target_step, operation, completion, scope} = task;
   const checks = task.checks?.length ? task.checks : (task.corrections || []).map(row => row.check);
   const codes = [...new Set(checks.filter(check => /^[a-zA-Z][\w.-]*$/.test(check)))].sort();
@@ -81,6 +89,7 @@ export function recoveryAttemptKey(task) {
   const replay = completion.automatic_bindings?.replay_deficient_step?.question_evidence;
   return JSON.stringify([step, target_step, operation, templates, codes, completion.tool, completion.binding,
     scope?.measurement_slots, scope?.items?.slice().sort(), scope?.groups?.slice().sort(),
+    scope?.evidence_rows?.slice().sort(), operation === 'collect_evidence' ? null : scope?.rows,
     completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null,
     ...(controls.length ? [controls] : [])]);
 }
@@ -99,10 +108,11 @@ function submission(state, name, raw) {
   if (rounds.key !== recoveryKey(agentId, view, work)) return;
   const recovery = args.bindings.recovery;
   const references = Array.isArray(recovery) ? recovery : [recovery];
-  const ids = work.tasks.filter(({completion,scope,task_id}) => {
+  const ids = work.tasks.filter(({completion,scope,task_id,valid_from}) => {
     const {binding,step} = completion;
     if (completion.tool !== name) return false;
-    if (task_id && references.some(ref => ref?.task_id === task_id && ref.state_rev === view.decision.state_rev))
+    if (task_id && references.some(ref => ref?.task_id === task_id && Number.isSafeInteger(ref.state_rev) &&
+        ref.state_rev >= (valid_from ?? view.decision.state_rev) && ref.state_rev <= view.decision.state_rev))
       return true;
     const value = args.bindings[binding];
     if (binding === 'replay_deficient_step') {

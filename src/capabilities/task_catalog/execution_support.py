@@ -145,7 +145,9 @@ NATIVE_PROGRAM_INPUTS = {
     'C27-T01': 'Two calibrated images with optical depth; first point [column,row], second candidate IDs to pixels.',
     'C10-T02': 'Open-top five-panel box and rigid axis-aligned boxes. scene={start_m,end_m} gives vertical center path. Test full sweep with clearance.',
     'C11-T02': 'Closed region.bounds_px=[left,top,right,bottom], projected center and visible ratio strictly above region.min_visible_fraction. Solid box targets.',
-    'C28-T01': 'viewA/viewB are image indices. Compare visible vs unobstructed projected box pixel fractions. Use A, B or same within epsilon.',
+    'C28-T01': ('Two distinct public image indices and one accepted world-axis-aligned solid box. '
+                'Use visible pixels divided by in-frame projected box pixels. '
+                'Keep counts and ratios private. Compare fractions using A, B or same within epsilon.'),
     'C28-T02': 'views maps two IDs to image indices. Same 8x8 regular samples per box face, native instance and optical depth within 0.01 m.',
     'C28-T03': ('Two distinct public captures in A/B order and an accepted entity ID. BenchForge binds '
                 'viewA and viewB to the first and second capture. Use A, B, both or neither.'),

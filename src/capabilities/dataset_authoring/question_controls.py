@@ -22,8 +22,9 @@ def valid_control_record(record, template_id):
     if not isinstance(record, dict) or record.get('template_id') != template_id:
         return False
     origin = record.get('provenance')
-    return (isinstance(origin, dict) and bool(origin.get('task_id'))
-            and type(origin.get('revision')) is int and bool(origin.get('path')))
+    return (isinstance(origin, dict)
+            and all(isinstance(origin.get(key), str) and origin[key].strip() for key in ('task_id', 'path'))
+            and type(origin.get('revision')) is int and origin['revision'] >= 0)
 
 
 def valid_control_pair(pair, template_id):
@@ -705,9 +706,12 @@ class _ControlCandidates:
 
 
 def question_controls(questions, answers, templates, *, covered=(), projections=None, candidate_questions=(),
-                      replay_trial=None, receipt_for=None, partial_targets=()):
+                      replay_trial=None, receipt_for=None, partial_targets=(), target_ids=None):
     """Use frozen items from the same template as reusable evidence."""
     local = {row['item_id'] for row in questions}
+    if target_ids is not None:
+        # Restrict the baseline only. The other frozen items still supply interventions.
+        local.intersection_update(target_ids)
     groups = defaultdict(list)
     for question in (*questions, *candidate_questions):
         gold = answers[question['item_id']]

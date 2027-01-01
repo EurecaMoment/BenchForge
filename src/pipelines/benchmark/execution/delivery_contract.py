@@ -297,7 +297,7 @@ def _review_anchors(questions, datasets, streaming):
     for row in questions:
         if row['template_id'] in streaming:
             key = (datasets[row['item_id']], row['template_id'])
-            anchors.setdefault(key, row['item_id'])
+            anchors[key] = min(anchors.get(key, row['item_id']), row['item_id'])
     return set(anchors.values())
 
 
@@ -411,6 +411,15 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
     separate_groups = any('question_group_ids' in step for step in plan.get('steps', []))
     delivered_groups = Counter()
     task_identities, public_identities = set(), set()
+    batch_work = {}
+    if stage == 'S5' and contract and len(manifests) > 1:
+        # Draw on the original committed population. Each revised public item
+        # also requires its own independent review in the final package.
+        products = [{'dataset': result.get('source_dataset', str(root)),
+                     'per_template': Counter(row['template_id'] for row in questions)}
+                    for root, result, questions, _ in manifests]
+        batch_work, _ = batch_quality(products, review_fraction=contract.get('blind_review_fraction', 0),
+                                      streaming=streaming_template_ids(plan))
     for root, result, questions, output in manifests:
         identifiers = [row['item_id'] for row in questions]
         if (len(set(identifiers)) != len(identifiers) or set(identifiers) & seen
@@ -491,7 +500,8 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
                     package_failures[output.get('step') or str(root)] = str(error)
         if stage == 'S5':
             try:
-                reviewed += verify_package(root, result, questions, authority)
+                reviewed += verify_package(root, result, questions, authority, batch_work=batch_work,
+                                           review_fraction=contract.get('blind_review_fraction', 0))
             except InvalidPackage as error:
                 package_failures[output.get('step') or str(root)] = str(error)
     if package_failures:
@@ -663,7 +673,7 @@ def verify_batch_bindings(plan, steps, run, *, documents):
         raise InvalidPackageShards(failures)
 
 
-def verify_package(root, result, questions, authority):
+def verify_package(root, result, questions, authority, *, batch_work=None, review_fraction=0):
     report = read(root / 'quality_report.json')
     item_ids = {row['item_id'] for row in questions}
     production = report.get('execution_mode') == 'production'
@@ -676,6 +686,19 @@ def verify_package(root, result, questions, authority):
         if (quality.get('state') != 'passed' or quality.get('issues')
                 or len(checked) != len(item_ids) or set(checked) != item_ids):
             raise InvalidPackage('S5 receipt must record every delivered item passing the formal quality audit')
+        if result.get('production_binding') or quality.get('control_policy'):
+            from capabilities.evaluation.benchmark.delivery_quality import verify_delivery_proofs
+
+            try:
+                templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
+                verify_delivery_proofs(quality, questions, {row['item_id']: row for row in authority}, templates,
+                                       batch_work=batch_work, review_fraction=review_fraction,
+                                       repaired=result.get('repaired_items', ()))
+                if any(not matches_version(path, expected)
+                       for path, expected in quality.get('verified_sources', {}).items()):
+                    raise ValueError('A source or independent review changed after the S5 audit')
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise InvalidPackage(str(error)) from error
     if ref := result.get('production_binding'):
         from capabilities.dataset_authoring.item_bindings import verify_binding
 

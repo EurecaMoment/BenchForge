@@ -2,6 +2,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createProductionControl} from './production_control.mjs';
 
+test('a signed run retires only its own remaining workers and preserves presentation', async () => {
+  const calls = [];
+  const root = {id:'root',session:{header:{}}};
+  const agents = new Map([[root.id,root]]);
+  const grants = new Map();
+  for (const [id,createdAt] of [['older',9],['owned',12],['later',25]]) {
+    agents.set(id,{id,status:'running',session:{header:{origin:'subagent',parentSession:'root'}},
+      cancel(){calls.push(id);}});
+    grants.set(id,{createdAt,parentSessionId:'root'});
+  }
+  const view = {active:true,state:'completed',run:'run',productionStartedAt:10,releasedAt:20,
+    decision:{release_status:'pending'}};
+  const manager = createProductionControl({
+    ctx:{agents:{get:id=>agents.get(id),list:()=>agents.values()},get:()=>grants},
+    projection:{stateOf:()=>({view})}, closures:new Map(), onError:error=>{throw error;},
+  });
+  manager.arm(root);
+  assert.deepEqual(calls,[]);
+  view.decision.release_status='released';
+  manager.arm(root);
+  manager.arm(root);
+  assert.deepEqual(calls,['owned']);
+  assert.equal(manager.isClosedId('owned'),true);
+  assert.equal(manager.isClosed(root),false);
+  await manager.dispose();
+});
+
 test('close parent, child and grandchild work, then admit a new request in the same conversation', async () => {
   const records = new Map(), agents = new Map(), calls = [];
   const parentage = new Map([['child','parent'],['grandchild','child']]);

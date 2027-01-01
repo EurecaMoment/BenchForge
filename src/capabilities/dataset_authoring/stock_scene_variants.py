@@ -65,7 +65,7 @@ def projection_tiles(capture, index, boxes):
     matrix = transform(camera)
     origin = matrix[3, :3]
     if any(np.all((box[0] <= origin) & (origin <= box[1])) for box in boxes):
-        raise ValueError('The projection camera must be outside both boxes')
+        raise ValueError('The projection camera must be outside every measured box')
     inverse = np.linalg.inv(calibrated_intrinsics(camera['K']))
     offset = pixel_center_offset(camera)
     with Image.open(capture.media[index]) as image:

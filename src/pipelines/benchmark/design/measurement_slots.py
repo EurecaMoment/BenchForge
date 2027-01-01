@@ -37,10 +37,80 @@ def shard_slots(plan, allocations=None):
     for name in sorted(slots, key=lambda s: (s.rsplit(':', 1)[0], int(s.rsplit(':', 1)[1]))):
         pools[slots[name]].append(name)
     result = {}
-    for step, counts in (allocations or step_allocations(plan['steps'], selections)).items():
+    batches = allocations or step_allocations(plan['steps'], selections)
+    # Step IDs are plan identities. Iterating the scheduler's insertion order
+    # would move an existing shard's slots when an unrelated step is reordered.
+    for step, counts in sorted(batches.items()):
         result[step] = {tid: [pools[tid].popleft() for _ in range(count)]
                         for tid, count in counts.items()}
     return result
+
+
+def candidate_slots(assignment, candidates, proof=None, *, slot_start=0):
+    """Allocate by named choices and certified identity, independently of JSONL order.
+
+    Unselected spare observations do not reserve a slot. An exact one-to-one
+    source set can identify the omitted choices in a partial submission.
+    """
+    by_template = defaultdict(list)
+    for row in (proof or {}).get('rows', ()):
+        by_template[row['template_id']].append(row['evidence_row_id'])
+    selected, errors = {}, {}
+    proposals = defaultdict(list)
+    claimed = defaultdict(list)
+    for number, row in candidates:
+        tid = row.get('template_id')
+        names = assignment.get(tid, ()) if isinstance(tid, str) else ()
+        if not names:
+            continue
+        spec = row.get('question_spec')
+        difficulty = spec.get('difficulty') if isinstance(spec, dict) else None
+        slot = row.get('slot_id')
+        if 'slot_id' in row and slot not in names:
+            errors[number] = f'slot_id must belong to this template allocation: {list(names)}'
+            continue
+        if isinstance(difficulty, dict) and 'slot' in difficulty:
+            ordinal = difficulty['slot']
+            if type(ordinal) is not int or not slot_start <= ordinal < slot_start + len(names):
+                errors[number] = f'Difficulty slot must be inside [{slot_start}, {slot_start + len(names) - 1}] for {tid}'
+                continue
+            if slot is not None and slot != names[ordinal - slot_start]:
+                errors[number] = 'slot_id conflicts with the assigned question_spec.difficulty.slot'
+                continue
+            slot = names[ordinal - slot_start]
+        if slot:
+            claimed[slot].append(number)
+        else:
+            group = row.get('question_group')
+            member = group.get('member_id') if isinstance(group, dict) else ''
+            key = tuple(str(row.get(field) or '') for field in
+                        ('evidence_row_id', 'evidence_id', 'question_id', 'item_id')) + (str(member or ''),)
+            proposals[tid].append((key, number))
+    for name, numbers in claimed.items():
+        if len(numbers) == 1:
+            selected[numbers[0]] = name
+        else:
+            for number in numbers:
+                errors[number] = f'Duplicate measurement slot {name}. Select a unique slot for each question.'
+    for tid, rows in proposals.items():
+        names = assignment[tid]
+        free = [name for name in names if name not in claimed]
+        source_ids = by_template.get(tid, ())
+        if (len(free) == len(names) == len(set(source_ids)) == len(source_ids)
+                and len({key[0] for key, _ in rows}) == len(rows)
+                and all(key[0] in source_ids for key, _ in rows)):
+            # This is a deterministic initial allocation, never a position
+            # lookup in a user-provided ledger or in the exported dataset.
+            by_source = dict(zip(sorted(source_ids), names))
+            selected.update({number: by_source[key[0]] for key, number in rows})
+        elif len(rows) <= len(free):
+            multiplicity = Counter(key for key, _ in rows)
+            for (key, number), name in zip(sorted(rows), free):
+                if multiplicity[key] > 1:
+                    errors[number] = 'A shared observation needs a distinct question_id or slot_id for each question'
+                else:
+                    selected[number] = name
+    return selected, errors
 
 
 def bind_items(assignment, authority, observations):
@@ -50,7 +120,16 @@ def bind_items(assignment, authority, observations):
     by_row = {(row['template_id'], row['evidence_row_id']): row['evidence_id'] for row in rows}
     if len(by_row) != len(rows):
         raise ValueError('Ambiguous observation row in the measurement receipt')
-    slots = {tid: iter(ids) for tid, ids in assignment.items()}
+    occupied = {}
+    for entry in authority:
+        record = entry.get('quality_input', {}).get('record', {})
+        slot = (record.get('_collection_admission') or {}).get('slot_id')
+        if slot is None:
+            continue
+        if slot not in assignment.get(entry['template_id'], ()) or slot in occupied:
+            raise ValueError('Conflicting or unallocated measurement slot on a frozen S4 question')
+        occupied[slot] = entry['item_id']
+    slots = {tid: iter([name for name in ids if name not in occupied]) for tid, ids in assignment.items()}
     bound = {}
     # S4 assigns persistent item IDs. File order can change on a local repair.
     allocated = set()
@@ -59,12 +138,17 @@ def bind_items(assignment, authority, observations):
             raise ValueError('An item cannot be allocated to two measurement slots')
         allocated.add(item['item_id'])
         tid = item['template_id']
-        slot = next(slots[tid], None) if tid in slots else None
+        record = item.get('quality_input', {}).get('record', {})
+        slot = (record.get('_collection_admission') or {}).get('slot_id')
+        if slot is None:
+            slot = next(slots[tid], None) if tid in slots else None
         if slot is None:
             raise ValueError(f'No allocated measurement slot for {tid}')
-        record = item.get('quality_input', {}).get('record', {})
         row_id = record.get('evidence_row_id')
         link = {'item_id': item['item_id'], 'template_id': tid}
+        group = record.get('question_group')
+        if isinstance(group, dict) and group.get('id'):
+            link['group_id'] = group['id']
         if row_id:
             link['evidence_row_id'] = row_id
         evidence = by_row.get((tid, row_id))
@@ -74,6 +158,101 @@ def bind_items(assignment, authority, observations):
             link['evidence_id'] = evidence
         bound[slot] = link
     return bound
+
+
+def _slot_subset(assignment, selected):
+    subset = {}
+    for tid, names in assignment.items():
+        matching = [name for name in names if name in selected]
+        if matching:
+            subset[tid] = matching
+    return subset
+
+
+def _source_slots(assignment, receipt, evidence):
+    """Recover a legacy partial only from a one-to-one certified source set."""
+    if receipt.get('state') != 'completed' or not evidence:
+        return {}
+    summary = (receipt.get('result') or {}).get('measurement_feasibility') or {}
+    rows = summary.get('rows') or ()
+    counts = Counter(row['template_id'] for row in rows)
+    choices = [(i, row) for i, row in enumerate(rows) if row['evidence_row_id'] in evidence
+               and counts[row['template_id']] == len(assignment.get(row['template_id'], ()))]
+    if len(choices) != len(evidence):
+        return {}
+    selected, _ = candidate_slots(assignment, choices, summary)
+    return {slot: rows[number] for number, slot in selected.items()}
+
+
+def scope_measurements(plan, state, tasks, bound_slots):
+    """Project verified write and dependent recheck sets for the current repair."""
+    assignments = shard_slots(plan)
+    bindings = {}
+    arguments = {entry['id']: entry.get('arguments', {}) for entry in plan['steps']}
+    for task in tasks:
+        step = task['target_step'] if task['target_step'] in assignments else task['step']
+        if step not in assignments:
+            dataset = arguments.get(step, {}).get('dataset')
+            if isinstance(dataset, str) and dataset.startswith('$') and dataset.endswith('.dataset'):
+                step = dataset.removeprefix('$').removesuffix('.dataset')
+        assignment = assignments.get(step)
+        if not assignment:
+            continue
+        scope = task['scope']
+        scope['allocation'] = assignment
+        receipt = state.get('steps', {}).get(step, {})
+        result = receipt.get('result') or {}
+        items = set(scope.get('items', ()))
+        evidence = set(scope.get('evidence_rows', ()))
+        rows = set(scope.get('rows', ()))
+        missing = scope.get('missing') or {}
+        if receipt.get('state') == 'completed':
+            if step not in bindings:
+                bindings[step] = bound_slots(state, step)
+            links = bindings[step]
+        else:
+            links = result.get('slot_reservations', {})
+            source = arguments.get(step, {}).get('evidence')
+            if not links and isinstance(source, str) and source.startswith('$') and source.endswith('.evidence'):
+                source_name = source.removeprefix('$').removesuffix('.evidence')
+                links = _source_slots(assignment, state.get('steps', {}).get(source_name, {}), evidence)
+        allowed = {name for tid, names in assignment.items() for name in names
+                   if links.get(name, {}).get('template_id', tid) == tid}
+        if receipt.get('state') == 'completed' and items:
+            selected = {name for name in allowed if links.get(name, {}).get('item_id') in items}
+            if len(selected) != len(items) or {links[name]['item_id'] for name in selected} != items:
+                continue
+        else:
+            selected = {name for name in allowed if name in links and links[name].get('record') in rows}
+            if not selected:
+                selected = {name for name in allowed if name in links and (
+                    links[name].get('evidence_row_id') in evidence or links[name].get('item_id') in items)}
+            if missing:
+                for tid, count in missing.items():
+                    free = [name for name in assignment.get(tid, ()) if name in allowed
+                            and not links.get(name, {}).get('admitted')]
+                    if len(free) == count:
+                        selected.update(free)
+            elif not (rows or evidence or items):
+                selected = allowed
+        if not selected:
+            continue
+        grouped = {links[name]['group_id'] for name in selected if links.get(name, {}).get('group_id')}
+        if grouped:
+            scope['groups'] = sorted(grouped)
+        affected = selected | {name for name in allowed if links.get(name, {}).get('group_id') in grouped}
+        if task['operation'] == 'replace_collection_evidence':
+            changed = {links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')}
+            affected.update(name for name in allowed if links.get(name, {}).get('evidence_id') in changed)
+        scope['write_set'] = _slot_subset(assignment, selected)
+        scope['recheck_set'] = _slot_subset(assignment, affected)
+        scope['measurement_slots'] = scope['write_set']
+        if task['operation'] == 'replace_collection_evidence' and not evidence:
+            scope['evidence_rows'] = sorted({links[name]['evidence_row_id'] for name in selected
+                                             if links.get(name, {}).get('evidence_row_id')})
+        identities = sorted({links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')})
+        if identities:
+            scope['evidence_ids'] = identities
 
 
 def covered_counts(result, counts):

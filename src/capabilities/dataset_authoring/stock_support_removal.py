@@ -12,6 +12,21 @@ MODEL = 'ovphysx_cpu'
 LABELS = {'stable', 'tip', 'fall'}
 
 
+def bind_runtime(tid, parameters):
+    """Fill an omitted version in a new proposal. Existing restrictions remain authoritative."""
+    from capabilities.dataset_authoring.physx_episodes import runtime_version
+
+    owner = parameters if tid == 'C47-T02' else parameters.get('scene')
+    physics = owner.get('physics') if isinstance(owner, dict) else None
+    if not isinstance(physics, dict) or 'version' in physics:
+        return
+    bound = {**physics, 'version': runtime_version()}
+    if owner is parameters:
+        parameters['physics'] = bound
+    else:
+        parameters['scene'] = {**owner, 'physics': bound}
+
+
 def _setup(tid, p):
     if tid == 'C47-T02':
         scene, physics = p['scene'], p['physics']
@@ -98,8 +113,10 @@ def _simulate(worker, scene, removed, perturbation):
 
 def run_worker(tid, p, worker):
     scene, physics, actions = _setup(tid, p)
-    if version('ovphysx') != physics['version']:
-        raise ValueError('The runtime differs from the declared ovphysx version')
+    actual = version('ovphysx')
+    if actual != physics['version']:
+        raise ValueError(f"The runtime differs from the declared ovphysx version: "
+                         f"required {physics['version']}, configured worker {actual}.")
     rng = random.Random(physics['seed'])
     offsets = [0., rng.uniform(-.001, -.0005), rng.uniform(.0005, .001)]
     branches = []

@@ -103,7 +103,13 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
     from capabilities.dataset_authoring.measurement_roles import validate_parameters
 
-    validate_parameters(template, record.get('parameters', record.get('params')))
+    try:
+        validate_parameters(template, record.get('parameters', record.get('params')))
+    except ParameterError as error:
+        if admission is None or record.get('derive_answer') is True or (record.get('provenance') or {}).get('derivation'):
+            raise
+        admission['query_revision'] = {'field': error.field, 'next': str(error)[:512]}
+        return probe_measurement_source({**record, 'parameters': {}}, template, base, receipt, admission)
     base_id = execution_template_id(template)
     dependencies = probe_measurement_source(record, template, base, receipt, admission)
 
@@ -443,6 +449,7 @@ def _observation_rows(collection, accepted, by_identity=None):
 
 def _same_observation_media(base, submitted, certified):
     """Recognize a local copy, but always bind the original certified file."""
+    import os
     from storage.confined_files import open_read
 
     if len(submitted) != len(certified):
@@ -453,7 +460,15 @@ def _same_observation_media(base, submitted, certified):
                 continue
             if candidate in certified:
                 return False
-            with open_read(Path(base).resolve(), candidate) as copy, Path(original).open('rb') as source:
+            root = Path(base).resolve()
+            if os.name == 'nt' and current_access() is None:
+                path = (root / candidate).resolve(strict=True)
+                if not path.is_relative_to(root):
+                    return False
+                opened = path.open('rb')
+            else:
+                opened = open_read(root, candidate)
+            with opened as copy, Path(original).open('rb') as source:
                 while block := source.read(256 * 1024):
                     if copy.read(len(block)) != block:
                         return False
@@ -472,6 +487,9 @@ def _bind_certified_views(spec, assets, media, base):
     if not isinstance(entries, list) or not isinstance(assets, list) or not media:
         return spec
     rgb = {i for i, name in enumerate(media) if re.fullmatch(r'view_[0-9]+[.]png', Path(name).name)}
+    cameras = defaultdict(list)
+    for index in rgb:
+        cameras[int(Path(media[index]).stem[5:])].append(index)
     remap = {}
     for ref in entries:
         if not isinstance(ref, dict) or ref.get('representation') != 'image' or ref.get('source') != 'assets':
@@ -488,6 +506,15 @@ def _bind_certified_views(spec, assets, media, base):
             remap[index] = matches[0]
 
     def canonical(ref, *, declare_role=False):
+        if isinstance(ref, dict) and ref.get('source') == 'media' and 'camera_index' in ref:
+            camera = ref['camera_index']
+            if type(camera) is not int or len(cameras[camera]) != 1:
+                raise ValueError('camera_index must identify one certified RGB view in this observation')
+            position, = cameras[camera]
+            if 'index' in ref and (type(ref['index']) is not int or ref['index'] != position):
+                raise ValueError('media index conflicts with the selected certified camera_index')
+            ref = {key: value for key, value in ref.items() if key != 'camera_index'}
+            ref['index'] = position
         if (not isinstance(ref, dict) or type(ref.get('index')) is not int
                 or ref.get('representation', 'image') != 'image' or ref.get('role') not in (None, 'view')
                 or not isinstance(ref.get('label'), str)
@@ -507,8 +534,29 @@ def _bind_certified_views(spec, assets, media, base):
     return bound
 
 
+def evidence_references(record):
+    """Resolve repeated selectors before any lookup, including nested S3 provenance."""
+    origin = record.get('provenance', {})
+    if not isinstance(origin, dict):
+        raise ValueError('provenance must be an object')
+    fields = {}
+    for source in (record, origin):
+        for name, target in (('evidence_row_id', 'evidence_row_id'), ('frozen_s3_evidence_row_id', 'evidence_row_id'),
+                             ('evidence_id', 'evidence_id'), ('candidate_ref', 'evidence_id')):
+            if name not in source:
+                continue
+            identifier = source[name]
+            if not isinstance(identifier, str) or not identifier.strip():
+                raise ValueError(f'{name} must be a nonempty frozen observation ID')
+            if fields.setdefault(target, identifier) != identifier:
+                raise ValueError(f'{name} conflicts with another {target} on this record')
+    return fields
+
+
 def _inherit_evidence_id(record, frozen):
     proof = frozen.get('_observation_admission') or {}
+    if 'evidence_id' in record and not proof.get('evidence_id'):
+        raise ValueError('evidence_id has no certified identity in this S3 receipt')
     if proof.get('evidence_id'):
         if 'evidence_id' in record and record['evidence_id'] != proof['evidence_id']:
             raise ValueError('evidence_id conflicts with the current certified observation. '
@@ -516,7 +564,26 @@ def _inherit_evidence_id(record, frozen):
         record.update(evidence_row_id=frozen['row_id'], evidence_id=proof['evidence_id'])
 
 
-def _bind_observation_row(record, frozen, base):
+def _candidate_matches(record, frozen, template_ids, planned, group_ids):
+    """Use only declared, versioned selectors when choosing among certified rows."""
+    tid = frozen['template_id']
+    if (record.get('template_id', tid) != tid or template_ids is not None and tid not in template_ids
+            or not in_question_group_scope(planned, frozen, group_ids)
+            or record.get('question_group', frozen.get('question_group')) != frozen.get('question_group')):
+        return False
+    source = frozen['provenance']
+    for claims, fields in (
+            (record, ('scene_task_id', 'scene_revision', 'revision', 'native_episode_id')),
+            (record.get('provenance', {}), ('scene_task_id', 'scene_revision', 'task_id', 'revision', 'native_episode_id'))):
+        for field in fields:
+            if field in claims:
+                value = source.get(field.removeprefix('scene_'))
+                if type(claims[field]) is not type(value) or claims[field] != value:
+                    return False
+    return True
+
+
+def _bind_observation_row(record, frozen, base, *, catalog=None):
     """Inherit source identity and attachments while retaining the authored query."""
     # A nullable optional selector is absent in automatic mode. The empty
     # string, in contrast, is a valid pointer to the whole answer document.
@@ -524,31 +591,43 @@ def _bind_observation_row(record, frozen, base):
         record = {key: value for key, value in record.items() if key != 'answer_selector'}
     record = production_fields(record)
     source = collection_capture_origin(frozen)
+    refs = evidence_references(record)
+    if 'evidence_row_id' in refs and refs['evidence_row_id'] not in (frozen.get('row_id'), frozen.get('item_id')):
+        raise ValueError('evidence_row_id conflicts with the referenced S3 observation')
+    record.update(refs)
+    record.pop('candidate_ref', None)
+    record.pop('frozen_s3_evidence_row_id', None)
     for key, expected in {'template_id': frozen['template_id'],
                           'scene_task_id': source['task_id'], 'scene_revision': source['revision'],
                           'revision': source['revision'],
+                          'native_episode_id': source.get('native_episode_id'),
+                          'native_episode_ids': source.get('native_episode_ids'),
                           'question_group': frozen.get('question_group')}.items():
         if key in record and (type(record[key]) is not type(expected) or record[key] != expected):
             raise ValueError(f'{key} conflicts with the referenced S3 observation')
-    if 'task_id' in record:
-        task = record['task_id']
-        # Certified ledgers may repeat a measurement task at the top level.
-        # Only the nested certified origin determines the capture identity.
-        if not isinstance(task, str) or task not in (source['task_id'], frozen.get('task_id')):
-            raise ValueError('task_id conflicts with the referenced S3 observation. Omit task_id to inherit '
-                             'the scene identity from evidence_row_id. Keep the measurement in template_id.')
-        if task != source['task_id']:
-            record = {key: value for key, value in record.items() if key != 'task_id'}
+    if 'catalog_task_id' in record or 'task_id' in record and record['task_id'] != source['task_id']:
+        if catalog is None:
+            catalog = {row['id']: row.get('task_id') for row in all_templates()}
+        task = catalog.get(frozen['template_id'])
+        if not task or record.get('catalog_task_id', task) != task:
+            raise ValueError('catalog_task_id conflicts with the registered template task')
+        if record.get('task_id', task) not in (task, source['task_id']):
+            raise ValueError('task_id conflicts with the certified scene and the registered template task')
+        record['catalog_task_id'] = task
+    record.pop('task_id', None)
     if 's3_provenance' in record:
         raise ValueError('Use evidence_row_id with optional provenance recipe fields')
     recipe = record.get('provenance', {})
     if not isinstance(recipe, dict):
         raise ValueError('provenance must be an object')
     recipe = dict(recipe)
-    if 'frozen_s3_evidence_row_id' in recipe:
-        alias = recipe.pop('frozen_s3_evidence_row_id')
-        if not isinstance(alias, str) or not alias or alias not in (frozen.get('row_id'), frozen.get('item_id')):
-            raise ValueError('The declared frozen S3 row ID conflicts with evidence_row_id')
+    for key in ('evidence_id', 'evidence_row_id', 'frozen_s3_evidence_row_id', 'candidate_ref'):
+        recipe.pop(key, None)
+    for alias, field in (('scene_task_id', 'task_id'), ('scene_revision', 'revision')):
+        if alias in recipe:
+            value = recipe.pop(alias)
+            if type(value) is not type(source[field]) or value != source[field]:
+                raise ValueError(f'provenance.{alias} conflicts with the referenced S3 observation')
     if isinstance(recipe.get('source'), str):
         # Author descriptions do not change the frozen source or carry authority.
         recipe.pop('source')
@@ -591,6 +670,8 @@ def _bind_observation_row(record, frozen, base):
         record.setdefault('oracle_version', reference.get('oracle'))
     bound = {**record, 'template_id': frozen['template_id'],
              'provenance': {**source, **recipe}, 'media': media}
+    if frozen.get('row_id'):
+        bound['evidence_row_id'] = frozen['row_id']
     _inherit_evidence_id(bound, frozen)
     bound.setdefault('assets', frozen.get('assets', []))
     if 'question_group' in frozen:
@@ -630,9 +711,23 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
             accepted[_observation_key(alias)].append((assets, tuple(media), identity))
     records = []
     by_id = None
+    catalog = None
+    versions = collection.get('source_versions') or {}
+    checked_versions = {}
+    by_evidence = defaultdict(list)
     by_identity = {} if collection.get('measurement_feasibility') else None
     if by_identity is not None:
         by_id = _observation_rows(collection, identities, by_identity)
+        certified = (collection['measurement_feasibility'].get('rows') or [])
+        claimed = {(row['template_id'], row['evidence_row_id']): row['evidence_id'] for row in certified}
+        if len(claimed) != len(certified):
+            raise ValueError('Ambiguous observation row in the measurement receipt')
+        for frozen in by_identity.values():
+            proof = frozen.get('_observation_admission') or {}
+            identity = proof.get('evidence_id')
+            if not identity or claimed.get((frozen['template_id'], frozen['row_id'])) != identity:
+                raise ValueError('The frozen S3 ledger conflicts with the certified measurement receipt')
+            by_evidence[identity].append(frozen)
     with ledger_text(source, expected=expected_version) as (stream, _):
         for index, line in enumerate(stream, 1):
             if not line.strip():
@@ -644,10 +739,12 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                     raise ValueError('must be an object')
                 if 'template_id' in record and not isinstance(record['template_id'], str):
                     raise ValueError('template_id must be a string')
-                explicit_reference = 'evidence_row_id' in record
+                refs = evidence_references(record)
+                record.update(refs)
+                explicit_reference = bool(refs)
                 identifier = record.get('evidence_row_id') if explicit_reference else record.get('item_id')
-                if explicit_reference and (not isinstance(identifier, str) or not identifier):
-                    raise ValueError('evidence_row_id must be a nonempty frozen observation ID')
+                if catalog is None and ('task_id' in record or 'catalog_task_id' in record):
+                    catalog = {row['id']: row.get('task_id') for row in all_templates()}
                 # An older draft can extend the same S3 row by item ID. A complete
                 # legacy provenance keeps its own exact media-binding contract.
                 origin = record.get('provenance') or record.get('s3_provenance')
@@ -658,14 +755,26 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                     and (origin is None or isinstance(origin, dict) and not {'task_id', 'revision'} <= origin.keys())
                     and collection.get('evidence_version') and collection.get('evidence')
                 )
-                if explicit_reference or implicit_reference:
+                # A unique source can supply omitted deterministic fields. A named
+                # reference is always checked directly, never retried as a default.
+                infer_source = (by_identity is not None and not explicit_reference and not implicit_reference
+                                and 's3_provenance' not in record and 'media' not in record
+                                and (isinstance(record.get('question_spec'), dict) or record.get('native_question') is True)
+                                and not any(field in record for field in ('view_index', 'view_indices', 'static_view_index')))
+                if explicit_reference or implicit_reference or infer_source:
                     if by_id is None:
                         by_id = _observation_rows(collection, identities)
-                    matches = by_id.get(identifier, ())
+                    field = 'evidence_row_id' if explicit_reference else 'item_id'
+                    if infer_source or explicit_reference and identifier is None:
+                        field = 'evidence_row_id' if infer_source else 'evidence_id'
+                        options = by_identity.values() if infer_source else by_evidence.get(refs['evidence_id'], ())
+                        matches = [row for row in options
+                                   if _candidate_matches(record, row, template_ids, planned, group_ids)]
+                    else:
+                        matches = by_id.get(identifier, ())
                     if len(matches) == 1:
-                        record = _bind_observation_row(record, matches[0], Path(source).parent)
-                    elif explicit_reference or matches:
-                        field = 'evidence_row_id' if explicit_reference else 'item_id'
+                        record = _bind_observation_row(record, matches[0], Path(source).parent, catalog=catalog)
+                    elif explicit_reference or infer_source or matches:
                         choices = [key for key, rows in by_id.items() if len(rows) == 1 and (
                             not record.get('template_id') or rows[0]['template_id'] == record['template_id'])]
                         raise ValueError(
@@ -695,6 +804,15 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                             'a separate JSON source with its answer_selector.')
                     (media, key), = matches
                     if by_identity is not None:
+                        frozen = by_identity[key]
+                        for path in (*frozen.get('media', ()), *frozen.get('assets', ())):
+                            if path in versions and not matches_version(path, versions[path], cache=checked_versions):
+                                raise ValueError('A certified S3 file changed. Select a current observation or refresh its source.')
+                        if not explicit_reference and not implicit_reference and not infer_source and (
+                                'task_id' in record or 'catalog_task_id' in record or
+                                'scene_task_id' in record or 'scene_revision' in record or 'revision' in record
+                                or 'native_episode_id' in record or 'native_episode_ids' in record):
+                            record = _bind_observation_row(record, by_identity[key], Path(source).parent, catalog=catalog)
                         _inherit_evidence_id(record, by_identity[key])
                     if media is not None:
                         record['media'] = list(media)
@@ -941,6 +1059,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 observation = capture_observation({**raw, 's3_provenance': origin}, source.parent, receipt)
             record = {**raw, **observation, 'provenance': origin,
                       'media': [str((source.parent / path).resolve()) for path in observation['media']]}
+            record.pop('_measurement_proof', None)
+            record.pop('_collection_admission', None)
             files, dependencies = observation_sources(record, source.parent, receipt)
             media_files.update(files)
             assets = _file_paths(record, 'assets', source.parent)

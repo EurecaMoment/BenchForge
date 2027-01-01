@@ -68,6 +68,10 @@ export function recoveryInstruction(work, view, submitted) {
       .map(([template, count]) => template+' x '+count).join(', ');
     const affected = ['items','rows','groups','evidence_rows'].flatMap(field =>
       scope?.[field]?.length ? [field+'='+scope[field].length] : []);
+    if (scope?.write_set) {
+      const slots=Object.values(scope.write_set).flat();
+      affected.push('write slots '+slots.slice(0,8).join(', ')+(slots.length>8?' (see full write_set)':''));
+    }
     const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
     let target = completion.binding+' for '+completion.step;
     if (completion.binding.endsWith('_by_step')) target = 'bindings.'+completion.binding+'['+completion.step+']';
@@ -567,6 +571,12 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const {submitted, outstanding} = recoveryPriority(view, work, rounds, key);
     // Submissions consume the work budget. Repeated reminders alone trigger reconciliation.
     if (work && !reportOnly) {
+      // Backend routes carry their own verified attempt limits. A host
+      // reminder is a delivery attempt, not a failed semantic proposal.
+      if (work.tasks.length && work.tasks.every(task=>task.route_id)) {
+        const quiet = attempts >= maxStopsWithoutProgress && !rounds?.submitted;
+        return {submitted, outstanding, quiet, exhausted:false};
+      }
       return {
         submitted, outstanding,
         quiet: submitted < maxStopRecoveries && attempts >= maxStopsWithoutProgress,

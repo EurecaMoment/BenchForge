@@ -49,7 +49,7 @@ def axis_aligned_solid_box(row):
     if (len(parts) != 1 or parts[0]['shape'] != 'box' or any(parts[0]['rotation_deg_xyz'])
             or basis.shape != (3, 3) or not np.isfinite(basis).all()
             or not np.allclose(basis, np.diag(np.diag(basis)), atol=1e-9)):
-        raise EvidenceDependencyError('This replay requires two world-axis-aligned solid box primitives',
+        raise EvidenceDependencyError('The selected entity must be a world-axis-aligned solid box primitive',
                                       'native_entity_geometry', geometry='world_axis_aligned_box',
                                       entity_id=row.get('id'))
     return limits(row)

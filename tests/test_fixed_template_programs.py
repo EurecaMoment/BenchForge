@@ -894,6 +894,20 @@ class FixedTemplatePrograms(unittest.TestCase):
             'C68-T03': ({'views': [0, 1], 'container': 'bin'}, {'ids': ['A']}),
         }
         self.assertEqual(set(cases), set(visibility_programs))
+        admission = {}
+        _preflight_declared_query({'media': images, 'provenance': {}}, TEMPLATES['C28-T01'],
+                                  self.root, self.receipt, admission=admission)
+        witness = admission['source_options']
+        self.assertEqual((witness['object'], witness['viewA'], witness['viewB']), ('A', 0, 1))
+        self.assertEqual(witness['projection_status'], 'verified')
+        self.assertNotIn('oracle_replayed', admission)
+        admission = {}
+        _preflight_declared_query({'media': images, 'provenance': {}}, TEMPLATES['C28-T02'],
+                                  self.root, self.receipt, admission=admission)
+        self.assertEqual(admission['source_options']['view_indices'], [0, 1])
+        self.assertEqual(admission['source_options']['object'], 'A')
+        with self.assertRaisesRegex(ValueError, 'distinct certified frames'):
+            self.verify('C28-T01', *cases['C28-T01'], media=[images[0], images[0]])
         for tid in ('C63-T01', 'C63-T02'):
             admission = {}
             _preflight_declared_query({'media': images, 'provenance': {}}, TEMPLATES[tid],
@@ -910,7 +924,16 @@ class FixedTemplatePrograms(unittest.TestCase):
         self.assertEqual(container_targets('C68-T03', mixed), [])
         for tid, (parameters, answer) in cases.items():
             with self.subTest(template=tid):
-                self.verify(tid, parameters, answer, media=images)
+                verified = self.verify(tid, parameters, answer, media=images)
+                if tid == 'C28-T01':
+                    proof = verified['_measurement_proof']
+                    self.assertEqual(proof['object'], 'A')
+                    self.assertEqual(proof['visibility'], 'private')
+                    self.assertEqual(proof['views']['A']['visible_px'], 400)
+                    self.assertEqual(proof['views']['B']['visible_px'], 200)
+                    for view in proof['views'].values():
+                        self.assertLessEqual(view['visible_px'], view['projected_px'])
+                        self.assertLessEqual(view['projected_px'], 64 * 64)
                 self.assertTrue(score({'answer': answer, 'parameters': parameters}, answer, TEMPLATES[tid])['success'])
         with self.assertRaisesRegex(ValueError, 'HFOV'):
             self.verify('C63-T02', {**cases['C63-T02'][0], 'hfov': 60}, {'value': False}, media=images)

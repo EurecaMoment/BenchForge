@@ -318,7 +318,8 @@ def prepare_parameters(template, row, *, authored_options=False):
             parameters = {**parameters, 'frame': world_left_frame(parameters['frame'])}
         if 'frame' in bindings:
             bindings = {**bindings, 'frame': world_left_frame(bindings['frame'])}
-    conflicts = sorted(key for key in parameters.keys() & bindings.keys() if parameters[key] != bindings[key])
+    conflicts = sorted(key for key in parameters.keys() & bindings.keys()
+                       if json.dumps(parameters[key], sort_keys=True) != json.dumps(bindings[key], sort_keys=True))
     if conflicts:
         raise ParameterError(conflicts[0], 'Conflicting public parameter bindings: ' + ', '.join(conflicts)
                              + '. Bind the same values in parameters and question_spec.parameter_bindings.')
@@ -378,6 +379,10 @@ def prepare_parameters(template, row, *, authored_options=False):
         _bind_annotated_points(merged, row)
     if authored_options and 'operator_program' not in template:
         template_id = execution_template_id(template)
+        if template_id in ('C47-T02', 'C47-T03'):
+            from capabilities.dataset_authoring.stock_support_removal import bind_runtime
+
+            bind_runtime(template_id, merged)
         if template_id in {'C12-T01', 'C13-T01', 'C13-T02', 'C13-T03'}:
             _bind_candidate_boxes(merged)
         if (template_id == 'C72-T01' and row.get('derive_answer') is True
@@ -410,13 +415,10 @@ def prepare_parameters(template, row, *, authored_options=False):
         if 'provided_information' in row:
             row['provided_information'] = ['depth_map', 'Question lists the zero-based coordinates and IDs of every query pixel.']
     bind_frozen_public_query(template, merged, spec, render_rule=authored_options)
-    if 'operator_program' in template:
-        from capabilities.task_catalog.template_program import matches_type
+    if template_id == 'C28-T01' and 'operator_program' not in template and row.get('provided_information'):
+        from capabilities.dataset_authoring.visibility_publication import validate_visibility_claims
 
-        invalid = [item['name'] for item in template['parameters']
-                   if not matches_type(merged[item['name']], item['type'])]
-        if invalid:
-            raise ValueError('Public parameters differ from the frozen types: ' + ', '.join(invalid))
+        validate_visibility_claims(merged, spec, provided=row['provided_information'])
     changed = sorted(k for k in merged if k not in original_parameters or merged[k] != original_parameters[k])
     if original_bindings != merged or 'parameter_bindings' not in spec:
         changed.append('question_spec.parameter_bindings')

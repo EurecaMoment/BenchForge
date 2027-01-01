@@ -1,11 +1,9 @@
 """Bind authoritative operands to their solver, public wording and answer vocabulary."""
-import math
 import re
 
 from capabilities.dataset_authoring.evidence_dependency import ParameterError
-from capabilities.task_catalog.measurement_roles import (
-    BEAM, DEGREES, DISTANCE_PROGRAMS, ENTITY, POSITION, TYPED_INPUTS, WORLD_DIRECTION,
-)
+from capabilities.dataset_authoring.measurement_inputs import check_operands, check_view_index
+from capabilities.task_catalog.measurement_roles import DISTANCE_PROGRAMS, WORLD_DIRECTION
 from capabilities.task_catalog.observation_contracts import execution_template_id
 
 
@@ -64,6 +62,15 @@ def _measurement_rule(template):
 def bind_public_rule(template, parameters, spec):
     """Render the fixed predicate, preserving the author's wording and input data."""
     rule = _measurement_rule(template)
+    if 'operator_program' not in template and execution_template_id(template) == 'C28-T01':
+        from capabilities.dataset_authoring.visibility_publication import visibility_rule
+
+        rule = visibility_rule(parameters, spec)
+        if rule and isinstance(spec.get('conditions', []), list):
+            conditions = spec.get('conditions', [])
+            if rule not in conditions:
+                spec['conditions'] = [*conditions, rule]
+        return
     if not rule:
         return
     conditions = spec.get('conditions')
@@ -136,38 +143,45 @@ def _check_public_ids(template, parameters, presentation, answer):
             raise ParameterError('candidates', 'Use exactly the displayed candidate IDs.')
 
 
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
 def validate_parameters(template, parameters):
     """Check each known operand as soon as it is supplied. Unbound roles remain author choices."""
-    if not isinstance(parameters, dict):
+    if parameters is None:
         return
+    if not isinstance(parameters, dict):
+        raise ParameterError('', 'Expected a named parameter object.', actual=parameters)
     if 'operator_program' in template:
-        from capabilities.task_catalog.template_program import matches_type
+        from capabilities.task_catalog.template_program import VIEW_KINDS, distinct_view_groups, matches_type
 
         for entry in template.get('parameters', ()):
             key, expected = entry['name'], entry.get('type')
             if key in parameters and expected and not matches_type(parameters[key], expected):
-                raise ParameterError(key, f"Expected {expected}. {entry.get('domain_or_binding', '')}")
+                raise ParameterError(key, f"Expected {expected}. {entry.get('domain_or_binding', '')}",
+                                     actual=parameters[key])
+        evidence = template.get('evidence_roles', {})
+        for role in evidence.values():
+            name = role.get('parameter')
+            if role['kind'] in VIEW_KINDS and name in parameters:
+                check_view_index(name, parameters[name])
+        for group in distinct_view_groups(template['operator_program']):
+            names = [evidence[role]['parameter'] for role in group]
+            chosen = set()
+            for name in names:
+                if name not in parameters:
+                    continue
+                if parameters[name] in chosen:
+                    raise ParameterError(name, 'Use distinct public image indices for ' + ', '.join(names))
+                chosen.add(parameters[name])
+        return
+    if template.get('world_program'):
+        from capabilities.dataset_authoring.world_program import profile_for
+
+        if {'profile_id', 'seed', 'difficulty'} <= parameters.keys():
+            profile_for(parameters)
         return
     program = execution_template_id(template)
     if program in DISTANCE_PROGRAMS and {'objects', 'anchor'} <= parameters.keys():
         distance_targets(parameters)
-    for key, expected in TYPED_INPUTS.get(program, {}).items():
-        if key not in parameters:
-            continue
-        value = parameters[key]
-        if expected == DEGREES and not _number(value):
-            raise ParameterError(key, expected + '. Derive a bearing from the accepted pose before submitting.')
-        if expected == POSITION and not (
-                isinstance(value, (list, tuple)) and len(value) == 3 and all(map(_number, value))):
-            raise ParameterError(key, expected + '. Submit [x, y, z].')
-        if expected == ENTITY and (not isinstance(value, str) or not value.strip()):
-            raise ParameterError(key, expected)
-        if expected == BEAM and value != BEAM:
-            raise ParameterError(key, 'Use the centered beam with calibrated supports and physics.')
+    check_operands(program, parameters)
     if program in ('C47-T02', 'C47-T03'):
         from capabilities.dataset_authoring.stock_support_removal import _setup
 
@@ -179,13 +193,14 @@ def validate_parameters(template, parameters):
                 raise ParameterError('scene', f'Calibrated support removal requires a beam and physics: {error}') from error
 
 
-def solid_box_targets(capture, required, parameters):
+def solid_box_targets(capture, roles, parameters):
     """Confirm the geometry domain using the same primitive test as the native program."""
     from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
     from capabilities.dataset_authoring.fixed_native import entity
     from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box
 
     entities = capture.entities()
+    required = len(roles)
     available = []
     for identifier in entities:
         try:
@@ -198,12 +213,13 @@ def solid_box_targets(capture, required, parameters):
             f'Need {required} world-axis-aligned solid box primitives. Choose a compatible scene or '
             'measure another property within the contract.', 'native_entity_geometry',
             geometry='world_axis_aligned_box', required=required, available=len(available))
-    for key in (('A', 'B') if required == 2 else ('target',)):
+    for key in roles:
         supplied = parameters.get(key)
         if isinstance(supplied, dict):
             supplied = supplied.get('id')
         if supplied is not None and supplied not in available:
-            raise ParameterError(key, 'Select a measured solid box from: ' + ', '.join(available[:12]))
+            raise ParameterError(key, 'Select a measured solid box from: ' + ', '.join(available[:12]),
+                                 candidates=available[:12], actual=supplied)
     if required == 2 and 'A' in parameters and parameters['A'] == parameters.get('B'):
         raise ParameterError('B', 'Use two distinct solid boxes.')
     return available
@@ -290,6 +306,21 @@ def validate_public_roles(template, parameters, presentation, answer=None):
     _check_measurement_rule(template, presentation)
     if not parameters or 'operator_program' in template:
         return
+    if execution_template_id(template) == 'C28-T01':
+        from capabilities.dataset_authoring.visibility_publication import validate_visibility_claims
+
+        validate_visibility_claims(parameters, presentation, final=answer is not None)
+    if _measurement_rule(template) == REACH_RULE and {'scene', 'base', 'target', 'reach'} <= parameters.keys():
+        from capabilities.dataset_authoring.stock_early_geometry import reach_public_context
+
+        facts = reach_public_context(parameters)
+        context = presentation.get('context') or []
+        for fact in facts:
+            prefix = fact.partition(':')[0] + ':'
+            if any(isinstance(line, str) and line.startswith(prefix) and line != fact for line in context):
+                raise ValueError('The public reach geometry conflicts with the measured inputs. ' + fact)
+            if answer is not None and fact not in context:
+                raise ValueError('Restore the measured reach geometry to the public context. ' + fact)
     _ordered_relation(template, parameters, presentation)
     if execution_template_id(template) not in DISTANCE_PROGRAMS or not {'objects', 'anchor'} <= parameters.keys():
         return

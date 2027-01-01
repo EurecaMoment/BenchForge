@@ -50,6 +50,7 @@ class Operator:
     run: object
     source: str = 'value'
     description: str = ''
+    distinct_views: tuple = ()
 
 
 OPERATORS = {
@@ -84,8 +85,9 @@ OPERATORS = {
 }
 
 
-def _observed(name, args, returns, description=''):
-    return Operator(args, returns, lambda context, *args: context['evidence'][name](*args), 'evidence', description)
+def _observed(name, args, returns, description='', *, distinct_views=()):
+    return Operator(args, returns, lambda context, *args: context['evidence'][name](*args),
+                    'evidence', description, distinct_views)
 
 
 class EpisodeFactUnavailable(ValueError):
@@ -136,7 +138,8 @@ ROLE_OPERATORS = {
     'scene_entity_center_m': _observed('scene_entity_center_m', ('role:scene', 'string'), 'vector3'),
     'visible_entity_ids': _observed('visible_entity_ids', ('role:view', 'role:scene'), 'id_set'),
     'view_camera_center_m': _observed('view_camera_center_m', ('role:view',), 'vector3'),
-    'view_camera_baseline_m': _observed('view_camera_baseline_m', ('role:view', 'role:view'), 'number'),
+    'view_camera_baseline_m': _observed('view_camera_baseline_m', ('role:view', 'role:view'), 'number',
+                                        distinct_views=(0, 1)),
     'view_entity_axis_depth_m': _observed('view_entity_axis_depth_m', ('role:view', 'role:scene', 'string'), 'number'),
     'view_pixel_depth_m': _observed('view_pixel_depth_m', ('role:rgbd', 'object'), 'number'),
     'view_pixel_world_point_m': _observed('view_pixel_world_point_m', ('role:rgbd', 'object'), 'vector3'),
@@ -361,6 +364,19 @@ def program_roles(program):
     return {arg['role'] for step in program['steps'] for arg in step['args'] if 'role' in arg}
 
 
+def distinct_view_groups(program):
+    """Only operators that consume distinct observations constrain the binding."""
+    groups = []
+    for step in (program or {}).get('steps', ()):
+        operator = OPERATORS[step['op']]
+        if operator.distinct_views:
+            names = [step['args'][index]['role'] for index in operator.distinct_views]
+            if len(names) != len(set(names)):
+                raise ValueError(f"Step {step['id']} requires distinct view roles")
+            groups.append(names)
+    return groups
+
+
 def _type(value):
     return {bool: 'boolean', int: 'integer', float: 'number', str: 'string',
             dict: 'object', list: 'array'}.get(type(value))
@@ -471,6 +487,7 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
         unused = sorted(set(steps) - reachable)
         raise ValueError('Every step must contribute to the answer, using live episode, capture or public inputs'
                          + (f'. Unused steps: {unused}' if unused else ''))
+    distinct_view_groups(program)
     return program
 
 

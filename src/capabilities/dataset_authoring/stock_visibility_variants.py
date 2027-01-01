@@ -1,5 +1,6 @@
 """Native silhouette, eye-camera and container-interior measurements."""
 import math
+from fractions import Fraction
 
 import numpy as np
 from PIL import Image
@@ -9,6 +10,10 @@ from capabilities.dataset_authoring.fixed_native import entity, transform
 from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box, visible
 from capabilities.dataset_authoring.stock_scene_variants import projection_tiles
 from capabilities.scene_authoring.geometry.relations import native_part_bounds
+
+
+_SURFACE_GRID = 8
+_SURFACE_DEPTH_TOLERANCE_M = .01
 
 
 def _pixels(capture, index, identifier):
@@ -220,21 +225,41 @@ def insertion(capture, p):
     return {'value': True}
 
 
-def _fraction(capture, index, identifier):
+def projected_visibility(capture, index, identifier):
+    """Keep exact pixel counts so public rules and private replay share one domain."""
     box = axis_aligned_solid_box(entity(capture.entities(), identifier))
     projected = np.vstack(list(projection_tiles(capture, index, [box])))
     pixels = _pixels(capture, index, identifier)
-    if projected.sum() < 16 or (pixels & ~projected).any():
+    denominator = int(projected.sum())
+    if denominator < 16 or (pixels & ~projected).any():
         raise ValueError('The accepted segmentation must fit a resolvable projected box')
-    return int(pixels.sum()) / int(projected.sum())
+    return {'index': index, 'frame_id': capture.view(index)['frame_id'],
+            'image_size_px': [pixels.shape[1], pixels.shape[0]],
+            'visible_px': int(pixels.sum()), 'projected_px': denominator}
+
+
+def _fraction(capture, index, identifier):
+    measured = projected_visibility(capture, index, identifier)
+    return measured['visible_px'] / measured['projected_px']
 
 
 def compare_visibility(capture, p):
-    epsilon = p['epsilon']
-    if (p['viewA'] == p['viewB'] or type(epsilon) not in (int, float) or not 0 <= epsilon < 1):
-        raise ValueError('Compare two different views with a visible fraction tolerance in [0,1)')
-    a, b = [_fraction(capture, p[key], p['object']) for key in ('viewA', 'viewB')]
-    return {'label': 'same' if abs(a-b) <= epsilon else 'A' if a > b else 'B'}
+    from capabilities.dataset_authoring.measurement_inputs import check_operands
+
+    check_operands('C28-T01', p, complete=True)
+    capture.distinct_views([p['viewA'], p['viewB']])
+    views = {role: projected_visibility(capture, p['view' + role], p['object']) for role in ('A', 'B')}
+    a, b = (Fraction(view['visible_px'], view['projected_px']) for view in views.values())
+    epsilon = Fraction(str(p['epsilon']))
+    label = 'same' if abs(a-b) <= epsilon else 'A' if a > b else 'B'
+    capture.measurement_proof = {
+        'schema': 'benchforge.projected-visibility/v1',
+        'object': p['object'], 'views': views,
+        'domain': 'in-frame projected box pixels', 'unit': 'fraction',
+        'comparison': 'absolute difference <= epsilon', 'epsilon': p['epsilon'],
+        'precision': 'exact integer pixel ratios', 'visibility': 'private', 'label': label,
+    }
+    return {'label': label}
 
 
 def region_count(capture, p):
@@ -282,19 +307,16 @@ def _visible_samples(capture, index, identifier, points):
     x, y = x[inside], y[inside]
     if not len(x):
         raise ValueError('Both views must contain projected samples')
-    same_depth = np.abs(depth[y, x] - optical[inside, 2]) <= .01
+    same_depth = np.abs(depth[y, x] - optical[inside, 2]) <= _SURFACE_DEPTH_TOLERANCE_M
     return int(np.count_nonzero(mask[y, x] & valid[y, x] & same_depth))
 
 
-def surface_count(capture, p):
-    views = p['views']
-    if not isinstance(views, dict) or len(views) != 2 or len(set(views.values())) != 2:
-        raise ValueError('Map two different candidate IDs to distinct image indices')
-    low, high = axis_aligned_solid_box(entity(capture.entities(), p['object']))
-    if np.min(high-low) <= .02:
+def visible_surface_samples(capture, index, identifier):
+    low, high = axis_aligned_solid_box(entity(capture.entities(), identifier))
+    if np.min(high-low) <= 2 * _SURFACE_DEPTH_TOLERANCE_M:
         raise ValueError('Opposite faces must be separated beyond the depth tolerance')
     # One identical 8 x 8 cell-centre lattice on each face for both cameras.
-    lattice = (np.arange(8) + .5) / 8
+    lattice = (np.arange(_SURFACE_GRID) + .5) / _SURFACE_GRID
     points = []
     for axis in range(3):
         for side in (0., 1.):
@@ -302,9 +324,25 @@ def surface_count(capture, p):
             coords[axis] = [side]
             points.extend(np.stack(np.meshgrid(*coords), axis=-1).reshape(-1, 3))
     samples = low + np.asarray(points) * (high-low)
-    scores = {key: _visible_samples(capture, index, p['object'], samples) for key, index in views.items()}
+    return _visible_samples(capture, index, identifier, samples)
+
+
+def surface_count(capture, p):
+    from capabilities.dataset_authoring.measurement_inputs import check_operands
+
+    check_operands('C28-T02', p, complete=True)
+    views = p['views']
+    capture.distinct_views(views.values())
+    scores = {key: visible_surface_samples(capture, index, p['object']) for key, index in views.items()}
     if len(set(scores.values())) != 2:
         raise ValueError('The two surface counts are tied')
+    capture.measurement_proof = {
+        'schema': 'benchforge.surface-visibility/v1', 'object': p['object'],
+        'views': {key: {'index': index, 'frame_id': capture.view(index)['frame_id'],
+                        'visible_samples': scores[key]} for key, index in views.items()},
+        'samples_per_face': _SURFACE_GRID ** 2, 'depth_tolerance_m': _SURFACE_DEPTH_TOLERANCE_M,
+        'unit': 'sample', 'visibility': 'private',
+    }
     return {'choice_id': max(scores, key=scores.get)}
 
 

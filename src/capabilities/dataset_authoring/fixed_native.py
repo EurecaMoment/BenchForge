@@ -23,9 +23,9 @@ def has_native_geometry(receipt):
     if not receipt.get('source_directory'):
         return False
     folder = Path(receipt['source_directory']) / 'capture'
-    files = set(receipt.get('artifacts') or ())
-    return (str(folder / 'evidence.json') in files
-            and any(str(folder / layer) in files for layer in NATIVE_LAYERS))
+    files = {Path(name) for name in receipt.get('artifacts') or ()}
+    return (folder / 'evidence.json' in files
+            and any(folder / layer in files for layer in NATIVE_LAYERS))
 
 
 class Capture:
@@ -34,6 +34,7 @@ class Capture:
         self.approved = {Path(name).resolve() for name in receipt['artifacts']}
         self.media = [(Path(base) / name).resolve() for name in record.get('media', ())]
         self.dependencies = set()
+        self.measurement_proof = None
         self.record, self.base, self.receipt = record, base, receipt
         self.references = retained_references(record.get('provenance') or {})
         self.views = {}
@@ -76,6 +77,21 @@ class Capture:
     def entities(self):
         file = self.file('evidence.json')
         return cached_file(file, 'native_json', lambda: read(file))['entities']
+
+    def distinct_views(self, indices):
+        """Resolve every selected frame, including aliases of retained captures."""
+        paths = set()
+        retained = set()
+        for index in indices:
+            self.view(index)
+            reference = self.references[index] if self.references else None
+            key = tuple(reference.get(name) for name in ('batch_id', 'job_id', 'view_id')) if reference else None
+            if self.media[index] in paths or key in retained:
+                raise EvidenceDependencyError('Select distinct certified frames for the requested views.',
+                                              'public_view_binding', index=index)
+            paths.add(self.media[index])
+            if key:
+                retained.add(key)
 
     def view(self, index, *, camera_only=False):
         if type(index) is not int or index < 0:

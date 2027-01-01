@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from capabilities.task_catalog.registry import contract_reference, profile_templates, world_program
+from capabilities.dataset_authoring.evidence_dependency import ParameterError
 
 
 @lru_cache(maxsize=1)
@@ -16,11 +17,12 @@ def profile_for(parameters):
         raise ValueError('World execution needs exactly profile_id, seed and difficulty')
     profile = parameters['profile_id']
     if not isinstance(profile, str) or profile not in _profiles():
-        raise ValueError('Select an exact registered generation profile')
+        raise ParameterError('profile_id', 'Select an exact registered generation profile.', actual=profile)
     if type(parameters['seed']) is not int or not 0 <= parameters['seed'] < 2**63:
-        raise ValueError('World seed must be a nonnegative 63-bit integer')
+        raise ParameterError('seed', 'World seed must be a nonnegative 63-bit integer.', actual=parameters['seed'])
     if type(parameters['difficulty']) is not int or parameters['difficulty'] not in (1, 2, 3):
-        raise ValueError('World difficulty must be 1, 2 or 3')
+        raise ParameterError('difficulty', 'World difficulty must be 1, 2 or 3.',
+                             actual=parameters['difficulty'], candidates=[1, 2, 3])
     return _profiles()[profile]
 
 

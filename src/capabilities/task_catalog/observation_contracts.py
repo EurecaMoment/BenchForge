@@ -10,10 +10,16 @@ SENSOR_CHANNELS = frozenset({'imu', 'contact', 'rgbd_point_cloud'})
 # Minimum physical views per item for fixed answer programs using separate cameras.
 # A variant inherits the physical minimum of its executable base.
 _FIXED_PUBLIC_VIEWS = {
-    'C11-T03': 2,
-    'C20-T01': 2, 'C21-T01': 2,
+    'C11-T03': 2, 'C19-T02': 2,
+    'C20-T01': 2, 'C20-T02': 2, 'C20-T03': 3,
+    'C21-T01': 2, 'C21-T02': 2, 'C21-T03': 2,
+    'C22-T01': 2, 'C22-T02': 2, 'C22-T03': 3,
+    'C23-T01': 2, 'C23-T02': 2, 'C23-T03': 3,
     'C27-T01': 2, 'C27-T02': 2, 'C27-T03': 2,
-    'C28-T03': 2, 'C69-T02': 2,
+    'C28-T01': 2, 'C28-T02': 2, 'C28-T03': 2,
+    'C29-T02': 2, 'C29-T03': 2,
+    'C32-T02': 2, 'C32-T03': 2, 'C60-T03': 2,
+    'C65-T02': 2, 'C66-T02': 2, 'C68-T03': 2, 'C69-T02': 2, 'P003-T03': 2,
 }
 
 
@@ -26,11 +32,9 @@ def execution_template_id(template):
 
 def minimum_public_views(template):
     if 'operator_program' in template:
-        # A baseline operator rejects equal source frames, even when its two
-        # view roles have different names. Other operators may share a view.
-        if any(step['op'] == 'view_camera_baseline_m' for step in template['operator_program']['steps']):
-            return 2
-        return 1
+        from capabilities.task_catalog.template_program import distinct_view_groups
+
+        return max(map(len, distinct_view_groups(template['operator_program'])), default=1)
     return _FIXED_PUBLIC_VIEWS.get(execution_template_id(template), 1)
 
 

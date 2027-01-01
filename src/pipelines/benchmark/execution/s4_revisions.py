@@ -84,6 +84,8 @@ def verify_revision(candidate, result, documents):
 
     def identities(receipt):
         return [(row['template_id'], row.get('protocol_id'), row.get('evidence_row_id'), row.get('row_id'),
+                 row.get('evidence_id'), row.get('question_id'), row.get('question_group'),
+                 (row.get('_collection_admission') or {}).get('slot_id'),
                  row.get('media'), row.get('provenance', {}).get('native_episode_id'),
                  row['provenance']['task_id'], row['provenance']['revision'], row.get('oracle_version'))
                 for row in ledger_rows(receipt['evidence'], receipt['evidence_version'])]
@@ -118,13 +120,20 @@ def question_key(record):
         if isinstance(identifier, str) and identifier.strip():
             return ('question', identifier)
         return None
-    template, evidence = record.get('template_id'), record.get('evidence_row_id')
+    from pipelines.benchmark.execution.source_collection import evidence_references
+
+    refs = evidence_references(record)
+    template, evidence = record.get('template_id'), refs.get('evidence_row_id')
     if all(isinstance(value, str) and value.strip() for value in (template, evidence)):
         return ('observation', template, evidence)
+    if isinstance(record.get('slot_id'), str) and record['slot_id'].strip():
+        return ('slot', record['slot_id'])
     return None
 
 
 def _question_index(records, selected):
+    from pipelines.benchmark.execution.source_collection import evidence_references
+
     # Annotation ledgers may inherit a template from their frozen observation.
     # Resolve it only when that observation identifies exactly one template.
     inferred = {}
@@ -134,8 +143,27 @@ def _question_index(records, selected):
             inferred[evidence] = template if evidence not in inferred else None
     indexed = {}
     by_item = {item: key for key, (item, _) in selected.items()}
+    by_slot = {name: key for key, (_, record) in selected.items()
+               if (name := (record.get('_collection_admission') or {}).get('slot_id'))}
+    by_evidence = {}
+    for key, (_, record) in selected.items():
+        if record.get('evidence_id'):
+            by_evidence.setdefault(record['evidence_id'], []).append(key)
     for record in records:
         identity = question_key(record)
+        if isinstance(record, dict) and identity is None and 'question_id' not in record:
+            refs = evidence_references(record)
+            choices = [key for key in by_evidence.get(refs.get('evidence_id'), ())
+                       if record.get('template_id', selected[key][1]['template_id']) == selected[key][1]['template_id']
+                       and refs.get('evidence_row_id', selected[key][1].get('evidence_row_id'))
+                       == selected[key][1].get('evidence_row_id')]
+            if len(choices) == 1:
+                identity = choices[0]
+        if isinstance(record, dict) and isinstance(record.get('slot_id'), str) and by_slot:
+            slot_key = by_slot.get(record['slot_id'])
+            if slot_key is None or identity in selected and identity != slot_key:
+                raise ValueError('slot_id conflicts with the frozen S4 question identity')
+            identity = slot_key
         if (not identity and isinstance(record, dict) and 'template_id' not in record
                 and 'question_id' not in record and isinstance(record.get('evidence_row_id'), str)):
             evidence = record['evidence_row_id']
@@ -180,6 +208,8 @@ def presentation_delta(state, step, dataset, replacement, findings):
                 ('review_finding', 'blind_answer_disagreement', 'evidence_necessity_review')}
     if not eligible:
         return None
+    if scopes := _write_scopes(state, step):
+        eligible &= {item for scope in scopes for item in scope.get('items', ())}
     authority = _authority(dataset)
     if not authority:
         return None
@@ -253,6 +283,159 @@ def _merge_rows(before, after, path, workspace):
     return destination
 
 
+def _write_scopes(state, step, recovery=None):
+    """The server issued these scopes from the authoritative locked receipt."""
+    decision = state.get('decision') or {}
+    tasks = (decision.get('recovery_work') or {}).get('tasks') or decision.get('recovery_tasks', ())
+    if recovery:
+        requests = recovery if isinstance(recovery, list) else [recovery]
+        requested = {request['task_id'] for request in requests}
+        tasks = [task for task in tasks if task.get('task_id') in requested]
+        if not any(task.get('target_step') == step for task in tasks):
+            raise ValueError('The submitted S4 recovery task does not match this step')
+    return [task['scope'] for task in tasks if task.get('target_step') == step
+            and task.get('operation') in ('resolve_question_evidence', 'repair_questions',
+                                          'revise_execution_plan', 'revise_question_evidence')
+            and task.get('scope', {}).get('write_set')]
+
+
+def _write_slots(scope):
+    return {name for names in scope['write_set'].values() for name in names}
+
+
+def _pinned_rows(source, version, pinned):
+    positions = {link['record']: slot for slot, link in pinned.items()}
+    with ledger_text(source, expected=version) as (lines, _):
+        original = {positions[i]: json.loads(line) for i, line in enumerate(lines, 1) if i in positions}
+    if original.keys() != pinned.keys():
+        raise ValueError('Cannot locate every admitted row in the pinned S4 input')
+    return original
+
+
+def unaffected_questions(state, step, documents, workspace, changed_sources):
+    """Restage unaffected draft rows for verification against the next S3 receipt."""
+    from pipelines.benchmark.execution.native_draft import retained_input
+
+    result = state.get('steps', {}).get(step, {}).get('result') or {}
+    if result.get('question_collection'):
+        source = _original_input(state, step)
+        if not source:
+            return None
+        receipt = checked_collection(documents, result['question_collection'], source['path'])
+    else:
+        receipt = retained_input(result, documents)
+        if not receipt.get('evidence_version') or receipt.get('submitted_evidence') != receipt.get('evidence'):
+            return None
+        source = {'path': receipt['evidence'], 'version': receipt['evidence_version']}
+    pinned = {name: link for name, link in receipt.get('slot_reservations', {}).items()
+              if link['admitted'] and link.get('evidence_id') and link.get('evidence_row_id')
+              and link['evidence_row_id'] not in changed_sources}
+    if not pinned:
+        return None
+    path = Path(source['path'])
+    records = _pinned_rows(path, source['version'], pinned)
+    for slot, row in records.items():
+        row.update(slot_id=slot, evidence_id=pinned[slot]['evidence_id'])
+    return str(_merge_rows(records, {}, path, workspace))
+
+
+def stage_partial_rows(plan, state, step, documents, workspace, path, *, recovery=None):
+    """Expand an unfinished S4 submission against its last pinned admitted rows."""
+    from pipelines.benchmark.execution.native_draft import retained_input
+    from pipelines.benchmark.execution.source_collection import evidence_references
+
+    path, workspace = Path(path), Path(workspace)
+    prior = state.get('steps', {}).get(step, {})
+    if prior.get('state') == 'completed' or step in state.get('s4_replay_baselines', {}):
+        return str(path)
+    current = prior.get('result') or {}
+    receipt = retained_input(current, documents)
+    reservations = receipt.get('slot_reservations') or {}
+    pinned = {name: link for name, link in reservations.items() if link['admitted']}
+    if (not reservations or not receipt.get('shortfall') or not receipt.get('accepted_collection')
+            or receipt.get('question_collection') or receipt.get('items') != len(pinned)
+            or receipt.get('submitted_evidence') != receipt.get('evidence')):
+        return str(path)
+    from pipelines.benchmark.design.measurement_slots import shard_slots
+
+    allocation = shard_slots(plan).get(step)
+    if not allocation:
+        return str(path)
+    owner = {name: tid for tid, names in allocation.items() for name in names}
+    if any(owner.get(name) != link['template_id'] for name, link in reservations.items()):
+        raise ValueError('The pinned S4 rows no longer match the current allocation')
+    source = Path(receipt['submitted_evidence'])
+    if path == source and matches_version(source, receipt['evidence_version']):
+        return str(path)
+    scopes = _write_scopes(state, step, recovery)
+    if not pinned and (not scopes or all(scope.get('allocation') == scope['write_set'] for scope in scopes)):
+        return str(path)
+    if changed_sources(receipt):
+        raise ValueError('The versioned S4 input or a dependency changed. Refresh the affected receipt before editing.')
+    original = _pinned_rows(source, receipt['evidence_version'], pinned)
+    by_row, by_candidate = {}, {}
+    for slot, link in reservations.items():
+        for index, key in ((by_row, 'evidence_row_id'), (by_candidate, 'evidence_id')):
+            if link.get(key):
+                index.setdefault(link[key], set()).add(slot)
+    eligible = [_write_slots(scope) - pinned.keys() for scope in scopes] or [owner.keys() - pinned.keys()]
+    writable = set.union(*eligible)
+    edits = []
+    supplied = set()
+    for row in ledger_rows(path, None):
+        if not isinstance(row, dict):
+            raise ValueError('Each local S4 revision must be a JSON object')
+        refs = evidence_references(row)
+        slot = row.get('slot_id')
+        if 'slot_id' in row and (not isinstance(slot, str) or slot not in owner):
+            raise ValueError('slot_id is outside this S4 allocation')
+        if not slot:
+            names = by_row.get(refs.get('evidence_row_id')) or by_candidate.get(refs.get('evidence_id')) or set()
+            choices = {name for name in names if row.get('template_id', owner[name]) == owner[name]}
+            if len(choices) > 1:
+                choices = {name for name in choices if row.get('question_id')
+                           and row['question_id'] == reservations[name].get('question_id')}
+                if len(choices) != 1:
+                    raise ValueError('A shared observation needs an unambiguous slot_id or question_id')
+            slot = next(iter(choices), None)
+        if slot:
+            if slot in supplied or row.get('template_id', owner[slot]) != owner[slot]:
+                raise ValueError('Duplicate or conflicting S4 slot identity')
+            supplied.add(slot)
+        if slot in pinned:
+            previous = original[slot]
+            if row != previous or path.parent != source.parent and (
+                    _pin_relative_files(row, path.parent, workspace) != _pin_relative_files(previous, source.parent, workspace)):
+                raise ValueError(f'{slot} is already admitted and outside the S4 write set')
+            continue
+        if path.parent != source.parent:
+            row = _pin_relative_files(row, path.parent, workspace)
+        edits.append((slot, row))
+    if not edits or len(edits) > len(writable):
+        raise ValueError('Submit changed rows for the outstanding S4 write set only')
+    changed = {}
+    for slot, row in edits:
+        if slot is None:
+            options = [name for name in writable - supplied - changed.keys()
+                       if row.get('template_id', owner[name]) == owner[name]]
+            if len(options) != 1:
+                raise ValueError('Select a unique slot_id from the S4 write set')
+            slot, = options
+        if slot not in writable:
+            raise ValueError(f'{slot} is outside the S4 write set')
+        previous = reservations.get(slot, {})
+        if previous.get('evidence_row_id') and not evidence_references(row) and not any(
+                key in row for key in ('media', 'view_index', 'view_indices', 's3_provenance')):
+            row = {**row, 'evidence_row_id': previous['evidence_row_id']}
+        changed[slot] = row
+    if not any(changed.keys() <= scope for scope in eligible):
+        raise ValueError('A local S4 submission must belong to a single authorized write set')
+    combined = {**original, **changed}
+    ordered = {slot: {**combined[slot], 'slot_id': slot, 'template_id': tid}
+               for slot, tid in owner.items() if slot in combined}
+    return str(_merge_rows(ordered, {}, source, workspace))
+
+
 def stage_replay_rows(state, step, documents, workspace, replacement, issues=None):
     """Bind a revision to an archived, completed question collection.
 
@@ -289,6 +472,20 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         after = _question_index((json.loads(line) for line in stream if line.strip()), selected)
     if not after:
         return replacement, None
+    scopes = _write_scopes(state, step)
+    authorized = set((prior or {}).get('authorized_items', ()))
+    if scopes or authorized:
+        if scopes:
+            allowed = set.union(*(_write_slots(scope) for scope in scopes))
+            scoped = {item for scope in scopes for item in scope.get('items', ())}
+            scoped.update(item for item, row in selected.values()
+                          if (row.get('_collection_admission') or {}).get('slot_id') in allowed)
+            authorized = scoped & authorized if authorized else scoped
+        if not authorized or not after.keys() <= before.keys():
+            raise ValueError('Local revision needs unambiguous frozen S4 identities from its write set')
+        for key, proposed in after.items():
+            if before[key] != proposed and (key not in selected or selected[key][0] not in authorized):
+                raise ValueError('A changed S4 row is outside the authorized write set')
     submitted = {'path': str(path), 'version': version}
     partial = after.keys() < before.keys() and len(after) < receipt['items']
     reordered = after.keys() == before.keys() and list(before) != list(after)
@@ -309,6 +506,7 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
     if list(before) != list(after):
         return str(path), None
     affected = set(flagged)
+    changed = set()
     if path.parent != Path(source['path']).parent:
         # Identical relative names in two full ledgers can denote different assets.
         return str(path), None
@@ -316,12 +514,24 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         # A shard-wide finding lacks the necessary proof of independence.
         return str(path), None
     groups = {}
+    dependencies = {}
+    revised_sources = set()
     for key, (item, record) in selected.items():
+        evidence = record.get('evidence_id')
+        if evidence:
+            dependencies.setdefault(evidence, set()).add(item)
         if before[key] != after[key]:
+            changed.add(item)
             affected.add(item)
+            if evidence and any(before[key].get(field) != after[key].get(field) for field in (
+                    'evidence_id', 'evidence_row_id', 'candidate_ref', 'media', 'view_index', 'view_indices',
+                    'provenance', 'parameters')):
+                revised_sources.add(evidence)
         group = (record.get('question_group') or {}).get('id')
         if group:
             groups.setdefault(group, set()).add(item)
+    for source_id in revised_sources:
+        affected.update(dependencies[source_id])
     for members in groups.values():
         if members & affected:
             affected.update(members)
@@ -331,6 +541,8 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         'question_collection': reference, 'source': source, 'submitted': submitted,
         'path': str(path), 'version': version,
         'flagged': sorted(flagged), 'retained': retained, 'affected': sorted(affected), 'reusable': reusable,
+        'write_set': sorted(changed), 'recheck_set': sorted(affected),
+        **({'authorized_items': sorted(authorized)} if authorized else {}),
     }
 
 
@@ -344,6 +556,8 @@ def revise_candidate(state, step, documents, workspace, path):
     if baseline:
         baselines[step] = {**baseline, 'revision': previous['revision']}
     else:
+        if previous.get('authorized_items'):
+            raise ValueError('Cannot verify the original S4 write set. Refresh the versioned source and item bindings.')
         with ledger_text(path) as (stream, _):
             if sum(1 for line in stream if line.strip()) < len(previous['retained']) + len(previous['affected']):
                 raise ValueError('Partial repair needs unambiguous frozen S4 identities. Submit the complete ledger.')

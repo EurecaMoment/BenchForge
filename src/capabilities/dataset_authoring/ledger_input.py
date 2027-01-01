@@ -23,7 +23,10 @@ def ledger_text(source, *, expected=None):
     path = workspace_path(source) if owner else Path(source)
     with (open_workspace_source(path) if owner else open_owned_resource(path)) as stream:
         info = os.fstat(stream.fileno())
-        version = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        # Windows path stat uses creation time for ctime. An open descriptor
+        # can instead report metadata-change time after an in-place revision.
+        stamp = info.st_birthtime_ns if os.name == 'nt' and hasattr(info, 'st_birthtime_ns') else info.st_ctime_ns
+        version = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, stamp]
         if version != file_version(path) or expected is not None and not matches_version(path, expected):
             raise ValueError('Ledger version changed before reading')
         if info.st_size > LEDGER_LIMIT:

@@ -31,6 +31,24 @@ def production(tmp_path):
     return plan, state
 
 
+def test_authoring_closes_only_the_same_pending_observation_once(tmp_path):
+    plan, state = production(tmp_path)
+    link = {'observation_step': 'collect', 'template_id': 'C15-T01', 'evidence_row_id': 'r1', 'evidence_id': 'a'}
+    proof = {'pending': 2, 'rows': [dict(link, status='pending'),
+                                     dict(link, status='pending', evidence_row_id='r2')]}
+    state['steps']['collect'] = {'state': 'completed', 'result': {'measurement_feasibility': proof}}
+    plan['steps'].append({'id': 'write', 'uses': 'templates.produce', 'arguments': {'evidence': '$collect.evidence'}})
+    completions = {'one': link, 'two': link,
+                   'three': dict(link, observation_step='other', evidence_row_id='r2'),
+                   'four': {'item_id': 'draft', 'actions': ['verify_oracle']}}
+    state['steps']['write'] = {'state': 'completed', 'result': {'completed_measurements': completions}}
+    counts = transition(plan, state)['decision']['measurement_feasibility']
+    assert counts['completed_in_authoring'] == counts['pending'] == 1
+    proof['rows'][0]['evidence_id'] = 'replacement'
+    counts = transition(plan, state)['decision']['measurement_feasibility']
+    assert counts['pending'] == 2 and counts['ready'] == 0
+
+
 def test_pipeline_receipt_round_trip_rejects_stale_or_cross_run_handles(tmp_path, monkeypatch):
     plan, state = production(tmp_path)
     path = tmp_path / 'plan.json'
@@ -72,6 +90,20 @@ def test_pipeline_receipt_round_trip_rejects_stale_or_cross_run_handles(tmp_path
     with pytest.raises(ValueError, match='Stale recovery'):
         execute('run', recovery=request)
     assert worker.call_count == 3
+
+
+def test_handle_remains_valid_only_while_its_own_dependencies_are_current(tmp_path):
+    plan, state = production(tmp_path)
+    work = state['decision']['recovery_work']['tasks'][0]
+    request = {'state_rev': state['state_rev'], 'task_id': work['task_id'], 'value': ['new.jsonl']}
+    state['ready_queue'] = {'items': {'unrelated': {'state': 'completed', 'attempt': 5}}}
+    transition(plan, state)
+    assert resolve_recovery(plan, state, request) == {'evidence_by_step': {'collect': ['new.jsonl']}}
+    state['ready_queue']['items']['collect'] = {'state': 'waiting', 'attempt': 2}
+    transition(plan, state)
+    assert work['route_id'] == state['decision']['recovery_work']['tasks'][0]['route_id']
+    with pytest.raises(ValueError, match='Stale recovery'):
+        resolve_recovery(plan, state, request)
 
 
 def test_legacy_receipt_refresh_and_batch_resolution(tmp_path):

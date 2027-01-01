@@ -23,7 +23,7 @@ from capabilities.task_catalog.execution_support import (
     NATIVE_QUESTION_TEMPLATES, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES,
     episode_requirements, execution_template_id,
 )
-from capabilities.task_catalog.observation_contracts import SENSOR_CHANNELS, minimum_public_views, observation_channels
+from capabilities.task_catalog.observation_contracts import SENSOR_CHANNELS, observation_channels
 from service_access.access_scope import current_access, workspace_path
 from storage.confined_files import read_bytes
 
@@ -220,7 +220,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
         roles = measurement_roles(template)
         if 'solid_boxes' in roles:
             minimum = roles['solid_boxes']
-            domain = ('A and B' if minimum == 2 else 'target', 'axis_aligned_solid_box')
+            domain = (' and '.join(roles['solid_box_roles']), 'axis_aligned_solid_box')
         elif base == 'C01-T02':
             domain, minimum = ('A and B', 'certified_surface_box'), 2
         elif base == 'C07-T01':
@@ -255,7 +255,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
                 infeasible_templates.append({'template_id': tid, 'parameter': parameter})
         # A planning estimate may reserve extra map coverage. S3 enforces
         # only the fixed executable minimum for a single evidence row.
-        views_needed = max(minimum_public_views(template), 3 if base == 'C29-T01' else 1)
+        views_needed = max(roles['minimum_views'], 3 if base == 'C29-T01' else 1)
         known_program = base in _VIEW_REQUIREMENTS or views_needed > 1
         native_channels, field, object_count = _VIEW_REQUIREMENTS.get(base, ({'rgb'}, None, 0))
         if quotas.get(tid, {}).get('conditions', {}).get('multi_view'):
@@ -336,6 +336,7 @@ def estimate_item_supply(plan, catalog, accepted, planned_new, *, program_source
             requests.append({'action': 'capture_views', 'scene_sources': captures,
                              'minimum_views_per_state': views_needed, 'channels': sorted(static_channels),
                              'same_tick': views_needed > 1,
+                             **({'shared_view_target': roles['shared_view_target']} if 'shared_view_target' in roles else {}),
                              'visible_measured_objects': {'minimum': object_count, 'field': field}})
         if geometry_missing:
             missing.append('native_scene_geometry')

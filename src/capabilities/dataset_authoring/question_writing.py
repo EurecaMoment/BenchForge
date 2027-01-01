@@ -357,6 +357,21 @@ def public_caption(text):
     return normalize_public_text(CAPTION_PROVENANCE.sub(replace, text))
 
 
+_WRITING_PLACEHOLDER = re.compile(r'\{\{[A-Za-z_]\w*\}\}|\{[A-Za-z_]\w*\}')
+
+
+def _literal_question_text(field, text):
+    def replace(match):
+        if match[0].startswith('{{'):
+            return match[0][1:-1]
+        start = max(0, match.start() - 16)
+        fragment = text[start:match.end() + 16]
+        raise ValueError(f'Unbound question writing parameter {match[0]} in {field} at character '
+                         f'{match.start() + 1} near {fragment!r}. Supply a concrete value. '
+                         'For literal notation use doubled braces, e.g. c{{col}}_{{row}}.')
+    return _WRITING_PLACEHOLDER.sub(replace, text)
+
+
 def validate_spec(spec, parameters, media_count, assets=()):
     if not isinstance(spec, dict):
         raise ValueError(f'Source evidence needs question_spec; read {NAMES["pipeline_catalog"]} section=plan_template, field question_authoring')
@@ -381,11 +396,15 @@ def validate_spec(spec, parameters, media_count, assets=()):
                         'List labels for media only; declare additional assets with observation_inputs.')
     if problems:
         raise ValueError('; '.join(problems))
+    spec = dict(spec)
+    for key in ('stem', 'response'):
+        spec[key] = _literal_question_text('question_spec.' + key, spec[key])
+    for key in ('context', 'conditions', 'options', 'media_labels'):
+        spec[key] = [_literal_question_text(f'question_spec.{key}[{index}]', text)
+                     for index, text in enumerate(spec[key])]
     captions = [public_caption(label) for label in spec['media_labels']]
     main = '\n'.join([spec['stem'], *spec['context'], *spec['conditions']])
     public = '\n'.join([main, spec['response'], *spec['options'], *captions])
-    if re.search(r'\{[A-Za-z_][\w]*\}', public):
-        raise ValueError('Unbound question writing parameter')
     if INTERNAL_REFERENCE.search(public):
         raise ValueError('Internal paths, run IDs and camera codes do not belong in public question text')
     if ENGLISH_PRODUCTION_NOTES.search(public) or re.search(f'{historic.unique_answer}|{historic.this_question}.{{0,24}}(?:{historic.gap}|{historic.difference}|{historic.depth_difference}){historic.far_greater}|{historic.accepted_scene}', public):
@@ -450,7 +469,7 @@ def validate_spec(spec, parameters, media_count, assets=()):
                 if not isinstance(label, str) or not label.strip():
                     raise ValueError(f'{field}.label needs a nonempty public caption')
                 identity = (source, index)
-                ref = {**entry, 'label': public_caption(label)}
+                ref = {**entry, 'label': public_caption(_literal_question_text(field + '.label', label))}
                 if identity in seen:
                     if seen[identity] == (group, ref['label']):
                         continue
@@ -474,8 +493,9 @@ def validate_spec(spec, parameters, media_count, assets=()):
             entries = legacy_observations
     if entries is not None or 'observation_inputs' in spec:
         validate(entries, media_count, assets)
-        for entry in entries:
-            entry['label'] = public_caption(entry['label'])
+        for index, entry in enumerate(entries):
+            field = f'question_spec.observation_inputs[{index}].label'
+            entry['label'] = public_caption(_literal_question_text(field, entry['label']))
         if 'image_display' in presentation:
             image_order = [(entry['source'], entry['index'], entry['label']) for entry in entries
                            if entry['representation'] == 'image']

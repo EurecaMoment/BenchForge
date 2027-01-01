@@ -10,12 +10,7 @@ from capabilities.dataset_authoring.route_graph import unique_choice
 from capabilities.task_catalog.execution_support import NATIVE_EPISODES, native_interaction_parameters
 
 
-def native_run(template_id, parameters, actions=(), *, initial_only=False):
-    if template_id in NATIVE_EPISODES:
-        frozen = native_interaction_parameters(template_id)
-        conflicts = [key for key in frozen.keys() & parameters.keys() if parameters[key] != frozen[key]]
-        if conflicts:
-            raise ValueError('Native manipulation parameters differ from the registered scene: ' + ', '.join(sorted(conflicts)))
+def _worker_environment():
     source = Path(__file__).resolve().parents[2]
     isaac = source.parent / 'third_party' / 'IsaacSim4A100'
     interpreter_path = os.environ.get('BENCHFORGE_ISAAC_CPU_PYTHON')
@@ -28,6 +23,31 @@ def native_run(template_id, parameters, actions=(), *, initial_only=False):
     if not interpreter.is_absolute() or not interpreter.is_file() or not (isaac / 'tianshu' / 'physics.py').is_file():
         raise ValueError('Set BENCHFORGE_ISAAC_CPU_PYTHON to the installed Isaac CPU PhysX runtime')
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(map(str, (source, isaac, isaac / 'a100')))}
+    return interpreter, env
+
+
+def runtime_version():
+    """Read the distribution in the configured worker, which rechecks it at execution."""
+    interpreter, env = _worker_environment()
+    try:
+        result = subprocess.run(
+            [str(interpreter), '-c', "from importlib.metadata import version; print(version('ovphysx'))"],
+            capture_output=True, text=True, encoding='utf-8', env=env, timeout=10, check=True)
+    except (subprocess.SubprocessError, OSError) as error:
+        raise ValueError('The configured Isaac CPU worker could not report its ovphysx version.') from error
+    actual = result.stdout.strip()
+    if not actual or len(actual.splitlines()) != 1:
+        raise ValueError('The configured Isaac CPU worker returned an ambiguous ovphysx version.')
+    return actual
+
+
+def native_run(template_id, parameters, actions=(), *, initial_only=False):
+    if template_id in NATIVE_EPISODES:
+        frozen = native_interaction_parameters(template_id)
+        conflicts = [key for key in frozen.keys() & parameters.keys() if parameters[key] != frozen[key]]
+        if conflicts:
+            raise ValueError('Native manipulation parameters differ from the registered scene: ' + ', '.join(sorted(conflicts)))
+    interpreter, env = _worker_environment()
     request = {'template_id': template_id, 'parameters': parameters, 'actions': actions, 'initial_only': initial_only}
     try:
         response = subprocess.run(

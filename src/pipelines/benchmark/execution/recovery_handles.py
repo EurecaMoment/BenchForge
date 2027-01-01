@@ -72,9 +72,10 @@ def resolve_recovery(plan, state, submitted, *, documents=None):
         if (not isinstance(request, dict) or set(request) - {'task_id', 'state_rev', 'value'}
                 or not isinstance(request.get('task_id'), str) or not request['task_id']):
             raise ValueError('Use bindings.recovery with task_id, state_rev and optional value')
-        if type(request.get('state_rev')) is not int or request['state_rev'] != revision:
-            raise ValueError(f'Stale recovery reference. Read pipeline_status at state_rev {revision}.')
         matches = [task for task in tasks if task.get('task_id') == request['task_id']]
+        issued = matches[0].get('valid_from', revision) if len(matches) == 1 else revision
+        if type(request.get('state_rev')) is not int or not issued <= request['state_rev'] <= revision:
+            raise ValueError(f'Stale recovery reference. Read pipeline_status at state_rev {revision}.')
         if len(matches) != 1 or work_reference(state, matches[0]) != request['task_id']:
             raise ValueError('Unknown or ambiguous recovery reference. Use recovery_work from this run.')
         task = matches[0]

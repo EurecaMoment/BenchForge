@@ -1181,6 +1181,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
               **({'counterfactual_preflight': {'frozen': complete,
                                                'prepared_pairs': len(counterfactuals['pairs']),
                                                'targets': counterfactuals['targets'],
+                                               'proofs': counterfactuals.get('proofs', {}),
                                                'issues': counterfactuals['issues']}} if counterfactuals else {}),
               'public_asset_count': len(asset_copies),
               'training_bundle_eligible': purpose == 'training' and complete,
@@ -1508,7 +1509,8 @@ def package(args, directory, config=None, *, audit=None):
             binding = record_binding(root, original['scope'], original['collections'],
                                      derived_from=original['revision'])
     if binding:
-        args = {**args, '_item_binding_revision': binding['revision']}
+        args = {**args, '_item_binding_revision': binding['revision'],
+                '_verified_control_preflight': 'question_controls.json' in original['files']}
     receipts = None
     if report.get('execution_mode') == 'production' or args.get('_workspace') and load_policy(args['_workspace'], args.get('_service_config')).get('execution_mode') == 'production':
         if not report.get('source_scenes'):
@@ -1579,8 +1581,8 @@ def package(args, directory, config=None, *, audit=None):
                     'issues_by_check': read(quality_result).get('issues_by_check', {}),
                     'next': ('Read item_quality.json. Repair program_check and source_receipt issues at the '
                              'affected stage, then rerun the shared rule for the affected template. '
-                             'For answer_instructions, submit a wording-only item repair. For missing control pairs, supply changed '
-                             'and invariant native records for template_controls. Dispatch quality_start and '
+                             'For answer_instructions, submit a wording-only item repair. For template_controls, supply only '
+                             'the required native roles on the sampled item. Dispatch quality_start and '
                              'quality_submit only for the independent_review packets. Use the sealed evidence '
                              'for review_finding, blind_answer_disagreement and evidence_necessity_review. '
                              'For wording-only changes, submit bindings.item_repairs keyed by S4 step ID and '

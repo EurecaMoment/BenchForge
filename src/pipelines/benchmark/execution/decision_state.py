@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 from capabilities.dataset_authoring.item_bindings import verify_binding
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
-from pipelines.benchmark.design.measurement_slots import covered_counts, shard_slots
+from pipelines.benchmark.design.measurement_slots import covered_counts, scope_measurements
 from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
 from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
-from pipelines.benchmark.execution.recovery_reference import work_reference
+from pipelines.benchmark.execution.recovery_reference import route_reference, work_reference
 from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, readiness_tasks
 from storage.operation_outputs import logical_path
 
@@ -33,7 +33,8 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
     }
     # Diagnostic wording can vary even when the same repair remains outstanding.
     def scope(tasks):
-        return [{key: value for key, value in task.items() if key not in ('corrections', 'task_id')} for task in tasks]
+        return [{key: value for key, value in task.items()
+                 if key not in ('corrections', 'task_id', 'valid_from', 'route_id')} for task in tasks]
 
     unchanged = (work['progress'] == previous.get('progress')
                  and scope(work['tasks']) == scope(previous.get('tasks') or []))
@@ -56,34 +57,6 @@ def _bound_slots(state, step):
     return binding['scope'].get('slots', {})
 
 
-def _scope_measurements(plan, state, tasks):
-    """Project only the frozen measurement slots of an item-specific S5 correction."""
-    assignments = shard_slots(plan)
-    bindings = {}
-    for task in tasks:
-        step = task['target_step'] if task['target_step'] in assignments else task['step']
-        assignment = assignments.get(step)
-        if not assignment:
-            continue
-        scope = task['scope']
-        items = set(scope.get('items') or ())
-        if not items or scope.get('groups') or scope.get('missing') or scope.get('rows'):
-            scope['measurement_slots'] = assignment
-            continue
-        if step not in bindings:
-            bindings[step] = _bound_slots(state, step)
-        selected = {}
-        matched = []
-        for tid, slots in assignment.items():
-            for slot in slots:
-                link = bindings[step].get(slot, {})
-                if link.get('template_id') == tid and link.get('item_id') in items:
-                    selected.setdefault(tid, []).append(slot)
-                    matched.append(link['item_id'])
-        if len(matched) == len(items) and set(matched) == items:
-            scope['measurement_slots'] = selected
-
-
 def transition(plan, state, *, documents=None):
     contract = plan['requirement_contract']
     expected = counts_for(plan['inputs']['selections'])
@@ -92,6 +65,7 @@ def transition(plan, state, *, documents=None):
     delivered = 0
     certified = 0
     readiness = Counter()
+    pending_measurements, completed_measurements = set(), set()
     retained_items = 0
     pending_receipt = False
     streamed = streaming_template_ids(plan)
@@ -109,6 +83,9 @@ def transition(plan, state, *, documents=None):
             certified += counts.total()
             proof = result.get('measurement_feasibility') or {}
             readiness.update({key: proof.get(key, 0) for key in ('ready', 'pending', 'rejected', 'source_deficits')})
+            for link in proof.get('rows', ()):
+                if link.get('status') == 'pending' and link.get('evidence_id') and link.get('evidence_row_id'):
+                    pending_measurements.add((name, link['template_id'], link['evidence_row_id'], link['evidence_id']))
             counts = covered_counts(result, counts)
             tid = step.get('arguments', {}).get('evidence_template')
             if tid in streamed and result.get('collected_observations'):
@@ -120,7 +97,10 @@ def transition(plan, state, *, documents=None):
             current = Counter(result.get('per_template', {}))
             if row.get('state') == 'completed':
                 authored.update(current)
-                readiness['completed_in_authoring'] += len(result.get('completed_measurements', {}))
+                # An item ID or a list of actions alone cannot discharge a source obligation.
+                for link in result.get('completed_measurements', {}).values():
+                    completed_measurements.add((link.get('observation_step'), link.get('template_id'),
+                                                link.get('evidence_row_id'), link.get('evidence_id')))
             elif name in state.get('s4_replay_baselines', {}):
                 from pipelines.benchmark.execution.s4_revisions import retained_counts
 
@@ -152,13 +132,19 @@ def transition(plan, state, *, documents=None):
                               'artifact': (row.get('artifact') or {}).get('artifact_id')}
     # Spare observations remain available for replacement but cannot fill
     # another template's open slots or renew its recovery budget.
+    resolved = len(pending_measurements & completed_measurements)
+    if resolved:
+        readiness['completed_in_authoring'] = resolved
+        readiness['initial_pending'] = readiness['pending']
+        readiness['pending'] -= resolved
+        readiness['ready'] += resolved
     validated_questions = validated.total()
     ledger = state['dispatch_budget']
     active = sorted(ledger['reserved'])
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
     if recovery_tasks and plan.get('measurement_slots') is not None:
-        _scope_measurements(plan, state, recovery_tasks)
+        scope_measurements(plan, state, recovery_tasks, _bound_slots)
     for task in recovery_tasks:
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
@@ -227,9 +213,14 @@ def transition(plan, state, *, documents=None):
         # Keep the same scope identity if a rejected repair only replaces a
         # candidate file. DSH can resume the committed tasks after a turn ends.
         if plan.get('assessment'):
+            earlier = {t['task_id']: t for t in previous.get('tasks', ()) if t.get('task_id')}
             for task in work['tasks']:
+                task['route_id'] = route_reference(task)
                 if reference := work_reference(state, task):
                     task['task_id'] = reference
+                    # A handle must have been continuously valid since issuance.
+                    # A status-only projection must not extend that interval.
+                    task['valid_from'] = earlier.get(reference, {}).get('valid_from', revision)
         view['recovery_work'] = work
     view['recovery_revision'] = work['revision'] if work else last_decision.get('recovery_revision', 0)
     if plan.get('measurement_feedback'):
@@ -257,6 +248,9 @@ def refresh_recovery_view(plan, state, *, documents=None):
                 'evidence_shortfall', 'question_shortfall', 'issues'):
         view[key] = snapshot[key]
     if 'recovery_work' in snapshot:
+        for task in snapshot['recovery_work']['tasks']:
+            if 'valid_from' in task:
+                task['valid_from'] = min(task['valid_from'], state['state_rev'])
         view['recovery_work'] = snapshot['recovery_work']
     else:
         view.pop('recovery_work', None)

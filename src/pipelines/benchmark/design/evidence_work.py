@@ -2,17 +2,21 @@
 from capabilities.task_catalog.execution_support import episode_requirements
 from capabilities.scene_library.operation_access import can_supply_episode
 from capabilities.task_catalog.measurement_roles import measurement_roles
-from capabilities.task_catalog.observation_contracts import minimum_public_views, observation_channels
+from capabilities.task_catalog.observation_contracts import observation_channels
 
 
 def evidence_requirements(template, annotations):
+    from capabilities.dataset_authoring.answer_contracts import validate_contract_declaration
     from capabilities.dataset_authoring.assessment_input_contracts import contract_for_template
 
     observation = template.get('observation_requirements') or {}
     policy = contract_for_template(template['id'])
+    roles = measurement_roles(template)
+    if template.get('output_kind'):
+        roles['answer_contract'] = validate_contract_declaration(template)
     return {
-        'minimum_views': minimum_public_views(template),
-        'measurement_roles': measurement_roles(template),
+        'minimum_views': roles['minimum_views'],
+        'measurement_roles': roles,
         'channels': sorted(observation_channels(observation.get('channels', ()))),
         **({'public_inputs': {key: policy[key] for key in ('required_roles', 'allowed_roles')}} if policy else {}),
         **episode_requirements(template, annotations),

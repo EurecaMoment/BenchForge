@@ -1,8 +1,44 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from pipelines.benchmark.execution.ready_queue import (
     build_shard_context, claim_step, incomplete_steps, refresh_ready_queue, settle_step,
 )
+
+
+def test_extension_of_discovered_roster_is_claimed_once_and_survives_restart(tmp_path):
+    path = tmp_path / 'plan.json'
+    path.write_text('{}')
+    step = {'id': 'scenes', 'uses': 'scene.acceptance', 'arguments': {'scene_sources': '$inputs.scene_sources'}}
+    plan = {'steps': [step], 'requirement_contract': {}, 'inputs': {'scene_sources': []}}
+    old = {'task_id': 'old', 'revision': 0}
+    new = {'task_id': 'new', 'revision': 1}
+    result = {'scene_sources': [old]}
+    state = {'steps': {'scenes': {'state': 'completed', 'result': result}}, 'bindings': {}}
+
+    def refresh(**options):
+        return refresh_ready_queue(plan, state, path, workspace=tmp_path, **options)['items']['scenes']
+
+    assert refresh()['state'] == 'completed'
+    state['bindings']['scene_sources'] = [old, old]
+    assert refresh()['state'] == 'completed'
+    state['bindings']['scene_sources'] = [new, old, new]
+    entry = refresh()
+    assert entry['state'] == 'ready' and entry['scene_additions'] == [['new', 1, None]]
+    claim_step(state, 'scenes', 'first')
+    assert refresh()['owner'] == 'first'
+    with pytest.raises(ValueError, match='not ready'):
+        claim_step(state, 'scenes', 'competitor')
+    assert refresh(recover_running=True)['state'] == 'ready'
+    claim_step(state, 'scenes', 'recovered')
+    result['rejected_scene_sources'] = [new]
+    settle_step(state, 'scenes', 'completed')
+    state['bindings']['scene_sources'] = [old, new]
+    assert refresh()['state'] == 'completed'
+    assert result['scene_sources'] == [old]
+    state['bindings']['scene_sources'] = [dict(new, revision=2)]
+    assert refresh()['state'] == 'ready'
 
 
 def test_queue_persists_dependencies_and_recovers_a_claim(tmp_path):
